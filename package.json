@@ -13,6 +13,8 @@
     "build:mobile": "VITE_MOBILE_BUILD=1 tsc --noEmit && VITE_MOBILE_BUILD=1 vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "build:site": "node scripts/build-site.mjs",
+    "screenshots": "node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs",
+    "wiki:push": "bash scripts/push-wiki.sh",
     "cap:sync": "cap sync",
     "cap:sync:android": "cap sync android",
     "cap:sync:ios": "cap sync ios",

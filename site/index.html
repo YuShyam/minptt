@@ -1,227 +1,1406 @@
 <!doctype html>
-<html lang="zh-Hant-TW">
+<html lang="zh-Hant" data-lang="zh-TW" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App（Android / iOS / Web）</title>
     <meta
       name="description"
-      content="MinPtt 是零廣告開源 PTT 客戶端，單一 App 原生直連 PTT 伺服器（免中繼主機），提供 Android APK（支援 Obtainium）與 iOS IPA（支援 AltStore 軟體源自動更新）。"
+      content="免費開源、零廣告的現代化 PTT 手機與平板 App（Android APK / iOS IPA）。單一 App 原生直連批踢踢官方伺服器，免架設中繼主機，結合 JPTT 高效閱讀與 BePTT 極簡雙欄體驗，支援 Obtainium 與 AltStore 自動更新。"
     />
-    <meta name="theme-color" content="#0b0f17" />
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App" />
+    <meta
+      property="og:description"
+      content="結合 JPTT 高效列表與 BePTT 極簡雙欄的開源 PTT 客戶端。單一 App 直連 PTT，支援 Android Obtainium 與 iOS AltStore 自動更新。"
+    />
+    <meta property="og:image" content="https://cmwang.dev/minptt/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:url" content="https://cmwang.dev/minptt/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MinPtt — Ad-Free, Zero-Server Open-Source PTT App" />
+    <meta
+      name="twitter:description"
+      content="Standalone Android APK & iOS IPA connecting directly to PTT with zero ads and zero relay server. Supports Obtainium & AltStore."
+    />
+    <meta name="twitter:image" content="https://cmwang.dev/minptt/og-image.png" />
+    <link rel="canonical" href="https://cmwang.dev/minptt/" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <meta name="theme-color" content="#09090b" />
+    <script>
+      (function () {
+        var TITLES = {
+          'zh-TW': 'MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App（Android / iOS / Web）',
+          en: 'MinPtt — Ad-Free, Zero-Server Open-Source PTT Client for Android, iOS & Web',
+        };
+        var t = null;
+        var l = null;
+        try {
+          var q = new URLSearchParams(window.location.search).get('lang');
+          if (q && q.toLowerCase().indexOf('en') === 0) l = 'en';
+          else if (q && q.toLowerCase().indexOf('zh') === 0) l = 'zh-TW';
+          t = localStorage.getItem('minptt-site-theme');
+          if (!l) l = localStorage.getItem('minptt-site-lang');
+        } catch (_) {}
+        if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        if (!l) l = (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh-TW' : 'zh-TW';
+        document.documentElement.dataset.theme = t;
+        document.documentElement.dataset.lang = l;
+        document.documentElement.lang = l === 'en' ? 'en' : 'zh-Hant';
+        document.title = TITLES[l] || TITLES['zh-TW'];
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute('content', t === 'light' ? '#f6f6f7' : '#09090b');
+      })();
+    </script>
     <style>
       :root {
-        --bg: #0b0f17;
-        --surface: #111827;
-        --elevated: #172033;
-        --border: rgba(148, 163, 184, 0.16);
-        --text: #eef2f7;
-        --muted: #94a3b8;
-        --accent: #10b981;
-        --accent-bright: #34d399;
-        --amber: #f59e0b;
+        color-scheme: dark;
+        --bg: #09090b;
+        --bg-soft: #111114;
+        --card: rgba(24, 24, 27, 0.72);
+        --border: rgba(255, 255, 255, 0.08);
+        --text: #fafafa;
+        --muted: #a1a1aa;
+        --faint: #71717a;
+        --emerald: #34d399;
+        --cyan: #22d3ee;
+        --indigo: #818cf8;
+        --amber: #fbbf24;
+        --rose: #fb7185;
+        --code-bg: #0c0c0f;
+        --shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.8);
+      }
+      [data-theme='light'] {
+        color-scheme: light;
+        --bg: #f6f6f7;
+        --bg-soft: #ffffff;
+        --card: rgba(255, 255, 255, 0.88);
+        --border: rgba(24, 24, 27, 0.09);
+        --text: #18181b;
+        --muted: #52525b;
+        --faint: #71717a;
+        --emerald: #059669;
+        --cyan: #0891b2;
+        --indigo: #4f46e5;
+        --amber: #d97706;
+        --rose: #e11d48;
+        --code-bg: #18181b;
+        --shadow: 0 30px 70px -35px rgba(24, 24, 27, 0.28);
+      }
+      [data-lang='zh-TW'] [lang='en'],
+      [data-lang='en'] [lang='zh-TW'] {
+        display: none !important;
       }
       * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; overflow-x: clip; }
       body {
         margin: 0;
-        background: radial-gradient(circle at 20% 0%, rgba(16, 185, 129, 0.14), transparent 45%),
-          radial-gradient(circle at 80% 10%, rgba(56, 189, 248, 0.08), transparent 40%), var(--bg);
+        background: var(--bg);
         color: var(--text);
-        font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto,
+          'PingFang TC', 'Noto Sans TC', sans-serif;
+        -webkit-font-smoothing: antialiased;
         line-height: 1.6;
+        overflow-x: clip;
       }
-      a { color: var(--accent-bright); text-decoration: none; }
-      a:hover { text-decoration: underline; }
-      .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 72px; }
-      .nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 42px; }
-      .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 20px; color: var(--text); }
-      .brand img { width: 38px; height: 38px; border-radius: 10px; }
+      a { color: inherit; text-decoration: none; }
+      img { max-width: 100%; display: block; }
+      .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+
+      .glow {
+        position: absolute;
+        inset: -200px 0 auto 0;
+        height: 920px;
+        pointer-events: none;
+        background:
+          radial-gradient(600px 380px at 20% 20%, rgba(16, 185, 129, 0.18), transparent 70%),
+          radial-gradient(520px 340px at 85% 10%, rgba(34, 211, 238, 0.14), transparent 70%),
+          radial-gradient(500px 300px at 60% 60%, rgba(129, 140, 248, 0.1), transparent 70%);
+        z-index: 0;
+      }
+      [data-theme='light'] .glow { opacity: 0.65; }
+
+      /* Sticky Glass Nav */
+      nav {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        backdrop-filter: saturate(160%) blur(14px);
+        -webkit-backdrop-filter: saturate(160%) blur(14px);
+        background: color-mix(in srgb, var(--bg) 74%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
+      nav .wrap {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 64px;
+        gap: 12px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 750;
+        letter-spacing: -0.015em;
+        font-size: 17px;
+      }
+      .brand img { width: 30px; height: 30px; border-radius: 8px; }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      .nav-links a:hover { color: var(--text); }
+      .nav-actions { display: flex; gap: 8px; align-items: center; }
+      .icon-btn {
+        height: 38px;
+        min-width: 38px;
+        padding: 0 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .icon-btn svg { width: 16px; height: 16px; }
+      .icon-btn:hover { background: color-mix(in srgb, var(--card) 75%, var(--text) 8%); }
+      [data-theme='light'] .icon-sun { display: none; }
+      [data-theme='dark'] .icon-moon { display: none; }
+      @media (max-width: 780px) { .nav-links { display: none; } }
+
+      /* Hero */
+      header.hero { position: relative; padding: 80px 0 36px; text-align: center; }
+      header.hero .wrap { position: relative; z-index: 1; }
       .pill {
-        display: inline-flex; align-items: center; gap: 6px;
-        background: rgba(16, 185, 129, 0.14); color: var(--accent-bright);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--muted);
+        font-size: 13px;
       }
-      .hero { text-align: center; max-width: 720px; margin: 0 auto 44px; }
-      .hero h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.15; margin: 14px 0 12px; letter-spacing: -0.02em; }
-      .hero p { color: var(--muted); font-size: 16px; margin: 0; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-bottom: 36px; }
-      .card {
-        background: var(--surface); border: 1px solid var(--border);
-        border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 14px;
+      .pill .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--emerald);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--emerald) 22%, transparent);
       }
-      .card h2 { margin: 0; font-size: 18px; display: flex; align-items: center; justify-content: space-between; }
-      .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
-      .btn-row { display: flex; flex-wrap: wrap; gap: 10px; }
+      h1 {
+        margin: 22px auto 0;
+        max-width: 840px;
+        font-size: clamp(36px, 6vw, 64px);
+        line-height: 1.14;
+        letter-spacing: -0.02em;
+        font-weight: 800;
+      }
+      .grad {
+        background: linear-gradient(90deg, var(--emerald), var(--cyan) 55%, var(--indigo));
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .lead {
+        margin: 20px auto 0;
+        max-width: 680px;
+        font-size: clamp(16px, 2vw, 18.5px);
+        color: var(--muted);
+      }
+      .cta {
+        margin-top: 32px;
+        display: flex;
+        gap: 12px;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
       .btn {
-        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-        padding: 10px 16px; border-radius: 12px; font-size: 13.5px; font-weight: 700;
-        border: 1px solid transparent; cursor: pointer; transition: filter 0.15s ease;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        height: 46px;
+        padding: 0 22px;
+        border-radius: 14px;
+        font-weight: 650;
+        font-size: 15px;
+        border: 1px solid transparent;
+        cursor: pointer;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s;
       }
-      .btn:hover { text-decoration: none; filter: brightness(1.08); }
-      .btn-primary { background: var(--accent); color: #052e1f; }
-      .btn-secondary { background: var(--elevated); color: var(--text); border-color: var(--border); }
-      .btn-amber { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
-      .code-box {
-        display: flex; align-items: center; justify-content: space-between; gap: 8px;
-        background: #070a10; border: 1px solid var(--border); border-radius: 10px;
-        padding: 9px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 12px; color: #cbd5e1; overflow-x: auto;
+      .btn:hover { transform: translateY(-1px); }
+      .btn svg { width: 18px; height: 18px; }
+      .btn-primary {
+        background: linear-gradient(135deg, #34d399, #22d3ee);
+        color: #052e2b;
+        box-shadow: 0 12px 30px -10px rgba(16, 185, 129, 0.55);
       }
-      .copy-btn {
-        flex-shrink: 0; background: var(--elevated); color: var(--text);
-        border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px;
-        font-size: 11px; cursor: pointer;
+      .btn-ghost { border-color: var(--border); background: var(--card); color: var(--text); }
+      .btn-violet {
+        background: linear-gradient(135deg, #8b5cf6, #6366f1);
+        color: #ffffff;
+        box-shadow: 0 8px 22px -10px rgba(139, 92, 246, 0.55);
       }
-      .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 28px; }
-      .shot {
-        background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      .btn-sm { min-height: 40px; height: auto; padding: 8px 16px; border-radius: 12px; font-size: 14px; }
+      .btn-xs { min-height: 36px; height: auto; padding: 6px 12px; border-radius: 10px; font-size: 13px; }
+      .hero-note { margin-top: 14px; font-size: 13px; color: var(--faint); }
+
+      /* Metric Strip */
+      .metrics {
+        margin: 44px auto 0;
+        display: flex;
+        justify-content: center;
+        gap: clamp(16px, 5vw, 56px);
+        flex-wrap: wrap;
+      }
+      .metric { text-align: center; }
+      .metric strong {
+        display: block;
+        font-size: clamp(24px, 4vw, 34px);
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+      .metric span { font-size: 13px; color: var(--muted); }
+
+      /* Hero Showcase Stage */
+      .showcase { position: relative; z-index: 1; margin-top: 56px; padding-bottom: 24px; }
+      .stage { position: relative; max-width: 980px; margin: 0 auto; }
+      .browser {
+        border-radius: 18px;
+        border: 1px solid var(--border);
+        background: var(--bg-soft);
+        overflow: hidden;
+        box-shadow: var(--shadow);
+      }
+      .browser .bar {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--border);
+        background: color-mix(in srgb, var(--bg-soft) 92%, var(--text) 3%);
+      }
+      .browser .bar i {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        display: block;
+      }
+      .browser .bar i:nth-child(1) { background: #ef4444; }
+      .browser .bar i:nth-child(2) { background: #f59e0b; }
+      .browser .bar i:nth-child(3) { background: #22c55e; }
+      .browser .bar-url {
+        margin-left: 10px;
+        font-size: 12px;
+        color: var(--faint);
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      }
+      .browser .shot { aspect-ratio: 16 / 10; overflow: hidden; background: #0b0f17; }
+      .browser .shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+      .phone {
+        position: absolute;
+        right: -20px;
+        bottom: -36px;
+        width: 214px;
+        border-radius: 34px;
+        padding: 7px;
+        background: linear-gradient(155deg, #27272a, #18181b);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: var(--shadow);
+      }
+      .phone .screen {
+        position: relative;
+        border-radius: 27px;
+        overflow: hidden;
+        aspect-ratio: 9 / 19;
+        background: #0b0f17;
+      }
+      .phone .island {
+        position: absolute;
+        top: 6px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 56px;
+        height: 12px;
+        border-radius: 999px;
+        background: #000;
+        z-index: 2;
+      }
+      .phone .screen img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top;
+        padding-top: 14px;
+        background: #0b0f17;
+      }
+      @media (max-width: 760px) {
+        header.hero { padding: 48px 0 24px; }
+        .phone { width: 108px; right: 4px; bottom: -18px; border-radius: 20px; padding: 4px; }
+        .phone .screen { border-radius: 16px; }
+        .phone .island { width: 32px; height: 7px; top: 4px; }
+      }
+      @media (max-width: 600px) {
+        .wrap { width: calc(100% - 32px); }
+        .hero .cta { display: grid; grid-template-columns: 1fr; }
+        .hero .cta .btn { width: 100%; }
+      }
+
+      /* Sections */
+      section { padding: 92px 0 0; position: relative; z-index: 1; }
+      section[id], #android-download, #altstore-source, #nightly-channel, #docker-deploy {
+        scroll-margin-top: 90px;
+      }
+      .eyebrow {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--emerald);
+      }
+      h2 {
+        margin: 10px 0 0;
+        font-size: clamp(24px, 4vw, 40px);
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+        text-wrap: balance;
+      }
+      .sub { margin: 14px 0 0; max-width: 680px; color: var(--muted); font-size: 16.5px; }
+      .center { text-align: center; }
+      .center .sub { margin-left: auto; margin-right: auto; }
+
+      /* Split Comparison */
+      .split { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 38px; }
+      @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+      .card {
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 20px;
+        padding: 26px;
+        min-width: 0;
+      }
+      .card h3 { margin: 0 0 8px; font-size: 18px; letter-spacing: -0.01em; }
+      .card p { margin: 0; color: var(--muted); font-size: 15px; }
+      .list {
+        list-style: none;
+        margin: 14px 0 0;
+        padding: 0;
+        display: grid;
+        gap: 11px;
+        font-size: 14.5px;
+        color: var(--muted);
+      }
+      .list li { display: flex; gap: 10px; align-items: flex-start; }
+      .list li::before {
+        content: '';
+        flex: none;
+        width: 18px;
+        height: 18px;
+        margin-top: 3px;
+        border-radius: 50%;
+        background: var(--mark-bg, color-mix(in srgb, var(--emerald) 18%, transparent))
+          var(--mark, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2334d399' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"))
+          center / 11px no-repeat;
+      }
+      .list.neg li::before {
+        --mark-bg: color-mix(in srgb, var(--rose) 16%, transparent);
+        --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fb7185' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E");
+      }
+
+      /* Feature Grid */
+      .grid { margin-top: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      @media (max-width: 960px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+      @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+      .feat {
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 20px;
+        padding: 24px;
+        transition: transform 0.2s ease, border-color 0.2s ease;
+      }
+      .feat:hover {
+        transform: translateY(-3px);
+        border-color: color-mix(in srgb, var(--c, var(--emerald)) 45%, transparent);
+      }
+      .feat .ic {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        color: var(--c, var(--emerald));
+        background: color-mix(in srgb, var(--c, var(--emerald)) 14%, transparent);
+      }
+      .feat .ic svg { width: 21px; height: 21px; }
+      .feat h3 { margin: 16px 0 6px; font-size: 17px; letter-spacing: -0.01em; }
+      .feat p { margin: 0; color: var(--muted); font-size: 14.5px; }
+
+      /* Direct Engine Spotlight */
+      .spotlight-box {
+        position: relative;
+        overflow: hidden;
+        border-radius: 26px;
+        border: 1px solid color-mix(in srgb, var(--emerald) 28%, var(--border));
+        background:
+          radial-gradient(640px 320px at 88% 12%, color-mix(in srgb, var(--cyan) 12%, transparent), transparent 65%),
+          var(--card);
+        padding: clamp(24px, 4vw, 42px);
+        display: grid;
+        grid-template-columns: 1.05fr 0.95fr;
+        gap: clamp(24px, 4vw, 40px);
+        align-items: center;
+      }
+      @media (max-width: 860px) { .spotlight-box { grid-template-columns: 1fr; } }
+      .chips { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 600;
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        background: color-mix(in srgb, var(--c, var(--emerald)) 14%, transparent);
+        color: var(--c, var(--emerald));
+      }
+      .term-preview {
+        border-radius: 16px;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #05070a;
+        box-shadow: var(--shadow);
+      }
+      .term-preview img { width: 100%; display: block; }
+      .term-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 13px;
+        background: #111520;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 11.5px;
+        color: #94a3b8;
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      }
+
+      /* 4-Phone Gallery */
+      .gallery {
+        margin-top: 44px;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      @media (max-width: 960px) { .gallery { grid-template-columns: repeat(2, 1fr); } }
+      @media (max-width: 760px) {
+        .gallery {
+          display: flex;
+          overflow-x: auto;
+          scroll-snap-type: x mandatory;
+          gap: 14px;
+          padding-bottom: 8px;
+          -webkit-overflow-scrolling: touch;
+        }
+        .gallery figure { flex: 0 0 74%; scroll-snap-align: center; }
+      }
+      .gallery figure { margin: 0; }
+      .gallery .frame {
+        border-radius: 28px;
+        padding: 6px;
+        background: linear-gradient(155deg, #27272a, #18181b);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: var(--shadow);
+      }
+      .gallery .frame div {
+        position: relative;
+        border-radius: 22px;
+        overflow: hidden;
+        aspect-ratio: 9 / 18;
+        background: #0b0f17;
+      }
+      .gallery .frame.light-frame div { background: #f3f5f9; }
+      .gallery img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+      .gallery figcaption { margin-top: 12px; text-align: center; font-size: 14px; color: var(--muted); }
+
+      /* Platform Download Cards */
+      .platform-grid {
+        margin-top: 32px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 18px;
+        align-items: stretch;
+      }
+      @media (max-width: 860px) { .platform-grid { grid-template-columns: 1fr; } }
+      .platform-card {
+        border-radius: 22px;
+        padding: 26px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 18px;
+        min-width: 0;
+      }
+      .platform-card.android {
+        border-color: rgba(16, 185, 129, 0.32);
+        background: radial-gradient(380px 180px at 0% 0%, rgba(16, 185, 129, 0.14), transparent 72%), var(--card);
+      }
+      .platform-card.ios {
+        border-color: rgba(34, 211, 238, 0.32);
+        background: radial-gradient(380px 180px at 100% 0%, rgba(34, 211, 238, 0.14), transparent 72%), var(--card);
+      }
+      .platform-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .platform-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; font-weight: 750; }
+      .platform-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+      .platform-card.android .platform-icon { background: rgba(16, 185, 129, 0.15); color: var(--emerald); }
+      .platform-card.ios .platform-icon { background: rgba(34, 211, 238, 0.15); color: var(--cyan); }
+      .ver-pill {
+        font-size: 12px;
+        font-weight: 700;
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        padding: 3px 9px;
+        border-radius: 999px;
+        color: var(--emerald);
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid rgba(16, 185, 129, 0.28);
+      }
+      .platform-card.ios .ver-pill {
+        color: var(--cyan);
+        background: rgba(34, 211, 238, 0.12);
+        border-color: rgba(34, 211, 238, 0.28);
+      }
+      .platform-desc { margin: 12px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.65; }
+      .mini-steps { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; color: var(--muted); }
+      .mini-steps li { display: flex; gap: 8px; align-items: flex-start; }
+      .mini-steps .n {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+        font-weight: 800;
+        margin-top: 2px;
+        background: color-mix(in srgb, var(--cyan) 16%, transparent);
+        color: var(--cyan);
+      }
+      .platform-card.android .mini-steps .n {
+        background: color-mix(in srgb, var(--emerald) 16%, transparent);
+        color: var(--emerald);
+      }
+      .platform-actions { display: flex; flex-direction: column; gap: 10px; }
+      .platform-btns { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+      .platform-foot {
+        font-size: 12.5px;
+        color: var(--faint);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+        align-items: center;
+      }
+      .platform-foot a,
+      .platform-foot .foot-btn {
+        color: var(--muted);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        background: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        cursor: pointer;
+      }
+      .platform-foot a:hover,
+      .platform-foot .foot-btn:hover { color: var(--text); }
+
+      /* Nightly Box */
+      details.nightly-box {
+        margin-top: 18px;
+        border-radius: 18px;
+        border: 1px solid rgba(139, 92, 246, 0.26);
+        background: radial-gradient(360px 140px at 0% 0%, rgba(139, 92, 246, 0.09), transparent 72%), var(--card);
+        padding: 16px 22px;
+      }
+      details.nightly-box > summary {
+        list-style: none;
+        cursor: pointer;
+        user-select: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      details.nightly-box > summary::-webkit-details-marker { display: none; }
+      .nightly-pill {
+        font-size: 11px;
+        font-weight: 700;
+        color: #c4b5fd;
+        background: rgba(139, 92, 246, 0.16);
+        border: 1px solid rgba(139, 92, 246, 0.34);
+        border-radius: 999px;
+        padding: 2px 8px;
+        text-transform: uppercase;
+      }
+      [data-theme='light'] .nightly-pill { color: #6d28d9; background: rgba(139, 92, 246, 0.1); }
+      .nightly-chevron {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+        transition: transform 0.2s ease;
+      }
+      details.nightly-box[open] .nightly-chevron { transform: rotate(180deg); color: var(--text); }
+      .nightly-grid {
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+      @media (max-width: 900px) { .nightly-grid { grid-template-columns: 1fr; } }
+      .nightly-col {
+        border: 1px solid var(--border);
+        background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
+        border-radius: 14px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .nightly-col h3 { margin: 0; font-size: 14.5px; }
+      .nightly-col p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+
+      /* Self-host Box */
+      .selfhost-box {
+        margin-top: 18px;
+        border-radius: 18px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        padding: 18px 22px;
+      }
+      .selfhost-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .selfhost-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; }
+      .selfhost-pill {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--cyan);
+        background: rgba(6, 182, 212, 0.12);
+        border: 1px solid rgba(6, 182, 212, 0.25);
+        border-radius: 999px;
+        padding: 2px 8px;
+      }
+      .selfhost-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+      details.selfhost-details { margin-top: 10px; }
+      details.selfhost-details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+      .code {
+        margin-top: 12px;
+        border-radius: 14px;
+        background: var(--code-bg);
+        border: 1px solid rgba(255, 255, 255, 0.08);
         overflow: hidden;
       }
-      .shot img { width: 100%; height: 220px; object-fit: cover; object-position: top; display: block; }
-      .shot figcaption { padding: 10px 14px; font-size: 12.5px; color: var(--muted); }
-      .section-title { font-size: 20px; margin: 40px 0 14px; }
-      footer {
-        margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--border);
-        display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
-        font-size: 13px; color: var(--muted);
+      .code .head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 9px 14px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        color: #a1a1aa;
+        font-size: 12px;
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
       }
+      .copy {
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e4e4e7;
+        border-radius: 8px;
+        padding: 4px 10px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .code pre {
+        margin: 0;
+        padding: 14px 16px;
+        overflow-x: auto;
+        color: #e4e4e7;
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        font-size: 12.5px;
+        line-height: 1.65;
+      }
+
+      /* FAQ */
+      .faq-list { margin-top: 28px; display: grid; gap: 12px; }
+      details.faq-item {
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: var(--card);
+        padding: 16px 20px;
+      }
+      details.faq-item[open] { border-color: rgba(52, 211, 153, 0.38); }
+      details.faq-item summary {
+        cursor: pointer;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        font-size: 15.5px;
+        font-weight: 600;
+      }
+      details.faq-item summary::-webkit-details-marker { display: none; }
+      details.faq-item summary::after { content: '+'; font-size: 18px; color: var(--muted); }
+      details.faq-item[open] summary::after { content: '−'; color: var(--emerald); }
+      details.faq-item p { margin: 12px 0 2px; font-size: 14px; line-height: 1.7; color: var(--muted); }
+
+      /* Final CTA & Footer */
+      .final {
+        margin-top: 92px;
+        border-radius: 26px;
+        padding: 50px 28px;
+        text-align: center;
+        border: 1px solid var(--border);
+        background: radial-gradient(500px 220px at 50% 0%, rgba(16, 185, 129, 0.18), transparent 70%), var(--card);
+      }
+      .final h2 { margin: 0; }
+      footer {
+        margin-top: 64px;
+        padding: 28px 0 48px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 14px;
+        font-size: 13.5px;
+        color: var(--faint);
+      }
+      .footer-links { display: flex; gap: 18px; flex-wrap: wrap; }
+      .footer-links a:hover { color: var(--text); }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <header class="nav">
+    <div class="glow" aria-hidden="true"></div>
+
+    <!-- Sticky Glassmorphic Navigation -->
+    <nav>
+      <div class="wrap">
         <a class="brand" href="./">
           <img src="./icon-192.png" alt="MinPtt" />
           <span>MinPtt</span>
         </a>
-        <div style="display:flex;gap:14px;font-size:13.5px;font-weight:600;">
-          <a href="#altstore-source">AltStore</a>
-          <a href="#obtainium-source">Obtainium</a>
-          <a href="#nightly-channel">Nightly</a>
-          <a href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub</a>
+
+        <div class="nav-links">
+          <a href="#why"><span lang="zh-TW">為什麼做</span><span lang="en">Why</span></a>
+          <a href="#features"><span lang="zh-TW">功能亮點</span><span lang="en">Features</span></a>
+          <a href="#direct-engine"><span lang="zh-TW">零伺服器引擎</span><span lang="en">Engine</span></a>
+          <a href="#preview"><span lang="zh-TW">介面預覽</span><span lang="en">Preview</span></a>
+          <a href="#download"><span lang="zh-TW">下載安裝</span><span lang="en">Download</span></a>
+          <a href="#faq">FAQ</a>
         </div>
-      </header>
 
-      <section class="hero">
-        <span class="pill">零廣告 · 單一 App 零伺服器直連 PTT · MIT 開源</span>
-        <h1>純淨、極速的現代化 PTT 客戶端</h1>
-        <p>
-          結合 JPTT 高效閱讀節奏與 BePTT 極簡雙欄體驗。原生 Android APK 與 iOS IPA 直接由手機連線 PTT 官方伺服器，完全不需要任何中繼主機，帳號密碼不經過第三方。
+        <div class="nav-actions">
+          <button type="button" class="icon-btn" id="langBtn" title="Switch language">
+            <span lang="zh-TW">EN</span><span lang="en">繁中</span>
+          </button>
+          <button type="button" class="icon-btn" id="themeBtn" aria-label="Toggle theme">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          </button>
+          <a class="icon-btn" href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener" aria-label="GitHub">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.15-.02-2.09-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          </a>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Hero -->
+    <header class="hero">
+      <div class="wrap">
+        <div class="pill">
+          <span class="dot"></span>
+          <span lang="zh-TW">零廣告 · 單一 App 零伺服器直連 PTT · MIT 開源</span>
+          <span lang="en">Zero Ads · Standalone Direct-to-PTT App · MIT Open Source</span>
+        </div>
+
+        <h1>
+          <span lang="zh-TW">把純淨與流暢<br /><span class="grad">還給 PTT 閱讀</span></span>
+          <span lang="en">Pure, Ad-Free PTT<br /><span class="grad">Without Any Server</span></span>
+        </h1>
+
+        <p class="lead">
+          <span lang="zh-TW">
+            結合 JPTT 高效閱讀節奏與 BePTT 極簡雙欄美學。Android APK 與 iOS IPA 直接由手機連線批踢踢官方伺服器，免架設中繼、免訂閱、零商業干擾。
+          </span>
+          <span lang="en">
+            Inspired by JPTT's speed and BePTT's clean dual-pane design. Standalone Android APK &amp; iOS IPA connect directly to PTT with zero ads, zero relay servers, and built-in 80×24 ANSI terminal.
+          </span>
         </p>
-      </section>
 
-      <div class="grid">
-        <!-- Android + Obtainium -->
-        <section id="obtainium-source" class="card">
-          <h2>
-            <span>Android（APK / Obtainium）</span>
-            <span class="pill" style="font-size:11px;">__LATEST_APK_VERSION__</span>
-          </h2>
-          <p>
-            單一獨立 APK，內建 OkHttp 原生直連 <code>www.ptt.cc</code> 與 <code>wss://ws.ptt.cc/bbs</code>。推薦搭配 Obtainium 一鍵訂閱自動接收新版更新。
-          </p>
-          <div class="btn-row">
-            <a class="btn btn-primary" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
-              一鍵加入 Obtainium（穩定版）
-            </a>
-            <a class="btn btn-secondary" href="__LATEST_APK_URL__">直接下載 APK</a>
-          </div>
-          <div class="code-box">
-            <span id="obt-stable-url">https://cmwang.dev/minptt/obtainium-stable.json</span>
-            <button class="copy-btn" type="button" onclick="copyText('obt-stable-url', this)">複製 JSON</button>
-          </div>
-        </section>
+        <div class="cta">
+          <a class="btn btn-primary" href="#download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span lang="zh-TW">下載 Android / iOS App</span>
+            <span lang="en">Download Android / iOS</span>
+          </a>
+          <a class="btn btn-ghost" href="#altstore-source">
+            <span lang="zh-TW">AltStore / Obtainium 軟體源</span>
+            <span lang="en">AltStore / Obtainium Feeds</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">
+            <span lang="zh-TW">技術與協議 Wiki</span>
+            <span lang="en">Architecture Wiki</span>
+          </a>
+        </div>
 
-        <!-- iOS + AltStore -->
-        <section id="altstore-source" class="card">
-          <h2>
-            <span>iOS / iPadOS（IPA / AltStore）</span>
-            <span class="pill" style="font-size:11px;">__LATEST_IPA_VERSION__</span>
-          </h2>
-          <p>
-            未簽章 ARM64 `.ipa`（支援 iOS 15.0+），不需付費 Apple Developer 帳號，使用免費 Apple ID 搭配 AltStore 訂閱軟體源即可自動更新。
-          </p>
-          <div class="btn-row">
-            <a class="btn btn-primary" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-source.json">
-              一鍵加入 AltStore（穩定版）
-            </a>
-            <a class="btn btn-secondary" href="__LATEST_IPA_URL__">直接下載 IPA</a>
+        <p class="hero-note">
+          <span lang="zh-TW">支援 Android 7.0+、iOS / iPadOS 15.0+（免付費開發者帳號）與桌面／平板 Web PWA</span>
+          <span lang="en">Supports Android 7.0+, iOS / iPadOS 15.0+ (free Apple ID via AltStore), and Desktop/Tablet PWA</span>
+        </p>
+
+        <div class="metrics">
+          <div class="metric">
+            <strong style="color:var(--emerald)">0</strong>
+            <span lang="zh-TW">廣告與背景追蹤</span>
+            <span lang="en">Ads &amp; Trackers</span>
           </div>
-          <div class="code-box">
-            <span id="alt-stable-url">https://cmwang.dev/minptt/altstore-source.json</span>
-            <button class="copy-btn" type="button" onclick="copyText('alt-stable-url', this)">複製來源</button>
+          <div class="metric">
+            <strong style="color:var(--cyan)">0</strong>
+            <span lang="zh-TW">需架設的中繼伺服器</span>
+            <span lang="en">Relay Servers Needed</span>
           </div>
-        </section>
+          <div class="metric">
+            <strong style="color:var(--indigo)">80×24</strong>
+            <span lang="zh-TW">內建完整 ANSI 終端機</span>
+            <span lang="en">Native ANSI Terminal</span>
+          </div>
+        </div>
       </div>
 
-      <!-- Nightly Channel -->
-      <section id="nightly-channel" class="card">
-        <h2>
-          <span>🧪 Nightly 預覽測試通道（main 最新建置）</span>
-          <span class="pill" style="background:rgba(245,158,11,0.16);color:#fcd34d;border-color:rgba(245,158,11,0.35);">Pre-release</span>
-        </h2>
-        <p>
-          每次推送至 <code>main</code> 分支通過測試後自動打包最新 Android APK 與 iOS IPA。共用相同 Bundle ID（<code>dev.cmwang.minptt</code>），可在正式版釋出前搶先實測。
-        </p>
-        <div class="btn-row">
-          <a class="btn btn-amber" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
-            Obtainium Nightly 一鍵訂閱
-          </a>
-          <a class="btn btn-amber" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">
-            AltStore Nightly 一鍵加入
-          </a>
-          <a class="btn btn-secondary" href="https://github.com/chiehmin/minptt/releases/tag/nightly">前往 Nightly Release</a>
-        </div>
-        <div class="grid" style="margin:0;">
-          <div class="code-box">
-            <span id="alt-nightly-url">https://cmwang.dev/minptt/altstore-nightly-source.json</span>
-            <button class="copy-btn" type="button" onclick="copyText('alt-nightly-url', this)">複製 AltStore</button>
+      <!-- Hero Device Showcase Stage -->
+      <div class="showcase">
+        <div class="wrap">
+          <div class="stage">
+            <div class="browser">
+              <div class="bar">
+                <i></i><i></i><i></i>
+                <span class="bar-url">MinPtt · 三欄桌面 / 平板雙欄 / 手機單欄</span>
+              </div>
+              <div class="shot">
+                <picture>
+                  <source srcset="./screenshots/desktop.webp" type="image/webp" />
+                  <img src="./screenshots/desktop.png" alt="MinPtt 桌面三欄式介面" fetchpriority="high" />
+                </picture>
+              </div>
+            </div>
+            <div class="phone">
+              <div class="screen">
+                <div class="island"></div>
+                <picture>
+                  <source srcset="./screenshots/mobile-reader-dark.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-reader-dark.png" alt="MinPtt 手機文章閱讀與推文" />
+                </picture>
+              </div>
+            </div>
           </div>
-          <div class="code-box">
-            <span id="obt-nightly-url">https://cmwang.dev/minptt/obtainium-nightly.json</span>
-            <button class="copy-btn" type="button" onclick="copyText('obt-nightly-url', this)">複製 Obtainium</button>
-          </div>
         </div>
-      </section>
+      </div>
+    </header>
 
-      <h2 class="section-title">介面預覽</h2>
-      <div class="shots">
-        <figure class="shot">
-          <img src="./screenshots/mobile_list.png" alt="MinPtt 手機文章列表" />
-          <figcaption>手機單欄列表：自動分類快篩、推文數分級與底部導覽</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="./screenshots/mobile_reader.png" alt="MinPtt 手機文章閱讀頁" />
-          <figcaption>手機閱讀器：自動開圖、集中相冊與底部快速推文欄</figcaption>
-        </figure>
-        <figure class="shot">
-          <img src="./screenshots/bbs_terminal.png" alt="MinPtt 原生 BBS 終端機" />
-          <figcaption>內建 80×24 觸控友善 PTT WebSocket 原生終端機</figcaption>
-        </figure>
+    <!-- Why MinPtt -->
+    <section id="why">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">為什麼要做 MinPtt</span><span lang="en">Why MinPtt</span></div>
+          <h2>
+            <span lang="zh-TW">市面上的 PTT App 不是塞滿廣告，就是開源後活不下來</span>
+            <span lang="en">Existing PTT apps are ad-heavy — and open-source efforts rarely ship</span>
+          </h2>
+          <p class="sub">
+            <span lang="zh-TW">把連線與解析全部放回你自己的手機端，不需要靠商業中繼伺服器燒錢營運，就能永久維持零廣告與開源透明。</span>
+            <span lang="en">Moving HTTP parsing and WebSocket connections directly onto your device eliminates ongoing server bills — making an ad-free open-source client sustainable forever.</span>
+          </p>
+        </div>
+
+        <div class="split">
+          <div class="card">
+            <h3><span lang="zh-TW">常見商業 PTT App 的困擾</span><span lang="en">Typical Ad-Funded PTT Apps</span></h3>
+            <p><span lang="zh-TW">為了養後端爬蟲與推播主機，閱讀體驗被迫向商業變現妥協</span><span lang="en">Heavy backend costs force invasive monetization into daily reading</span></p>
+            <ul class="list neg">
+              <li><span lang="zh-TW">開啟 App 蓋版廣告、文章列表與推文間不斷穿插橫幅</span><span lang="en">Splash ads, banner ads, and promoted inserts between articles and pushes</span></li>
+              <li><span lang="zh-TW">閉源黑箱運作，背景耗電與異常流量難以檢查</span><span lang="en">Closed-source telemetry with opaque background battery &amp; network usage</span></li>
+              <li><span lang="zh-TW">帳號密碼或操作經過第三方中繼伺服器，資安風險難評估</span><span lang="en">Traffic routed through proprietary third-party relay servers</span></li>
+              <li><span lang="zh-TW">手機、平板與桌面各自為政，缺少一致的跨平台體驗</span><span lang="en">Inconsistent UI across iPhone, Android, iPad, and desktop browsers</span></li>
+            </ul>
+          </div>
+
+          <div class="card" style="border-color:color-mix(in srgb, var(--emerald) 30%, var(--border))">
+            <h3><span lang="zh-TW">MinPtt 的單一 App 零伺服器設計</span><span lang="en">MinPtt's Zero-Server Architecture</span></h3>
+            <p><span lang="zh-TW">從第一行程式碼就為「零廣告、免營運成本、隱私自主」而設計</span><span lang="en">Engineered from day one for zero ads, zero server cost, and full privacy</span></p>
+            <ul class="list">
+              <li><span lang="zh-TW">100% 無廣告、無啟動閃屏、無追蹤腳本，打開立刻進入內容</span><span lang="en">100% ad-free, zero splash delays, zero tracking — instant content</span></li>
+              <li><span lang="zh-TW">手機原生 OkHttp / URLSession 直連 PTT，帳密絕不經過任何第三方</span><span lang="en">Native OkHttp &amp; URLSession connect directly to PTT over TLS</span></li>
+              <li><span lang="zh-TW">結合 JPTT 快捷推文／分類快篩與 BePTT 純淨平板雙欄排版</span><span lang="en">Combines JPTT's quick push bar with BePTT's minimalist split-pane UI</span></li>
+              <li><span lang="zh-TW">遇到 2FA、水球、站內信或特殊畫面，一鍵滑開 80×24 原生終端接管</span><span lang="en">Built-in 80×24 ANSI terminal escape hatch for 2FA, mail, and posting</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">閱讀與互動體驗</span><span lang="en">Crafted for Daily Reading</span></div>
+          <h2><span lang="zh-TW">比傳統 App 更順手的 6 個細節</span><span lang="en">Six thoughtful upgrades over legacy clients</span></h2>
+        </div>
+
+        <div class="grid">
+          <div class="feat" style="--c:var(--emerald)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+            <h3><span lang="zh-TW">單一 App 零伺服器直連</span><span lang="en">Zero-Server Direct Connection</span></h3>
+            <p><span lang="zh-TW">透過原生外掛突破瀏覽器 CORS 與 WebSocket Origin 限制，直接由手機連線 <code>www.ptt.cc</code> 與 <code>wss://ws.ptt.cc/bbs</code>。</span><span lang="en">Native Swift &amp; Java plugins bypass browser CORS and inject the official WebSocket Origin directly from your phone.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--cyan)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></div>
+            <h3><span lang="zh-TW">自動分類膠囊與同標題追劇</span><span lang="en">Auto Category Pills &amp; Thread Jump</span></h3>
+            <p><span lang="zh-TW">進板自動抽出熱門分類（問卦、新聞、情報、心得）一鍵快篩；文章頁一鍵跳轉 <code>thread:</code> 同標題討論串，置底公告自動收合。</span><span lang="en">Automatically surfaces top board tags for one-tap filtering, collapses pinned notices, and jumps to full reply threads.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--amber)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+            <h3><span lang="zh-TW">推文雷達與樓層系統</span><span lang="en">Enhanced Push Filters &amp; Floors</span></h3>
+            <p><span lang="zh-TW">樓層編號、原 PO 標記、點擊任意 ID 只看該 ID 推文、同 ID 連續推文視覺分組、快速跳樓層與推文有圖篩選。</span><span lang="en">Floor numbers, OP badges, tap-any-ID filtering, consecutive same-author grouping, floor jump, and media-only filter.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--indigo)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
+            <h3><span lang="zh-TW">集中相冊與自動開圖</span><span lang="en">Unified Album Lightbox</span></h3>
+            <p><span lang="zh-TW">彙整本文與全部推文中的圖片成單一相冊燈箱，自動剝離 Referer 解決 Imgur 破圖，並支援省流量點擊展開模式。</span><span lang="en">Collects every image across body and pushes into one zoomable lightbox with no-referrer loading and data-saver toggle.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--rose)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+            <h3><span lang="zh-TW">#AID 直推與 80×24 終端機</span><span lang="en">#AID Push &amp; 80×24 Terminal</span></h3>
+            <p><span lang="zh-TW">登入後於文章頁直接推／噓／→（附即時 Big5 位元組計數）、同步 PTT 我的最愛，並可隨時切換至觸控原生 BBS 終端機。</span><span lang="en">Push/boo directly via deterministic 48-bit #AID lookup with live Big5 byte counter, sync favorites, or open the full ANSI terminal.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--emerald)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
+            <h3><span lang="zh-TW">三主題、黑名單與全裝置響應</span><span lang="en">3 Themes, Blacklist &amp; Split-Pane</span></h3>
+            <p><span lang="zh-TW">深邃暗黑 / 純黑 OLED / 清爽淺色、4 段字體微調、封鎖作者 ID 與標題關鍵字；手機單欄、平板雙欄、桌面三欄一次到位。</span><span lang="en">Dark, pure OLED black, and Light themes, 4 font sizes, local mute lists, and adaptive phone/tablet/desktop layouts.</span></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Zero-Server Direct Engine Spotlight -->
+    <section id="direct-engine">
+      <div class="wrap">
+        <div class="spotlight-box">
+          <div>
+            <div class="eyebrow"><span lang="zh-TW">零伺服器原生直連引擎</span><span lang="en">Zero-Server Native Engine</span></div>
+            <h2><span lang="zh-TW">純文字 BBS 協議，現代化重新封裝</span><span lang="en">Classic BBS Protocol, Modernized On-Device</span></h2>
+            <p class="sub" style="font-size:15.5px;">
+              <span lang="zh-TW">
+                傳統純網頁無法連線 PTT WebSocket（因瀏覽器禁止偽造 <code>Origin: https://term.ptt.cc</code>）。MinPtt 在 Android（OkHttp）與 iOS（URLSessionWebSocketTask）實作極簡原生橋接，讓單一手機 App 就能直連批踢踢，並完整內建 Telnet IAC 過濾、Big5 → UTF-8 自動切換與雙寬字元 24×80 ANSI 畫面引擎。
+              </span>
+              <span lang="en">
+                MinPtt pairs native Swift URLSessionWebSocketTask and Android OkHttp bridges with a pure TypeScript Telnet/Big5→UTF-8 decoder, 24×80 double-width ANSI screen emulator, and 48-bit #AID state machine — running 100% on your phone.
+              </span>
+            </p>
+            <div class="chips">
+              <span class="chip" style="--c:var(--emerald)">HTTPS www.ptt.cc 直連</span>
+              <span class="chip" style="--c:var(--cyan)">WSS Origin 原生注入</span>
+              <span class="chip" style="--c:var(--amber)">Big5 → UTF-8 自動切換</span>
+              <span class="chip" style="--c:var(--indigo)">48-bit #AID 精準推文</span>
+            </div>
+            <div style="margin-top:20px;">
+              <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/PTT-Protocol-and-Engine" target="_blank" rel="noopener">
+                <span lang="zh-TW">閱讀 PTT 協議與引擎技術文件 (Wiki) →</span>
+                <span lang="en">Read PTT Protocol &amp; Engine Docs (Wiki) →</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="term-preview">
+            <div class="term-bar">
+              <span>wss://ws.ptt.cc/bbs · 80×24 ANSI</span>
+              <span style="color:var(--emerald)">● Direct TLS</span>
+            </div>
+            <picture>
+              <source srcset="./screenshots/desktop-terminal.webp" type="image/webp" />
+              <img src="./screenshots/desktop-terminal.png" alt="MinPtt 原生 80x24 PTT BBS 終端機畫面" />
+            </picture>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4-Phone Mobile Gallery -->
+    <section id="preview">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">實機介面預覽</span><span lang="en">Real App Screenshots</span></div>
+          <h2><span lang="zh-TW">專為單手閱讀與平板雙欄打造的介面</span><span lang="en">Designed for One-Handed Reading &amp; Split-Pane</span></h2>
+          <p class="sub">
+            <span lang="zh-TW">每一張截圖皆由自動化腳本直接擷取自真實 PTT 即時看板與文章，支援暗黑、OLED 純黑與日間淺色主題。</span>
+            <span lang="en">Captured live from real PTT boards across Dark and Light themes with zero mock placeholders.</span>
+          </p>
+        </div>
+
+        <div class="gallery">
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-boards.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-boards.png" alt="最愛與熱門看板" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">最愛與熱門看板</span><span lang="en">Favorites &amp; Hot Boards</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-list.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-list.png" alt="文章列表與自動分類快篩" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">分類快篩與文章列表</span><span lang="en">Articles &amp; Category Pills</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame light-frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-reader-light.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-reader-light.png" alt="清爽淺色閱讀與推文討論" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">日間淺色閱讀與推文</span><span lang="en">Daytime Light Reader</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-reader-dark.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-reader-dark.png" alt="深色閱讀器與快速推文欄" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">夜間閱讀與快速推文</span><span lang="en">Dark Reader &amp; Quick Push</span></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Distribution Sources -->
+    <section id="download">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">下載與自動更新</span><span lang="en">Install &amp; Auto-Updates</span></div>
+          <h2><span lang="zh-TW">選擇你的裝置，30 秒開始零廣告 PTT</span><span lang="en">Pick your platform — zero server setup</span></h2>
+          <p class="sub">
+            <span lang="zh-TW">Android 與 iOS 皆由 GitHub Actions 公開自動編譯，推薦使用 Obtainium 或 AltStore 訂閱軟體源自動接收更新。</span>
+            <span lang="en">Both APK and unsigned ARM64 IPA are built transparently via GitHub Actions with official Obtainium &amp; AltStore feeds.</span>
+          </p>
+        </div>
+
+        <div class="platform-grid">
+          <!-- Android Card -->
+          <div id="android-download" class="platform-card android">
+            <div>
+              <div class="platform-head">
+                <h3 class="platform-title">
+                  <span class="platform-icon">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.6 9.48 19.44 6.3a.63.63 0 0 0-.23-.86.63.63 0 0 0-.86.23l-1.87 3.24a11.43 11.43 0 0 0-8.96 0L5.65 5.67a.63.63 0 0 0-.86-.23.63.63 0 0 0-.23.86L6.4 9.48C3.3 11.25 1.28 14.44 1 18h22c-.28-3.56-2.3-6.75-5.4-8.52ZM7 15.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm10 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z"/></svg>
+                  </span>
+                  <span>Android</span>
+                </h3>
+                <span class="ver-pill">__LATEST_APK_VERSION__</span>
+              </div>
+              <p class="platform-desc">
+                <span lang="zh-TW">採用固定簽章金鑰打包的獨立 APK，未來新版可直接覆蓋升級並完整保留最愛看板與黑名單。</span>
+                <span lang="en">Signed with a fixed release key for seamless in-place upgrades via Obtainium without losing favorites or settings.</span>
+              </p>
+              <ol class="mini-steps">
+                <li><span class="n">1</span><span lang="zh-TW">推薦安裝 <strong>Obtainium</strong> 後點擊下方一鍵訂閱按鈕</span><span lang="en">Tap <strong>Add to Obtainium</strong> for automatic release tracking</span></li>
+                <li><span class="n">2</span><span lang="zh-TW">或直接下載 <code>minptt-*-android.apk</code> 手動安裝</span><span lang="en">Or download the direct signed <code>.apk</code> manually</span></li>
+                <li><span class="n">3</span><span lang="zh-TW">開啟即直連 PTT，完全免架設伺服器</span><span lang="en">Open and browse PTT directly — zero server needed</span></li>
+              </ol>
+            </div>
+            <div class="platform-actions">
+              <div class="platform-btns">
+                <a class="btn btn-primary btn-sm" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
+                  <span lang="zh-TW">一鍵加入 Obtainium</span><span lang="en">Add to Obtainium</span>
+                </a>
+                <a class="btn btn-ghost btn-sm" href="__LATEST_APK_URL__">
+                  <span lang="zh-TW">直接下載 APK</span><span lang="en">Download APK</span>
+                </a>
+              </div>
+              <div class="platform-foot">
+                <button type="button" class="foot-btn" data-copy="https://cmwang.dev/minptt/obtainium-stable.json">
+                  <span lang="zh-TW">複製 Obtainium JSON 網址</span><span lang="en">Copy Obtainium JSON URL</span>
+                </button>
+                <span>·</span>
+                <a href="https://cmwang.dev/minptt/obtainium-stable.json" target="_blank" rel="noopener">obtainium-stable.json</a>
+                <span>·</span>
+                <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">Releases</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- iOS / AltStore Card -->
+          <div id="altstore-source" class="platform-card ios">
+            <div>
+              <div class="platform-head">
+                <h3 class="platform-title">
+                  <span class="platform-icon">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.67-.81 1.12-1.94.99-3.08-.96.04-2.13.64-2.82 1.45-.61.7-.115 1.85-1 2.96 1.07.08 2.16-.52 2.83-1.33Z"/></svg>
+                  </span>
+                  <span>iOS / iPadOS</span>
+                </h3>
+                <span class="ver-pill">__LATEST_IPA_VERSION__</span>
+              </div>
+              <p class="platform-desc">
+                <span lang="zh-TW">未簽章 ARM64 <code>.ipa</code>（支援 iOS 15.0+），無需付費開發者帳號，透過 AltStore 訂閱軟體源即可 Wi-Fi 自動續簽與一鍵更新。</span>
+                <span lang="en">Unsigned ARM64 <code>.ipa</code> (iOS 15.0+) with zero paid entitlements. Subscribe via AltStore for one-tap updates using a free Apple ID.</span>
+              </p>
+              <ol class="mini-steps">
+                <li><span class="n">1</span><span lang="zh-TW">在 iPhone / iPad Safari 點擊 <strong>一鍵加入 AltStore</strong></span><span lang="en">Tap <strong>Add to AltStore</strong> in Safari on iPhone/iPad</span></li>
+                <li><span class="n">2</span><span lang="zh-TW">或於 AltStore → Sources → <code>+</code> 貼上軟體源 JSON</span><span lang="en">Or paste the source URL in AltStore → Sources → <code>+</code></span></li>
+                <li><span class="n">3</span><span lang="zh-TW">也支援 Sideloadly / LiveContainer 手動匯入 <code>.ipa</code></span><span lang="en">Also compatible with Sideloadly &amp; LiveContainer</span></li>
+              </ol>
+            </div>
+            <div class="platform-actions">
+              <div class="platform-btns">
+                <a class="btn btn-primary btn-sm" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-source.json">
+                  <span lang="zh-TW">一鍵加入 AltStore</span><span lang="en">Add to AltStore</span>
+                </a>
+                <a class="btn btn-ghost btn-sm" href="__LATEST_IPA_URL__">
+                  <span lang="zh-TW">直接下載 IPA</span><span lang="en">Download IPA</span>
+                </a>
+              </div>
+              <div class="platform-foot">
+                <button type="button" class="foot-btn" data-copy="https://cmwang.dev/minptt/altstore-source.json">
+                  <span lang="zh-TW">複製 AltStore 軟體源網址</span><span lang="en">Copy AltStore Source URL</span>
+                </button>
+                <span>·</span>
+                <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md" target="_blank" rel="noopener">
+                  <span lang="zh-TW">iOS 側載教學</span><span lang="en">Sideload Guide</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Nightly Channel -->
+        <details id="nightly-channel" class="nightly-box">
+          <summary>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px;font-weight:700;">
+                <span lang="zh-TW">🧪 Nightly 預覽測試通道（搶先體驗 main 最新建置）</span>
+                <span lang="en">🧪 Nightly Preview Channel (Latest main builds)</span>
+                <span class="nightly-pill">Pre-release</span>
+              </div>
+              <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
+                <span lang="zh-TW">每次推送至 main 自動打包 APK 與 build-pinned IPA，共用相同 Bundle ID（dev.cmwang.minptt）</span>
+                <span lang="en">Auto-built on every main push with build-pinned Nightly IPA and same Bundle ID (dev.cmwang.minptt)</span>
+              </p>
+            </div>
+            <span class="nightly-chevron">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+          </summary>
+
+          <div class="nightly-grid">
+            <div class="nightly-col">
+              <div>
+                <h3>Android Nightly · Obtainium</h3>
+                <p><span lang="zh-TW">與正式版使用相同固定簽章金鑰，可直接無痛升級測試。</span><span lang="en">Signed with the same fixed release keystore for clean in-place testing.</span></p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <a class="btn btn-violet btn-xs" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">Obtainium Nightly</a>
+                <a class="btn btn-ghost btn-xs" href="https://cmwang.dev/minptt/obtainium-nightly.json" target="_blank" rel="noopener">JSON</a>
+              </div>
+            </div>
+
+            <div class="nightly-col">
+              <div>
+                <h3>iOS Nightly · AltStore</h3>
+                <p><span lang="zh-TW">指向 build-pinned IPA，下拉重整絕不發生版號衝突。</span><span lang="en">Points to immutable build-pinned IPAs to prevent AltStore cache mismatches.</span></p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <a class="btn btn-violet btn-xs" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">AltStore Nightly</a>
+                <button type="button" class="btn btn-ghost btn-xs" data-copy="https://cmwang.dev/minptt/altstore-nightly-source.json"><span lang="zh-TW">複製網址</span><span lang="en">Copy URL</span></button>
+              </div>
+            </div>
+
+            <div class="nightly-col">
+              <div>
+                <h3>GitHub Nightly Release</h3>
+                <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA 或檢視當次建置記錄。</span><span lang="en">Browse direct pre-release assets and CI build logs on GitHub.</span></p>
+              </div>
+              <div>
+                <a class="btn btn-ghost btn-xs" href="https://github.com/chiehmin/minptt/releases/tag/nightly" target="_blank" rel="noopener">Nightly Release →</a>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Optional Self-Hosted Web PWA -->
+        <div id="docker-deploy" class="selfhost-box">
+          <div class="selfhost-head">
+            <div>
+              <h3>
+                <span lang="zh-TW">選配：自架 Web PWA（Docker / Node.js）</span>
+                <span lang="en">Optional: Self-Hosted Web PWA (Docker / Node.js)</span>
+                <span class="selfhost-pill">Desktop &amp; NAS</span>
+              </h3>
+              <p>
+                <span lang="zh-TW">手機請直接使用上方零伺服器獨立 App；若想在電腦瀏覽器或家中 NAS 以 PWA 使用（無需 7 天重簽），可透過 Docker 一行啟動。</span>
+                <span lang="en">Mobile users need no server at all — use the native APK/IPA above. For desktop browsers or NAS-hosted PWA, run our single-container Docker image.</span>
+              </p>
+            </div>
+            <a class="btn btn-ghost btn-xs" href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">
+              <span lang="zh-TW">自架指南 (Wiki)</span><span lang="en">Self-Host Wiki</span>
+            </a>
+          </div>
+          <details class="selfhost-details">
+            <summary><span lang="zh-TW">展開快速啟動指令</span><span lang="en">Show quick start commands</span></summary>
+            <div class="code">
+              <div class="head">
+                <span>shell · Docker / Node.js</span>
+                <button type="button" class="copy" data-copy="git clone https://github.com/chiehmin/minptt.git && cd minptt && docker build -t minptt . && docker run -p 3000:3000 minptt">Copy</button>
+              </div>
+              <pre>git clone https://github.com/chiehmin/minptt.git
+cd minptt
+docker build -t minptt .
+docker run -d -p 3000:3000 --name minptt minptt</pre>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq">
+      <div class="wrap">
+        <div class="eyebrow">FAQ</div>
+        <h2><span lang="zh-TW">常見問題</span><span lang="en">Frequently Asked Questions</span></h2>
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary><span lang="zh-TW">手機 App 真的不需要架伺服器嗎？我的帳號密碼安全嗎？</span><span lang="en">Does the mobile app really need zero server? Are my credentials safe?</span></summary>
+            <p><span lang="zh-TW">是的！Android APK（使用 OkHttp）與 iOS IPA（使用 Apple 原生 URLSession / URLSessionWebSocketTask）都直接由你的手機透過 HTTPS 與 WSS（TLS 加密）連線到 PTT 官方伺服器，中間不經過任何開發者或第三方伺服器，也不會將密碼存到雲端。</span><span lang="en">Yes. Both the Android APK (OkHttp) and iOS IPA (URLSession / URLSessionWebSocketTask) connect directly from your device to PTT's official HTTPS and WSS endpoints over TLS with zero middleman servers.</span></p>
+          </details>
+          <details class="faq-item">
+            <summary><span lang="zh-TW">iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？</span><span lang="en">Is sideloading on iOS with a free Apple ID difficult?</span></summary>
+            <p><span lang="zh-TW">透過 AltStore 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code> 只要設定一次；之後只要手機與電腦（AltServer）連在同一個 Wi-Fi，AltStore 就會在背景自動續簽（解決免費帳號 7 天限制）並推送新版更新通知。</span><span lang="en">Subscribe once to our AltStore source URL. Whenever your iPhone and computer (running AltServer) share the same Wi-Fi, AltStore automatically refreshes the 7-day signature in the background and notifies you of new MinPtt releases.</span></p>
+          </details>
+          <details class="faq-item">
+            <summary><span lang="zh-TW">為什麼不直接用免登入看文，還要內建 80×24 BBS 終端機？</span><span lang="en">Why include a full 80×24 BBS terminal alongside the modern reader?</span></summary>
+            <p><span lang="zh-TW">免登入閱讀極快且零門檻，但推文、同步「我的最愛」、處理 2FA 兩步驟驗證、收站內信、水球或投票都必須走原生 BBS 協議。內建觸控友善終端機讓你在現代化介面推文之餘，遇到任何 PTT 特殊提示畫面也能隨時直接接管，絕不卡死。</span><span lang="en">Guest web mode makes browsing instant, while pushing comments, syncing favorites, 2FA, mail, and posting require native BBS protocol. The built-in touch terminal guarantees you are never stuck on unexpected PTT prompts.</span></p>
+          </details>
+          <details class="faq-item">
+            <summary><span lang="zh-TW">Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？</span><span lang="en">Will updating Android APK via Obtainium wipe my favorites or blacklist?</span></summary>
+            <p><span lang="zh-TW">不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。</span><span lang="en">No. Both Stable and Nightly APKs are signed with the same persistent release keystore so Obtainium upgrades in-place cleanly while preserving all local settings, favorites, bookmarks, and mute lists.</span></p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <div class="wrap">
+      <div class="final">
+        <h2><span lang="zh-TW">準備好擺脫廣告、純淨滑 PTT 了嗎？</span><span lang="en">Ready for a clean, ad-free PTT experience?</span></h2>
+        <p class="sub" style="margin:12px auto 0;">
+          <span lang="zh-TW">100% MIT 開源免費，立即安裝 Android APK 或訂閱 iOS AltStore 軟體源。</span>
+          <span lang="en">100% MIT open source. Install on Android or subscribe in AltStore today.</span>
+        </p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#download"><span lang="zh-TW">立即下載 MinPtt</span><span lang="en">Download MinPtt</span></a>
+          <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub Repo</a>
+          <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">Wiki</a>
+        </div>
       </div>
 
       <footer>
-        <span>MinPtt · MIT Open Source · 零廣告零追蹤</span>
-        <span>
-          <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md">iOS 側載指南</a> ·
-          <a href="https://github.com/chiehmin/minptt/releases">GitHub Releases</a>
-        </span>
+        <span>MinPtt · MIT License · Crafted for clean PTT reading</span>
+        <div class="footer-links">
+          <a href="https://cmwang.dev/minptt/altstore-source.json">AltStore JSON</a>
+          <a href="https://cmwang.dev/minptt/obtainium-stable.json">Obtainium JSON</a>
+          <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md">iOS Sideload</a>
+          <a href="https://github.com/chiehmin/minptt/wiki">Wiki</a>
+          <a href="https://github.com/chiehmin/minptt/releases">Releases</a>
+        </div>
       </footer>
     </div>
 
     <script>
-      function copyText(id, btn) {
-        const text = document.getElementById(id)?.textContent?.trim();
-        if (!text) return;
-        navigator.clipboard.writeText(text).then(() => {
-          const old = btn.textContent;
-          btn.textContent = '已複製 ✓';
-          setTimeout(() => (btn.textContent = old), 1600);
+      (function () {
+        var root = document.documentElement;
+        var themeBtn = document.getElementById('themeBtn');
+        var langBtn = document.getElementById('langBtn');
+
+        if (themeBtn) {
+          themeBtn.addEventListener('click', function () {
+            var next = root.dataset.theme === 'light' ? 'dark' : 'light';
+            root.dataset.theme = next;
+            try { localStorage.setItem('minptt-site-theme', next); } catch (_) {}
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc) tc.setAttribute('content', next === 'light' ? '#f6f6f7' : '#09090b');
+          });
+        }
+
+        if (langBtn) {
+          langBtn.addEventListener('click', function () {
+            var next = root.dataset.lang === 'en' ? 'zh-TW' : 'en';
+            root.dataset.lang = next;
+            root.lang = next === 'en' ? 'en' : 'zh-Hant';
+            try { localStorage.setItem('minptt-site-lang', next); } catch (_) {}
+          });
+        }
+
+        document.querySelectorAll('[data-copy]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var text = btn.getAttribute('data-copy');
+            if (!text) return;
+            navigator.clipboard.writeText(text).then(function () {
+              var orig = btn.innerHTML;
+              btn.textContent = root.dataset.lang === 'en' ? 'Copied ✓' : '已複製 ✓';
+              setTimeout(function () { btn.innerHTML = orig; }, 1600);
+            });
+          });
         });
-      }
+      })();
     </script>
   </body>
 </html>

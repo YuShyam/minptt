@@ -20,7 +20,7 @@ const out = join(root, '_site');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-// Copy static landing page
+// Copy static landing page (includes site/screenshots/*.webp & site/og-image.png)
 cpSync(join(root, 'site'), out, { recursive: true });
 
 // Copy icons to root of _site (for AltStore iconURL & favicon)
@@ -30,10 +30,21 @@ for (const f of ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']) {
   if (existsSync(src)) cpSync(src, join(out, f));
 }
 
-// Copy screenshots
+// Merge PNG fallbacks & AltStore screenshots from docs/screenshots into _site/screenshots
 const shotsDir = join(root, 'docs/screenshots');
 if (existsSync(shotsDir)) {
-  cpSync(shotsDir, join(out, 'screenshots'), { recursive: true });
+  mkdirSync(join(out, 'screenshots'), { recursive: true });
+  for (const shot of [
+    'desktop.png',
+    'desktop-terminal.png',
+    'mobile-boards.png',
+    'mobile-list.png',
+    'mobile-reader-dark.png',
+    'mobile-reader-light.png',
+  ]) {
+    const src = join(shotsDir, shot);
+    if (existsSync(src)) cpSync(src, join(out, 'screenshots', shot));
+  }
 }
 
 // Generate Obtainium JSON import configs (Stable & Nightly)
