@@ -21,7 +21,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.0';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.1';
 
 interface SettingsPanelProps {
   open: boolean;

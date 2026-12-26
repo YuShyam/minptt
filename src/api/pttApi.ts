@@ -272,7 +272,7 @@ export async function fetchHotArticles(params: {
   } = params;
 
   const favKey =
-    mode === 'favorites' || mode === 'burst'
+    mode === 'favorites'
       ? favorites.map((f) => f.trim().toLowerCase()).filter(Boolean).slice(0, 20).join(',')
       : '';
   const cacheKey = `hot-articles:${isNativeApp() ? 'native' : 'web'}:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;
@@ -374,7 +374,7 @@ export async function fetchHotArticles(params: {
   qs.set('mode', mode);
   qs.set('over18', over18 ? '1' : '0');
   if (refresh) qs.set('refresh', '1');
-  if ((mode === 'favorites' || mode === 'burst') && favorites.length > 0) {
+  if (mode === 'favorites' && favorites.length > 0) {
     qs.set('favorites', favorites.slice(0, 20).join(','));
   }
 

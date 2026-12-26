@@ -183,7 +183,7 @@ export async function getHotArticles(options: {
     .slice(0, 20);
 
   const favKey =
-    mode === 'favorites' || mode === 'burst'
+    mode === 'favorites'
       ? cleanFavs.map((f) => f.toLowerCase()).join(',')
       : '';
   const cacheKey = `hot-articles:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;

@@ -42,8 +42,7 @@ app.get('/api/boards/hot', async (c) => {
 app.get('/api/articles/hot', async (c) => {
   try {
     const rawMode = c.req.query('mode') || 'all';
-    const mode: HotArticlesMode =
-      rawMode === 'favorites' || rawMode === 'burst' ? rawMode : 'all';
+    const mode: HotArticlesMode = rawMode === 'favorites' ? 'favorites' : 'all';
     const over18 = c.req.query('over18') !== '0';
     const refresh = c.req.query('refresh') === '1';
     const favParam = c.req.query('favorites') || '';

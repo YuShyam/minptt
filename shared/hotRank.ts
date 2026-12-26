@@ -58,8 +58,6 @@ export function formatRelativeAge(
  */
 export function getHotSearchQuery(mode: HotArticlesMode): string {
   switch (mode) {
-    case 'burst':
-      return 'recommend:100';
     case 'favorites':
       return 'recommend:10';
     case 'all':
@@ -107,15 +105,6 @@ export function selectHotScanBoards(params: {
     pushUnique(name);
   }
 
-  // In burst mode, also include up to 4 extra favorite boards if slots remain
-  if (mode === 'burst' && favorites.length > 0) {
-    const cap = Math.max(maxBoards, 20);
-    for (const fav of favorites) {
-      if (result.length >= cap) break;
-      pushUnique(fav);
-    }
-  }
-
   return result;
 }
 
@@ -143,9 +132,8 @@ export function rankHotArticles(
 ): HotArticleItem[] {
   const mode = options.mode ?? 'all';
   const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
-  const defaultMaxAge = mode === 'all' ? 36 : 72;
-  const maxAgeHours = options.maxAgeHours ?? defaultMaxAge;
-  const limit = options.limit ?? 80;
+  const maxAgeHours = options.maxAgeHours ?? 72;
+  const limit = options.limit ?? 120;
   const diversityDecay = options.diversityDecay ?? (mode === 'favorites' ? 0.9 : 0.86);
   const boardNuserMap = options.boardNuserMap;
 
@@ -162,7 +150,6 @@ export function rankHotArticles(
 
   for (const art of candidates) {
     if (art.isDeleted || art.isPinned) continue;
-    if (mode === 'burst' && art.pushRaw !== '爆' && art.pushScore < 100) continue;
     if (art.pushScore <= 0 && art.pushRaw !== '爆') continue;
 
     const createdAt = extractArticleTimestamp(art.id);
@@ -177,8 +164,7 @@ export function rankHotArticles(
     const ageHours = Math.max(0.2, (nowSec - createdAt) / 3600);
     const isBurst = art.pushRaw === '爆' || art.pushScore >= 100;
     const pushWeight = isBurst ? 125 : Math.max(1, art.pushScore);
-    const gravity = mode === 'burst' ? 1.2 : 1.35;
-    const baseScore = pushWeight / Math.pow(ageHours + 2.0, gravity);
+    const baseScore = pushWeight / Math.pow(ageHours + 2.0, 1.35);
     const boardNuser = boardNuserMap?.get(art.board.toLowerCase());
 
     allValid.push({

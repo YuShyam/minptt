@@ -46,7 +46,6 @@ describe('hotRank helpers', () => {
   it('maps modes to expected native PTT recommend queries', () => {
     expect(getHotSearchQuery('all')).toBe('recommend:30');
     expect(getHotSearchQuery('favorites')).toBe('recommend:10');
-    expect(getHotSearchQuery('burst')).toBe('recommend:100');
   });
 
   it('selects deduplicated boards per mode', () => {
@@ -66,14 +65,6 @@ describe('hotRank helpers', () => {
         favorites: ['Stock', 'stock', 'iOS', 'bad/name'],
       }),
     ).toEqual(['Stock', 'iOS']);
-    expect(
-      selectHotScanBoards({
-        mode: 'burst',
-        hotBoards,
-        favorites: ['Stock', 'Coffee'],
-        maxBoards: 2,
-      }),
-    ).toEqual(['Gossiping', 'C_Chat', 'Stock', 'Coffee']);
   });
 });
 
@@ -126,21 +117,14 @@ describe('rankHotArticles', () => {
     expect(ranked[1].board).toBe('Stock'); // boosted ahead of 2nd C_Chat article (94 * 0.85 = 79.9 < 90)
   });
 
-  it('enforces burst-only filtering in burst mode and deduplicates identical board:id', () => {
+  it('deduplicates identical board:id articles cleanly', () => {
     const burst = makeArticle({
       id: `M.${nowSec - 3600}.A.111`,
       board: 'NBA',
       pushRaw: '爆',
       pushScore: 100,
     });
-    const nonBurst = makeArticle({
-      id: `M.${nowSec - 1200}.A.222`,
-      board: 'NBA',
-      pushRaw: '75',
-      pushScore: 75,
-    });
-
-    const ranked = rankHotArticles([burst, burst, nonBurst], { mode: 'burst', nowSec });
+    const ranked = rankHotArticles([burst, burst], { mode: 'all', nowSec });
     expect(ranked).toHaveLength(1);
     expect(ranked[0].id).toBe(burst.id);
   });

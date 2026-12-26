@@ -12,7 +12,12 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { ArticleSummary, HotArticleItem, HotArticlesMode } from '../../../shared/types';
+import type {
+  ArticleSummary,
+  HotArticleItem,
+  HotArticlesMode,
+  HotTimeWindow,
+} from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
@@ -108,6 +113,7 @@ export function ArticleList({
   const [localHotFilter, setLocalHotFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
   const [selectedHotBoard, setSelectedHotBoard] = useState<string>('__all__');
+  const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('24h');
   const [showPinned, setShowPinned] = useState(false);
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
@@ -217,26 +223,38 @@ export function ArticleList({
       .map(([cat]) => cat);
   }, [articles]);
 
+  // Filter hot articles by selected time window (6h / 24h / 72h) instantaneously with 0 extra fetches
+  const timeFilteredArticles = useMemo(() => {
+    if (!isHotFeed) return articles;
+    const maxHours = hotTimeWindow === '6h' ? 6 : hotTimeWindow === '24h' ? 24 : 72;
+    const matched = articles.filter((a) => {
+      const age = (a as HotArticleItem).ageHours;
+      return typeof age === 'number' ? age <= maxHours : true;
+    });
+    return matched;
+  }, [articles, isHotFeed, hotTimeWindow]);
+
   // Extract top boards represented in Hot Articles feed for 1-tap board slicing
   const topHotBoards = useMemo(() => {
     if (!isHotFeed) return [];
     const counts = new Map<string, number>();
-    for (const a of articles) {
+    for (const a of timeFilteredArticles) {
       counts.set(a.board, (counts.get(a.board) || 0) + 1);
     }
     return Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 8)
       .map(([name]) => name);
-  }, [articles, isHotFeed]);
+  }, [timeFilteredArticles, isHotFeed]);
 
   const { visibleArticles, hiddenCount } = useMemo(() => {
     let hidden = 0;
     const blockedAuthorSet = new Set(blockedAuthors.map((a) => a.toLowerCase()));
     const lowerKeywords = blockedKeywords.map((k) => k.toLowerCase());
     const hotFilterLower = localHotFilter.trim().toLowerCase();
+    const source = isHotFeed ? timeFilteredArticles : articles;
 
-    const list = articles.filter((a) => {
+    const list = source.filter((a) => {
       if (blockedAuthorSet.has(a.author.toLowerCase())) {
         hidden++;
         return false;
@@ -273,6 +291,7 @@ export function ArticleList({
     return { visibleArticles: list, hiddenCount: hidden };
   }, [
     articles,
+    timeFilteredArticles,
     blockedAuthors,
     blockedKeywords,
     selectedCategory,
@@ -308,9 +327,7 @@ export function ArticleList({
     }
     return hotMode === 'favorites'
       ? '聚合您的最愛看板近期熱議'
-      : hotMode === 'burst'
-        ? '即時彙整各板最新爆文'
-        : '零伺服器直連 PTT 熱門看板聚合';
+      : '即時彙整 PTT 熱門看板高推文';
   }, [isHotFeed, boardTitle, loading, articles.length, hotMeta, hotMode]);
 
   return (
@@ -364,7 +381,7 @@ export function ArticleList({
                 onClick={onOpenHotFeed}
                 title="檢視全站熱門文章"
                 aria-label="檢視全站熱門文章"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-rose-400 transition active:scale-95 hover:bg-rose-500/12 xl:hidden"
+                className="hidden h-9 w-9 items-center justify-center rounded-xl text-rose-400 transition active:scale-95 hover:bg-rose-500/12 md:flex xl:hidden"
               >
                 <Flame className="h-4 w-4" />
               </button>
@@ -400,22 +417,21 @@ export function ArticleList({
               onClick={onRefresh}
               title="重新整理文章列表 (r)"
               aria-label="重新整理文章列表"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+              className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
 
-        {/* Hot Feed Mode Selector */}
+        {/* Hot Feed Mode (All / Favorites) + Compact Time Window Filter (6h / 24h / 3天) */}
         {isHotFeed && onHotModeChange && (
-          <div className="px-3 pb-2">
-            <div className="grid grid-cols-3 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
+          <div className="flex items-center justify-between gap-2 px-3 pb-2">
+            <div className="grid flex-1 grid-cols-2 rounded-xl bg-[var(--bg-app)] p-0.5 text-xs font-medium">
               {(
                 [
                   { id: 'all', label: '全站熱門' },
                   { id: 'favorites', label: '最愛熱門' },
-                  { id: 'burst', label: '即時爆文' },
                 ] as const
               ).map((m) => (
                 <button
@@ -429,6 +445,32 @@ export function ArticleList({
                   }`}
                 >
                   {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex shrink-0 items-center rounded-xl bg-[var(--bg-app)] p-0.5 text-[11px] font-medium">
+              {(
+                [
+                  { id: '6h', label: '6h' },
+                  { id: '24h', label: '24h' },
+                  { id: '72h', label: '3天' },
+                ] as const
+              ).map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => {
+                    setHotTimeWindow(w.id);
+                    setSelectedHotBoard('__all__');
+                  }}
+                  className={`rounded-lg px-2 py-1.5 transition ${
+                    hotTimeWindow === w.id
+                      ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {w.label}
                 </button>
               ))}
             </div>
@@ -513,7 +555,7 @@ export function ArticleList({
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              全部看板 ({articles.length})
+              全部 ({timeFilteredArticles.length})
             </button>
             {topHotBoards.map((bName) => (
               <button
@@ -849,7 +891,9 @@ export function ArticleList({
         {/* Empty Filter Result */}
         {!requiresOver18 && !loading && articles.length > 0 && visibleArticles.length === 0 && (
           <div className="px-4 py-12 text-center text-xs text-[var(--text-muted)]">
-            目前篩選條件下沒有文章，試著切回「全部」或清除關鍵字。
+            {isHotFeed && hotTimeWindow === '6h'
+              ? '近 6 小時內沒有符合的熱門文章，可切換到 24h 或 3天 查看。'
+              : '目前篩選條件下沒有文章，試著切回「全部」或清除關鍵字。'}
           </div>
         )}
 

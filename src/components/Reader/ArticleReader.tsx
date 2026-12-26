@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Layers,
   MessageSquare,
+  MoreHorizontal,
   Radio,
   RefreshCw,
   Send,
@@ -247,6 +248,7 @@ export function ArticleReader({
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [inPushZone, setInPushZone] = useState(false);
 
   // Incremental push rendering + Live 15s mode + New Push floor divider
@@ -300,6 +302,7 @@ export function ArticleReader({
       setPushFilter('all');
       setFilterUserId(null);
       setShowAuthorMenu(false);
+      setShowMoreMenu(false);
       setPushFeedback(null);
       setLiveMode(false);
       setInPushZone(false);
@@ -522,8 +525,17 @@ export function ArticleReader({
         }
         className="relative flex h-full flex-col bg-[var(--bg-app)]"
       >
+        {/* Backdrop to dismiss more-actions menu (placed outside backdrop-blur header so it covers full reader) */}
+        {showMoreMenu && (
+          <div
+            className="absolute inset-0 z-20"
+            onClick={() => setShowMoreMenu(false)}
+            aria-hidden="true"
+          />
+        )}
+
         {/* Sticky Top Reader Bar */}
-        <div className="pt-safe z-10 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
+        <div className="pt-safe z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {showBackButton && (
               <button
@@ -573,31 +585,7 @@ export function ArticleReader({
           </div>
 
           {article && (
-            <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-              {article.cleanTitle && (
-                <button
-                  type="button"
-                  onClick={() => onSearchInBoard(`thread:${article.cleanTitle}`, article.board)}
-                  title="搜尋同標題討論串"
-                  aria-label="搜尋同標題討論串"
-                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
-                >
-                  <Layers className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  <span className="hidden sm:inline">同標題串</span>
-                </button>
-              )}
-              {article.media.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setLightboxIdx(0)}
-                  title="開啟本文＋推文完整相冊"
-                  aria-label="開啟相冊"
-                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
-                >
-                  <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
-                  <span className="font-mono-num">{article.media.length}</span>
-                </button>
-              )}
+            <div className="relative flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
                 onClick={() =>
@@ -632,22 +620,89 @@ export function ArticleReader({
               </button>
               <button
                 type="button"
-                onClick={() => void openExternalUrl(article.url)}
-                title="在內建瀏覽器開啟原文"
-                aria-label="開啟原文"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                onClick={() => setShowMoreMenu((v) => !v)}
+                title="更多功能"
+                aria-label="更多功能"
+                aria-expanded={showMoreMenu}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
+                  showMoreMenu
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
               >
-                <ExternalLink className="h-4 w-4" />
+                <MoreHorizontal className="h-4.5 w-4.5" />
               </button>
-              <button
-                type="button"
-                onClick={onRefresh}
-                title="重新整理推文"
-                aria-label="重新整理推文"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
-              >
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
+
+              {showMoreMenu && (
+                <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
+                    {article.cleanTitle && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          onSearchInBoard(`thread:${article.cleanTitle}`, article.board);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      >
+                        <Layers className="h-4 w-4 text-[var(--accent-strong)]" />
+                        搜尋同標題串
+                      </button>
+                    )}
+                    {article.media.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          setLightboxIdx(0);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <ImageIcon className="h-4 w-4 text-sky-400" />
+                          整篇相冊
+                        </span>
+                        <span className="font-mono-num rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                          {article.media.length}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        onRefresh();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    >
+                      <RefreshCw className={`h-4 w-4 text-[var(--text-secondary)] ${loading ? 'animate-spin' : ''}`} />
+                      重新整理推文
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        void openExternalUrl(article.url);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    >
+                      <ExternalLink className="h-4 w-4 text-[var(--text-secondary)]" />
+                      在瀏覽器開啟原文
+                    </button>
+                    {article.aid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleCopyAid();
+                          setShowMoreMenu(false);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-4 w-4 text-[var(--text-secondary)]" />
+                        複製代碼 ({article.aid})
+                      </button>
+                    )}
+                </div>
+              )}
             </div>
           )}
         </div>
