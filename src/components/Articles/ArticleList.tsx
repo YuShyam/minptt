@@ -473,7 +473,7 @@ export function ArticleList({
         {/* Hot Feed Mode (All / Favorites) + Compact Time Window Filter (6h / 24h / 3天) */}
         {isHotFeed && onHotModeChange && (
           <div className="flex items-center justify-between gap-2 px-3 pb-2">
-            <div className="grid flex-1 grid-cols-2 rounded-xl bg-[var(--bg-app)] p-0.5 text-xs font-medium">
+            <div className="grid flex-1 grid-cols-2 rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium">
               {(
                 [
                   { id: 'all', label: '全站熱門' },
@@ -486,7 +486,7 @@ export function ArticleList({
                   onClick={() => onHotModeChange(m.id)}
                   className={`rounded-lg py-1.5 transition ${
                     hotMode === m.id
-                      ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                      ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -495,7 +495,7 @@ export function ArticleList({
               ))}
             </div>
 
-            <div className="flex shrink-0 items-center rounded-xl bg-[var(--bg-app)] p-0.5 text-[0.6875rem] font-medium">
+            <div className="flex shrink-0 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium">
               {(
                 [
                   { id: '6h', label: '6h' },
@@ -512,7 +512,7 @@ export function ArticleList({
                   }}
                   className={`rounded-lg px-2 py-1.5 transition ${
                     hotTimeWindow === w.id
-                      ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                      ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -556,7 +556,7 @@ export function ArticleList({
               {!isHotFeed && (
                 <button
                   type="submit"
-                  className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:brightness-110"
+                  className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:brightness-110"
                 >
                   搜尋
                 </button>
@@ -611,7 +611,7 @@ export function ArticleList({
               onClick={() => setSelectedHotBoard('__all__')}
               className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
                 selectedHotBoard === '__all__'
-                  ? 'bg-[var(--accent)] text-slate-950'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -642,7 +642,7 @@ export function ArticleList({
               onClick={() => setSelectedCategory('__all__')}
               className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
                 selectedCategory === '__all__'
-                  ? 'bg-[var(--accent)] text-slate-950'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -665,7 +665,7 @@ export function ArticleList({
               onClick={() => setSelectedCategory('__hot30__')}
               className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
                 selectedCategory === '__hot30__'
-                  ? 'bg-amber-500 text-slate-950'
+                  ? 'bg-amber-500 text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-amber-400 hover:bg-amber-500/15'
               }`}
             >
@@ -720,7 +720,7 @@ export function ArticleList({
               <button
                 type="button"
                 onClick={onConfirmOver18}
-                className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-slate-950 transition hover:brightness-110"
+                className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition hover:brightness-110"
               >
                 我已年滿 18 歲，進入看板
               </button>
@@ -816,7 +816,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={onConfirmOver18}
-              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.6875rem] font-bold text-slate-950 transition hover:brightness-110"
+              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition hover:brightness-110"
             >
               滿 18 歲並納入
             </button>

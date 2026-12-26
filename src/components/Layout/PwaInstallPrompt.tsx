@@ -66,7 +66,7 @@ export function PwaInstallPrompt() {
             <button
               type="button"
               onClick={handleInstall}
-              className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[0.6875rem] font-bold text-slate-950"
+              className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)]"
             >
               安裝
             </button>
@@ -74,7 +74,7 @@ export function PwaInstallPrompt() {
           <button
             type="button"
             onClick={() => updateSettings({ pwaBannerDismissed: true })}
-            className="rounded-lg p-1 text-emerald-300/70 hover:text-emerald-200"
+            className="rounded-lg p-1 text-emerald-300 opacity-80 hover:opacity-100"
             title="不再顯示"
           >
             <X className="h-3.5 w-3.5" />

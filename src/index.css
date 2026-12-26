@@ -5,6 +5,8 @@
   --bg-app: #0b0f17;
   --bg-surface: #111722;
   --bg-elevated: #171f2e;
+  --bg-segment-track: #0b0f17;
+  --bg-segment-active: #1c2638;
   --bg-hover: rgba(148, 163, 184, 0.09);
   --bg-active: rgba(16, 185, 129, 0.14);
   --border-subtle: rgba(148, 163, 184, 0.13);
@@ -15,6 +17,8 @@
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.15);
+  --accent-fg: #020617;
+  --switch-off: rgba(100, 116, 139, 0.55);
   --push-boom: #fb7185;
   --push-high: #fbbf24;
   --push-normal: #34d399;
@@ -35,6 +39,8 @@
   --bg-app: #000000;
   --bg-surface: #07080a;
   --bg-elevated: #111318;
+  --bg-segment-track: #000000;
+  --bg-segment-active: #191d26;
   --bg-hover: rgba(255, 255, 255, 0.07);
   --bg-active: rgba(16, 185, 129, 0.18);
   --border-subtle: rgba(255, 255, 255, 0.1);
@@ -45,6 +51,8 @@
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.16);
+  --accent-fg: #020617;
+  --switch-off: rgba(107, 114, 128, 0.55);
   --push-boom: #fb7185;
   --push-high: #fbbf24;
   --push-normal: #34d399;
@@ -62,33 +70,107 @@
 }
 
 [data-theme="light"] {
-  --bg-app: #f3f5f9;
+  --bg-app: #f4f6fa;
   --bg-surface: #ffffff;
-  --bg-elevated: #f8fafc;
-  --bg-hover: rgba(15, 23, 42, 0.05);
+  --bg-elevated: #ebeff6;
+  --bg-segment-track: #e6ebf2;
+  --bg-segment-active: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.055);
   --bg-active: rgba(5, 150, 105, 0.11);
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-subtle: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.22);
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-secondary: #334155;
+  --text-muted: #526075;
   --accent: #059669;
   --accent-strong: #047857;
   --accent-soft: rgba(5, 150, 105, 0.12);
-  --push-boom: #e11d48;
-  --push-high: #d97706;
-  --push-normal: #059669;
-  --push-boo: #64748b;
-  --danger: #e11d48;
-  --ansi-f0: #64748b;
-  --ansi-f1: #dc2626;
+  --accent-fg: #ffffff;
+  --switch-off: #cbd5e1;
+  --push-boom: #be123c;
+  --push-high: #b45309;
+  --push-normal: #047857;
+  --push-boo: #475569;
+  --danger: #be123c;
+  --ansi-f0: #475569;
+  --ansi-f1: #b91c1c;
   --ansi-f2: #15803d;
-  --ansi-f3: #b45309;
+  --ansi-f3: #a16207;
   --ansi-f4: #1d4ed8;
-  --ansi-f5: #a21caf;
+  --ansi-f5: #9333ea;
   --ansi-f6: #0e7490;
   --ansi-f7: #1e293b;
   color-scheme: light;
+}
+
+/* High-contrast WCAG AA/AAA semantic palette remap for Light Mode.
+   Dark-mode pastel utilities (-200/-300/-400) become deep, crisp ink tones on white/light surfaces,
+   while preserving intentional dark overlays marked with data-surface="dark" (e.g. ImageLightbox). */
+[data-theme="light"] :where(.text-emerald-200, .text-emerald-300, .text-emerald-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #047857;
+}
+[data-theme="light"] :where(.text-rose-200, .text-rose-300, .text-rose-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #be123c;
+}
+[data-theme="light"] :where(.text-amber-200, .text-amber-300, .text-amber-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #b45309;
+}
+[data-theme="light"] :where(.text-sky-200, .text-sky-300, .text-sky-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #0369a1;
+}
+[data-theme="light"] :where(.text-fuchsia-300, .text-fuchsia-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #a21caf;
+}
+[data-theme="light"] :where(.text-slate-300, .text-slate-400):not([data-surface="dark"], [data-surface="dark"] *) {
+  color: #475569;
+}
+
+/* Crisp light-mode tinted alert / badge surfaces (replaces muddy dark-mode 10% washes) */
+[data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #fef3c7;
+}
+[data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18, .bg-rose-500\/20):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #ffe4e6;
+}
+[data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #d1fae5;
+}
+[data-theme="light"] :where(.bg-sky-500\/20):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #e0f2fe;
+}
+[data-theme="light"] :where(.bg-fuchsia-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #fae8ff;
+}
+[data-theme="light"] :where(.bg-slate-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #e2e8f0;
+}
+
+/* Solid light-mode status buttons get deep saturated fills with crisp white ink */
+[data-theme="light"] :where(.bg-amber-400, .bg-amber-500):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #d97706;
+  color: #ffffff;
+}
+[data-theme="light"] :where(.bg-emerald-500):not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #059669;
+  color: #ffffff;
+}
+[data-theme="light"] .bg-emerald-500\/90:not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: #059669;
+  color: #ffffff;
+}
+
+/* Crisp borders on tinted light cards and elevated segmented pills */
+[data-theme="light"] :where(.border-amber-500\/20, .border-amber-500\/25, .border-amber-500\/30):not([data-surface="dark"], [data-surface="dark"] *) {
+  border-color: #fcd34d;
+}
+[data-theme="light"] :where(.border-rose-500\/30, .border-rose-500\/40):not([data-surface="dark"], [data-surface="dark"] *) {
+  border-color: #fda4af;
+}
+[data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/30, .border-emerald-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
+  border-color: #6ee7b7;
+}
+[data-theme="light"] .segment-active {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.05);
 }
 
 html {

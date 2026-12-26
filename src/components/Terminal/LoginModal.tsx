@@ -139,7 +139,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 <button
                   type="button"
                   onClick={() => pttBbsSession.respondKickDuplicate(true)}
-                  className="rounded-xl bg-[var(--accent)] py-2.5 text-xs font-bold text-slate-950 transition active:scale-[0.98]"
+                  className="rounded-xl bg-[var(--accent)] py-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
                 >
                   刪除其他連線 (Y)
                 </button>
@@ -168,7 +168,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               />
               <button
                 type="submit"
-                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-slate-950 transition active:scale-[0.98]"
+                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
               >
                 提交驗證碼
               </button>
@@ -270,7 +270,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               <button
                 type="submit"
                 disabled={isBusy || !username.trim() || !password}
-                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-slate-950 transition active:scale-[0.98] hover:brightness-110 disabled:opacity-45"
+                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-45"
               >
                 {isBusy ? '連線登入中...' : '登入 PTT'}
               </button>

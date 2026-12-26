@@ -76,7 +76,7 @@ export function SwipeBackEdgeBadge({
       }}
       className={`pointer-events-none fixed left-2 top-1/2 z-40 flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs font-bold shadow-lg backdrop-blur-md transition-colors md:hidden ${
         ready
-          ? 'border-emerald-400/50 bg-emerald-500/90 text-slate-950'
+          ? 'border-emerald-400/50 bg-emerald-500/90 text-[var(--accent-fg)]'
           : 'border-[var(--border-strong)] bg-[var(--bg-surface)]/92 text-[var(--text-primary)]'
       }`}
     >

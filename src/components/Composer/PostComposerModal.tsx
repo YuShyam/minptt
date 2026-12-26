@@ -243,7 +243,7 @@ export function PostComposerModal({
             <button
               type="submit"
               disabled={submitting || (!isReply && !title.trim()) || !body.trim()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110 disabled:opacity-40"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-40"
             >
               {submitting ? (
                 <>
@@ -268,7 +268,7 @@ export function PostComposerModal({
               <button
                 type="button"
                 onClick={onOpenLogin}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.75rem] font-bold text-slate-950"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.75rem] font-bold text-[var(--accent-fg)]"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 登入
@@ -294,7 +294,7 @@ export function PostComposerModal({
                     onClick={() => setCategory((cur) => (cur === cat ? '' : cat))}
                     className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
                       category === cat
-                        ? 'bg-[var(--accent)] font-semibold text-slate-950'
+                        ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)]'
                         : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
@@ -334,7 +334,7 @@ export function PostComposerModal({
                 aria-checked={quoteOriginal}
                 onClick={() => setQuoteOriginal((v) => !v)}
                 className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                  quoteOriginal ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                  quoteOriginal ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
                 }`}
               >
                 <span

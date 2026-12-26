@@ -21,7 +21,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.0';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.1';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -151,7 +151,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
                   onClose?.();
                   onOpenLogin?.();
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 登入
@@ -277,7 +277,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
                   item.onChange(!item.checked);
                 }}
                 className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                  item.checked ? 'bg-[var(--accent)]' : 'bg-slate-600/50'
+                  item.checked ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
                 }`}
               >
                 <span
@@ -442,7 +442,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               />
               <button
                 type="submit"
-                className="shrink-0 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-slate-950 transition active:scale-95"
+                className="shrink-0 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95"
               >
                 {savedWs ? '已儲存' : '套用'}
               </button>

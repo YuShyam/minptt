@@ -188,7 +188,7 @@ export function BoardsPanel({
       {/* Brand + Account Header */}
       <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-sm font-black tracking-tight text-slate-950 shadow-sm shadow-emerald-500/20">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-sm font-black tracking-tight text-white shadow-sm shadow-emerald-600/25">
             M
           </div>
           <div>
@@ -251,13 +251,13 @@ export function BoardsPanel({
 
       {/* Segmented Tabs */}
       <div className="px-3 pt-2.5">
-        <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
+        <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium">
           <button
             type="button"
             onClick={() => setTab('favorites')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'favorites'
-                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -269,7 +269,7 @@ export function BoardsPanel({
             onClick={() => setTab('hot')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'hot'
-                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -281,7 +281,7 @@ export function BoardsPanel({
             onClick={() => setTab('bookmarks')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'bookmarks'
-                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -293,7 +293,7 @@ export function BoardsPanel({
             onClick={() => setTab('history')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'history'
-                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >

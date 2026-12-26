@@ -575,7 +575,7 @@ export function MailPanel({
                 <button
                   type="button"
                   onClick={onOpenLogin}
-                  className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-slate-950 transition active:scale-[0.98] hover:brightness-110"
+                  className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
                 >
                   登入 PTT 帳號
                 </button>
@@ -768,7 +768,7 @@ export function MailPanel({
                 <button
                   type="submit"
                   disabled={sending || !composeTo.trim() || !composeSubject.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
                 >
                   {sending ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

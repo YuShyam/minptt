@@ -1081,7 +1081,7 @@ export function ArticleReader({
                       }}
                       className={`shrink-0 rounded-full px-2.5 py-1 text-[0.6875rem] font-medium transition ${
                         pushFilter === chip.id && !filterUserId
-                          ? 'bg-[var(--accent)] text-slate-950'
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                           : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -1232,7 +1232,7 @@ export function ArticleReader({
               <div className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold">
                 {(
                   [
-                    { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-slate-950' },
+                    { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
                     { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
                     { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
                   ] as const
@@ -1284,7 +1284,7 @@ export function ArticleReader({
                   type="submit"
                   aria-label="送出推文"
                   disabled={pushing || (bbs.isAuthenticated && !pushText.trim())}
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span className="hidden lg:inline">{pushing ? '送出中' : '送出'}</span>
