@@ -66,18 +66,30 @@ async function fetchJson<T>(url: string): Promise<T> {
   return data as T;
 }
 
+let inflightHotBoards: Promise<BoardInfo[]> | null = null;
+
 export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
   if (isNativeApp()) {
     const key = 'native:hotboards';
     if (!refresh) {
       const cached = cacheGet<BoardInfo[]>(key);
       if (cached) return cached;
+      if (inflightHotBoards) return inflightHotBoards;
     }
-    const { status, body } = await nativeFetchHtml('/bbs/hotboards.html', true);
-    if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
-    const boards = parseHotBoardsDom(body);
-    cacheSet(key, boards, 30_000);
-    return boards;
+    const req = (async () => {
+      const { status, body } = await nativeFetchHtml('/bbs/hotboards.html', true);
+      if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
+      const boards = parseHotBoardsDom(body);
+      cacheSet(key, boards, 30_000);
+      return boards;
+    })();
+    if (!refresh) {
+      inflightHotBoards = req;
+      req.finally(() => {
+        if (inflightHotBoards === req) inflightHotBoards = null;
+      });
+    }
+    return req;
   }
 
   const qs = refresh ? '?refresh=1' : '';

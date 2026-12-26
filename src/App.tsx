@@ -37,9 +37,9 @@ interface SelectedArticleRef {
 
 function parseHashRoute(): { board: string; article: SelectedArticleRef | null } {
   const hash = window.location.hash.replace(/^#\/?/, '').trim();
-  if (!hash) return { board: 'Stock', article: null };
+  if (!hash) return { board: HOT_ARTICLES_BOARD, article: null };
   const parts = hash.split('/').filter(Boolean);
-  const first = decodeURIComponent(parts[0] || 'Stock');
+  const first = decodeURIComponent(parts[0] || HOT_ARTICLES_BOARD);
   if (first === '_hot' || first === HOT_ARTICLES_BOARD) {
     const artBoard = parts[1] ? decodeURIComponent(parts[1]) : null;
     const artId = parts[2] ? decodeURIComponent(parts[2]) : null;

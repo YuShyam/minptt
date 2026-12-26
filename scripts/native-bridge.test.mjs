@@ -1,0 +1,39 @@
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+describe('Native Capacitor bridge plugin registration contracts', () => {
+  it('iOS SceneDelegate mounts AppBridgeViewController (not bare CAPBridgeViewController)', () => {
+    const scene = readFileSync(join(root, 'ios/App/App/SceneDelegate.swift'), 'utf8');
+    expect(scene).toContain('AppBridgeViewController()');
+    expect(scene).not.toMatch(/rootViewController\s*=\s*CAPBridgeViewController\(\)/);
+  });
+
+  it('iOS AppBridgeViewController registers PttNativePlugin in capacitorDidLoad', () => {
+    const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
+    expect(vc).toContain('capacitorDidLoad()');
+    expect(vc).toContain('registerPluginInstance(PttNativePlugin())');
+  });
+
+  it('iOS PttNativePlugin conforms to CAPBridgedPlugin with jsName "PttNative"', () => {
+    const plugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    expect(plugin).toContain('CAPBridgedPlugin');
+    expect(plugin).toContain('jsName = "PttNative"');
+    expect(plugin).toContain('name: "httpGet"');
+    expect(plugin).toContain('name: "wsConnect"');
+  });
+
+  it('Android MainActivity registers PttNativePlugin before super.onCreate', () => {
+    const main = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/MainActivity.java'),
+      'utf8',
+    );
+    const regIdx = main.indexOf('registerPlugin(PttNativePlugin.class)');
+    const superIdx = main.indexOf('super.onCreate');
+    expect(regIdx).toBeGreaterThan(-1);
+    expect(superIdx).toBeGreaterThan(regIdx);
+  });
+});
