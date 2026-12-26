@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**把純淨與流暢還給 PTT 閱讀——零廣告、開源的單一獨立 Android / iOS / Web 客戶端，手機原生直連批踢踢官方伺服器、免架設任何中繼主機，結合 JPTT 高效閱讀節奏與 BePTT 極簡雙欄美學。**
+**把純淨與流暢還給 PTT 閱讀——零廣告、開源的單一獨立 Android / iOS / Web 客戶端，手機原生直連批踢踢官方伺服器、免架設任何中繼主機。**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -24,37 +24,31 @@
 <p align="center">
   <img src="docs/screenshots/readme-hero.png" alt="MinPtt 桌面三欄與手機閱讀頁（深色主題）" width="100%" />
   <br />
-  <sub><b>桌面三欄 × 手機閱讀器（深色主題）</b> · 最愛／熱門看板、自動分類快篩、推文數分級、自動開圖與底部快速推文欄</sub>
+  <sub><b>桌面三欄 × 手機閱讀器（深色主題）</b> · 全站熱門文章聚合、自動分類快篩、推文分級與底部快速推文欄</sub>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt 獨立手機 App 四大畫面預覽（看板、列表、淺色閱讀、深色推文）" width="100%" />
+  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt 獨立手機 App 四大畫面預覽（熱門文章、看板與紀錄、高對比淺色閱讀、夜間推文）" width="100%" />
   <br />
-  <sub><b>單一獨立手機 App（Android / iOS · 零伺服器直連）</b> · 看板探索、分類快篩列表、日間清爽淺色與夜間推文互動</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/readme-terminal.png" alt="MinPtt 內建 80x24 ANSI 原生 PTT BBS 終端機" width="100%" />
-  <br />
-  <sub><b>內建 80×24 觸控原生 BBS 終端機</b> · 直連 <code>wss://ws.ptt.cc/bbs</code>，自動 Big5 → UTF-8 切換，隨時接管 2FA、站內信與發文</sub>
+  <sub><b>單一獨立手機 App（Android / iOS · 零伺服器直連）</b> · 熱門文章與縮圖、看板與瀏覽紀錄、高對比日間淺色、夜間推文與一鍵到底</sub>
 </p>
 
 ---
 
 ## 為什麼要做 MinPtt？
 
-市面上的商業 PTT App 為了維持後端爬蟲與推播主機，往往在列表、內文與啟動頁塞滿廣告與追蹤；而過往開源專案則常卡在瀏覽器 CORS / WebSocket `Origin` 限制或缺乏維護而停擺。
+都 AI 時代了，居然還沒有一款開源、無廣告的 PTT App，乾脆自己做一個。
 
-**MinPtt 把所有解析與連線完全拉回你的裝置端：**
+所有連線與解析都直接在你的手機端完成，不需要中繼伺服器，也沒有任何廣告或追蹤：
 
-| 核心設計 | 特色說明 |
+| 核心功能 | 說明 |
 |---|---|
-| **單一 App 零伺服器直連** | Android 採原生 **OkHttp**、iOS 採原生 **URLSession / URLSessionWebSocketTask**，直接由手機透過 TLS 連線 `https://www.ptt.cc` 與 `wss://ws.ptt.cc/bbs`（自動注入 `Origin: https://term.ptt.cc`），免架設任何伺服器、帳號密碼絕不經過第三方 |
-| **自動分類快篩與同標題追劇** | 進板自動萃取熱門文章分類（`問卦`、`新聞`、`情報`、`心得`）一鍵過濾；置底公告自動收合；文章頁一鍵跳轉 `thread:` 同標題討論串 |
-| **集中相冊與智慧開圖** | 自動彙整本文與全部推文中的圖片成單一縮放燈箱，強制 `no-referrer` 解決 Imgur 破圖，並支援省流量點擊展開與 YouTube 輕量預覽卡 |
-| **推文雷達與樓層系統** | 樓層編號（`1F..NF`）、原 PO 徽章、點擊任意 ID 只看該 ID 推文、同 ID 連續推文視覺分組、快速跳樓層與推文有圖篩選 |
-| **#AID 直接推文與原生終端** | 實作標準 `pttbbs` 48-bit `#AID` 雙向換算與即時 Big5 位元組計數；登入後可於文章頁直接推／噓／→、同步 PTT 我的最愛，遇到 2FA 或站內信可隨時滑開 80×24 觸控終端機 |
-| **跨裝置一致美學** | 手機單欄＋安全區底欄、平板（iPad / Android）左右雙欄 Master-Detail、桌面三欄＋鍵盤快捷鍵（`j`/`k`/`r`/`g`/`t`）；支援深邃暗黑 / 純黑 OLED / 清爽淺色與本地黑名單 |
+| **單一 App 零伺服器直連** | Android 採原生 **OkHttp**、iOS 採原生 **URLSession / URLSessionWebSocketTask**，直接由手機透過 TLS 連線 `www.ptt.cc` 與 `wss://ws.ptt.cc/bbs`（原生注入 `Origin: https://term.ptt.cc`），免架設任何伺服器；帳密僅加密存於系統 **Apple Keychain / AndroidKeyStore** 並支援靜默自動登入 |
+| **全站與最愛熱門文章聚合** | 零伺服器即時彙整全站熱門與最愛看板高推文，支援 **6h / 24h / 3天** 零延遲時間篩選、看板快篩、右側省流量縮圖預覽與 SWR 秒開快取 |
+| **現代化閱讀與推文體驗** | 極簡 3 鍵閱讀頂欄、本文＋推文集中相冊燈箱（`no-referrer` 防破圖）、**Live 15 秒自動追文**、**一鍵直達底部看最新留言**、長推文自動分段送出，以及點擊推文 ID 滑出快捷選單（只看該 ID 推文、搜作者文章、一鍵寄信、黑名單） |
+| **完整互動：發文、回文與站內信** | 支援看板分類發文與文章回文（含自動保存草稿與引用原文開關）、完整 PTT 站內信箱（收件匣快取、閱讀、回覆、寄信與刪除）以及同步 PTT 我的最愛 |
+| **瀏覽紀錄與 `#AID` 直達** | 自動保留最近 100 篇閱讀紀錄；在看板或板內搜尋列直接貼上 `#1xxxxx (看板)`、板內 `#AID` 或完整 `ptt.cc` 網址即可一鍵開啟文章 |
+| **行動優先與雙主題高對比** | 下拉更新、右滑返回、捲動位置保留、Android 返回鍵防誤退、iPhone 動態字級（Dynamic Type）；提供深邃暗黑、純黑 OLED 與 WCAG 高對比清爽淺色三種主題，橫跨手機、平板雙欄與桌面三欄 |
 
 > 📖 **完整系統架構、PTT 協議與 `#AID` 演算法細節**：請見 **[MinPtt GitHub Wiki](https://github.com/chiehmin/minptt/wiki)**。
 
@@ -65,7 +59,7 @@
 ### Android（`.apk` · 支援 Obtainium 自動更新）
 - ✨ **[一鍵加入 Obtainium 正式版自動更新](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D)** · 📋 Obtainium JSON：`https://cmwang.dev/minptt/obtainium-stable.json`
 - 👉 **[前往 GitHub Releases 下載最新正式簽章 Android APK](https://github.com/chiehmin/minptt/releases/latest)**
-- 採用固定正式簽章金鑰，未來新版可直接覆蓋升級並保留最愛看板、書籤與黑名單。
+- 採用固定正式簽章金鑰，未來新版可直接覆蓋升級並保留最愛看板、書籤、瀏覽紀錄與黑名單。
 
 ### iOS / iPadOS（`.ipa` · 透過 AltStore 側載自動更新）
 - ✨ **[一鍵加入 AltStore 官方軟體源](https://cmwang.dev/minptt/#altstore-source)**（`https://cmwang.dev/minptt/altstore-source.json`）
@@ -91,7 +85,7 @@ Nightly 預覽版在每次推送至 `main` 並通過自動化測試後發佈，�
 
 ## 選配：Web PWA 與本機開發（Docker / Node.js）
 
-若希望在電腦瀏覽器或自家 NAS 上以 Web PWA 方式使用（無需 iOS 7 天續簽），可透過內建輕量 Node.js / Docker 容器啟動：
+若希望在電腦瀏覽器或自家 NAS 上以 Web PWA 方式使用，可透過內建輕量 Node.js / Docker 容器啟動：
 
 ```bash
 # Node.js 本機開發
@@ -106,14 +100,14 @@ docker build -t minptt .
 docker run -d -p 3000:3000 --name minptt minptt
 ```
 
-完整自架說明、HTTPS PWA 安裝方式與開發指南請見 **[Wiki — 系統架構與自架部署](https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting)**。
+完整自架說明與開發指南請見 **[Wiki — 系統架構與自架部署](https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting)** 與 **[AGENTS.md](AGENTS.md)**。
 
 ---
 
 ## 開發與測試
 
 ```bash
-npm run test          # 執行 26 項單元測試（AID、HTML 解析、BBS 協議、終端模擬、AltStore/Obtainium 連結契約）
+npm run test          # 執行 60 項單元與契約測試（AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
 npm run typecheck     # 前後端嚴格 TypeScript 檢查
 npm run version:check # 驗證 package.json / Android Gradle / iOS Xcode 版本一致
 ```

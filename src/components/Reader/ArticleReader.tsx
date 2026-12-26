@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowUp,
   Ban,
@@ -306,6 +307,32 @@ export function ArticleReader({
   const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
+  const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showPushFeedback = useCallback(
+    (kind: 'ok' | 'err', text: string, autoHideMs?: number) => {
+      if (pushFeedbackTimerRef.current) {
+        clearTimeout(pushFeedbackTimerRef.current);
+        pushFeedbackTimerRef.current = null;
+      }
+      setPushFeedback({ kind, text });
+      if (autoHideMs && autoHideMs > 0) {
+        pushFeedbackTimerRef.current = setTimeout(() => {
+          setPushFeedback(null);
+          pushFeedbackTimerRef.current = null;
+        }, autoHideMs);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (pushFeedbackTimerRef.current) {
+        clearTimeout(pushFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const {
     settings,
@@ -518,6 +545,19 @@ export function ArticleReader({
     }, 60);
   };
 
+  const handleScrollToLatestPushes = useCallback(() => {
+    if (!article) return;
+    setVisiblePushLimit((cur) => Math.max(cur, filteredPushes.length));
+    // Wait one tick if incremental push batch just expanded, then scroll smoothly to bottom
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (scrollEl) {
+          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+        }
+      }, 40);
+    });
+  }, [article, filteredPushes.length, scrollEl]);
+
   const handlePushSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!article) return;
@@ -526,13 +566,13 @@ export function ArticleReader({
       return;
     }
     if (!article.aid) {
-      setPushFeedback({ kind: 'err', text: '此文章無法換算文章代碼，暫不支援快速推文' });
+      showPushFeedback('err', '此文章無法換算文章代碼，暫不支援快速推文', 4500);
       return;
     }
     const content = pushText.trim();
     if (!content) return;
 
-    const plannedLines = splitPushText(content, 46);
+    const plannedLines = splitPushText(content, 34);
     setPushing(true);
     setPushFeedback(null);
     setPushProgress(plannedLines.length > 1 ? `1/${plannedLines.length}` : null);
@@ -547,21 +587,27 @@ export function ArticleReader({
         },
       );
       setPushText('');
-      setPushFeedback({
-        kind: 'ok',
-        text:
-          sentLines > 1
-            ? `已自動拆成 ${sentLines} 行送出！正在更新推文…`
-            : '推文送出成功！正在更新最新推文…',
-      });
+      showPushFeedback(
+        'ok',
+        sentLines > 1
+          ? `已自動拆成 ${sentLines} 行送出，正在更新最新推文…`
+          : '推文已送出，正在更新最新推文…',
+        3500,
+      );
+      // Refresh twice (PTT web cache can lag ~1-2s behind BBS) and jump straight to latest pushes
       setTimeout(() => {
         onRefresh();
-      }, 850);
+        handleScrollToLatestPushes();
+      }, 900);
+      setTimeout(() => {
+        onRefresh();
+      }, 2400);
     } catch (err) {
-      setPushFeedback({
-        kind: 'err',
-        text: err instanceof Error ? err.message : '推文失敗，請稍後重試',
-      });
+      showPushFeedback(
+        'err',
+        err instanceof Error ? err.message : '推文失敗，請稍後重試',
+        6000,
+      );
     } finally {
       setPushing(false);
       setPushProgress(null);
@@ -595,7 +641,7 @@ export function ArticleReader({
 
   const bookmarked = article ? isBookmarked(article.board, article.id) : false;
   const pushBytes = getBig5ByteLength(pushText);
-  const byteLimit = 46;
+  const byteLimit = 34;
   const splitLineCount = pushText.trim() ? splitPushText(pushText, byteLimit).length : 1;
 
   return (
@@ -1043,20 +1089,33 @@ export function ArticleReader({
                     </div>
                   </div>
 
-                  {/* Live 15s Auto-Refresh Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setLiveMode((v) => !v)}
-                    title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
-                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold transition active:scale-95 ${
-                      liveMode
-                        ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
-                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Radio className={`h-3 w-3 ${liveMode ? 'animate-pulse text-rose-400' : ''}`} />
-                    <span>{liveMode ? 'Live 追文中' : 'Live'}</span>
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {filteredPushes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleScrollToLatestPushes}
+                        title="直接跳到底部看最新推文"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                      >
+                        <ArrowDownToLine className="h-3 w-3 text-[var(--accent-strong)]" />
+                        <span>到底</span>
+                      </button>
+                    )}
+                    {/* Live 15s Auto-Refresh Toggle */}
+                    <button
+                      type="button"
+                      onClick={() => setLiveMode((v) => !v)}
+                      title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold transition active:scale-95 ${
+                        liveMode
+                          ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Radio className={`h-3 w-3 ${liveMode ? 'animate-pulse text-rose-400' : ''}`} />
+                      <span>{liveMode ? 'Live 追文中' : 'Live'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Push Filter Chips */}
@@ -1161,32 +1220,52 @@ export function ArticleReader({
           )}
         </div>
 
-        {/* Mobile Floating Quick-Jump Pill (Jump to Pushes / Back to Top) */}
+        {/* Mobile Floating Quick-Jump Pill Cluster (Jump to Pushes / Top + Direct to Bottom) */}
         {article && (
-          <button
-            type="button"
-            onClick={() => {
-              if (inPushZone) {
-                scrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
-              } else {
-                pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
-              }
-            }}
-            aria-label={inPushZone ? '回到頂部' : '跳至推文區'}
-            className="fixed right-3 bottom-[calc(env(safe-area-inset-bottom,0px)*0.45+62px)] z-20 inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95 sm:hidden"
+          <div
+            className={`fixed right-3 z-20 flex items-center gap-1.5 transition-all sm:hidden ${
+              pushFeedback
+                ? 'bottom-[calc(env(safe-area-inset-bottom,0px)*0.45+112px)]'
+                : 'bottom-[calc(env(safe-area-inset-bottom,0px)*0.45+64px)]'
+            }`}
           >
-            {inPushZone ? (
-              <>
-                <ArrowUp className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                <span>頂部</span>
-              </>
-            ) : (
-              <>
-                <ArrowDown className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                <span>推文{article.stats.total > 0 ? ` (${article.stats.total})` : ''}</span>
-              </>
+            <button
+              type="button"
+              onClick={() => {
+                if (inPushZone) {
+                  scrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
+                } else {
+                  pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }
+              }}
+              aria-label={inPushZone ? '回到頂部' : '跳至推文區'}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95"
+            >
+              {inPushZone ? (
+                <>
+                  <ArrowUp className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                  <span>頂部</span>
+                </>
+              ) : (
+                <>
+                  <ArrowDown className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                  <span>推文{article.stats.total > 0 ? ` (${article.stats.total})` : ''}</span>
+                </>
+              )}
+            </button>
+
+            {filteredPushes.length > 0 && (
+              <button
+                type="button"
+                onClick={handleScrollToLatestPushes}
+                aria-label="直接到底看最新推文"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95"
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                <span>最新</span>
+              </button>
             )}
-          </button>
+          </div>
         )}
 
         {/* Sticky Bottom Quick Push & Auto-Split Action Bar */}
@@ -1225,6 +1304,14 @@ export function ArticleReader({
                   className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <ArrowDown className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleScrollToLatestPushes}
+                  title="跳至最底最新推文"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <ArrowDownToLine className="h-4 w-4" />
                 </button>
               </div>
 

@@ -29,10 +29,6 @@
   <img src="docs/screenshots/readme-mobile.png" alt="MinPtt Standalone Mobile App Showcase" width="100%" />
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/readme-terminal.png" alt="MinPtt Native 80x24 ANSI BBS Terminal" width="100%" />
-</p>
-
 ---
 
 ## Install (Zero-Server Standalone Mobile App)
@@ -55,11 +51,17 @@
 
 ---
 
+## Why MinPtt?
+
+In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Everything runs directly on your device with zero relay servers and zero ads.
+
 ## Highlights
 
-- **Zero-Server Native Transport:** Android (`OkHttp`) and iOS (`URLSession` / `URLSessionWebSocketTask`) connect directly to `www.ptt.cc` and `wss://ws.ptt.cc/bbs` with `Origin: https://term.ptt.cc` injected on-device.
-- **Modern Reader Experience:** Auto-extracted category filter chips, collapsible pinned notices, one-tap thread search, unified body + push image lightbox, OP badges, tap-any-ID push filter, and 3 themes (Dark / OLED / Light).
-- **Real BBS Interactivity:** Deterministic 48-bit `#AID` push composer with live Big5 byte counter, PTT favorites sync, and a built-in touch-friendly 80×24 ANSI terminal for 2FA, mail, and posting.
+- **Zero-Server Native Transport & Secure Auto-Login:** Android (`OkHttp` + `AndroidKeyStore`) and iOS (`URLSession` + Apple Keychain) connect directly to `www.ptt.cc` and `wss://ws.ptt.cc/bbs` with `Origin: https://term.ptt.cc` injected on-device.
+- **Hot Articles Feed:** Client-side aggregation across top & favorite boards with `6h / 24h / 3d` instant filtering, right-side thumbnail previews, and SWR instant cold-start caching.
+- **Modern Reader & Push Experience:** Streamlined 3-button reader header, unified body + push lightbox, 15s Live refresh mode, one-tap Jump-to-Latest pushes, auto-split long comments, and a Push User Bottom Sheet (filter ID, search board, send mail, block).
+- **Full PTT Interactivity:** Board posting & article replying with auto-saved drafts, full PTT Mailbox (inbox, read, reply, compose, delete), 100-item reading history, and instant `#AID` / PTT URL direct jump.
+- **Mobile-First Polish:** Pull-to-refresh, swipe-right back, Android non-exit back stack, iOS Dynamic Type scaling, and Dark / OLED / High-Contrast Light themes.
 
 ## License
 

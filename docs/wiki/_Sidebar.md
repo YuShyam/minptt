@@ -11,7 +11,7 @@
 - [零伺服器原生架構](Architecture-and-Self-Hosting#1-零伺服器原生直連架構android--ios)
 - [Docker / Node.js 自架 Web PWA](Architecture-and-Self-Hosting#3-選配自架-web-pwa-docker--nodejs)
 - [WebSocket Origin 與編碼切換](PTT-Protocol-and-Engine#2-bbs-websocket-協議與-big5--utf-8-自動切換)
-- [24×80 雙寬字元 ANSI 終端](PTT-Protocol-and-Engine#3-2480-雙寬字元-ansi-虛擬終端機)
+- [無頭 24×80 ANSI 畫面引擎](PTT-Protocol-and-Engine#3-無頭-2480-雙寬字元-ansi-畫面引擎)
 - [48-bit #AID 演算法](PTT-Protocol-and-Engine#4-48-bit-aid-雙向換算與推文狀態機)
 - [Android Obtainium 訂閱](Android-and-iOS-Install#android-apk--obtainium)
 - [iOS AltStore 側載](Android-and-iOS-Install#ios--ipados-ipa--altstore)

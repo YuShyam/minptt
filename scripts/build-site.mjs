@@ -36,7 +36,7 @@ if (existsSync(shotsDir)) {
   mkdirSync(join(out, 'screenshots'), { recursive: true });
   for (const shot of [
     'desktop.png',
-    'desktop-terminal.png',
+    'desktop-light.png',
     'mobile-boards.png',
     'mobile-list.png',
     'mobile-reader-dark.png',

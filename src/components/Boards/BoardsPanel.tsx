@@ -188,16 +188,15 @@ export function BoardsPanel({
       {/* Brand + Account Header */}
       <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-sm font-black tracking-tight text-white shadow-sm shadow-emerald-600/25">
-            M
-          </div>
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            alt="MinPtt"
+            className="h-8 w-8 shrink-0 rounded-xl shadow-sm"
+          />
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-base font-bold tracking-tight text-[var(--text-primary)]">
                 MinPtt
-              </span>
-              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-semibold text-[var(--accent-strong)]">
-                無廣告
               </span>
             </div>
             <p className="text-[0.6875rem] text-[var(--text-muted)]">

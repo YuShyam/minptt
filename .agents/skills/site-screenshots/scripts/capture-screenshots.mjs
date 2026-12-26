@@ -4,9 +4,9 @@
 // local Chrome/Chromium and encodes WebP via `cwebp` (or `ffmpeg` fallback).
 //
 // Outputs:
-//   - site/screenshots/{desktop,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,desktop-terminal}.webp
-//   - docs/screenshots/{desktop,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,desktop-terminal}.png
-//   - docs/screenshots/readme-{hero,mobile,terminal}.png
+//   - site/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark}.webp
+//   - docs/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark}.png
+//   - docs/screenshots/readme-{hero,mobile}.png
 //   - site/og-image.png
 //
 // Usage:
@@ -429,10 +429,10 @@ function buildHeroCompositeHtml(desktopImg, phoneImg) {
 
 function buildMobileCompositeHtml(img1, img2, img3, img4) {
   const cols = [
-    { src: img1, bg: '#0b0f17', elevated: false, dot: '#34d399', title: '看板與最愛', sub: '即時人氣 · 直達看板' },
-    { src: img2, bg: '#0b0f17', elevated: true, dot: '#22d3ee', title: '文章列表', sub: '自動分類 · 爆文快篩' },
-    { src: img3, bg: '#f3f5f9', elevated: true, dot: '#fbbf24', title: '日間閱讀', sub: '清爽淺色 · 集中相冊' },
-    { src: img4, bg: '#0b0f17', elevated: false, dot: '#818cf8', title: '夜間推文', sub: '原PO標記 · #AID直推' },
+    { src: img1, bg: '#0b0f17', elevated: false, dot: '#34d399', title: '看板與紀錄', sub: '最愛排序 · #AID 直達' },
+    { src: img2, bg: '#0b0f17', elevated: true, dot: '#22d3ee', title: '熱門文章', sub: '6h/24h/3天 · 即時縮圖' },
+    { src: img3, bg: '#f4f6fa', elevated: true, dot: '#fbbf24', title: '高對比淺色', sub: '日間舒適 · 推文直達底' },
+    { src: img4, bg: '#0b0f17', elevated: false, dot: '#818cf8', title: '夜間閱讀', sub: '集中相冊 · 分段推文' },
   ];
   return `<!doctype html>
 <html>
@@ -505,60 +505,6 @@ function buildMobileCompositeHtml(img1, img2, img3, img4) {
 </html>`;
 }
 
-function buildTerminalCompositeHtml(terminalImg) {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 900px; height: 540px; overflow: hidden; background: transparent; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang TC', sans-serif; }
-  .canvas {
-    width: 900px; height: 540px; border-radius: 18px; overflow: hidden;
-    display: flex; align-items: center; justify-content: center; padding: 24px;
-    background:
-      radial-gradient(460px 280px at 20% 20%, rgba(16, 185, 129, 0.2), transparent 70%),
-      radial-gradient(420px 280px at 80% 80%, rgba(244, 63, 94, 0.16), transparent 72%),
-      #09090b;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-  .browser {
-    width: 810px; border-radius: 14px; overflow: hidden;
-    background: #05070a; border: 1px solid rgba(255, 255, 255, 0.13);
-    box-shadow: 0 30px 75px rgba(0, 0, 0, 0.8);
-  }
-  .bar {
-    height: 28px; background: #141923; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    display: flex; align-items: center; padding: 0 12px; position: relative;
-  }
-  .dots { display: flex; gap: 5px; }
-  .dots i { width: 7px; height: 7px; border-radius: 50%; display: block; }
-  .dots i:nth-child(1) { background: #ef4444; }
-  .dots i:nth-child(2) { background: #f59e0b; }
-  .dots i:nth-child(3) { background: #22c55e; }
-  .url {
-    position: absolute; left: 50%; transform: translateX(-50%);
-    font-size: 10px; color: #94a3b8;
-    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.08);
-    padding: 2px 14px; border-radius: 6px;
-  }
-  .browser img { width: 100%; display: block; }
-</style>
-</head>
-<body>
-  <div class="canvas">
-    <div class="browser">
-      <div class="bar">
-        <div class="dots"><i></i><i></i><i></i></div>
-        <div class="url">wss://ws.ptt.cc/bbs · 原生直連 80×24 ANSI 終端機</div>
-      </div>
-      <img src="${terminalImg}" alt="" />
-    </div>
-  </div>
-</body>
-</html>`;
-}
-
 function buildOgImageHtml(iconDataUrl, desktopImg, phoneImg) {
   return `<!doctype html>
 <html>
@@ -613,7 +559,7 @@ function buildOgImageHtml(iconDataUrl, desktopImg, phoneImg) {
       <div class="tags">
         <span class="tag">Android APK</span>
         <span class="tag">iOS IPA (AltStore)</span>
-        <span class="tag">80×24 終端機</span>
+        <span class="tag">熱門文章 &amp; 站內信</span>
         <span class="tag">MIT 開源</span>
       </div>
     </div>
@@ -709,7 +655,9 @@ async function main() {
           localStorage.setItem('minptt_state_v1', JSON.stringify({
             favorites: ['Gossiping','C_Chat','Stock','Tech_Job','Lifeismoney','NBA','Baseball','iOS','MobileComm','Beauty','Soft_Job'],
             bookmarks: [],
+            history: [],
             readIds: {},
+            lastReadFloors: {},
             blockedAuthors: [],
             blockedKeywords: [],
             settings: {
@@ -725,24 +673,23 @@ async function main() {
       );
     };
 
-    const openFreshUrl = async (targetUrl) => {
-      await cdp.send('Page.navigate', { url: 'about:blank' });
-      await sleep(120);
+    const openFreshUrl = async (targetUrl, theme = 'dark') => {
+      // Navigate to a static same-origin asset first so any previous React page flushes
+      // its `pagehide` localStorage write BEFORE we prime fresh state.
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${appPort}/favicon.svg` });
+      await waitUntil(cdp, `location.pathname.endsWith('/favicon.svg') && document.readyState === 'complete'`, 8_000);
+      await primeState(theme);
       await cdp.send('Page.navigate', { url: targetUrl });
     };
 
     const articleUrl = `http://127.0.0.1:${appPort}/#/${encodeURIComponent(picked.board)}/${encodeURIComponent(picked.id)}`;
+    const hotUrl = `http://127.0.0.1:${appPort}/#/_hot`;
 
-    console.log('\n[3/4] Capturing live MinPtt Desktop, Mobile & Terminal screenshots...');
-
-    // Prime dark theme & over18=true on origin first
-    await setViewport(cdp, 1280, 804, 1.5, false);
-    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${appPort}/` });
-    await waitUntil(cdp, `document.readyState === 'complete'`);
-    await primeState('dark');
+    console.log('\n[3/4] Capturing live MinPtt Desktop & Mobile (Dark + High-Contrast Light) screenshots...');
 
     // 1. Desktop 3-pane Dark (fresh load directly into picked article!)
-    await openFreshUrl(articleUrl);
+    await setViewport(cdp, 1280, 804, 1.5, false);
+    await openFreshUrl(articleUrl, 'dark');
     await waitUntil(
       cdp,
       `!document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && document.body.innerText.includes('推文討論')`,
@@ -756,17 +703,26 @@ async function main() {
     await sleep(650);
     saveShot('desktop', await screenshotPng(cdp));
 
-    // 2. Desktop Live BBS Terminal (80x24 ANSI)
-    await evalJs(cdp, `document.querySelector('button[title="開啟 BBS 終端機"]')?.click()`);
-    await waitUntil(cdp, `document.body.innerText.includes('請輸入代號')`, 12_000);
-    await sleep(750);
-    saveShot('desktop-terminal', await screenshotPng(cdp));
-    await evalJs(cdp, `document.querySelector('button[title="關閉終端機 (Esc)"]')?.click()`);
-    await sleep(250);
+    // 2. Desktop 3-pane High-Contrast Light
+    await openFreshUrl(articleUrl, 'light');
+    await waitUntil(
+      cdp,
+      `document.documentElement.getAttribute('data-theme') === 'light' && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0`,
+      15_000,
+    );
+    await sleep(550);
+    saveShot('desktop-light', await screenshotPng(cdp));
 
-    // 3. Mobile Reader Dark (414x860 @ 2x) - scroll slightly so pushes + composer shine!
-    await setViewport(cdp, 414, 860, 2, true);
-    await openFreshUrl(articleUrl);
+    // Switch to iPhone mobile UA so mobile screenshots reflect iOS Dynamic Type comfort scale
+    await cdp.send('Emulation.setUserAgentOverride', {
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+    });
+
+    // 3. Mobile Reader Dark (414x810 @ 2x)
+    await setViewport(cdp, 414, 810, 2, true);
+    await openFreshUrl(articleUrl, 'dark');
     await waitUntil(
       cdp,
       `!document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && document.querySelectorAll('#minptt-pushes [id^="minptt-floor-"]').length > 0`,
@@ -780,23 +736,26 @@ async function main() {
     await sleep(500);
     saveShot('mobile-reader-dark', await screenshotPng(cdp));
 
-    // 4. Mobile List Dark
-    await evalJs(cdp, `document.querySelector('button[title="返回列表"]')?.click()`);
-    await waitUntil(cdp, `document.body.innerText.includes('置底公告') || document.querySelectorAll('section button').length > 10`, 10_000);
-    await sleep(450);
+    // 4. Mobile Hot Articles Dark (with thumbnails + 6h/24h/3天 time filter!)
+    await openFreshUrl(hotUrl, 'dark');
+    await waitUntil(
+      cdp,
+      `document.body.innerText.includes('全站熱門') && Array.from(document.querySelectorAll('button')).filter(b => /\\d+\\s*(分鐘|小時|天)前/.test(b.innerText)).length >= 5`,
+      20_000,
+    );
+    await sleep(1400);
     saveShot('mobile-list', await screenshotPng(cdp));
 
-    // 5. Mobile Boards Dark
+    // 5. Mobile Boards Dark (4-tab Favorites / Hot / Bookmarks / History)
     await evalJs(
       cdp,
       `Array.from(document.querySelectorAll('nav button')).find(b => b.innerText.includes('看板'))?.click()`,
     );
-    await sleep(500);
+    await sleep(450);
     saveShot('mobile-boards', await screenshotPng(cdp));
 
-    // 6. Mobile Reader Light (daytime contrast focused on colorful pushes!)
-    await primeState('light');
-    await openFreshUrl(articleUrl);
+    // 6. Mobile Reader Light (high-contrast daytime pushes + direct bottom jump!)
+    await openFreshUrl(articleUrl, 'light');
     await waitUntil(
       cdp,
       `document.documentElement.getAttribute('data-theme') === 'light' && !document.querySelector('.animate-pulse') && document.querySelectorAll('#minptt-pushes [id^="minptt-floor-"]').length > 0`,
@@ -810,6 +769,8 @@ async function main() {
       console.log('\n[4/4] Composing framed README showcase mockups & OG social card...');
       const iconB64 = readFileSync(join(REPO_ROOT, 'public/icons/icon-192.png')).toString('base64');
       const iconDataUrl = `data:image/png;base64,${iconB64}`;
+
+      await cdp.send('Emulation.setUserAgentOverride', { userAgent: '' });
 
       await captureComposite(
         cdp,
@@ -841,19 +802,6 @@ async function main() {
         2,
       );
       console.log('  ✓ docs/screenshots/readme-mobile.png');
-
-      await captureComposite(
-        cdp,
-        composerPort,
-        tempAssetsDir,
-        'compose-terminal.html',
-        buildTerminalCompositeHtml(`http://127.0.0.1:${composerPort}/desktop-terminal.png`),
-        900,
-        540,
-        join(DOCS_SHOTS_DIR, 'readme-terminal.png'),
-        2,
-      );
-      console.log('  ✓ docs/screenshots/readme-terminal.png');
 
       await captureComposite(
         cdp,

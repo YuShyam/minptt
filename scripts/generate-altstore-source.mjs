@@ -250,13 +250,12 @@ export function buildAltStoreSource(releases, repo = DEFAULT_REPO) {
     developerName: 'Chieh-Min Wang',
     subtitle: '零廣告、單一獨立、零伺服器直連 PTT 客戶端',
     localizedDescription:
-      '純淨無廣告的開源 PTT 客戶端，單一 App 直接連線 PTT 官方伺服器，完全不需要任何中繼主機。\n\n' +
-      '• 零伺服器直連：原生直連 www.ptt.cc 與 wss://ws.ptt.cc/bbs，帳號密碼不經過任何第三方伺服器\n' +
-      '• 結合 JPTT 高效列表與 BePTT 極簡美學，支援 iPhone 單欄與 iPad 左右雙欄閱讀\n' +
-      '• 自動分類膠囊快篩、同標題串追劇、本文＋推文集中相冊燈箱與自動開圖\n' +
-      '• 推文樓層編號、原 PO 徽章、點 ID 只看該 ID 推文、跳樓層與即時 #AID 推／噓／→\n' +
-      '• 內建 80×24 觸控友善原生 BBS 終端機，隨時接管站內信、發文與 2FA\n' +
-      '• 深邃暗黑 / 純黑 OLED / 清爽淺色主題、字體微調與作者／關鍵字黑名單\n\n' +
+      '純淨無廣告的開源 PTT 客戶端，單一 App 直接連線批踢踢官方伺服器，完全不需要任何中繼主機。\n\n' +
+      '• 零伺服器直連：原生直連 www.ptt.cc 與 wss://ws.ptt.cc/bbs，帳密儲存於 iOS Keychain 並支援靜默自動登入\n' +
+      '• 全站／最愛熱門文章聚合：支援 6h / 24h / 3天時間篩選與文章縮圖預覽\n' +
+      '• 現代化閱讀器：自動分類快篩、同標題串追劇、本文＋推文集中相冊燈箱、Live 15 秒追文與一鍵直達底部看最新推文\n' +
+      '• 完整互動：#AID 即時推／噓／→（長推文自動分段）、推文 ID 快捷選單、看板發文／回文（草稿自動保存）與 PTT 站內信箱\n' +
+      '• 跨裝置與主題：支援 iPhone 單欄／iPad 雙欄、iOS 動態字級、最近 100 篇瀏覽紀錄、#AID／網址直達，以及暗黑／OLED／高對比淺色三主題\n\n' +
       '100% 開源（MIT），免付費 Apple Developer 帳號即可透過 AltStore 側載使用。',
     iconURL: `${SITE_BASE_URL}/icon-512.png`,
     tintColor: '#10b981',

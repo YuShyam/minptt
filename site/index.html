@@ -6,13 +6,13 @@
     <title>MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App（Android / iOS / Web）</title>
     <meta
       name="description"
-      content="免費開源、零廣告的現代化 PTT 手機與平板 App（Android APK / iOS IPA）。單一 App 原生直連批踢踢官方伺服器，免架設中繼主機，結合 JPTT 高效閱讀與 BePTT 極簡雙欄體驗，支援 Obtainium 與 AltStore 自動更新。"
+      content="免費開源、零廣告的現代化 PTT 手機與平板 App（Android APK / iOS IPA）。單一 App 原生直連批踢踢官方伺服器，免架設中繼主機，支援熱門文章、推文、發文回文、站內信箱與 Obtainium／AltStore 自動更新。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App" />
     <meta
       property="og:description"
-      content="結合 JPTT 高效列表與 BePTT 極簡雙欄的開源 PTT 客戶端。單一 App 直連 PTT，支援 Android Obtainium 與 iOS AltStore 自動更新。"
+      content="純淨無廣告的開源 PTT 客戶端。單一 App 原生直連 PTT，支援熱門文章、推文發文、站內信與 Obtainium／AltStore 自動更新。"
     />
     <meta property="og:image" content="https://cmwang.dev/minptt/og-image.png" />
     <meta property="og:image:width" content="1200" />
@@ -852,10 +852,10 @@
 
         <p class="lead">
           <span lang="zh-TW">
-            結合 JPTT 高效閱讀節奏與 BePTT 極簡雙欄美學。Android APK 與 iOS IPA 直接由手機連線批踢踢官方伺服器，免架設中繼、免訂閱、零商業干擾。
+            都 AI 時代了，居然還沒有一款開源無廣告的 PTT App，乾脆自己做一個。單一 Android APK / iOS IPA 原生直連批踢踢，免架伺服器、打開就能滑。
           </span>
           <span lang="en">
-            Inspired by JPTT's speed and BePTT's clean dual-pane design. Standalone Android APK &amp; iOS IPA connect directly to PTT with zero ads, zero relay servers, and built-in 80×24 ANSI terminal.
+            In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Standalone Android APK &amp; iOS IPA connecting directly to PTT with zero servers.
           </span>
         </p>
 
@@ -892,9 +892,9 @@
             <span lang="en">Relay Servers Needed</span>
           </div>
           <div class="metric">
-            <strong style="color:var(--indigo)">80×24</strong>
-            <span lang="zh-TW">內建完整 ANSI 終端機</span>
-            <span lang="en">Native ANSI Terminal</span>
+            <strong style="color:var(--indigo)">100%</strong>
+            <span lang="zh-TW">裝置端原生直連與加密</span>
+            <span lang="en">On-Device Direct &amp; Keychain</span>
           </div>
         </div>
       </div>
@@ -935,37 +935,13 @@
         <div class="center">
           <div class="eyebrow"><span lang="zh-TW">為什麼要做 MinPtt</span><span lang="en">Why MinPtt</span></div>
           <h2>
-            <span lang="zh-TW">市面上的 PTT App 不是塞滿廣告，就是開源後活不下來</span>
-            <span lang="en">Existing PTT apps are ad-heavy — and open-source efforts rarely ship</span>
+            <span lang="zh-TW">都 AI 時代了，居然沒有開源無廣告的 PTT App，就自己做一個</span>
+            <span lang="en">In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one</span>
           </h2>
           <p class="sub">
-            <span lang="zh-TW">把連線與解析全部放回你自己的手機端，不需要靠商業中繼伺服器燒錢營運，就能永久維持零廣告與開源透明。</span>
-            <span lang="en">Moving HTTP parsing and WebSocket connections directly onto your device eliminates ongoing server bills — making an ad-free open-source client sustainable forever.</span>
+            <span lang="zh-TW">就這麼簡單。連線與解析全部在手機本機完成，不用養伺服器，自然不需要放廣告。</span>
+            <span lang="en">Simple as that. Everything runs natively on your phone with zero relay server costs — so it stays ad-free and open source.</span>
           </p>
-        </div>
-
-        <div class="split">
-          <div class="card">
-            <h3><span lang="zh-TW">常見商業 PTT App 的困擾</span><span lang="en">Typical Ad-Funded PTT Apps</span></h3>
-            <p><span lang="zh-TW">為了養後端爬蟲與推播主機，閱讀體驗被迫向商業變現妥協</span><span lang="en">Heavy backend costs force invasive monetization into daily reading</span></p>
-            <ul class="list neg">
-              <li><span lang="zh-TW">開啟 App 蓋版廣告、文章列表與推文間不斷穿插橫幅</span><span lang="en">Splash ads, banner ads, and promoted inserts between articles and pushes</span></li>
-              <li><span lang="zh-TW">閉源黑箱運作，背景耗電與異常流量難以檢查</span><span lang="en">Closed-source telemetry with opaque background battery &amp; network usage</span></li>
-              <li><span lang="zh-TW">帳號密碼或操作經過第三方中繼伺服器，資安風險難評估</span><span lang="en">Traffic routed through proprietary third-party relay servers</span></li>
-              <li><span lang="zh-TW">手機、平板與桌面各自為政，缺少一致的跨平台體驗</span><span lang="en">Inconsistent UI across iPhone, Android, iPad, and desktop browsers</span></li>
-            </ul>
-          </div>
-
-          <div class="card" style="border-color:color-mix(in srgb, var(--emerald) 30%, var(--border))">
-            <h3><span lang="zh-TW">MinPtt 的單一 App 零伺服器設計</span><span lang="en">MinPtt's Zero-Server Architecture</span></h3>
-            <p><span lang="zh-TW">從第一行程式碼就為「零廣告、免營運成本、隱私自主」而設計</span><span lang="en">Engineered from day one for zero ads, zero server cost, and full privacy</span></p>
-            <ul class="list">
-              <li><span lang="zh-TW">100% 無廣告、無啟動閃屏、無追蹤腳本，打開立刻進入內容</span><span lang="en">100% ad-free, zero splash delays, zero tracking — instant content</span></li>
-              <li><span lang="zh-TW">手機原生 OkHttp / URLSession 直連 PTT，帳密絕不經過任何第三方</span><span lang="en">Native OkHttp &amp; URLSession connect directly to PTT over TLS</span></li>
-              <li><span lang="zh-TW">結合 JPTT 快捷推文／分類快篩與 BePTT 純淨平板雙欄排版</span><span lang="en">Combines JPTT's quick push bar with BePTT's minimalist split-pane UI</span></li>
-              <li><span lang="zh-TW">遇到 2FA、水球、站內信或特殊畫面，一鍵滑開 80×24 原生終端接管</span><span lang="en">Built-in 80×24 ANSI terminal escape hatch for 2FA, mail, and posting</span></li>
-            </ul>
-          </div>
         </div>
       </div>
     </section>
@@ -981,38 +957,38 @@
         <div class="grid">
           <div class="feat" style="--c:var(--emerald)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
-            <h3><span lang="zh-TW">單一 App 零伺服器直連</span><span lang="en">Zero-Server Direct Connection</span></h3>
-            <p><span lang="zh-TW">透過原生外掛突破瀏覽器 CORS 與 WebSocket Origin 限制，直接由手機連線 <code>www.ptt.cc</code> 與 <code>wss://ws.ptt.cc/bbs</code>。</span><span lang="en">Native Swift &amp; Java plugins bypass browser CORS and inject the official WebSocket Origin directly from your phone.</span></p>
+            <h3><span lang="zh-TW">單一 App 直連＋系統金鑰自動登入</span><span lang="en">Zero-Server Direct &amp; Auto-Login</span></h3>
+            <p><span lang="zh-TW">原生直連 <code>www.ptt.cc</code> 與 <code>wss://ws.ptt.cc/bbs</code>；帳密加密存於 Apple Keychain / AndroidKeyStore，啟動即自動靜默連線。</span><span lang="en">Native Swift &amp; Java bridges connect directly to PTT over TLS with OS Keychain/Keystore encrypted silent auto-login.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--cyan)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></div>
-            <h3><span lang="zh-TW">自動分類膠囊與同標題追劇</span><span lang="en">Auto Category Pills &amp; Thread Jump</span></h3>
-            <p><span lang="zh-TW">進板自動抽出熱門分類（問卦、新聞、情報、心得）一鍵快篩；文章頁一鍵跳轉 <code>thread:</code> 同標題討論串，置底公告自動收合。</span><span lang="en">Automatically surfaces top board tags for one-tap filtering, collapses pinned notices, and jumps to full reply threads.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div>
+            <h3><span lang="zh-TW">全站與最愛熱門文章聚合</span><span lang="en">Hot Articles &amp; Time Filters</span></h3>
+            <p><span lang="zh-TW">免後端即時彙整全站與最愛高推文，提供 <code>6h / 24h / 3天</code> 即時篩選、看板快篩與右側省流量文章縮圖預覽。</span><span lang="en">Client-side hot feed across top &amp; favorite boards with instant 6h/24h/3d filtering, board chips, and thumbnail previews.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
-            <h3><span lang="zh-TW">推文雷達與樓層系統</span><span lang="en">Enhanced Push Filters &amp; Floors</span></h3>
-            <p><span lang="zh-TW">樓層編號、原 PO 標記、點擊任意 ID 只看該 ID 推文、同 ID 連續推文視覺分組、快速跳樓層與推文有圖篩選。</span><span lang="en">Floor numbers, OP badges, tap-any-ID filtering, consecutive same-author grouping, floor jump, and media-only filter.</span></p>
+            <h3><span lang="zh-TW">Live 追文、推文 ID 選單與直達底部</span><span lang="en">Live Mode, ID Sheet &amp; Jump Bottom</span></h3>
+            <p><span lang="zh-TW">15 秒自動更新 Live 追文、一鍵直達底部看最新留言、長推文自動分段送出，點任一 ID 即可篩選、搜文、寄信或封鎖。</span><span lang="en">15s auto-refresh, one-tap jump to latest comment, auto-split long pushes, and a push-user action sheet for filter/search/mail/block.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--indigo)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
-            <h3><span lang="zh-TW">集中相冊與自動開圖</span><span lang="en">Unified Album Lightbox</span></h3>
-            <p><span lang="zh-TW">彙整本文與全部推文中的圖片成單一相冊燈箱，自動剝離 Referer 解決 Imgur 破圖，並支援省流量點擊展開模式。</span><span lang="en">Collects every image across body and pushes into one zoomable lightbox with no-referrer loading and data-saver toggle.</span></p>
+            <h3><span lang="zh-TW">集中相冊、瀏覽紀錄與 #AID 直達</span><span lang="en">Unified Album, History &amp; #AID Jump</span></h3>
+            <p><span lang="zh-TW">整合本文與推文圖片於單一燈箱（<code>no-referrer</code> 防破圖）；自動留存 100 篇瀏覽紀錄，貼上 <code>#AID</code> 或網址一鍵直達文章。</span><span lang="en">One zoomable lightbox for all body &amp; push images, 100-item reading history, and instant #AID / PTT URL direct jump.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--rose)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
-            <h3><span lang="zh-TW">#AID 直推與 80×24 終端機</span><span lang="en">#AID Push &amp; 80×24 Terminal</span></h3>
-            <p><span lang="zh-TW">登入後於文章頁直接推／噓／→（附即時 Big5 位元組計數）、同步 PTT 我的最愛，並可隨時切換至觸控原生 BBS 終端機。</span><span lang="en">Push/boo directly via deterministic 48-bit #AID lookup with live Big5 byte counter, sync favorites, or open the full ANSI terminal.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg></div>
+            <h3><span lang="zh-TW">看板發文、文章回文與 PTT 站內信</span><span lang="en">Post, Reply &amp; Native Mailbox</span></h3>
+            <p><span lang="zh-TW">支援分類發文與引文回文（自動保存本機草稿），並內建完整 PTT 站內信箱，可直接閱讀、回覆、寫信與刪信。</span><span lang="en">Compose board posts &amp; replies with auto-saved drafts, plus a full cached PTT Mailbox for reading, replying, sending, and deleting mail.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--emerald)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
-            <h3><span lang="zh-TW">三主題、黑名單與全裝置響應</span><span lang="en">3 Themes, Blacklist &amp; Split-Pane</span></h3>
-            <p><span lang="zh-TW">深邃暗黑 / 純黑 OLED / 清爽淺色、4 段字體微調、封鎖作者 ID 與標題關鍵字；手機單欄、平板雙欄、桌面三欄一次到位。</span><span lang="en">Dark, pure OLED black, and Light themes, 4 font sizes, local mute lists, and adaptive phone/tablet/desktop layouts.</span></p>
+            <h3><span lang="zh-TW">行動手勢、iOS 動態字級與高對比三主題</span><span lang="en">Mobile Gestures &amp; 3 Themes</span></h3>
+            <p><span lang="zh-TW">下拉更新、右滑返回、Android 返回鍵防誤退、iPhone 動態字級；深邃暗黑 / 純黑 OLED / WCAG 高對比淺色隨心切換。</span><span lang="en">Pull-to-refresh, swipe-right back, Android non-exit back stack, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.</span></p>
           </div>
         </div>
       </div>
@@ -1047,14 +1023,14 @@
             </div>
           </div>
 
-          <div class="term-preview">
-            <div class="term-bar">
-              <span>wss://ws.ptt.cc/bbs · 80×24 ANSI</span>
-              <span style="color:var(--emerald)">● Direct TLS</span>
+          <div class="term-preview" style="background:#f4f6fa;">
+            <div class="term-bar" style="background:#ffffff;color:#475569;border-bottom:1px solid rgba(15,23,42,0.1);">
+              <span>MinPtt · 日間高對比淺色三欄</span>
+              <span style="color:#047857">● Direct TLS</span>
             </div>
             <picture>
-              <source srcset="./screenshots/desktop-terminal.webp" type="image/webp" />
-              <img src="./screenshots/desktop-terminal.png" alt="MinPtt 原生 80x24 PTT BBS 終端機畫面" />
+              <source srcset="./screenshots/desktop-light.webp" type="image/webp" />
+              <img src="./screenshots/desktop-light.png" alt="MinPtt 高對比淺色主題三欄介面" />
             </picture>
           </div>
         </div>
@@ -1083,18 +1059,18 @@
                 </picture>
               </div>
             </div>
-            <figcaption><span lang="zh-TW">最愛與熱門看板</span><span lang="en">Favorites &amp; Hot Boards</span></figcaption>
+            <figcaption><span lang="zh-TW">看板、收藏與瀏覽紀錄</span><span lang="en">Boards, Bookmarks &amp; History</span></figcaption>
           </figure>
           <figure>
             <div class="frame">
               <div>
                 <picture>
                   <source srcset="./screenshots/mobile-list.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-list.png" alt="文章列表與自動分類快篩" loading="lazy" />
+                  <img src="./screenshots/mobile-list.png" alt="熱門文章與即時時間篩選" loading="lazy" />
                 </picture>
               </div>
             </div>
-            <figcaption><span lang="zh-TW">分類快篩與文章列表</span><span lang="en">Articles &amp; Category Pills</span></figcaption>
+            <figcaption><span lang="zh-TW">熱門文章與縮圖快篩</span><span lang="en">Hot Articles &amp; Time Filter</span></figcaption>
           </figure>
           <figure>
             <div class="frame light-frame">
@@ -1326,8 +1302,8 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
             <p><span lang="zh-TW">透過 AltStore 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code> 只要設定一次；之後只要手機與電腦（AltServer）連在同一個 Wi-Fi，AltStore 就會在背景自動續簽（解決免費帳號 7 天限制）並推送新版更新通知。</span><span lang="en">Subscribe once to our AltStore source URL. Whenever your iPhone and computer (running AltServer) share the same Wi-Fi, AltStore automatically refreshes the 7-day signature in the background and notifies you of new MinPtt releases.</span></p>
           </details>
           <details class="faq-item">
-            <summary><span lang="zh-TW">為什麼不直接用免登入看文，還要內建 80×24 BBS 終端機？</span><span lang="en">Why include a full 80×24 BBS terminal alongside the modern reader?</span></summary>
-            <p><span lang="zh-TW">免登入閱讀極快且零門檻，但推文、同步「我的最愛」、處理 2FA 兩步驟驗證、收站內信、水球或投票都必須走原生 BBS 協議。內建觸控友善終端機讓你在現代化介面推文之餘，遇到任何 PTT 特殊提示畫面也能隨時直接接管，絕不卡死。</span><span lang="en">Guest web mode makes browsing instant, while pushing comments, syncing favorites, 2FA, mail, and posting require native BBS protocol. The built-in touch terminal guarantees you are never stuck on unexpected PTT prompts.</span></p>
+            <summary><span lang="zh-TW">每次重新打開 App 都要重新輸入帳號密碼嗎？</span><span lang="en">Do I have to type my PTT password every time I open the app?</span></summary>
+            <p><span lang="zh-TW">不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，啟動 App 或回到前景時自動靜默續連，支援完整 2FA 與重複登入提示處理。</span><span lang="en">No. Credentials are stored encrypted locally in Apple Keychain (iOS) or AndroidKeyStore AES-256-GCM (Android), enabling silent auto-login on startup and automatic foreground reconnect with full 2FA support.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？</span><span lang="en">Will updating Android APK via Obtainium wipe my favorites or blacklist?</span></summary>

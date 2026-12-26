@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from '@capacitor/core';
 import type { BbsAuthStatus, MailDetail, MailSummary, PushType } from '../../shared/types';
-import { splitPushText } from '../../shared/aid';
+import { getBig5ByteLength, splitPushText } from '../../shared/aid';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -13,6 +13,17 @@ import {
   parseMailListLines,
   parseMailPagerFooter,
 } from './mailParser';
+import {
+  choosePushOptionKey,
+  detectBbsRestriction,
+  getBottomPromptText,
+  isBoardListScreen,
+  isEditorScreen,
+  isMainMenuScreen,
+  isNewMultilineCommentScreen,
+  isPushConfirmPrompt,
+  isPushTextInputPrompt,
+} from './prompts';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
 
@@ -678,15 +689,48 @@ export class PttBbsSession {
     this.setStatus('logged_in', `已登入（${this.username ?? '未知'}）`);
   }
 
+  private getScreenLines(): string[] {
+    const lines: string[] = [];
+    for (let r = 0; r < 24; r++) {
+      lines.push(this.screen.getLineText(r));
+    }
+    return lines;
+  }
+
+  private async waitForLines(
+    predicate: (lines: string[]) => boolean,
+    timeoutMs = 10_000,
+  ): Promise<string[]> {
+    const initial = this.getScreenLines();
+    if (predicate(initial)) return initial;
+
+    return new Promise<string[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('等待 PTT 回應逾時，請稍後重試'));
+      }, timeoutMs);
+
+      const check = () => {
+        const lines = this.getScreenLines();
+        if (predicate(lines)) {
+          clearTimeout(timer);
+          resolve(lines);
+        } else {
+          this.screenWaiters.push(check);
+        }
+      };
+      this.screenWaiters.push(check);
+    });
+  }
+
   private async ensureMainMenu(): Promise<void> {
     for (let i = 0; i < 6; i++) {
-      const text = this.screen.getPlainText();
-      if (text.includes('【主功能表】') || text.includes('(F)avorite')) return;
+      const lines = this.getScreenLines();
+      if (isMainMenuScreen(lines)) return;
+      const snap = this.screen.getPlainText();
       this.sendRaw(KEY_LEFT);
-      await this.waitForScreenUpdate(text, 700);
+      await this.waitForScreenUpdate(snap, 700);
     }
-    const finalText = this.screen.getPlainText();
-    if (!finalText.includes('【主功能表】') && !finalText.includes('(F)avorite')) {
+    if (!isMainMenuScreen(this.getScreenLines())) {
       throw new Error('無法返回 PTT 主選單，請重新登入後再試');
     }
   }
@@ -737,97 +781,111 @@ export class PttBbsSession {
     this.sendRaw(`${board}\r`);
     await this.waitForScreenUpdate(beforeEnter, 1_500);
 
-    for (let i = 0; i < 4; i++) {
-      const t = this.screen.getPlainText();
-      if (t.includes('滿十八歲') || t.includes('滿18歲')) {
+    for (let i = 0; i < 5; i++) {
+      const lines = this.getScreenLines();
+      if (isBoardListScreen(lines)) return;
+      const full = lines.join('\n');
+      const bottom = getBottomPromptText(lines);
+      if (full.includes('滿十八歲') || full.includes('滿18歲')) {
+        const snap = this.screen.getPlainText();
         this.sendRaw('y\r');
-        await this.waitForScreenUpdate(t, 800);
-      } else if (t.includes('請按任意鍵繼續') || t.includes('按任意鍵繼續')) {
+        await this.waitForScreenUpdate(snap, 900);
+      } else if (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續')) {
+        const snap = this.screen.getPlainText();
         this.sendRaw(' ');
-        await this.waitForScreenUpdate(t, 800);
+        await this.waitForScreenUpdate(snap, 900);
       } else {
-        break;
+        await this.delay(180);
       }
+    }
+
+    if (!isBoardListScreen(this.getScreenLines())) {
+      throw new Error(`無法進入 ${board} 板，請確認看板名稱或連線狀態`);
     }
   }
 
   private async writeEditorAndPublish(body: string): Promise<void> {
-    await this.waitForCondition(
-      (t) =>
-        t.includes('編輯文章') ||
-        t.includes('^X') ||
-        t.includes('Ctrl-X') ||
-        t.includes('第 1 行') ||
-        t.includes('游標移動'),
-      6_000,
-    );
-    await this.delay(140);
+    await this.waitForLines((lines) => isEditorScreen(lines), 6_000);
+    await this.delay(150);
 
-    const lines = body.replace(/\r\n/g, '\n').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      this.sendRaw(`${lines[i]}\r`);
+    const bodyLines = body.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < bodyLines.length; i++) {
+      this.sendRaw(`${bodyLines[i]}\r`);
       if (i % 8 === 7) {
         await this.delay(55);
       }
     }
-    await this.delay(150);
+    await this.delay(160);
 
     this.sendRaw(KEY_CTRL_X);
-    await this.waitForCondition(
-      (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
-      5_000,
-    );
-    this.sendRaw('s\r');
+    await this.waitForLines((lines) => {
+      const full = lines.join('\n');
+      return full.includes('確定要儲存檔案嗎') || full.includes('檔案處理') || full.includes('儲存檔案');
+    }, 5_000);
 
-    for (let step = 0; step < 8; step++) {
-      await this.delay(240);
-      const t = this.screen.getPlainText();
-      if (
-        t.includes('文章選讀') ||
-        t.includes('看板《') ||
-        t.includes('【主功能表】') ||
-        t.includes('(F)avorite')
-      ) {
+    // One-shot flags prevent re-answering echoed prompts on pttbbs' 檔案處理 screen
+    let sentSave = false;
+    let sentAnon = false;
+    let sentSign = false;
+    let sentConfirm = false;
+
+    for (let step = 0; step < 12; step++) {
+      const lines = this.getScreenLines();
+      if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
         break;
       }
-      if (t.includes('字數不足') || t.includes('行數不足') || t.includes('文章太短')) {
+
+      const full = lines.join('\n');
+      const bottom = getBottomPromptText(lines);
+
+      if (
+        bottom.includes('字數不足') ||
+        bottom.includes('行數不足') ||
+        bottom.includes('文章太短')
+      ) {
         this.sendRaw(' ');
         throw new Error('文章內容過短，未達本板發文門檻');
       }
-      if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔') || t.includes('簽名檔')) {
-        this.sendRaw('0\r');
-      } else if (t.includes('確定') && (t.includes('[y/N]') || t.includes('[Y/n]'))) {
-        this.sendRaw('y\r');
-      } else if (
-        t.includes('請按任意鍵繼續') ||
-        t.includes('按任意鍵繼續') ||
-        t.includes('發表完成') ||
-        t.includes('獲得')
-      ) {
-        this.sendRaw(' ');
+
+      if (!sentSave && (full.includes('確定要儲存檔案嗎') || full.includes('檔案處理'))) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('s\r');
+        sentSave = true;
+        await this.waitForScreenUpdate(snap, 1_200);
+        continue;
       }
+      if (!sentAnon && full.includes('請輸入你想用的ID')) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('r\r');
+        sentAnon = true;
+        await this.waitForScreenUpdate(snap, 900);
+        continue;
+      }
+      if (!sentSign && (full.includes('x=隨機') || full.includes('選擇簽名檔') || bottom.includes('簽名檔'))) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('0\r');
+        sentSign = true;
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
+      }
+      if (!sentConfirm && isPushConfirmPrompt(lines)) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('y\r');
+        sentConfirm = true;
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
+      }
+      if (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續') || full.includes('獲得')) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw(' ');
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
+      }
+
+      await this.delay(240);
     }
 
     await this.ensureMainMenu().catch(() => {});
-  }
-
-  private detectPostRestriction(screenText: string): string | null {
-    if (screenText.includes('水桶')) return '你目前在本板水桶中，無法發文或回文';
-    if (screenText.includes('登入次數不足')) return '登入次數尚未達本板發文門檻';
-    if (screenText.includes('發文數不足')) return '有效文章篇數尚未達本板發文門檻';
-    if (screenText.includes('退文') || screenText.includes('劣文')) {
-      return '退文篇數超過本板發文限制';
-    }
-    if (
-      screenText.includes('禁止發表') ||
-      screenText.includes('禁止回應') ||
-      screenText.includes('唯讀') ||
-      screenText.includes('無法發表') ||
-      screenText.includes('不開放發文')
-    ) {
-      return '此看板目前不開放發表或回覆文章';
-    }
-    return null;
   }
 
   /**
@@ -849,59 +907,81 @@ export class PttBbsSession {
 
     const fullTitle =
       category && !rawTitle.startsWith('[') ? `[${category}] ${rawTitle}` : rawTitle;
+    if (getBig5ByteLength(fullTitle) > 44) {
+      throw new Error('文章標題過長（PTT 上限為 22 個中文字／44 Bytes），請稍微精簡標題');
+    }
 
     return this.runQueuedOp(`正在發表文章至 ${board} 板...`, async () => {
       try {
         await this.enterBoard(board);
         this.sendRaw(KEY_CTRL_P);
 
+        let sentCategorySkip = false;
         let sentTitle = false;
-        for (let step = 0; step < 8; step++) {
-          const text = await this.waitForCondition(
-            (t) =>
-              t.includes('標題：') ||
-              t.includes('標  題') ||
-              t.includes('類別') ||
-              t.includes('選擇文章分類') ||
-              t.includes('按任意鍵繼續') ||
-              t.includes('編輯文章') ||
-              t.includes('^X') ||
-              t.includes('Ctrl-X') ||
-              Boolean(this.detectPostRestriction(t)),
-            6_000,
-          );
 
-          const restriction = this.detectPostRestriction(text);
-          if (restriction) {
+        for (let step = 0; step < 10; step++) {
+          const lines = await this.waitForLines((l) => {
+            const full = l.join('\n');
+            const bottom = getBottomPromptText(l);
+            const inPostScreen = full.includes('發表文章於【');
+            const hasTitlePrompt =
+              inPostScreen &&
+              (full.includes('標題：') || full.includes('標題:') || full.includes('標  題'));
+            const hasTemplatePrompt =
+              full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
+            return (
+              isEditorScreen(l) ||
+              hasTemplatePrompt ||
+              (!sentTitle && hasTitlePrompt) ||
+              (!sentCategorySkip && !sentTitle && inPostScreen) ||
+              (!inPostScreen &&
+                (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續'))) ||
+              Boolean(detectBbsRestriction(l))
+            );
+          }, 6_000);
+
+          const restriction = detectBbsRestriction(lines);
+          if (restriction && restriction !== 'RATE_LIMIT') {
             this.sendRaw(' ');
             throw new Error(restriction);
           }
-          if (text.includes('編輯文章') || text.includes('^X') || text.includes('Ctrl-X')) {
+          if (isEditorScreen(lines)) {
             break;
           }
-          if (text.includes('範本') && (text.includes('[Y/n]') || text.includes('[y/N]'))) {
+
+          const full = lines.join('\n');
+          const bottom = getBottomPromptText(lines);
+          const inPostScreen = full.includes('發表文章於【');
+
+          if (full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw('n\r');
-            await this.waitForScreenUpdate(snap, 800);
+            await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (text.includes('按任意鍵繼續')) {
+          if (!inPostScreen && (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
-            await this.waitForScreenUpdate(snap, 800);
+            await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!sentTitle && (text.includes('標題：') || text.includes('標  題'))) {
+          if (
+            inPostScreen &&
+            !sentTitle &&
+            (full.includes('標題：') || full.includes('標題:') || full.includes('標  題'))
+          ) {
             const snap = this.screen.getPlainText();
             this.sendRaw(`${fullTitle}\r`);
             sentTitle = true;
             await this.waitForScreenUpdate(snap, 1_200);
             continue;
           }
-          if (!sentTitle && (text.includes('類別') || text.includes('分類'))) {
+          if (inPostScreen && !sentCategorySkip) {
             const snap = this.screen.getPlainText();
+            // Blank Enter skips preset category so we enter our clean [分類] 標題 directly
             this.sendRaw('\r');
-            await this.waitForScreenUpdate(snap, 900);
+            sentCategorySkip = true;
+            await this.waitForScreenUpdate(snap, 1_000);
             continue;
           }
           await this.delay(200);
@@ -934,6 +1014,9 @@ export class PttBbsSession {
     const body = params.body.replace(/\r\n/g, '\n');
     if (!board || !aid) throw new Error('缺少看板或文章代碼，無法回文');
     if (!body.trim()) throw new Error('請輸入回文內容');
+    if (customTitle && getBig5ByteLength(customTitle) > 44) {
+      throw new Error('回文標題過長（PTT 上限為 22 個中文字／44 Bytes），請稍微精簡標題');
+    }
 
     return this.runQueuedOp(`正在回覆 ${board} 板文章...`, async () => {
       try {
@@ -941,8 +1024,8 @@ export class PttBbsSession {
         const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
         const beforeAid = this.screen.getPlainText();
         this.sendRaw(`${aidCmd}\r`);
-        const boardScreen = await this.waitForScreenUpdate(beforeAid, 1_500);
-        if (boardScreen.includes('找不到這個文章代碼')) {
+        await this.waitForScreenUpdate(beforeAid, 1_500);
+        if (getBottomPromptText(this.getScreenLines()).includes('找不到這個文章代碼')) {
           throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
         }
 
@@ -952,41 +1035,42 @@ export class PttBbsSession {
         let respondedQuote = false;
 
         for (let step = 0; step < 10; step++) {
-          const text = await this.waitForCondition(
-            (t) =>
-              t.includes('回應至') ||
-              t.includes('(F)看板') ||
-              t.includes('採用原標題') ||
-              t.includes('標題：') ||
-              t.includes('引用原文') ||
-              t.includes('按任意鍵繼續') ||
-              t.includes('編輯文章') ||
-              t.includes('^X') ||
-              t.includes('Ctrl-X') ||
-              Boolean(this.detectPostRestriction(t)),
-            6_000,
-          );
+          const lines = await this.waitForLines((l) => {
+            const bottom = getBottomPromptText(l);
+            const full = l.join('\n');
+            return (
+              isEditorScreen(l) ||
+              (!respondedDest && (bottom.includes('回應至') || bottom.includes('(F)看板'))) ||
+              (!respondedTitle && bottom.includes('採用原標題')) ||
+              (!respondedQuote && bottom.includes('引用原文')) ||
+              bottom.includes('任意鍵繼續') ||
+              full.includes('請按任意鍵繼續') ||
+              Boolean(detectBbsRestriction(l))
+            );
+          }, 6_000);
 
-          const restriction = this.detectPostRestriction(text);
-          if (restriction) {
+          const restriction = detectBbsRestriction(lines);
+          if (restriction && restriction !== 'RATE_LIMIT') {
             this.sendRaw(' ');
             throw new Error(restriction);
           }
-          if (text.includes('編輯文章') || text.includes('^X') || text.includes('Ctrl-X')) {
+          if (isEditorScreen(lines)) {
             break;
           }
-          if (!respondedDest && (text.includes('回應至') || text.includes('(F)看板'))) {
+
+          const bottom = getBottomPromptText(lines);
+          if (!respondedDest && (bottom.includes('回應至') || bottom.includes('(F)看板'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw('f\r');
             respondedDest = true;
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!respondedTitle && text.includes('採用原標題')) {
+          if (!respondedTitle && bottom.includes('採用原標題')) {
             const snap = this.screen.getPlainText();
             if (customTitle) {
               this.sendRaw('n\r');
-              await this.waitForCondition((t) => t.includes('標題'), 4_000);
+              await this.waitForLines((l) => getBottomPromptText(l).includes('標題'), 4_000);
               this.sendRaw(`${customTitle}\r`);
             } else {
               this.sendRaw('y\r');
@@ -995,14 +1079,14 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!respondedQuote && text.includes('引用原文')) {
+          if (!respondedQuote && bottom.includes('引用原文')) {
             const snap = this.screen.getPlainText();
             this.sendRaw(params.quoteOriginal ? 'y\r' : 'n\r');
             respondedQuote = true;
             await this.waitForScreenUpdate(snap, 1_000);
             continue;
           }
-          if (text.includes('按任意鍵繼續')) {
+          if (bottom.includes('任意鍵繼續') || lines.join('\n').includes('請按任意鍵繼續')) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 800);
@@ -1023,8 +1107,10 @@ export class PttBbsSession {
   }
 
   /**
-   * Push comment(s) to an article. Automatically splits comments exceeding 46 Big5 bytes
-   * into line 1 (user's chosen push/boo/arrow) + continuation lines (arrow `→`).
+   * Push comment(s) to an article. Supports BOTH classic PTT single-line push (safely
+   * auto-split at 34 Big5 bytes so IP-recording boards never truncate) AND PTT's 2026
+   * multiline comment system, matching strictly on bottom prompt lines (22..23) so
+   * board article titles can never cause false confirmations.
    */
   async pushArticle(
     board: string,
@@ -1033,10 +1119,12 @@ export class PttBbsSession {
     text: string,
     onProgress?: (sent: number, total: number) => void,
   ): Promise<number> {
-    const chunks = splitPushText(text, 46);
-    if (chunks.length === 0) {
+    const cleanText = text.replace(/\r?\n/g, ' ').trim();
+    if (!cleanText) {
       throw new Error('推文內容不可為空');
     }
+    // 34 Big5 bytes stays safe on IP-recording aligned boards (avoiding vkey_purge truncation)
+    const classicChunks = splitPushText(cleanText, 34);
 
     return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
       try {
@@ -1045,84 +1133,118 @@ export class PttBbsSession {
         const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
         const beforeAid = this.screen.getPlainText();
         this.sendRaw(`${aidCmd}\r`);
-        const boardScreen = await this.waitForScreenUpdate(beforeAid, 1_500);
+        await this.waitForScreenUpdate(beforeAid, 1_500);
 
-        if (boardScreen.includes('找不到這個文章代碼')) {
+        if (getBottomPromptText(this.getScreenLines()).includes('找不到這個文章代碼')) {
           throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
         }
 
-        for (let idx = 0; idx < chunks.length; idx++) {
-          const chunk = chunks[idx];
+        let sentLinesTotal = 0;
+
+        for (let idx = 0; idx < classicChunks.length; idx++) {
+          const chunk = classicChunks[idx];
           const lineType: PushType = idx === 0 ? type : 'arrow';
-          onProgress?.(idx + 1, chunks.length);
-          if (chunks.length > 1) {
-            this.setStatus('busy', `正在送出第 ${idx + 1}/${chunks.length} 行推文...`);
+          onProgress?.(idx + 1, classicChunks.length);
+          if (classicChunks.length > 1) {
+            this.setStatus('busy', `正在送出第 ${idx + 1}/${classicChunks.length} 行推文...`);
           }
 
           let sent = false;
+          let handledAsMultiline = false;
+
           for (let attempt = 0; attempt < 2 && !sent; attempt++) {
             this.sendRaw('X');
-            const promptScreen = await this.waitForCondition(
-              (t) =>
-                t.includes('您覺得這篇文章') ||
-                t.includes('使用 →') ||
-                t.includes('禁止推薦') ||
-                t.includes('太快了') ||
-                t.includes('發文數不足') ||
-                t.includes('登入次數不足') ||
-                t.includes('只加→註解'),
-              6_000,
-            );
+            const promptLines = await this.waitForLines((l) => {
+              const bottom = getBottomPromptText(l);
+              return (
+                isNewMultilineCommentScreen(l) ||
+                bottom.includes('您覺得這篇') ||
+                bottom.includes('加註方式') ||
+                isPushTextInputPrompt(l) ||
+                Boolean(detectBbsRestriction(l))
+              );
+            }, 6_000);
 
-            if (
-              promptScreen.includes('禁止推薦') ||
-              promptScreen.includes('發文數不足') ||
-              promptScreen.includes('登入次數不足')
-            ) {
-              this.sendRaw(' ');
-              throw new Error('此看板或文章限制推文權限');
-            }
-            if (promptScreen.includes('太快了')) {
+            const restriction = detectBbsRestriction(promptLines);
+            if (restriction === 'RATE_LIMIT') {
               this.sendRaw(' ');
               if (idx > 0 && attempt === 0) {
-                // Brief cooldown wait before retrying continuation line
-                await this.delay(1400);
+                await this.delay(5_200);
                 continue;
               }
               throw new Error(
                 idx > 0
-                  ? `已送出前 ${idx} 行，後續推文觸發冷卻時間`
-                  : '推文冷卻時間尚未結束，請稍候再試',
+                  ? `已送出前 ${idx} 行，後續推文觸發看板冷卻限制`
+                  : '推文冷卻時間尚未結束，請稍候幾秒再試',
               );
             }
+            if (restriction) {
+              this.sendRaw(' ');
+              throw new Error(restriction);
+            }
 
-            if (promptScreen.includes('您覺得這篇文章')) {
-              const choice = lineType === 'push' ? '1' : lineType === 'boo' ? '2' : '3';
+            const bottomLine = promptLines[23] || promptLines[22] || '';
+
+            // Path A: PTT 2026 multiline comment system (direct or via 只留言 rating prompt)
+            if (isNewMultilineCommentScreen(promptLines) || bottomLine.includes('只留言')) {
+              if (!isNewMultilineCommentScreen(promptLines)) {
+                const choice = choosePushOptionKey(lineType, bottomLine);
+                this.sendRaw(choice);
+                await this.waitForLines((l) => isNewMultilineCommentScreen(l), 5_000);
+              }
+              const multiLines = splitPushText(cleanText, 62).slice(0, 15);
+              this.sendRaw(`${multiLines.join('\t')}\r`);
+              await this.waitForLines(
+                (l) => isPushConfirmPrompt(l) || l.join('\n').includes('確定要送出嗎'),
+                5_000,
+              );
+              const beforeCommit = this.screen.getPlainText();
+              this.sendRaw('y\r');
+              await this.waitForLines(
+                (l) => isBoardListScreen(l) || this.screen.getPlainText() !== beforeCommit,
+                5_000,
+              );
+              sentLinesTotal = multiLines.length;
+              sent = true;
+              handledAsMultiline = true;
+              break;
+            }
+
+            // Path B: Classic PTT single-line push (bottom line 23 prompt strictly matched)
+            if (bottomLine.includes('您覺得這篇') || bottomLine.includes('加註方式')) {
+              const choice = choosePushOptionKey(lineType, bottomLine);
               this.sendRaw(choice);
-              await this.delay(180);
+              // Wait until PTT actually transitions to the `推/噓/→ id: ` input line!
+              await this.waitForLines((l) => isPushTextInputPrompt(l), 4_000);
             }
 
             this.sendRaw(`${chunk}\r`);
-            const confirmScreen = await this.waitForCondition(
-              (t) => t.includes('確定[y/N]') || t.includes('確定[Y/n]') || t.includes('確定'),
+            await this.waitForLines((l) => isPushConfirmPrompt(l), 5_000);
+
+            const beforeConfirm = this.screen.getPlainText();
+            this.sendRaw('y\r');
+            // Wait until PTT actually commits and returns to the board list footer!
+            await this.waitForLines(
+              (l) =>
+                isBoardListScreen(l) ||
+                (!isPushConfirmPrompt(l) && this.screen.getPlainText() !== beforeConfirm),
               5_000,
             );
-            if (confirmScreen.includes('確定')) {
-              const beforeConfirm = this.screen.getPlainText();
-              this.sendRaw('y\r');
-              await this.waitForScreenUpdate(beforeConfirm, 1_200);
-            }
+
+            sentLinesTotal++;
             sent = true;
           }
 
-          if (idx + 1 < chunks.length) {
-            await this.delay(750);
+          if (handledAsMultiline) break;
+
+          if (idx + 1 < classicChunks.length) {
+            await this.delay(950);
           }
         }
 
         await this.ensureMainMenu().catch(() => {});
         this.setStatus('logged_in', `推文已送出至 ${board}`);
-        return chunks.length;
+        return sentLinesTotal;
       } catch (err) {
         this.sendRaw(`${KEY_LEFT}${KEY_LEFT}`);
         await this.delay(180);

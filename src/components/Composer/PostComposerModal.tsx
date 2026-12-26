@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
+import { getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useBackHandler } from '../../lib/backButton';
 
@@ -133,6 +134,12 @@ export function PostComposerModal({
   const isReply = target.kind === 'reply';
   const lineCount = body ? body.split('\n').length : 0;
   const charCount = body.trim().length;
+  const effectiveTitle =
+    !isReply && category && !title.trim().startsWith('[')
+      ? `[${category}] ${title.trim()}`
+      : title.trim();
+  const titleBytes = getBig5ByteLength(effectiveTitle);
+  const titleTooLong = titleBytes > 44;
   const needsLogin = !bbs.isAuthenticated && !bbs.hasSavedCredentials;
 
   const handleClearDraft = () => {
@@ -242,7 +249,7 @@ export function PostComposerModal({
             )}
             <button
               type="submit"
-              disabled={submitting || (!isReply && !title.trim()) || !body.trim()}
+              disabled={submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-40"
             >
               {submitting ? (
@@ -306,7 +313,11 @@ export function PostComposerModal({
           )}
 
           {/* Title Input */}
-          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 focus-within:border-[var(--accent)]">
+          <div
+            className={`flex items-center gap-2 rounded-xl border bg-[var(--bg-app)] px-3 py-2 focus-within:border-[var(--accent)] ${
+              titleTooLong ? 'border-rose-500/60' : 'border-[var(--border-subtle)]'
+            }`}
+          >
             {!isReply && category && !title.trim().startsWith('[') && (
               <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
                 [{category}]
@@ -320,6 +331,13 @@ export function PostComposerModal({
               disabled={submitting}
               className="min-w-0 flex-1 bg-transparent text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
+            <span
+              className={`font-mono-num shrink-0 text-[0.6875rem] ${
+                titleTooLong ? 'font-bold text-rose-400' : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {titleBytes}/44B
+            </span>
           </div>
 
           {/* Reply Quote Toggle */}

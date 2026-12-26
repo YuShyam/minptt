@@ -841,7 +841,6 @@ function MinPttAppShell() {
               label: '設定',
               icon: Settings,
               active: mobileScreen === 'settings',
-              dotColor: bbs.isAuthenticated ? 'bg-emerald-400' : undefined,
               onClick: () => setMobileScreen('settings'),
             },
           ].map((item) => (

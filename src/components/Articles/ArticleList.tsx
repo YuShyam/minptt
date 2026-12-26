@@ -214,7 +214,7 @@ export function ArticleList({
     }
   }, [board, hotMode]);
 
-  // Politely hydrate JPTT-style right-side image thumbnails for Hot Articles (48KB capped on native)
+  // Politely hydrate right-side image thumbnails for Hot Articles (48KB capped on native)
   useEffect(() => {
     if (!isHotFeed || !settings.autoLoadImages || articles.length === 0) return;
     return hydrateHotThumbnails({
@@ -228,7 +228,7 @@ export function ArticleList({
     });
   }, [isHotFeed, articles, settings.autoLoadImages, settings.over18Confirmed]);
 
-  // Extract top categories present in loaded articles (JPTT+ instant category pills!)
+  // Extract top categories present in loaded articles for instant category pills
   const topCategories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const a of articles) {
@@ -831,7 +831,7 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Article Rows (JPTT dense clarity + BePTT polish) */}
+        {/* Article Rows */}
         {!requiresOver18 && visibleArticles.length > 0 && (
           <div className="divide-y divide-[var(--border-subtle)]">
             {visibleArticles.map((art) => {
@@ -939,7 +939,7 @@ export function ArticleList({
                     </div>
                   </div>
 
-                  {/* JPTT-style right-side thumbnail for Hot Articles */}
+                  {/* Right-side thumbnail preview for Hot Articles */}
                   {thumbUrl && (
                     <div className="mt-0.5 h-[56px] w-[74px] shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                       <img

@@ -61,7 +61,7 @@ export function extractBestThumbnail(detail: ArticleDetail): string | null {
 /**
  * Politely hydrate preview thumbnails for the top hot articles in the background
  * (concurrency = 3) so the hot articles feed renders immediately and fills in
- * JPTT-style image thumbnails smoothly without blocking initial paint.
+ * Politely hydrates right-side image thumbnails for Hot Articles smoothly without blocking initial paint.
  */
 export function hydrateHotThumbnails(options: {
   articles: ArticleSummary[];
