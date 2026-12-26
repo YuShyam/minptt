@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { BoardInfo } from '../../../shared/types';
+import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { isValidBoardName } from '../../../shared/aid';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
@@ -191,8 +192,36 @@ export function BoardsPanel({
         </div>
       </div>
 
-      {/* Segmented Tabs */}
+      {/* Quick Hot Articles Entry */}
       <div className="px-3 pt-3">
+        <button
+          type="button"
+          onClick={() => onSelectBoard(HOT_ARTICLES_BOARD)}
+          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
+            selectedBoard === HOT_ARTICLES_BOARD
+              ? 'border-rose-500/40 bg-gradient-to-r from-rose-500/18 to-amber-500/12 text-[var(--text-primary)] shadow-xs'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/70 text-[var(--text-primary)] hover:border-rose-500/30 hover:bg-[var(--bg-hover)]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500 to-amber-500 text-white shadow-xs">
+              <Flame className="h-3.5 w-3.5" />
+            </span>
+            <span>
+              <span className="block text-xs font-bold leading-tight">熱門文章</span>
+              <span className="block text-[10px] text-[var(--text-muted)]">
+                即時聚合全站與最愛高推文
+              </span>
+            </span>
+          </span>
+          <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">
+            HOT
+          </span>
+        </button>
+      </div>
+
+      {/* Segmented Tabs */}
+      <div className="px-3 pt-2.5">
         <div className="grid grid-cols-3 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
           <button
             type="button"

@@ -1,5 +1,13 @@
 import { isValidArticleId, isValidBoardName } from '../shared/aid.js';
-import type { ArticleDetail, BoardInfo, BoardPageResponse } from '../shared/types.js';
+import { getHotSearchQuery, rankHotArticles, selectHotScanBoards } from '../shared/hotRank.js';
+import type {
+  ArticleDetail,
+  ArticleSummary,
+  BoardInfo,
+  BoardPageResponse,
+  HotArticlesMode,
+  HotArticlesResponse,
+} from '../shared/types.js';
 import { parseArticle, parseBoardPage, parseHotBoards } from './pttParser.js';
 
 const PTT_BASE = 'https://www.ptt.cc';
@@ -157,4 +165,103 @@ export async function getArticleDetail(options: {
     cache.set(cacheKey, detail, 15_000);
   }
   return detail;
+}
+
+const HOT_ARTICLES_TTL_MS = 180_000;
+const HOT_CONCURRENCY = 5;
+
+export async function getHotArticles(options: {
+  mode: HotArticlesMode;
+  favorites?: string[];
+  over18?: boolean;
+  refresh?: boolean;
+}): Promise<HotArticlesResponse> {
+  const { mode, favorites = [], over18 = true, refresh = false } = options;
+  const cleanFavs = favorites
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0 && isValidBoardName(f))
+    .slice(0, 20);
+
+  const favKey =
+    mode === 'favorites' || mode === 'burst'
+      ? cleanFavs.map((f) => f.toLowerCase()).join(',')
+      : '';
+  const cacheKey = `hot-articles:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;
+
+  if (!refresh) {
+    const cached = cache.get<HotArticlesResponse>(cacheKey);
+    if (cached) return cached;
+  }
+
+  let hotBoards: BoardInfo[] = [];
+  if (mode !== 'favorites') {
+    try {
+      hotBoards = await getHotBoards(false);
+    } catch {
+      hotBoards = [];
+    }
+  }
+
+  const targetBoards = selectHotScanBoards({ mode, hotBoards, favorites: cleanFavs });
+  if (targetBoards.length === 0) {
+    return {
+      mode,
+      articles: [],
+      scannedBoards: [],
+      skippedOver18Boards: [],
+      failedBoards: [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  const query = getHotSearchQuery(mode);
+  const boardNuserMap = new Map<string, number>();
+  for (const b of hotBoards) {
+    boardNuserMap.set(b.name.toLowerCase(), b.nuser);
+  }
+
+  const collected: ArticleSummary[] = [];
+  const scannedBoards: string[] = [];
+  const skippedOver18Boards: string[] = [];
+  const failedBoards: string[] = [];
+
+  for (let i = 0; i < targetBoards.length; i += HOT_CONCURRENCY) {
+    const batch = targetBoards.slice(i, i + HOT_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (board) => {
+        try {
+          const page = await getBoardArticles({
+            board,
+            query,
+            over18,
+            refresh,
+          });
+          if (page.requiresOver18) {
+            skippedOver18Boards.push(board);
+            return;
+          }
+          scannedBoards.push(board);
+          collected.push(...page.articles);
+        } catch {
+          failedBoards.push(board);
+        }
+      }),
+    );
+  }
+
+  if (scannedBoards.length === 0 && skippedOver18Boards.length === 0 && failedBoards.length > 0) {
+    throw new Error('無法連線至 PTT 彙整熱門文章，請稍後重試');
+  }
+
+  const result: HotArticlesResponse = {
+    mode,
+    articles: rankHotArticles(collected, { mode, boardNuserMap }),
+    scannedBoards,
+    skippedOver18Boards,
+    failedBoards,
+    updatedAt: Date.now(),
+  };
+
+  cache.set(cacheKey, result, HOT_ARTICLES_TTL_MS);
+  return result;
 }

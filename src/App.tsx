@@ -1,20 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
+  Flame,
   List,
   Settings,
   Terminal,
   User,
   X,
 } from 'lucide-react';
-import type { ArticleDetail, ArticleSummary, BoardInfo } from '../shared/types';
+import type {
+  ArticleDetail,
+  ArticleSummary,
+  BoardInfo,
+  HotArticlesMode,
+} from '../shared/types';
+import { HOT_ARTICLES_BOARD } from '../shared/types';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
-import { fetchArticleDetail, fetchBoardPage, fetchHotBoards } from './api/pttApi';
+import { fetchArticleDetail, fetchBoardPage, fetchHotArticles, fetchHotBoards } from './api/pttApi';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
-import { ArticleList } from './components/Articles/ArticleList';
+import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import { ArticleReader } from './components/Reader/ArticleReader';
 import { LoginModal } from './components/Terminal/LoginModal';
 import { BbsTerminalModal } from './components/Terminal/BbsTerminalModal';
@@ -23,18 +30,34 @@ import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
 
 type MobileScreen = 'boards' | 'articles' | 'reader' | 'settings';
 
-function parseHashRoute(): { board: string; articleId: string | null } {
+interface SelectedArticleRef {
+  board: string;
+  id: string;
+}
+
+function parseHashRoute(): { board: string; article: SelectedArticleRef | null } {
   const hash = window.location.hash.replace(/^#\/?/, '').trim();
-  if (!hash) return { board: 'Stock', articleId: null };
+  if (!hash) return { board: 'Stock', article: null };
   const parts = hash.split('/').filter(Boolean);
-  const board = decodeURIComponent(parts[0] || 'Stock');
+  const first = decodeURIComponent(parts[0] || 'Stock');
+  if (first === '_hot' || first === HOT_ARTICLES_BOARD) {
+    const artBoard = parts[1] ? decodeURIComponent(parts[1]) : null;
+    const artId = parts[2] ? decodeURIComponent(parts[2]) : null;
+    return {
+      board: HOT_ARTICLES_BOARD,
+      article: artBoard && artId ? { board: artBoard, id: artId } : null,
+    };
+  }
   const articleId = parts[1] ? decodeURIComponent(parts[1]) : null;
-  return { board, articleId };
+  return {
+    board: first,
+    article: articleId ? { board: first, id: articleId } : null,
+  };
 }
 
 function MinPttAppShell() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
-  const { settings, updateSettings, markRead } = useAppStore();
+  const { settings, favorites, updateSettings, markRead } = useAppStore();
   const bbs = useBbsSession();
 
   // Hot boards
@@ -43,8 +66,10 @@ function MinPttAppShell() {
   const [hotError, setHotError] = useState<string | null>(null);
   const [boardTab, setBoardTab] = useState<BoardTab>('favorites');
 
-  // Active board & articles
+  // Active board & articles (selectedBoard can be HOT_ARTICLES_BOARD for virtual hot feed)
   const [selectedBoard, setSelectedBoard] = useState<string>(initialRoute.board);
+  const [hotMode, setHotMode] = useState<HotArticlesMode>('all');
+  const [hotMeta, setHotMeta] = useState<HotFeedMeta | null>(null);
   const [activeQuery, setActiveQuery] = useState<string>('');
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
   const [pinnedArticles, setPinnedArticles] = useState<ArticleSummary[]>([]);
@@ -55,29 +80,49 @@ function MinPttAppShell() {
   const [requiresOver18, setRequiresOver18] = useState(false);
 
   // Active article reader
-  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(initialRoute.articleId);
+  const [selectedArticle, setSelectedArticle] = useState<SelectedArticleRef | null>(
+    initialRoute.article,
+  );
   const [articleDetail, setArticleDetail] = useState<ArticleDetail | null>(null);
   const [loadingArticle, setLoadingArticle] = useState(false);
   const [articleError, setArticleError] = useState<string | null>(null);
 
   // Responsive navigation & modals
   const [mobileScreen, setMobileScreen] = useState<MobileScreen>(
-    initialRoute.articleId ? 'reader' : 'articles',
+    initialRoute.article ? 'reader' : 'articles',
   );
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
+  const selectedArticleKey = selectedArticle
+    ? `${selectedArticle.board}:${selectedArticle.id}`
+    : null;
+
+  const hotBoardsRef = useRef<BoardInfo[]>(hotBoards);
+  hotBoardsRef.current = hotBoards;
+  const favoritesRef = useRef<string[]>(favorites);
+  favoritesRef.current = favorites;
+  const favoritesKey = useMemo(() => favorites.join(','), [favorites]);
+
   // Sync URL hash
   useEffect(() => {
-    const nextHash = selectedArticleId
-      ? `#/${encodeURIComponent(selectedBoard)}/${encodeURIComponent(selectedArticleId)}`
-      : `#/${encodeURIComponent(selectedBoard)}`;
+    let nextHash: string;
+    if (selectedBoard === HOT_ARTICLES_BOARD) {
+      nextHash = selectedArticle
+        ? `#/_hot/${encodeURIComponent(selectedArticle.board)}/${encodeURIComponent(selectedArticle.id)}`
+        : '#/_hot';
+    } else {
+      nextHash = selectedArticle
+        ? `#/${encodeURIComponent(selectedBoard)}/${encodeURIComponent(selectedArticle.id)}`
+        : `#/${encodeURIComponent(selectedBoard)}`;
+    }
     if (window.location.hash !== nextHash) {
       window.history.replaceState(null, '', nextHash);
     }
-  }, [selectedBoard, selectedArticleId]);
+  }, [selectedBoard, selectedArticle]);
 
   const loadHot = useCallback(async (refresh = false) => {
     setLoadingHot(true);
@@ -102,7 +147,12 @@ function MinPttAppShell() {
   const loadBoard = useCallback(
     async (
       board: string,
-      opts: { query?: string; refresh?: boolean; over18Override?: boolean } = {},
+      opts: {
+        query?: string;
+        refresh?: boolean;
+        over18Override?: boolean;
+        hotModeOverride?: HotArticlesMode;
+      } = {},
     ) => {
       const seq = ++boardReqSeqRef.current;
       const query = opts.query ?? '';
@@ -111,6 +161,39 @@ function MinPttAppShell() {
       setBoardError(null);
       setRequiresOver18(false);
       try {
+        if (board === HOT_ARTICLES_BOARD) {
+          const mode = opts.hotModeOverride ?? hotMode;
+          const res = await fetchHotArticles({
+            mode,
+            hotBoards: hotBoardsRef.current,
+            favorites: favoritesRef.current,
+            over18,
+            refresh: Boolean(opts.refresh),
+            onProgress: (partial) => {
+              if (seq !== boardReqSeqRef.current) return;
+              setArticles(partial.articles);
+              setPinnedArticles([]);
+              setPrevPage(null);
+              setHotMeta({
+                scannedCount: partial.scannedBoards.length,
+                skippedOver18Boards: partial.skippedOver18Boards,
+                updatedAt: partial.updatedAt,
+              });
+            },
+          });
+          if (seq !== boardReqSeqRef.current) return;
+          setArticles(res.articles);
+          setPinnedArticles([]);
+          setPrevPage(null);
+          setHotMeta({
+            scannedCount: res.scannedBoards.length,
+            skippedOver18Boards: res.skippedOver18Boards,
+            updatedAt: res.updatedAt,
+          });
+          return;
+        }
+
+        setHotMeta(null);
         const res = await fetchBoardPage({
           board,
           query: query || null,
@@ -137,15 +220,25 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed],
+    [settings.over18Confirmed, hotMode],
   );
 
   useEffect(() => {
     loadBoard(selectedBoard, { query: activeQuery });
   }, [selectedBoard, activeQuery, loadBoard]);
 
+  // Reload hot favorites feed when the user edits favorites while viewing it
+  const prevFavKeyRef = useRef(favoritesKey);
+  useEffect(() => {
+    if (prevFavKeyRef.current === favoritesKey) return;
+    prevFavKeyRef.current = favoritesKey;
+    if (selectedBoard === HOT_ARTICLES_BOARD && hotMode === 'favorites') {
+      loadBoard(HOT_ARTICLES_BOARD, { hotModeOverride: 'favorites' });
+    }
+  }, [favoritesKey, selectedBoard, hotMode, loadBoard]);
+
   const loadMoreArticles = useCallback(async () => {
-    if (!prevPage || loadingMore) return;
+    if (selectedBoard === HOT_ARTICLES_BOARD || !prevPage || loadingMore) return;
     setLoadingMore(true);
     try {
       const res = await fetchBoardPage({
@@ -155,8 +248,8 @@ function MinPttAppShell() {
         over18: settings.over18Confirmed,
       });
       setArticles((prev) => {
-        const seen = new Set(prev.map((a) => a.id));
-        const next = res.articles.filter((a) => !seen.has(a.id));
+        const seen = new Set(prev.map((a) => `${a.board}:${a.id}`));
+        const next = res.articles.filter((a) => !seen.has(`${a.board}:${a.id}`));
         return [...prev, ...next];
       });
       setPrevPage(res.prevPage);
@@ -204,10 +297,10 @@ function MinPttAppShell() {
   );
 
   useEffect(() => {
-    if (selectedArticleId) {
-      loadArticle(selectedBoard, selectedArticleId);
+    if (selectedArticle) {
+      loadArticle(selectedArticle.board, selectedArticle.id);
     }
-  }, [selectedBoard, selectedArticleId, loadArticle]);
+  }, [selectedArticle, loadArticle]);
 
   const handleSelectBoard = (board: string) => {
     if (board.toLowerCase() !== selectedBoard.toLowerCase()) {
@@ -215,24 +308,32 @@ function MinPttAppShell() {
       setPinnedArticles([]);
       setPrevPage(null);
       setRequiresOver18(false);
+      setHotMeta(null);
     }
     setSelectedBoard(board);
     setActiveQuery('');
-    setSelectedArticleId(null);
+    setSelectedArticle(null);
     setArticleDetail(null);
     setMobileScreen('articles');
     setTabletDrawerOpen(false);
   };
 
+  const handleHotModeChange = (nextMode: HotArticlesMode) => {
+    if (nextMode === hotMode) return;
+    setArticles([]);
+    setHotMeta(null);
+    setHotMode(nextMode);
+  };
+
   const handleSelectArticle = (article: ArticleSummary) => {
-    setSelectedArticleId(article.id);
+    setSelectedArticle({ board: article.board, id: article.id });
     setMobileScreen('reader');
   };
 
   const handleSelectBookmark = (board: string, articleId: string) => {
     setSelectedBoard(board);
     setActiveQuery('');
-    setSelectedArticleId(articleId);
+    setSelectedArticle({ board, id: articleId });
     setMobileScreen('reader');
     setTabletDrawerOpen(false);
   };
@@ -240,12 +341,20 @@ function MinPttAppShell() {
   const handleConfirmOver18 = () => {
     updateSettings({ over18Confirmed: true });
     loadBoard(selectedBoard, { query: activeQuery, over18Override: true, refresh: true });
-    if (selectedArticleId) {
-      loadArticle(selectedBoard, selectedArticleId, { over18Override: true, refresh: true });
+    if (selectedArticle) {
+      loadArticle(selectedArticle.board, selectedArticle.id, { over18Override: true, refresh: true });
     }
   };
 
-  const handleSearchInBoard = (query: string) => {
+  const handleSearchInBoard = (query: string, targetBoard?: string) => {
+    if (targetBoard && targetBoard.toLowerCase() !== selectedBoard.toLowerCase()) {
+      setArticles([]);
+      setPinnedArticles([]);
+      setPrevPage(null);
+      setRequiresOver18(false);
+      setHotMeta(null);
+      setSelectedBoard(targetBoard);
+    }
     setActiveQuery(query);
     setMobileScreen('articles');
   };
@@ -265,7 +374,7 @@ function MinPttAppShell() {
         setTabletDrawerOpen(false);
       } else if (mobileScreen === 'reader') {
         setMobileScreen('articles');
-        setSelectedArticleId(null);
+        setSelectedArticle(null);
       } else if (mobileScreen === 'settings' || mobileScreen === 'boards') {
         setMobileScreen('articles');
       } else {
@@ -290,7 +399,9 @@ function MinPttAppShell() {
       if (e.key === 'j' || e.key === 'k') {
         const readable = articles.filter((a) => !a.isDeleted);
         if (readable.length === 0) return;
-        const curIdx = readable.findIndex((a) => a.id === selectedArticleId);
+        const curIdx = readable.findIndex(
+          (a) => `${a.board}:${a.id}` === selectedArticleKey,
+        );
         const nextIdx =
           e.key === 'j'
             ? curIdx < 0
@@ -299,10 +410,11 @@ function MinPttAppShell() {
             : curIdx <= 0
               ? 0
               : curIdx - 1;
-        setSelectedArticleId(readable[nextIdx].id);
+        const next = readable[nextIdx];
+        setSelectedArticle({ board: next.board, id: next.id });
       } else if (e.key === 'r') {
-        if (selectedArticleId) {
-          loadArticle(selectedBoard, selectedArticleId, { refresh: true });
+        if (selectedArticle) {
+          loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
         } else {
           loadBoard(selectedBoard, { query: activeQuery, refresh: true });
         }
@@ -316,7 +428,8 @@ function MinPttAppShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     articles,
-    selectedArticleId,
+    selectedArticle,
+    selectedArticleKey,
     selectedBoard,
     activeQuery,
     loginOpen,
@@ -475,7 +588,7 @@ function MinPttAppShell() {
 
         {/* Column 2: Article List (Mobile: when on 'articles', Tablet/Desktop: always visible) */}
         <section
-          className={`h-full shrink-0 border-r border-[var(--border-subtle)] md:block md:w-[350px] lg:w-[385px] ${
+          className={`h-full min-w-0 shrink-0 overflow-hidden border-r border-[var(--border-subtle)] md:block md:w-[350px] lg:w-[385px] ${
             mobileScreen === 'articles' ? 'block w-full' : 'hidden'
           }`}
         >
@@ -484,14 +597,19 @@ function MinPttAppShell() {
             boardTitle={activeBoardInfo?.title}
             articles={articles}
             pinnedArticles={pinnedArticles}
-            selectedArticleId={selectedArticleId}
+            selectedArticleKey={selectedArticleKey}
             loading={loadingBoard}
             loadingMore={loadingMore}
             error={boardError}
             requiresOver18={requiresOver18}
             activeQuery={activeQuery}
-            hasMore={Boolean(prevPage)}
+            hasMore={!isHotFeed && Boolean(prevPage)}
             showMenuButton={true}
+            isHotFeed={isHotFeed}
+            hotMode={hotMode}
+            hotMeta={hotMeta}
+            onHotModeChange={handleHotModeChange}
+            onOpenHotFeed={() => handleSelectBoard(HOT_ARTICLES_BOARD)}
             onOpenBoardsDrawer={() => {
               if (window.innerWidth < 768) {
                 setMobileScreen('boards');
@@ -521,15 +639,16 @@ function MinPttAppShell() {
             onBack={() => {
               setMobileScreen('articles');
               if (window.innerWidth < 768) {
-                setSelectedArticleId(null);
+                setSelectedArticle(null);
               }
             }}
             onRefresh={() => {
-              if (selectedArticleId) {
-                loadArticle(selectedBoard, selectedArticleId, { refresh: true });
+              if (selectedArticle) {
+                loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
               }
             }}
             onSearchInBoard={handleSearchInBoard}
+            onSelectBoard={handleSelectBoard}
             onOpenLogin={() => setLoginOpen(true)}
             onOpenTerminal={() => setTerminalOpen(true)}
           />
@@ -549,8 +668,8 @@ function MinPttAppShell() {
             },
             {
               id: 'articles',
-              label: selectedBoard,
-              icon: List,
+              label: isHotFeed ? '熱門文章' : selectedBoard,
+              icon: isHotFeed ? Flame : List,
               active: mobileScreen === 'articles',
               onClick: () => setMobileScreen('articles'),
             },

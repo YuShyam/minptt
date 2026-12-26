@@ -1,5 +1,13 @@
-import type { ArticleDetail, BoardInfo, BoardPageResponse } from '../../shared/types';
+import type {
+  ArticleDetail,
+  ArticleSummary,
+  BoardInfo,
+  BoardPageResponse,
+  HotArticlesMode,
+  HotArticlesResponse,
+} from '../../shared/types';
 import { isValidArticleId, isValidBoardName } from '../../shared/aid';
+import { getHotSearchQuery, rankHotArticles, selectHotScanBoards } from '../../shared/hotRank';
 import { isNativeApp, PttNative } from '../native/pttNative';
 import { parseArticleDom, parseBoardPageDom, parseHotBoardsDom } from '../lib/pttHtmlParser';
 
@@ -158,4 +166,133 @@ export async function fetchArticleDetail(params: {
   return fetchJson<ArticleDetail>(
     `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(articleId)}?${qs.toString()}`,
   );
+}
+
+const HOT_ARTICLES_TTL_MS = 180_000;
+const HOT_CONCURRENCY = 5;
+
+export async function fetchHotArticles(params: {
+  mode: HotArticlesMode;
+  hotBoards?: BoardInfo[];
+  favorites?: string[];
+  over18?: boolean;
+  refresh?: boolean;
+  onProgress?: (partial: HotArticlesResponse) => void;
+}): Promise<HotArticlesResponse> {
+  const {
+    mode,
+    hotBoards: inputHotBoards = [],
+    favorites = [],
+    over18 = true,
+    refresh = false,
+    onProgress,
+  } = params;
+
+  const favKey =
+    mode === 'favorites' || mode === 'burst'
+      ? favorites.map((f) => f.trim().toLowerCase()).filter(Boolean).slice(0, 20).join(',')
+      : '';
+  const cacheKey = `hot-articles:${isNativeApp() ? 'native' : 'web'}:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;
+
+  if (!refresh) {
+    const cached = cacheGet<HotArticlesResponse>(cacheKey);
+    if (cached) return cached;
+  }
+
+  if (isNativeApp()) {
+    let hotBoards = inputHotBoards;
+    if (mode !== 'favorites' && hotBoards.length === 0) {
+      try {
+        hotBoards = await fetchHotBoards(false);
+      } catch {
+        hotBoards = [];
+      }
+    }
+
+    const targetBoards = selectHotScanBoards({ mode, hotBoards, favorites });
+    if (targetBoards.length === 0) {
+      return {
+        mode,
+        articles: [],
+        scannedBoards: [],
+        skippedOver18Boards: [],
+        failedBoards: [],
+        updatedAt: Date.now(),
+      };
+    }
+
+    const query = getHotSearchQuery(mode);
+    const boardNuserMap = new Map<string, number>();
+    for (const b of hotBoards) {
+      boardNuserMap.set(b.name.toLowerCase(), b.nuser);
+    }
+
+    const collected: ArticleSummary[] = [];
+    const scannedBoards: string[] = [];
+    const skippedOver18Boards: string[] = [];
+    const failedBoards: string[] = [];
+
+    for (let i = 0; i < targetBoards.length; i += HOT_CONCURRENCY) {
+      const batch = targetBoards.slice(i, i + HOT_CONCURRENCY);
+      await Promise.all(
+        batch.map(async (board) => {
+          try {
+            const page = await fetchBoardPage({
+              board,
+              query,
+              over18,
+              refresh,
+            });
+            if (page.requiresOver18) {
+              skippedOver18Boards.push(board);
+              return;
+            }
+            scannedBoards.push(board);
+            collected.push(...page.articles);
+          } catch {
+            failedBoards.push(board);
+          }
+        }),
+      );
+
+      if (onProgress && i + HOT_CONCURRENCY < targetBoards.length && collected.length > 0) {
+        onProgress({
+          mode,
+          articles: rankHotArticles(collected, { mode, boardNuserMap }),
+          scannedBoards: [...scannedBoards],
+          skippedOver18Boards: [...skippedOver18Boards],
+          failedBoards: [...failedBoards],
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
+    if (scannedBoards.length === 0 && skippedOver18Boards.length === 0 && failedBoards.length > 0) {
+      throw new Error('無法連線至 PTT 彙整熱門文章，請稍後重試');
+    }
+
+    const result: HotArticlesResponse = {
+      mode,
+      articles: rankHotArticles(collected, { mode, boardNuserMap }),
+      scannedBoards,
+      skippedOver18Boards,
+      failedBoards,
+      updatedAt: Date.now(),
+    };
+    cacheSet(cacheKey, result, HOT_ARTICLES_TTL_MS);
+    return result;
+  }
+
+  // Web / PWA relay fallback (uses identical ranking engine on the server)
+  const qs = new URLSearchParams();
+  qs.set('mode', mode);
+  qs.set('over18', over18 ? '1' : '0');
+  if (refresh) qs.set('refresh', '1');
+  if ((mode === 'favorites' || mode === 'burst') && favorites.length > 0) {
+    qs.set('favorites', favorites.slice(0, 20).join(','));
+  }
+
+  const result = await fetchJson<HotArticlesResponse>(`/api/articles/hot?${qs.toString()}`);
+  cacheSet(cacheKey, result, HOT_ARTICLES_TTL_MS);
+  return result;
 }

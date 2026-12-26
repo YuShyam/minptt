@@ -12,15 +12,23 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { ArticleSummary } from '../../../shared/types';
+import type { ArticleSummary, HotArticleItem, HotArticlesMode } from '../../../shared/types';
+import { HOT_ARTICLES_BOARD } from '../../../shared/types';
+import { formatRelativeAge } from '../../../shared/hotRank';
 import { useAppStore } from '../../store/useAppStore';
+
+export interface HotFeedMeta {
+  scannedCount: number;
+  skippedOver18Boards: string[];
+  updatedAt: number;
+}
 
 interface ArticleListProps {
   board: string;
   boardTitle?: string;
   articles: ArticleSummary[];
   pinnedArticles: ArticleSummary[];
-  selectedArticleId: string | null;
+  selectedArticleKey: string | null;
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -28,6 +36,11 @@ interface ArticleListProps {
   activeQuery: string;
   hasMore: boolean;
   showMenuButton?: boolean;
+  isHotFeed?: boolean;
+  hotMode?: HotArticlesMode;
+  hotMeta?: HotFeedMeta | null;
+  onHotModeChange?: (mode: HotArticlesMode) => void;
+  onOpenHotFeed?: () => void;
   onOpenBoardsDrawer?: () => void;
   onSelectArticle: (article: ArticleSummary) => void;
   onRefresh: () => void;
@@ -60,7 +73,7 @@ export function ArticleList({
   boardTitle,
   articles,
   pinnedArticles,
-  selectedArticleId,
+  selectedArticleKey,
   loading,
   loadingMore,
   error,
@@ -68,6 +81,11 @@ export function ArticleList({
   activeQuery,
   hasMore,
   showMenuButton,
+  isHotFeed = false,
+  hotMode = 'all',
+  hotMeta = null,
+  onHotModeChange,
+  onOpenHotFeed,
   onOpenBoardsDrawer,
   onSelectArticle,
   onRefresh,
@@ -77,7 +95,9 @@ export function ArticleList({
 }: ArticleListProps) {
   const [searchOpen, setSearchOpen] = useState(Boolean(activeQuery));
   const [searchInput, setSearchInput] = useState(activeQuery);
+  const [localHotFilter, setLocalHotFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
+  const [selectedHotBoard, setSelectedHotBoard] = useState<string>('__all__');
   const [showPinned, setShowPinned] = useState(false);
 
   const {
@@ -95,10 +115,15 @@ export function ArticleList({
     if (activeQuery) setSearchOpen(true);
   }, [activeQuery]);
 
-  // Reset category filter when switching board
+  // Reset filters when switching board or hot mode
   React.useEffect(() => {
     setSelectedCategory('__all__');
-  }, [board]);
+    setSelectedHotBoard('__all__');
+    setLocalHotFilter('');
+    if (board === HOT_ARTICLES_BOARD) {
+      setSearchOpen(false);
+    }
+  }, [board, hotMode]);
 
   // Extract top categories present in loaded articles (JPTT+ instant category pills!)
   const topCategories = useMemo(() => {
@@ -114,10 +139,24 @@ export function ArticleList({
       .map(([cat]) => cat);
   }, [articles]);
 
+  // Extract top boards represented in Hot Articles feed for 1-tap board slicing
+  const topHotBoards = useMemo(() => {
+    if (!isHotFeed) return [];
+    const counts = new Map<string, number>();
+    for (const a of articles) {
+      counts.set(a.board, (counts.get(a.board) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([name]) => name);
+  }, [articles, isHotFeed]);
+
   const { visibleArticles, hiddenCount } = useMemo(() => {
     let hidden = 0;
     const blockedAuthorSet = new Set(blockedAuthors.map((a) => a.toLowerCase()));
     const lowerKeywords = blockedKeywords.map((k) => k.toLowerCase());
+    const hotFilterLower = localHotFilter.trim().toLowerCase();
 
     const list = articles.filter((a) => {
       if (blockedAuthorSet.has(a.author.toLowerCase())) {
@@ -127,6 +166,20 @@ export function ArticleList({
       if (lowerKeywords.some((kw) => a.title.toLowerCase().includes(kw))) {
         hidden++;
         return false;
+      }
+      if (isHotFeed) {
+        if (selectedHotBoard !== '__all__' && a.board !== selectedHotBoard) {
+          return false;
+        }
+        if (
+          hotFilterLower &&
+          !a.title.toLowerCase().includes(hotFilterLower) &&
+          !a.board.toLowerCase().includes(hotFilterLower) &&
+          !a.author.toLowerCase().includes(hotFilterLower)
+        ) {
+          return false;
+        }
+        return true;
       }
       if (selectedCategory === '__boom__') {
         return a.pushScore >= 100 || a.pushRaw === '爆';
@@ -140,23 +193,50 @@ export function ArticleList({
       return true;
     });
     return { visibleArticles: list, hiddenCount: hidden };
-  }, [articles, blockedAuthors, blockedKeywords, selectedCategory]);
+  }, [
+    articles,
+    blockedAuthors,
+    blockedKeywords,
+    selectedCategory,
+    selectedHotBoard,
+    isHotFeed,
+    localHotFilter,
+  ]);
 
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isHotFeed) return;
     onSearch(searchInput.trim());
   };
 
   const handleClearSearch = () => {
+    if (isHotFeed) {
+      setLocalHotFilter('');
+      setSearchOpen(false);
+      return;
+    }
     setSearchInput('');
     onSearch('');
     setSearchOpen(false);
   };
 
-  const fav = isFavorite(board);
+  const fav = !isHotFeed && isFavorite(board);
+  const hotSubtitle = useMemo(() => {
+    if (!isHotFeed) return boardTitle;
+    if (loading && articles.length === 0) return '正在直連 PTT 即時彙整高推文…';
+    if (hotMeta && hotMeta.scannedCount > 0) {
+      const updated = formatRelativeAge(Math.floor(hotMeta.updatedAt / 1000));
+      return `已掃描 ${hotMeta.scannedCount} 個看板 · ${updated}更新`;
+    }
+    return hotMode === 'favorites'
+      ? '聚合您的最愛看板近期熱議'
+      : hotMode === 'burst'
+        ? '即時彙整各板最新爆文'
+        : '零伺服器直連 PTT 熱門看板聚合';
+  }, [isHotFeed, boardTitle, loading, articles.length, hotMeta, hotMode]);
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-app)]">
+    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)]">
       {/* Sticky Top Header */}
       <div className="pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 px-3 py-2.5">
@@ -173,38 +253,51 @@ export function ArticleList({
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
+                {isHotFeed && <Flame className="h-4 w-4 shrink-0 text-rose-400" />}
                 <h1 className="truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
-                  {board}
+                  {isHotFeed ? '熱門文章' : board}
                 </h1>
-                {activeQuery && (
+                {!isHotFeed && activeQuery && (
                   <span className="max-w-[140px] truncate rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-strong)]">
                     搜: {activeQuery}
                   </span>
                 )}
               </div>
-              {boardTitle && (
-                <p className="truncate text-[11px] text-[var(--text-muted)]">{boardTitle}</p>
+              {hotSubtitle && (
+                <p className="truncate text-[11px] text-[var(--text-muted)]">{hotSubtitle}</p>
               )}
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => toggleFavorite(board)}
-              title={fav ? '從最愛移除' : '加入最愛'}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
-                fav ? 'text-amber-400' : 'text-[var(--text-secondary)]'
-              }`}
-            >
-              <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
-            </button>
+            {!isHotFeed && onOpenHotFeed && (
+              <button
+                type="button"
+                onClick={onOpenHotFeed}
+                title="檢視全站熱門文章"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-400 transition hover:bg-rose-500/12 xl:hidden"
+              >
+                <Flame className="h-4 w-4" />
+              </button>
+            )}
+            {!isHotFeed && (
+              <button
+                type="button"
+                onClick={() => toggleFavorite(board)}
+                title={fav ? '從最愛移除' : '加入最愛'}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
+                  fav ? 'text-amber-400' : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
-              title="搜尋看板文章"
+              title={isHotFeed ? '過濾熱門文章標題或看板' : '搜尋看板文章'}
               className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
-                searchOpen || activeQuery
+                searchOpen || activeQuery || localHotFilter
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-strong)]'
                   : 'text-[var(--text-secondary)]'
               }`}
@@ -222,7 +315,35 @@ export function ArticleList({
           </div>
         </div>
 
-        {/* Collapsible Native PTT Search Bar */}
+        {/* Hot Feed Mode Selector */}
+        {isHotFeed && onHotModeChange && (
+          <div className="px-3 pb-2">
+            <div className="grid grid-cols-3 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
+              {(
+                [
+                  { id: 'all', label: '全站熱門' },
+                  { id: 'favorites', label: '最愛熱門' },
+                  { id: 'burst', label: '即時爆文' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onHotModeChange(m.id)}
+                  className={`rounded-lg py-1.5 transition ${
+                    hotMode === m.id
+                      ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Native PTT Search Bar (or Instant Local Filter in Hot Feed) */}
         {searchOpen && (
           <form onSubmit={handleSubmitSearch} className="border-t border-[var(--border-subtle)] px-3 py-2">
             <div className="flex items-center gap-1.5">
@@ -230,13 +351,19 @@ export function ArticleList({
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="搜尋標題、author:ID、recommend:50..."
+                  value={isHotFeed ? localHotFilter : searchInput}
+                  onChange={(e) =>
+                    isHotFeed ? setLocalHotFilter(e.target.value) : setSearchInput(e.target.value)
+                  }
+                  placeholder={
+                    isHotFeed
+                      ? '即時篩選標題、看板或作者...'
+                      : '搜尋標題、author:ID、recommend:50...'
+                  }
                   autoFocus
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
-                {searchInput && (
+                {(isHotFeed ? localHotFilter : searchInput) && (
                   <button
                     type="button"
                     onClick={handleClearSearch}
@@ -246,40 +373,75 @@ export function ArticleList({
                   </button>
                 )}
               </div>
-              <button
-                type="submit"
-                className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:brightness-110"
-              >
-                搜尋
-              </button>
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
-              {[
-                { label: '爆文 (100+)', q: 'recommend:100' },
-                { label: '推文 50+', q: 'recommend:50' },
-                { label: '推文 20+', q: 'recommend:20' },
-                { label: '依作者搜', q: 'author:' },
-              ].map((preset) => (
+              {!isHotFeed && (
                 <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => {
-                    setSearchInput(preset.q);
-                    if (!preset.q.endsWith(':')) {
-                      onSearch(preset.q);
-                    }
-                  }}
-                  className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                  type="submit"
+                  className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:brightness-110"
                 >
-                  {preset.label}
+                  搜尋
                 </button>
-              ))}
+              )}
             </div>
+            {!isHotFeed && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                {[
+                  { label: '爆文 (100+)', q: 'recommend:100' },
+                  { label: '推文 50+', q: 'recommend:50' },
+                  { label: '推文 20+', q: 'recommend:20' },
+                  { label: '依作者搜', q: 'author:' },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setSearchInput(preset.q);
+                      if (!preset.q.endsWith(':')) {
+                        onSearch(preset.q);
+                      }
+                    }}
+                    className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
         )}
 
-        {/* Instant Category & Popularity Filter Chips */}
-        {!requiresOver18 && articles.length > 0 && (
+        {/* Instant Board Filter Chips for Hot Feed */}
+        {isHotFeed && topHotBoards.length > 1 && (
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)]/60 px-3 py-2 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSelectedHotBoard('__all__')}
+              className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+                selectedHotBoard === '__all__'
+                  ? 'bg-[var(--accent)] text-slate-950'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              全部看板 ({articles.length})
+            </button>
+            {topHotBoards.map((bName) => (
+              <button
+                key={bName}
+                type="button"
+                onClick={() => setSelectedHotBoard(bName === selectedHotBoard ? '__all__' : bName)}
+                className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+                  selectedHotBoard === bName
+                    ? 'bg-[var(--text-primary)] text-[var(--bg-app)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {bName}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Instant Category & Popularity Filter Chips (Regular Board) */}
+        {!isHotFeed && !requiresOver18 && articles.length > 0 && (
           <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3 py-2 text-[11px]">
             <button
               type="button"
@@ -410,12 +572,12 @@ export function ArticleList({
               <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                 {pinnedArticles.map((art) => (
                   <button
-                    key={art.id}
+                    key={`${art.board}:${art.id}`}
                     type="button"
                     disabled={art.isDeleted}
                     onClick={() => onSelectArticle(art)}
                     className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
-                      selectedArticleId === art.id ? 'bg-[var(--bg-active)]' : ''
+                      selectedArticleKey === `${art.board}:${art.id}` ? 'bg-[var(--bg-active)]' : ''
                     }`}
                   >
                     <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
@@ -434,6 +596,26 @@ export function ArticleList({
           </div>
         )}
 
+        {/* Skipped 18+ Boards Banner in Hot Feed */}
+        {isHotFeed && hotMeta && hotMeta.skippedOver18Boards.length > 0 && (
+          <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200">
+            <span className="min-w-0 truncate">
+              已略過 {hotMeta.skippedOver18Boards.slice(0, 2).join('、')}
+              {hotMeta.skippedOver18Boards.length > 2
+                ? ` 等 ${hotMeta.skippedOver18Boards.length} 個`
+                : ''}{' '}
+              18+ 看板
+            </span>
+            <button
+              type="button"
+              onClick={onConfirmOver18}
+              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:brightness-110"
+            >
+              滿 18 歲並納入
+            </button>
+          </div>
+        )}
+
         {/* Hidden Blacklist Notice */}
         {hiddenCount > 0 && (
           <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-[11px] text-[var(--text-muted)]">
@@ -446,15 +628,17 @@ export function ArticleList({
         {!requiresOver18 && visibleArticles.length > 0 && (
           <div className="divide-y divide-[var(--border-subtle)]">
             {visibleArticles.map((art) => {
-              const selected = selectedArticleId === art.id;
+              const rowKey = `${art.board}:${art.id}`;
+              const selected = selectedArticleKey === rowKey;
               const read = isRead(art.board, art.id);
               const titleWithoutCat = art.category
                 ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
                 : art.title;
+              const hotItem = isHotFeed ? (art as HotArticleItem) : null;
 
               return (
                 <button
-                  key={art.id}
+                  key={rowKey}
                   type="button"
                   disabled={art.isDeleted}
                   onClick={() => onSelectArticle(art)}
@@ -505,10 +689,17 @@ export function ArticleList({
                     </div>
 
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                      {isHotFeed && (
+                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent-strong)]">
+                          {art.board}
+                        </span>
+                      )}
                       <span className="truncate font-medium text-[var(--text-secondary)]">
                         {art.author}
                       </span>
-                      <span className="font-mono-num shrink-0">{art.date}</span>
+                      <span className="font-mono-num shrink-0">
+                        {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
+                      </span>
                       {art.aid && (
                         <span className="font-mono-num ml-auto hidden opacity-60 group-hover:inline sm:inline">
                           {art.aid}
@@ -525,13 +716,17 @@ export function ArticleList({
         {/* Empty Filter Result */}
         {!requiresOver18 && !loading && articles.length > 0 && visibleArticles.length === 0 && (
           <div className="px-4 py-12 text-center text-xs text-[var(--text-muted)]">
-            目前篩選條件下沒有文章，試著切回「全部」或載入更多舊文。
+            目前篩選條件下沒有文章，試著切回「全部」或清除關鍵字。
           </div>
         )}
 
         {!requiresOver18 && !loading && !error && articles.length === 0 && (
           <div className="px-4 py-12 text-center text-xs text-[var(--text-muted)]">
-            {activeQuery ? `找不到符合「${activeQuery}」的文章` : '目前沒有可顯示的文章'}
+            {isHotFeed && hotMode === 'favorites'
+              ? '目前最愛看板中沒有近期高推文，請先收藏幾個活躍看板或切到「全站熱門」。'
+              : activeQuery
+                ? `找不到符合「${activeQuery}」的文章`
+                : '目前沒有可顯示的文章'}
           </div>
         )}
 

@@ -6,7 +6,8 @@ import type { Server as HttpServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getArticleDetail, getBoardArticles, getHotBoards } from './pttClient.js';
+import { getArticleDetail, getBoardArticles, getHotArticles, getHotBoards } from './pttClient.js';
+import type { HotArticlesMode } from '../shared/types.js';
 import { attachPttWsRelay } from './wsRelay.js';
 
 const app = new Hono();
@@ -34,6 +35,27 @@ app.get('/api/boards/hot', async (c) => {
     return c.json({ boards });
   } catch (err) {
     const message = err instanceof Error ? err.message : '無法取得熱門看板';
+    return c.json({ error: message }, 502);
+  }
+});
+
+app.get('/api/articles/hot', async (c) => {
+  try {
+    const rawMode = c.req.query('mode') || 'all';
+    const mode: HotArticlesMode =
+      rawMode === 'favorites' || rawMode === 'burst' ? rawMode : 'all';
+    const over18 = c.req.query('over18') !== '0';
+    const refresh = c.req.query('refresh') === '1';
+    const favParam = c.req.query('favorites') || '';
+    const favorites = favParam
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const data = await getHotArticles({ mode, favorites, over18, refresh });
+    return c.json(data);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '無法取得熱門文章';
     return c.json({ error: message }, 502);
   }
 });

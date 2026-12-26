@@ -33,7 +33,8 @@ interface ArticleReaderProps {
   showBackButton?: boolean;
   onBack?: () => void;
   onRefresh: () => void;
-  onSearchInBoard: (query: string) => void;
+  onSearchInBoard: (query: string, board?: string) => void;
+  onSelectBoard?: (board: string) => void;
   onOpenLogin: () => void;
   onOpenTerminal: () => void;
 }
@@ -67,6 +68,7 @@ export function ArticleReader({
   onBack,
   onRefresh,
   onSearchInBoard,
+  onSelectBoard,
   onOpenLogin,
   onOpenTerminal,
 }: ArticleReaderProps) {
@@ -281,9 +283,14 @@ export function ArticleReader({
           )}
           {article && (
             <>
-              <span className="shrink-0 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
+              <button
+                type="button"
+                onClick={() => onSelectBoard?.(article.board)}
+                title={`前往 ${article.board} 看板`}
+                className="shrink-0 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--accent-soft)]"
+              >
                 {article.board}
-              </span>
+              </button>
               {article.aid && (
                 <button
                   type="button"
@@ -304,7 +311,7 @@ export function ArticleReader({
             {article.cleanTitle && (
               <button
                 type="button"
-                onClick={() => onSearchInBoard(`thread:${article.cleanTitle}`)}
+                onClick={() => onSearchInBoard(`thread:${article.cleanTitle}`, article.board)}
                 title="搜尋同標題討論串"
                 className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
               >

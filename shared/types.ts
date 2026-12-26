@@ -94,6 +94,30 @@ export interface ArticleDetail {
   requiresOver18?: boolean;
 }
 
+export const HOT_ARTICLES_BOARD = '__HOT__';
+
+export type HotArticlesMode = 'all' | 'favorites' | 'burst';
+
+export interface HotArticleItem extends ArticleSummary {
+  /** Unix epoch seconds extracted from article id (M.<ts>.A.<hex>) */
+  createdAt: number;
+  /** Hours since creation at ranking time */
+  ageHours: number;
+  /** Computed time-decayed hotness score (higher = hotter) */
+  hotScore: number;
+  /** Optional board online user count for context */
+  boardNuser?: number;
+}
+
+export interface HotArticlesResponse {
+  mode: HotArticlesMode;
+  articles: HotArticleItem[];
+  scannedBoards: string[];
+  skippedOver18Boards: string[];
+  failedBoards: string[];
+  updatedAt: number;
+}
+
 export type BbsAuthStatus =
   | 'disconnected'
   | 'connecting'
