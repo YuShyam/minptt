@@ -1,0 +1,268 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+
+export type AppTheme = 'dark' | 'oled' | 'light';
+export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
+
+export interface BookmarkedArticle {
+  id: string;
+  board: string;
+  title: string;
+  author: string;
+  date: string;
+  savedAt: number;
+}
+
+export interface AppSettings {
+  theme: AppTheme;
+  fontSize: FontSizeScale;
+  autoLoadImages: boolean;
+  compactList: boolean;
+  over18Confirmed: boolean;
+  pwaBannerDismissed: boolean;
+}
+
+interface PersistedState {
+  favorites: string[];
+  bookmarks: BookmarkedArticle[];
+  readIds: Record<string, number>;
+  blockedAuthors: string[];
+  blockedKeywords: string[];
+  settings: AppSettings;
+}
+
+const STORAGE_KEY = 'minptt_state_v1';
+
+const DEFAULT_FAVORITES = [
+  'Gossiping',
+  'C_Chat',
+  'Stock',
+  'Tech_Job',
+  'Lifeismoney',
+  'NBA',
+  'Baseball',
+  'iOS',
+  'MobileComm',
+  'Beauty',
+  'Soft_Job',
+];
+
+const DEFAULT_STATE: PersistedState = {
+  favorites: DEFAULT_FAVORITES,
+  bookmarks: [],
+  readIds: {},
+  blockedAuthors: [],
+  blockedKeywords: [],
+  settings: {
+    theme: 'dark',
+    fontSize: 'md',
+    autoLoadImages: true,
+    compactList: false,
+    over18Confirmed: false,
+    pwaBannerDismissed: false,
+  },
+};
+
+function loadState(): PersistedState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_STATE;
+    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    return {
+      favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_FAVORITES,
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      readIds: parsed.readIds && typeof parsed.readIds === 'object' ? parsed.readIds : {},
+      blockedAuthors: Array.isArray(parsed.blockedAuthors) ? parsed.blockedAuthors : [],
+      blockedKeywords: Array.isArray(parsed.blockedKeywords) ? parsed.blockedKeywords : [],
+      settings: {
+        ...DEFAULT_STATE.settings,
+        ...(parsed.settings || {}),
+      },
+    };
+  } catch {
+    return DEFAULT_STATE;
+  }
+}
+
+interface AppStoreValue extends PersistedState {
+  toggleFavorite: (board: string) => void;
+  mergeFavorites: (boards: string[]) => void;
+  moveFavorite: (board: string, direction: -1 | 1) => void;
+  isFavorite: (board: string) => boolean;
+  toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
+  isBookmarked: (board: string, id: string) => boolean;
+  markRead: (board: string, id: string) => void;
+  isRead: (board: string, id: string) => boolean;
+  addBlockedAuthor: (author: string) => void;
+  removeBlockedAuthor: (author: string) => void;
+  addBlockedKeyword: (kw: string) => void;
+  removeBlockedKeyword: (kw: string) => void;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+  clearReadHistory: () => void;
+}
+
+const AppStoreContext = createContext<AppStoreValue | null>(null);
+
+export function AppStoreProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<PersistedState>(() => loadState());
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [state]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', state.settings.theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const color =
+        state.settings.theme === 'oled'
+          ? '#000000'
+          : state.settings.theme === 'light'
+            ? '#ffffff'
+            : '#0b0f17';
+      metaTheme.setAttribute('content', color);
+    }
+  }, [state.settings.theme]);
+
+  const toggleFavorite = useCallback((board: string) => {
+    setState((prev) => {
+      const exists = prev.favorites.some((b) => b.toLowerCase() === board.toLowerCase());
+      const favorites = exists
+        ? prev.favorites.filter((b) => b.toLowerCase() !== board.toLowerCase())
+        : [board, ...prev.favorites];
+      return { ...prev, favorites };
+    });
+  }, []);
+
+  const mergeFavorites = useCallback((boards: string[]) => {
+    setState((prev) => {
+      const seen = new Set(prev.favorites.map((b) => b.toLowerCase()));
+      const additions = boards.filter((b) => !seen.has(b.toLowerCase()));
+      return { ...prev, favorites: [...additions, ...prev.favorites] };
+    });
+  }, []);
+
+  const moveFavorite = useCallback((board: string, direction: -1 | 1) => {
+    setState((prev) => {
+      const idx = prev.favorites.indexOf(board);
+      if (idx < 0) return prev;
+      const target = idx + direction;
+      if (target < 0 || target >= prev.favorites.length) return prev;
+      const next = [...prev.favorites];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return { ...prev, favorites: next };
+    });
+  }, []);
+
+  const isFavorite = useCallback(
+    (board: string) => state.favorites.some((b) => b.toLowerCase() === board.toLowerCase()),
+    [state.favorites],
+  );
+
+  const toggleBookmark = useCallback((item: Omit<BookmarkedArticle, 'savedAt'>) => {
+    setState((prev) => {
+      const exists = prev.bookmarks.some((b) => b.board === item.board && b.id === item.id);
+      const bookmarks = exists
+        ? prev.bookmarks.filter((b) => !(b.board === item.board && b.id === item.id))
+        : [{ ...item, savedAt: Date.now() }, ...prev.bookmarks].slice(0, 200);
+      return { ...prev, bookmarks };
+    });
+  }, []);
+
+  const isBookmarked = useCallback(
+    (board: string, id: string) => state.bookmarks.some((b) => b.board === board && b.id === id),
+    [state.bookmarks],
+  );
+
+  const markRead = useCallback((board: string, id: string) => {
+    const key = `${board}:${id}`;
+    setState((prev) => {
+      if (prev.readIds[key]) return prev;
+      const entries = Object.entries(prev.readIds);
+      const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : prev.readIds;
+      return { ...prev, readIds: { ...trimmed, [key]: Date.now() } };
+    });
+  }, []);
+
+  const isRead = useCallback(
+    (board: string, id: string) => Boolean(state.readIds[`${board}:${id}`]),
+    [state.readIds],
+  );
+
+  const addBlockedAuthor = useCallback((author: string) => {
+    const clean = author.trim();
+    if (!clean) return;
+    setState((prev) => {
+      if (prev.blockedAuthors.includes(clean)) return prev;
+      return { ...prev, blockedAuthors: [clean, ...prev.blockedAuthors] };
+    });
+  }, []);
+
+  const removeBlockedAuthor = useCallback((author: string) => {
+    setState((prev) => ({
+      ...prev,
+      blockedAuthors: prev.blockedAuthors.filter((a) => a !== author),
+    }));
+  }, []);
+
+  const addBlockedKeyword = useCallback((kw: string) => {
+    const clean = kw.trim();
+    if (!clean) return;
+    setState((prev) => {
+      if (prev.blockedKeywords.includes(clean)) return prev;
+      return { ...prev, blockedKeywords: [clean, ...prev.blockedKeywords] };
+    });
+  }, []);
+
+  const removeBlockedKeyword = useCallback((kw: string) => {
+    setState((prev) => ({
+      ...prev,
+      blockedKeywords: prev.blockedKeywords.filter((k) => k !== kw),
+    }));
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+    }));
+  }, []);
+
+  const clearReadHistory = useCallback(() => {
+    setState((prev) => ({ ...prev, readIds: {} }));
+  }, []);
+
+  return (
+    <AppStoreContext.Provider
+      value={{
+        ...state,
+        toggleFavorite,
+        mergeFavorites,
+        moveFavorite,
+        isFavorite,
+        toggleBookmark,
+        isBookmarked,
+        markRead,
+        isRead,
+        addBlockedAuthor,
+        removeBlockedAuthor,
+        addBlockedKeyword,
+        removeBlockedKeyword,
+        updateSettings,
+        clearReadHistory,
+      }}
+    >
+      {children}
+    </AppStoreContext.Provider>
+  );
+}
+
+export function useAppStore(): AppStoreValue {
+  const ctx = useContext(AppStoreContext);
+  if (!ctx) throw new Error('useAppStore must be used inside AppStoreProvider');
+  return ctx;
+}

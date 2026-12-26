@@ -1,0 +1,288 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Image as ImageIcon,
+  Play,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { MediaItem } from '../../../shared/types';
+
+interface AutoImageProps {
+  url: string;
+  originalUrl: string;
+  autoLoad: boolean;
+  onOpenLightbox: (url: string) => void;
+  compact?: boolean;
+}
+
+export function AutoImage({
+  url,
+  originalUrl,
+  autoLoad,
+  onOpenLightbox,
+  compact = false,
+}: AutoImageProps) {
+  const [expanded, setExpanded] = useState(autoLoad);
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setExpanded(autoLoad);
+    setFailed(false);
+  }, [autoLoad, url]);
+
+  if (failed) {
+    return (
+      <a
+        href={originalUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-sky-400 hover:underline"
+      >
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">{originalUrl}</span>
+      </a>
+    );
+  }
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="my-1 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+      >
+        <ImageIcon className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+        點擊展開圖片
+      </button>
+    );
+  }
+
+  return (
+    <div className={`my-2 ${compact ? 'max-w-sm' : 'max-w-full'}`}>
+      <button
+        type="button"
+        onClick={() => onOpenLightbox(url)}
+        className="group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left"
+      >
+        {!loaded && (
+          <div className="flex h-36 w-60 animate-pulse items-center justify-center text-xs text-[var(--text-muted)]">
+            載入圖片中...
+          </div>
+        )}
+        <img
+          src={url}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className={`block h-auto object-contain transition duration-200 group-hover:brightness-105 ${
+            loaded ? 'opacity-100' : 'h-0 w-0 opacity-0'
+          } ${compact ? 'max-h-56 max-w-full' : 'max-h-[520px] max-w-full'}`}
+        />
+      </button>
+    </div>
+  );
+}
+
+export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) {
+  const [playing, setPlaying] = useState(false);
+
+  if (playing) {
+    return (
+      <div className="my-2.5 aspect-video w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black">
+        <iframe
+          src={`https://www.youtube.com/embed/${videoId}?autoplay=1`}
+          title="YouTube video"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          allowFullScreen
+          className="h-full w-full border-0"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="my-2.5 max-w-md overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+      <button
+        type="button"
+        onClick={() => setPlaying(true)}
+        className="group relative block aspect-video w-full overflow-hidden bg-black"
+      >
+        <img
+          src={`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`}
+          alt="YouTube thumbnail"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover opacity-85 transition group-hover:scale-105 group-hover:opacity-100"
+        />
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-600/95 text-white shadow-lg transition group-hover:scale-110">
+            <Play className="ml-0.5 h-5 w-5 fill-current" />
+          </div>
+        </div>
+      </button>
+      <div className="flex items-center justify-between px-3 py-2 text-xs">
+        <span className="truncate text-[var(--text-secondary)]">YouTube 影片 · {videoId}</span>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="ml-2 shrink-0 text-sky-400 hover:underline"
+        >
+          另開
+        </a>
+      </div>
+    </div>
+  );
+}
+
+interface ImageLightboxProps {
+  media: MediaItem[];
+  initialIndex: number;
+  onClose: () => void;
+}
+
+export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxProps) {
+  const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
+  const [zoomed, setZoomed] = useState(false);
+
+  const current = media[index];
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'ArrowRight') {
+        setZoomed(false);
+        setIndex((i) => (i + 1) % media.length);
+      } else if (e.key === 'ArrowLeft') {
+        setZoomed(false);
+        setIndex((i) => (i - 1 + media.length) % media.length);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [media.length, onClose]);
+
+  if (!current) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-black/95 text-white backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+    >
+      {/* Top Bar */}
+      <div className="pt-safe flex items-center justify-between border-b border-white/10 px-4 py-3">
+        <div className="min-w-0 text-xs">
+          <span className="font-mono-num font-bold text-emerald-400">
+            {index + 1} / {media.length}
+          </span>
+          <span className="ml-2 text-slate-300">
+            {current.source === 'body'
+              ? `內文圖片${current.author ? ` · ${current.author}` : ''}`
+              : `${current.floor}F 推文圖片 · ${current.author || ''}`}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setZoomed((z) => !z)}
+            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            title={zoomed ? '縮小' : '放大'}
+          >
+            {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+          </button>
+          <a
+            href={current.originalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            title="開啟原圖"
+          >
+            <ExternalLink className="h-4 w-4" />
+          </a>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            title="關閉 (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Image Stage */}
+      <div className="relative flex flex-1 items-center justify-center overflow-auto p-4">
+        {media.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setZoomed(false);
+              setIndex((i) => (i - 1 + media.length) % media.length);
+            }}
+            className="absolute left-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+          >
+            <ChevronLeft className="h-6 w-6" />
+          </button>
+        )}
+
+        <img
+          src={current.url}
+          alt=""
+          referrerPolicy="no-referrer"
+          onClick={() => setZoomed((z) => !z)}
+          className={`cursor-pointer rounded-lg transition-transform duration-200 ${
+            zoomed ? 'max-h-none max-w-none scale-125' : 'max-h-[82vh] max-w-full object-contain'
+          }`}
+        />
+
+        {media.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setZoomed(false);
+              setIndex((i) => (i + 1) % media.length);
+            }}
+            className="absolute right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+          >
+            <ChevronRight className="h-6 w-6" />
+          </button>
+        )}
+      </div>
+
+      {/* Thumbnail Strip */}
+      {media.length > 1 && (
+        <div className="pb-safe flex items-center justify-center gap-2 overflow-x-auto border-t border-white/10 px-4 py-2.5">
+          {media.map((m, idx) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                setZoomed(false);
+                setIndex(idx);
+              }}
+              className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
+                idx === index ? 'border-emerald-400 opacity-100' : 'border-transparent opacity-50 hover:opacity-80'
+              }`}
+            >
+              <img
+                src={m.url}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
