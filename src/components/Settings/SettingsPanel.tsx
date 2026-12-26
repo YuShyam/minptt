@@ -21,7 +21,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.3';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.0';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -396,9 +396,9 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
           </h3>
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
             <div className="min-w-0 flex-1">
-              <div className="text-[0.8125rem] font-semibold">清除已讀紀錄</div>
+              <div className="text-[0.8125rem] font-semibold">清除已讀與瀏覽紀錄</div>
               <div className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                重設文章列表中的已讀變暗狀態
+                重設文章已讀變暗狀態、上次樓層與瀏覽紀錄
               </div>
             </div>
             <button

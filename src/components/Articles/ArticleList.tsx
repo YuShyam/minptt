@@ -2,9 +2,11 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import {
   ChevronDown,
   ChevronRight,
+  CornerDownRight,
   EyeOff,
   Flame,
   Menu,
+  PenSquare,
   Pin,
   RefreshCw,
   Search,
@@ -19,6 +21,7 @@ import type {
   HotTimeWindow,
 } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
+import { parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { useBackHandler } from '../../lib/backButton';
@@ -61,6 +64,8 @@ interface ArticleListProps {
   onLoadMore: () => void;
   onSearch: (q: string) => void;
   onConfirmOver18: () => void;
+  onComposePost?: (board: string) => void;
+  onJumpToArticle?: (board: string, articleId: string) => void;
 }
 
 function getPushBadgeStyle(pushRaw: string, score: number): string {
@@ -108,6 +113,8 @@ export function ArticleList({
   onLoadMore,
   onSearch,
   onConfirmOver18,
+  onComposePost,
+  onJumpToArticle,
 }: ArticleListProps) {
   const [searchOpen, setSearchOpen] = useState(Boolean(activeQuery));
   const [searchInput, setSearchInput] = useState(activeQuery);
@@ -312,8 +319,24 @@ export function ArticleList({
     localHotFilter,
   ]);
 
+  const parsedSearchJump = useMemo(
+    () =>
+      parseArticleJumpTarget(
+        isHotFeed ? localHotFilter : searchInput,
+        isHotFeed ? null : board,
+      ),
+    [isHotFeed, localHotFilter, searchInput, board],
+  );
+
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    if (parsedSearchJump && parsedSearchJump.board && onJumpToArticle) {
+      onJumpToArticle(parsedSearchJump.board, parsedSearchJump.articleId);
+      setSearchInput('');
+      setLocalHotFilter('');
+      setSearchOpen(false);
+      return;
+    }
     if (isHotFeed) return;
     onSearch(searchInput.trim());
   };
@@ -396,6 +419,17 @@ export function ArticleList({
                 className="hidden h-9 w-9 items-center justify-center rounded-xl text-rose-400 transition active:scale-95 hover:bg-rose-500/12 md:flex xl:hidden"
               >
                 <Flame className="h-4 w-4" />
+              </button>
+            )}
+            {!isHotFeed && onComposePost && (
+              <button
+                type="button"
+                onClick={() => onComposePost(board)}
+                title={`在 ${board} 板發表文章`}
+                aria-label="發表文章"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+              >
+                <PenSquare className="h-4 w-4" />
               </button>
             )}
             {!isHotFeed && (
@@ -503,8 +537,8 @@ export function ArticleList({
                   }
                   placeholder={
                     isHotFeed
-                      ? '即時篩選標題、看板或作者...'
-                      : '搜尋標題、author:ID、recommend:50...'
+                      ? '篩選熱門文章，或貼上 #AID (看板) / 網址...'
+                      : '搜尋標題、author:ID、#AID 或網址...'
                   }
                   autoFocus
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-7 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
@@ -528,6 +562,20 @@ export function ArticleList({
                 </button>
               )}
             </div>
+            {parsedSearchJump && parsedSearchJump.board && onJumpToArticle && (
+              <button
+                type="submit"
+                className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    直達文章：{parsedSearchJump.board} · {parsedSearchJump.aid}
+                  </span>
+                </span>
+                <span className="font-mono-num shrink-0 text-[0.6875rem] opacity-80">開啟 ↵</span>
+              </button>
+            )}
             {!isHotFeed && (
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-[0.6875rem]">
                 {[

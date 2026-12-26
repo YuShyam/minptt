@@ -10,10 +10,13 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Layers,
+  Mail,
   MessageSquare,
   MoreHorizontal,
   Radio,
   RefreshCw,
+  Reply,
+  Search,
   Send,
   Share2,
   User,
@@ -48,6 +51,8 @@ interface ArticleReaderProps {
   onRefresh: () => void;
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
+  onComposeReply?: (article: ArticleDetail) => void;
+  onSendMailToUser?: (userId: string, subjectHint?: string) => void;
   onOpenLogin: () => void;
 }
 
@@ -72,6 +77,12 @@ function getFontSizeClass(scale: 'sm' | 'md' | 'lg' | 'xl'): string {
   }
 }
 
+interface PushUserSheetTarget {
+  userId: string;
+  isOp: boolean;
+  ip?: string;
+}
+
 interface PushRowProps {
   push: PushItem;
   sameAsPrev: boolean;
@@ -80,7 +91,7 @@ interface PushRowProps {
   isNew: boolean;
   fontSize: 'sm' | 'md' | 'lg' | 'xl';
   autoLoadImages: boolean;
-  onFilterUser: (userId: string) => void;
+  onSelectUser: (target: PushUserSheetTarget) => void;
   onOpenLightbox: (url: string) => void;
 }
 
@@ -142,7 +153,7 @@ const PushRow = React.memo(function PushRow({
   isNew,
   fontSize,
   autoLoadImages,
-  onFilterUser,
+  onSelectUser,
   onOpenLightbox,
 }: PushRowProps) {
   const tagColor =
@@ -190,8 +201,15 @@ const PushRow = React.memo(function PushRow({
             <div className="flex items-center gap-1.5 text-xs">
               <button
                 type="button"
-                onClick={() => onFilterUser(p.userId)}
-                title="點擊只看此 ID 在本篇的所有推文"
+                onClick={() => {
+                  const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+/);
+                  onSelectUser({
+                    userId: p.userId,
+                    isOp: p.isOp,
+                    ip: ipMatch ? ipMatch[1] : undefined,
+                  });
+                }}
+                title="點擊開啟此 ID 的快捷選單"
                 className="min-w-0 truncate font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
               >
                 {p.userId}
@@ -255,6 +273,8 @@ export function ArticleReader({
   onRefresh,
   onSearchInBoard,
   onSelectBoard,
+  onComposeReply,
+  onSendMailToUser,
   onOpenLogin,
 }: ArticleReaderProps) {
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
@@ -267,6 +287,7 @@ export function ArticleReader({
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
+  const [pushUserSheet, setPushUserSheet] = useState<PushUserSheetTarget | null>(null);
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [inPushZone, setInPushZone] = useState(false);
@@ -292,6 +313,8 @@ export function ArticleReader({
     toggleBookmark,
     blockedAuthors,
     addBlockedAuthor,
+    removeBlockedAuthor,
+    isBlockedAuthor,
     getLastReadFloor,
     setLastReadFloor,
   } = useAppStore();
@@ -301,17 +324,17 @@ export function ArticleReader({
     target: scrollEl,
     onRefresh,
     refreshing: loading,
-    enabled: Boolean(article) && lightboxIdx === null,
+    enabled: Boolean(article) && lightboxIdx === null && !pushUserSheet,
   });
 
   const swipeBack = useSwipeBack({
     target: readerRootEl,
     onBack: () => onBack?.(),
-    enabled: Boolean(showBackButton && onBack) && lightboxIdx === null,
+    enabled: Boolean(showBackButton && onBack) && lightboxIdx === null && !pushUserSheet,
     edgeOnly: false,
   });
 
-  // Android back-button overlays in priority order (LIFO: lightbox > menus > user filter)
+  // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter)
   useBackHandler(filterUserId !== null, () => {
     setFilterUserId(null);
   });
@@ -321,9 +344,21 @@ export function ArticleReader({
   useBackHandler(showMoreMenu, () => {
     setShowMoreMenu(false);
   });
+  useBackHandler(pushUserSheet !== null, () => {
+    setPushUserSheet(null);
+  });
   useBackHandler(lightboxIdx !== null, () => {
     setLightboxIdx(null);
   });
+
+  useEffect(() => {
+    if (!pushUserSheet) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPushUserSheet(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pushUserSheet]);
 
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
@@ -335,6 +370,7 @@ export function ArticleReader({
       setBaselineFloor(prevSeen);
       setPushFilter('all');
       setFilterUserId(null);
+      setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
       setPushFeedback(null);
@@ -366,10 +402,14 @@ export function ArticleReader({
     [blockedAuthors],
   );
 
-  const filteredPushes = useMemo(() => {
-    if (!article) return [];
-    return article.pushes.filter((p) => {
-      if (blockedSet.has(p.userId.toLowerCase())) return false;
+  const { filteredPushes, hiddenBlockedPushCount } = useMemo(() => {
+    if (!article) return { filteredPushes: [], hiddenBlockedPushCount: 0 };
+    let hidden = 0;
+    const list = article.pushes.filter((p) => {
+      if (blockedSet.has(p.userId.toLowerCase())) {
+        hidden++;
+        return false;
+      }
       if (filterUserId && p.userId !== filterUserId) return false;
       if (pushFilter === 'op') return p.isOp;
       if (pushFilter === 'push') return p.tag === '推';
@@ -377,7 +417,25 @@ export function ArticleReader({
       if (pushFilter === 'media') return p.media.length > 0;
       return true;
     });
+    return { filteredPushes: list, hiddenBlockedPushCount: hidden };
   }, [article, blockedSet, filterUserId, pushFilter]);
+
+  const pushUserStats = useMemo(() => {
+    if (!article || !pushUserSheet) return null;
+    let total = 0;
+    let push = 0;
+    let boo = 0;
+    let arrow = 0;
+    for (const p of article.pushes) {
+      if (p.userId === pushUserSheet.userId) {
+        total++;
+        if (p.tag === '推') push++;
+        else if (p.tag === '噓') boo++;
+        else arrow++;
+      }
+    }
+    return { total, push, boo, arrow };
+  }, [article, pushUserSheet]);
 
   const mediaPushCount = useMemo(
     () => (article ? article.pushes.filter((p) => p.media.length > 0).length : 0),
@@ -419,8 +477,8 @@ export function ArticleReader({
     [article],
   );
 
-  const handleToggleUserFilter = useCallback((userId: string) => {
-    setFilterUserId((cur) => (cur === userId ? null : userId));
+  const handleSelectPushUser = useCallback((target: PushUserSheetTarget) => {
+    setPushUserSheet(target);
   }, []);
 
   const handleCopyAid = async () => {
@@ -669,6 +727,19 @@ export function ArticleReader({
 
               {showMoreMenu && (
                 <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
+                    {onComposeReply && article.aid && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          onComposeReply(article);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--bg-hover)]"
+                      >
+                        <Reply className="h-4 w-4" />
+                        回覆此篇文章
+                      </button>
+                    )}
                     {article.cleanTitle && (
                       <button
                         type="button"
@@ -849,6 +920,19 @@ export function ArticleReader({
                           <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
                           只看原 PO 推文
                         </button>
+                        {onSendMailToUser && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowAuthorMenu(false);
+                              onSendMailToUser(article.authorId, `Re: ${article.title}`);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Mail className="h-3.5 w-3.5 text-emerald-400" />
+                            寄站內信給原 PO
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1015,6 +1099,11 @@ export function ArticleReader({
                       <X className="h-3 w-3" />
                     </button>
                   )}
+                  {hiddenBlockedPushCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] text-[var(--text-muted)]">
+                      已隱藏 {hiddenBlockedPushCount} 則黑名單推文
+                    </span>
+                  )}
                 </div>
 
                 {/* Memoized, Incrementally Rendered Push Items */}
@@ -1047,7 +1136,7 @@ export function ArticleReader({
                             isNew={isNew}
                             fontSize={settings.fontSize}
                             autoLoadImages={settings.autoLoadImages}
-                            onFilterUser={handleToggleUserFilter}
+                            onSelectUser={handleSelectPushUser}
                             onOpenLightbox={openLightboxByUrl}
                           />
                         );
@@ -1205,6 +1294,122 @@ export function ArticleReader({
           </div>
         )}
       </div>
+
+      {/* Push User Action Bottom Sheet */}
+      {article && pushUserSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => setPushUserSheet(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+
+            <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-base font-bold text-[var(--text-primary)]">
+                    {pushUserSheet.userId}
+                  </span>
+                  {pushUserSheet.isOp && (
+                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]">
+                      原PO
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
+                  {pushUserStats && (
+                    <span>
+                      本篇 {pushUserStats.total} 則（推 {pushUserStats.push} · 噓 {pushUserStats.boo} · → {pushUserStats.arrow}）
+                    </span>
+                  )}
+                  {pushUserSheet.ip && (
+                    <span className="font-mono-num opacity-80">{pushUserSheet.ip}</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushUserSheet(null)}
+                aria-label="關閉 ID 選單"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = filterUserId === pushUserSheet.userId ? null : pushUserSheet.userId;
+                  setFilterUserId(next);
+                  setPushUserSheet(null);
+                  if (next) {
+                    pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <MessageSquare className="h-4 w-4 text-sky-400" />
+                {filterUserId === pushUserSheet.userId
+                  ? '取消篩選，顯示本篇全部推文'
+                  : '只看此 ID 在本篇的所有推文'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const uid = pushUserSheet.userId;
+                  setPushUserSheet(null);
+                  onSearchInBoard(`author:${uid}`, article.board);
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <Search className="h-4 w-4 text-[var(--accent-strong)]" />
+                搜尋此作者在 {article.board} 板的文章
+              </button>
+
+              {onSendMailToUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const uid = pushUserSheet.userId;
+                    setPushUserSheet(null);
+                    onSendMailToUser(uid, `Re: ${article.title}`);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Mail className="h-4 w-4 text-emerald-400" />
+                  寄站內信給 {pushUserSheet.userId}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const uid = pushUserSheet.userId;
+                  if (isBlockedAuthor(uid)) {
+                    removeBlockedAuthor(uid);
+                  } else {
+                    addBlockedAuthor(uid);
+                    if (filterUserId === uid) setFilterUserId(null);
+                  }
+                  setPushUserSheet(null);
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+              >
+                <Ban className="h-4 w-4" />
+                {isBlockedAuthor(pushUserSheet.userId)
+                  ? `將 ${pushUserSheet.userId} 移出黑名單`
+                  : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full-Screen Media Album Lightbox */}
       {article && lightboxIdx !== null && article.media.length > 0 && (

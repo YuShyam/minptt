@@ -33,6 +33,7 @@ type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
 const KEY_PAGE_UP = '\x1b[5~';
+const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
@@ -728,6 +729,299 @@ export class PttBbsSession {
     });
   }
 
+  private async enterBoard(board: string): Promise<void> {
+    await this.ensureMainMenu();
+    this.sendRaw('s');
+    await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
+    const beforeEnter = this.screen.getPlainText();
+    this.sendRaw(`${board}\r`);
+    await this.waitForScreenUpdate(beforeEnter, 1_500);
+
+    for (let i = 0; i < 4; i++) {
+      const t = this.screen.getPlainText();
+      if (t.includes('滿十八歲') || t.includes('滿18歲')) {
+        this.sendRaw('y\r');
+        await this.waitForScreenUpdate(t, 800);
+      } else if (t.includes('請按任意鍵繼續') || t.includes('按任意鍵繼續')) {
+        this.sendRaw(' ');
+        await this.waitForScreenUpdate(t, 800);
+      } else {
+        break;
+      }
+    }
+  }
+
+  private async writeEditorAndPublish(body: string): Promise<void> {
+    await this.waitForCondition(
+      (t) =>
+        t.includes('編輯文章') ||
+        t.includes('^X') ||
+        t.includes('Ctrl-X') ||
+        t.includes('第 1 行') ||
+        t.includes('游標移動'),
+      6_000,
+    );
+    await this.delay(140);
+
+    const lines = body.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      this.sendRaw(`${lines[i]}\r`);
+      if (i % 8 === 7) {
+        await this.delay(55);
+      }
+    }
+    await this.delay(150);
+
+    this.sendRaw(KEY_CTRL_X);
+    await this.waitForCondition(
+      (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
+      5_000,
+    );
+    this.sendRaw('s\r');
+
+    for (let step = 0; step < 8; step++) {
+      await this.delay(240);
+      const t = this.screen.getPlainText();
+      if (
+        t.includes('文章選讀') ||
+        t.includes('看板《') ||
+        t.includes('【主功能表】') ||
+        t.includes('(F)avorite')
+      ) {
+        break;
+      }
+      if (t.includes('字數不足') || t.includes('行數不足') || t.includes('文章太短')) {
+        this.sendRaw(' ');
+        throw new Error('文章內容過短，未達本板發文門檻');
+      }
+      if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔') || t.includes('簽名檔')) {
+        this.sendRaw('0\r');
+      } else if (t.includes('確定') && (t.includes('[y/N]') || t.includes('[Y/n]'))) {
+        this.sendRaw('y\r');
+      } else if (
+        t.includes('請按任意鍵繼續') ||
+        t.includes('按任意鍵繼續') ||
+        t.includes('發表完成') ||
+        t.includes('獲得')
+      ) {
+        this.sendRaw(' ');
+      }
+    }
+
+    await this.ensureMainMenu().catch(() => {});
+  }
+
+  private detectPostRestriction(screenText: string): string | null {
+    if (screenText.includes('水桶')) return '你目前在本板水桶中，無法發文或回文';
+    if (screenText.includes('登入次數不足')) return '登入次數尚未達本板發文門檻';
+    if (screenText.includes('發文數不足')) return '有效文章篇數尚未達本板發文門檻';
+    if (screenText.includes('退文') || screenText.includes('劣文')) {
+      return '退文篇數超過本板發文限制';
+    }
+    if (
+      screenText.includes('禁止發表') ||
+      screenText.includes('禁止回應') ||
+      screenText.includes('唯讀') ||
+      screenText.includes('無法發表') ||
+      screenText.includes('不開放發文')
+    ) {
+      return '此看板目前不開放發表或回覆文章';
+    }
+    return null;
+  }
+
+  /**
+   * Publish a brand-new article to a PTT board via Ctrl-P.
+   */
+  async postArticle(params: {
+    board: string;
+    category?: string;
+    title: string;
+    body: string;
+  }): Promise<void> {
+    const board = params.board.trim();
+    const rawTitle = params.title.replace(/\r?\n/g, ' ').trim();
+    const category = (params.category || '').replace(/[[\]\r\n]/g, '').trim();
+    const body = params.body.replace(/\r\n/g, '\n');
+    if (!board) throw new Error('請指定要發文的看板');
+    if (!rawTitle) throw new Error('請輸入文章標題');
+    if (!body.trim()) throw new Error('請輸入文章內容');
+
+    const fullTitle =
+      category && !rawTitle.startsWith('[') ? `[${category}] ${rawTitle}` : rawTitle;
+
+    return this.runQueuedOp(`正在發表文章至 ${board} 板...`, async () => {
+      try {
+        await this.enterBoard(board);
+        this.sendRaw(KEY_CTRL_P);
+
+        let sentTitle = false;
+        for (let step = 0; step < 8; step++) {
+          const text = await this.waitForCondition(
+            (t) =>
+              t.includes('標題：') ||
+              t.includes('標  題') ||
+              t.includes('類別') ||
+              t.includes('選擇文章分類') ||
+              t.includes('按任意鍵繼續') ||
+              t.includes('編輯文章') ||
+              t.includes('^X') ||
+              t.includes('Ctrl-X') ||
+              Boolean(this.detectPostRestriction(t)),
+            6_000,
+          );
+
+          const restriction = this.detectPostRestriction(text);
+          if (restriction) {
+            this.sendRaw(' ');
+            throw new Error(restriction);
+          }
+          if (text.includes('編輯文章') || text.includes('^X') || text.includes('Ctrl-X')) {
+            break;
+          }
+          if (text.includes('範本') && (text.includes('[Y/n]') || text.includes('[y/N]'))) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('n\r');
+            await this.waitForScreenUpdate(snap, 800);
+            continue;
+          }
+          if (text.includes('按任意鍵繼續')) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 800);
+            continue;
+          }
+          if (!sentTitle && (text.includes('標題：') || text.includes('標  題'))) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(`${fullTitle}\r`);
+            sentTitle = true;
+            await this.waitForScreenUpdate(snap, 1_200);
+            continue;
+          }
+          if (!sentTitle && (text.includes('類別') || text.includes('分類'))) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('\r');
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
+          await this.delay(200);
+        }
+
+        await this.writeEditorAndPublish(body);
+        this.setStatus('logged_in', `已發表文章至 ${board}`);
+      } catch (err) {
+        this.sendRaw(`${KEY_CTRL_X}a\r`);
+        await this.delay(180);
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Reply to an existing article via `#AID` + `y` (respond to board).
+   */
+  async replyArticle(params: {
+    board: string;
+    aid: string;
+    title?: string;
+    body: string;
+    quoteOriginal?: boolean;
+  }): Promise<void> {
+    const board = params.board.trim();
+    const aid = params.aid.trim();
+    const customTitle = (params.title || '').replace(/\r?\n/g, ' ').trim();
+    const body = params.body.replace(/\r\n/g, '\n');
+    if (!board || !aid) throw new Error('缺少看板或文章代碼，無法回文');
+    if (!body.trim()) throw new Error('請輸入回文內容');
+
+    return this.runQueuedOp(`正在回覆 ${board} 板文章...`, async () => {
+      try {
+        await this.enterBoard(board);
+        const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
+        const beforeAid = this.screen.getPlainText();
+        this.sendRaw(`${aidCmd}\r`);
+        const boardScreen = await this.waitForScreenUpdate(beforeAid, 1_500);
+        if (boardScreen.includes('找不到這個文章代碼')) {
+          throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
+        }
+
+        this.sendRaw('y');
+        let respondedDest = false;
+        let respondedTitle = false;
+        let respondedQuote = false;
+
+        for (let step = 0; step < 10; step++) {
+          const text = await this.waitForCondition(
+            (t) =>
+              t.includes('回應至') ||
+              t.includes('(F)看板') ||
+              t.includes('採用原標題') ||
+              t.includes('標題：') ||
+              t.includes('引用原文') ||
+              t.includes('按任意鍵繼續') ||
+              t.includes('編輯文章') ||
+              t.includes('^X') ||
+              t.includes('Ctrl-X') ||
+              Boolean(this.detectPostRestriction(t)),
+            6_000,
+          );
+
+          const restriction = this.detectPostRestriction(text);
+          if (restriction) {
+            this.sendRaw(' ');
+            throw new Error(restriction);
+          }
+          if (text.includes('編輯文章') || text.includes('^X') || text.includes('Ctrl-X')) {
+            break;
+          }
+          if (!respondedDest && (text.includes('回應至') || text.includes('(F)看板'))) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('f\r');
+            respondedDest = true;
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
+          if (!respondedTitle && text.includes('採用原標題')) {
+            const snap = this.screen.getPlainText();
+            if (customTitle) {
+              this.sendRaw('n\r');
+              await this.waitForCondition((t) => t.includes('標題'), 4_000);
+              this.sendRaw(`${customTitle}\r`);
+            } else {
+              this.sendRaw('y\r');
+            }
+            respondedTitle = true;
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
+          if (!respondedQuote && text.includes('引用原文')) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(params.quoteOriginal ? 'y\r' : 'n\r');
+            respondedQuote = true;
+            await this.waitForScreenUpdate(snap, 1_000);
+            continue;
+          }
+          if (text.includes('按任意鍵繼續')) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 800);
+            continue;
+          }
+          await this.delay(200);
+        }
+
+        await this.writeEditorAndPublish(body);
+        this.setStatus('logged_in', `已回文至 ${board}`);
+      } catch (err) {
+        this.sendRaw(`${KEY_CTRL_X}a\r`);
+        await this.delay(180);
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
   /**
    * Push comment(s) to an article. Automatically splits comments exceeding 46 Big5 bytes
    * into line 1 (user's chosen push/boo/arrow) + continuation lines (arrow `→`).
@@ -746,23 +1040,7 @@ export class PttBbsSession {
 
     return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
       try {
-        await this.ensureMainMenu();
-
-        this.sendRaw('s');
-        await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
-        const beforeEnter = this.screen.getPlainText();
-        this.sendRaw(`${board}\r`);
-        await this.waitForScreenUpdate(beforeEnter, 1_500);
-
-        for (let i = 0; i < 3; i++) {
-          const t = this.screen.getPlainText();
-          if (t.includes('請按任意鍵繼續')) {
-            this.sendRaw(' ');
-            await this.waitForScreenUpdate(t, 800);
-          } else {
-            break;
-          }
-        }
+        await this.enterBoard(board);
 
         const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
         const beforeAid = this.screen.getPlainText();

@@ -25,11 +25,19 @@ import {
   SwipeBackEdgeBadge,
 } from '../Layout/PullToRefreshIndicator';
 
+export interface MailComposePrefill {
+  to: string;
+  subject?: string;
+  nonce: number;
+}
+
 interface MailPanelProps {
   onOpenLogin: () => void;
   onUnreadCountChange?: (count: number) => void;
   onClose?: () => void;
   asModal?: boolean;
+  composePrefill?: MailComposePrefill | null;
+  onConsumePrefill?: () => void;
 }
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
@@ -73,6 +81,8 @@ export function MailPanel({
   onUnreadCountChange,
   onClose,
   asModal = false,
+  composePrefill = null,
+  onConsumePrefill,
 }: MailPanelProps) {
   const bbs = useBbsSession();
   const { settings } = useAppStore();
@@ -187,6 +197,24 @@ export function MailPanel({
       onUnreadCountChange?.(0);
     }
   }, [isAuthenticated, isConnecting, isDisconnected, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
+
+  // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
+  useEffect(() => {
+    if (!composePrefill) return;
+    if (!isAuthenticated && !bbs.hasSavedCredentials) {
+      onConsumePrefill?.();
+      onOpenLogin();
+      return;
+    }
+    setSelectedMail(null);
+    setMailDetail(null);
+    setComposeTo(composePrefill.to);
+    setComposeSubject(composePrefill.subject || '');
+    setComposeBody('');
+    setComposeError(null);
+    setComposeOpen(true);
+    onConsumePrefill?.();
+  }, [composePrefill, isAuthenticated, bbs.hasSavedCredentials, onConsumePrefill, onOpenLogin]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,

@@ -123,3 +123,117 @@ export function isValidBoardName(board: string): boolean {
 export function isValidArticleId(articleId: string): boolean {
   return ARTICLE_ID_REGEX.test(articleId.replace(/\.html$/i, '').trim());
 }
+
+export interface ParsedArticleJump {
+  board: string | null;
+  articleId: string;
+  aid: string;
+}
+
+const PTT_URL_JUMP_RE =
+  /(?:https?:\/\/)?(?:www\.)?ptt\.cc\/bbs\/([A-Za-z0-9_.-]{1,32})\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)(?:\.html)?/i;
+const AID_WITH_PAREN_BOARD_RE =
+  /#([0-9A-Za-z\-_]{8})\s*(?:\(([A-Za-z0-9_.-]{1,32})\)|\[([A-Za-z0-9_.-]{1,32})\])/;
+const AID_THEN_BOARD_RE = /^#([0-9A-Za-z\-_]{8})\s+([A-Za-z0-9_.-]{2,32})$/;
+const BOARD_THEN_AID_RE = /^([A-Za-z0-9_.-]{2,32})[\s/]+#([0-9A-Za-z\-_]{8})$/;
+const BARE_HASH_AID_RE = /^#([0-9A-Za-z\-_]{8})$/;
+const BOARD_SLASH_ID_RE =
+  /^([A-Za-z0-9_.-]{1,32})\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)(?:\.html)?$/i;
+
+/**
+ * Parses user-pasted PTT article links or #AID codes for 1-tap direct jumping:
+ * - Full URL: https://www.ptt.cc/bbs/Baseball/M.1766752674.A.9C6.html
+ * - PTT Q-copy format: #1Kcjcttm (Gossiping) or #1Kcjcttm [Gossiping]
+ * - Space/slash pairs: #1Kcjcttm Gossiping | Gossiping #1Kcjcttm | Gossiping/#1Kcjcttm
+ * - Bare #AID (requires fallbackBoard if outside a regular board): #1Kcjcttm
+ * - Direct Board/ArticleId: Gossiping/M.1419434423.A.DF0
+ */
+export function parseArticleJumpTarget(
+  rawInput: string,
+  fallbackBoard?: string | null,
+): ParsedArticleJump | null {
+  const input = rawInput.trim();
+  if (!input) return null;
+
+  const cleanFallback =
+    fallbackBoard && fallbackBoard !== '__HOT__' && isValidBoardName(fallbackBoard)
+      ? fallbackBoard
+      : null;
+
+  // 1. Full PTT web URL
+  const urlMatch = PTT_URL_JUMP_RE.exec(input);
+  if (urlMatch) {
+    const board = urlMatch[1];
+    const articleId = urlMatch[2].toUpperCase();
+    const aid = articleIdToAid(articleId);
+    if (aid && isValidBoardName(board)) {
+      return { board, articleId, aid };
+    }
+  }
+
+  // 2. #AID (Board) or #AID [Board] (may appear inside pasted PTT metadata text)
+  const parenMatch = AID_WITH_PAREN_BOARD_RE.exec(input);
+  if (parenMatch) {
+    const code = `#${parenMatch[1]}`;
+    const board = parenMatch[2] || parenMatch[3];
+    const articleId = aidToArticleId(code);
+    if (articleId && board && isValidBoardName(board)) {
+      return { board, articleId, aid: code };
+    }
+  }
+
+  // 3. "#AID Board"
+  const aidBoardMatch = AID_THEN_BOARD_RE.exec(input);
+  if (aidBoardMatch) {
+    const code = `#${aidBoardMatch[1]}`;
+    const board = aidBoardMatch[2];
+    const articleId = aidToArticleId(code);
+    if (articleId && isValidBoardName(board)) {
+      return { board, articleId, aid: code };
+    }
+  }
+
+  // 4. "Board #AID" or "Board/#AID"
+  const boardAidMatch = BOARD_THEN_AID_RE.exec(input);
+  if (boardAidMatch) {
+    const board = boardAidMatch[1];
+    const code = `#${boardAidMatch[2]}`;
+    const articleId = aidToArticleId(code);
+    if (articleId && isValidBoardName(board)) {
+      return { board, articleId, aid: code };
+    }
+  }
+
+  // 5. Bare "#AID"
+  const bareMatch = BARE_HASH_AID_RE.exec(input);
+  if (bareMatch) {
+    const code = `#${bareMatch[1]}`;
+    const articleId = aidToArticleId(code);
+    if (articleId) {
+      return { board: cleanFallback, articleId, aid: code };
+    }
+  }
+
+  // 6. "Board/M.xxx.A.xxx"
+  const slashMatch = BOARD_SLASH_ID_RE.exec(input);
+  if (slashMatch) {
+    const board = slashMatch[1];
+    const articleId = slashMatch[2].toUpperCase();
+    const aid = articleIdToAid(articleId);
+    if (aid && isValidBoardName(board)) {
+      return { board, articleId, aid };
+    }
+  }
+
+  // 7. Bare "M.xxx.A.xxx" when inside a board
+  const cleanId = input.replace(/\.html$/i, '');
+  if (isValidArticleId(cleanId)) {
+    const articleId = cleanId.toUpperCase();
+    const aid = articleIdToAid(articleId);
+    if (aid) {
+      return { board: cleanFallback, articleId, aid };
+    }
+  }
+
+  return null;
+}

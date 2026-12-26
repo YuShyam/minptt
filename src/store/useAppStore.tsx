@@ -37,6 +37,15 @@ export interface BookmarkedArticle {
   savedAt: number;
 }
 
+export interface ReadingHistoryEntry {
+  id: string;
+  board: string;
+  title: string;
+  author: string;
+  date: string;
+  visitedAt: number;
+}
+
 export interface AppSettings {
   theme: AppTheme;
   fontSize: FontSizeScale;
@@ -49,6 +58,7 @@ export interface AppSettings {
 interface PersistedState {
   favorites: string[];
   bookmarks: BookmarkedArticle[];
+  history: ReadingHistoryEntry[];
   readIds: Record<string, number>;
   lastReadFloors: Record<string, number>;
   blockedAuthors: string[];
@@ -75,6 +85,7 @@ const DEFAULT_FAVORITES = [
 const DEFAULT_STATE: PersistedState = {
   favorites: DEFAULT_FAVORITES,
   bookmarks: [],
+  history: [],
   readIds: {},
   lastReadFloors: {},
   blockedAuthors: [],
@@ -112,6 +123,7 @@ function loadState(): PersistedState {
     return {
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_FAVORITES,
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      history: Array.isArray(parsed.history) ? parsed.history.slice(0, 100) : [],
       readIds: normalizedReadIds,
       lastReadFloors:
         parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object'
@@ -136,12 +148,16 @@ interface AppStoreValue extends PersistedState {
   isFavorite: (board: string) => boolean;
   toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
   isBookmarked: (board: string, id: string) => boolean;
+  recordHistory: (item: Omit<ReadingHistoryEntry, 'visitedAt'>) => void;
+  removeHistoryItem: (board: string, id: string) => void;
+  clearHistory: () => void;
   markRead: (board: string, id: string) => void;
   isRead: (board: string, id: string) => boolean;
   getLastReadFloor: (board: string, id: string) => number;
   setLastReadFloor: (board: string, id: string, floor: number) => void;
   addBlockedAuthor: (author: string) => void;
   removeBlockedAuthor: (author: string) => void;
+  isBlockedAuthor: (author: string) => boolean;
   addBlockedKeyword: (kw: string) => void;
   removeBlockedKeyword: (kw: string) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
@@ -251,6 +267,33 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [state.bookmarks],
   );
 
+  const recordHistory = useCallback((item: Omit<ReadingHistoryEntry, 'visitedAt'>) => {
+    const key = makeArticleKey(item.board, item.id);
+    setState((prev) => {
+      const rest = prev.history.filter((h) => makeArticleKey(h.board, h.id) !== key);
+      const nextEntry: ReadingHistoryEntry = {
+        ...item,
+        visitedAt: Date.now(),
+      };
+      return {
+        ...prev,
+        history: [nextEntry, ...rest].slice(0, 100),
+      };
+    });
+  }, []);
+
+  const removeHistoryItem = useCallback((board: string, id: string) => {
+    const key = makeArticleKey(board, id);
+    setState((prev) => ({
+      ...prev,
+      history: prev.history.filter((h) => makeArticleKey(h.board, h.id) !== key),
+    }));
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    setState((prev) => ({ ...prev, history: [] }));
+  }, []);
+
   const markRead = useCallback((board: string, id: string) => {
     const key = makeArticleKey(board, id);
     setState((prev) => {
@@ -294,11 +337,20 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const removeBlockedAuthor = useCallback((author: string) => {
+    const lower = author.trim().toLowerCase();
     setState((prev) => ({
       ...prev,
-      blockedAuthors: prev.blockedAuthors.filter((a) => a !== author),
+      blockedAuthors: prev.blockedAuthors.filter((a) => a.toLowerCase() !== lower),
     }));
   }, []);
+
+  const isBlockedAuthor = useCallback(
+    (author: string) => {
+      const lower = author.trim().toLowerCase();
+      return lower.length > 0 && state.blockedAuthors.some((a) => a.toLowerCase() === lower);
+    },
+    [state.blockedAuthors],
+  );
 
   const addBlockedKeyword = useCallback((kw: string) => {
     const clean = kw.trim();
@@ -324,7 +376,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearReadHistory = useCallback(() => {
-    setState((prev) => ({ ...prev, readIds: {}, lastReadFloors: {} }));
+    setState((prev) => ({ ...prev, readIds: {}, lastReadFloors: {}, history: [] }));
   }, []);
 
   return (
@@ -337,12 +389,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         isFavorite,
         toggleBookmark,
         isBookmarked,
+        recordHistory,
+        removeHistoryItem,
+        clearHistory,
         markRead,
         isRead,
         getLastReadFloor,
         setLastReadFloor,
         addBlockedAuthor,
         removeBlockedAuthor,
+        isBlockedAuthor,
         addBlockedKeyword,
         removeBlockedKeyword,
         updateSettings,

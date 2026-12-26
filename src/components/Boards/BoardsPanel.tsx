@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  Clock,
+  CornerDownRight,
   Flame,
   RefreshCw,
   Search,
@@ -12,14 +14,15 @@ import {
 } from 'lucide-react';
 import type { BoardInfo } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
-import { isValidBoardName } from '../../../shared/aid';
+import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
+import { formatRelativeAge } from '../../../shared/hotRank';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
-export type BoardTab = 'favorites' | 'hot' | 'bookmarks';
+export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
 
 interface BoardsPanelProps {
   hotBoards: BoardInfo[];
@@ -69,11 +72,21 @@ export function BoardsPanel({
     target: listScrollEl,
     onRefresh: onRefreshHot,
     refreshing: loadingHot,
-    enabled: tab !== 'bookmarks',
+    enabled: tab === 'favorites' || tab === 'hot',
   });
 
-  const { favorites, bookmarks, toggleFavorite, mergeFavorites, moveFavorite, isFavorite, toggleBookmark } =
-    useAppStore();
+  const {
+    favorites,
+    bookmarks,
+    history,
+    toggleFavorite,
+    mergeFavorites,
+    moveFavorite,
+    isFavorite,
+    toggleBookmark,
+    removeHistoryItem,
+    clearHistory,
+  } = useAppStore();
   const bbs = useBbsSession();
 
   const hotMap = useMemo(() => {
@@ -108,7 +121,23 @@ export function BoardsPanel({
     });
   }, [favorites, hotMap, lower]);
 
+  const parsedJump = useMemo(
+    () => parseArticleJumpTarget(trimmed, selectedBoard),
+    [trimmed, selectedBoard],
+  );
+
+  const filteredHistory = useMemo(() => {
+    if (!lower) return history;
+    return history.filter(
+      (h) =>
+        h.title.toLowerCase().includes(lower) ||
+        h.board.toLowerCase().includes(lower) ||
+        h.author.toLowerCase().includes(lower),
+    );
+  }, [history, lower]);
+
   const canDirectJump =
+    !parsedJump &&
     trimmed.length >= 2 &&
     isValidBoardName(trimmed) &&
     !hotBoards.some((b) => b.name.toLowerCase() === lower);
@@ -116,6 +145,11 @@ export function BoardsPanel({
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!trimmed) return;
+    if (parsedJump && parsedJump.board) {
+      onSelectBookmark(parsedJump.board, parsedJump.articleId);
+      setFilter('');
+      return;
+    }
     const exactHot = hotBoards.find((b) => b.name.toLowerCase() === lower);
     if (exactHot) {
       onSelectBoard(exactHot.name);
@@ -217,29 +251,29 @@ export function BoardsPanel({
 
       {/* Segmented Tabs */}
       <div className="px-3 pt-2.5">
-        <div className="grid grid-cols-3 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
+        <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-app)] p-1 text-xs font-medium">
           <button
             type="button"
             onClick={() => setTab('favorites')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'favorites'
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
+                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Star className="h-3.5 w-3.5" />
-            最愛 ({favorites.length})
+            <Star className="h-3.5 w-3.5 shrink-0" />
+            最愛
           </button>
           <button
             type="button"
             onClick={() => setTab('hot')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'hot'
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
+                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Flame className="h-3.5 w-3.5" />
+            <Flame className="h-3.5 w-3.5 shrink-0" />
             熱門
           </button>
           <button
@@ -247,17 +281,29 @@ export function BoardsPanel({
             onClick={() => setTab('bookmarks')}
             className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
               tab === 'bookmarks'
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
+                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Bookmark className="h-3.5 w-3.5" />
-            收藏 ({bookmarks.length})
+            <Bookmark className="h-3.5 w-3.5 shrink-0" />
+            收藏
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('history')}
+            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+              tab === 'history'
+                ? 'bg-[var(--bg-elevated)] font-semibold text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0" />
+            紀錄
           </button>
         </div>
       </div>
 
-      {/* Search / Direct Jump Input */}
+      {/* Search / Direct Board & #AID Jump Input */}
       {tab !== 'bookmarks' && (
         <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
           <div className="relative flex items-center">
@@ -266,10 +312,34 @@ export function BoardsPanel({
               type="text"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="搜尋看板或輸入英文板名直達..."
+              placeholder={
+                tab === 'history'
+                  ? '篩選瀏覽紀錄或貼上 #AID 網址...'
+                  : '看板名稱、#AID 代碼或 PTT 網址...'
+              }
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-3 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
             />
           </div>
+          {parsedJump && parsedJump.board && (
+            <button
+              type="submit"
+              className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  直達文章：{parsedJump.board} · {parsedJump.aid}
+                </span>
+              </span>
+              <span className="font-mono-num shrink-0 text-[0.6875rem] opacity-80">開啟 ↵</span>
+            </button>
+          )}
+          {parsedJump && !parsedJump.board && (
+            <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
+              已辨識文章代碼 <span className="font-mono-num font-bold">{parsedJump.aid}</span>
+              ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
+            </div>
+          )}
           {canDirectJump && (
             <button
               type="submit"
@@ -525,6 +595,68 @@ export function BoardsPanel({
                     type="button"
                     onClick={() => toggleBookmark(bm)}
                     title="移除收藏"
+                    className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {tab === 'history' && (
+          <div className="space-y-1 pt-1">
+            {history.length > 0 && (
+              <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
+                <span>最近閱讀 {history.length} 篇</span>
+                <button
+                  type="button"
+                  onClick={clearHistory}
+                  className="text-rose-400 hover:underline"
+                >
+                  清除紀錄
+                </button>
+              </div>
+            )}
+            {filteredHistory.length === 0 ? (
+              <div className="px-4 py-12 text-center">
+                <Clock className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
+                <p className="text-xs font-medium text-[var(--text-secondary)]">
+                  {history.length === 0 ? '尚無瀏覽紀錄' : '找不到符合的瀏覽紀錄'}
+                </p>
+                {history.length === 0 && (
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    閱讀過的文章會自動保留最近 100 篇，方便隨時回頭查看
+                  </p>
+                )}
+              </div>
+            ) : (
+              filteredHistory.map((item) => (
+                <div
+                  key={`${item.board}:${item.id}`}
+                  className="flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectBookmark(item.board, item.id)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
+                      <span className="font-semibold">{item.board}</span>
+                      <span className="truncate text-[var(--text-muted)]">· {item.author}</span>
+                      <span className="font-mono-num shrink-0 text-[var(--text-muted)]">
+                        · {formatRelativeAge(Math.floor(item.visitedAt / 1000))}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-xs font-medium text-[var(--text-primary)]">
+                      {item.title}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeHistoryItem(item.board, item.id)}
+                    title="移除此筆紀錄"
                     className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

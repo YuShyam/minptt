@@ -33,8 +33,12 @@ import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import { ArticleReader } from './components/Reader/ArticleReader';
 import { LoginModal } from './components/Terminal/LoginModal';
-import { MailPanel } from './components/Mail/MailPanel';
+import { MailPanel, type MailComposePrefill } from './components/Mail/MailPanel';
 import { SettingsPanel } from './components/Settings/SettingsPanel';
+import {
+  PostComposerModal,
+  type PostComposerTarget,
+} from './components/Composer/PostComposerModal';
 import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
 
 type MobileScreen = 'boards' | 'articles' | 'reader' | 'mail' | 'settings';
@@ -66,7 +70,7 @@ function parseHashRoute(): { board: string; article: SelectedArticleRef | null }
 
 function MinPttAppShell() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
-  const { settings, favorites, updateSettings, markRead } = useAppStore();
+  const { settings, favorites, updateSettings, markRead, recordHistory } = useAppStore();
   const bbs = useBbsSession();
 
   // Hot boards (SWR instant hydrate from last session)
@@ -119,9 +123,17 @@ function MinPttAppShell() {
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [mailModalOpen, setMailModalOpen] = useState(false);
+  const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
   const [unreadMailCount, setUnreadMailCount] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
+  const [globalToast, setGlobalToast] = useState<string | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
+
+  const showGlobalToast = useCallback((msg: string) => {
+    setGlobalToast(msg);
+    setTimeout(() => setGlobalToast((cur) => (cur === msg ? null : cur)), 3000);
+  }, []);
 
   const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
   const selectedArticleKey = selectedArticle
@@ -311,6 +323,13 @@ function MinPttAppShell() {
         }
         setArticleDetail(detail);
         markRead(board, articleId);
+        recordHistory({
+          id: detail.id,
+          board: detail.board,
+          title: detail.title,
+          author: detail.authorId || detail.author,
+          date: detail.date,
+        });
       } catch (err) {
         if (seq !== articleReqSeqRef.current) return;
         setArticleError(err instanceof Error ? err.message : '無法載入文章');
@@ -320,7 +339,7 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed, markRead],
+    [settings.over18Confirmed, markRead, recordHistory],
   );
 
   useEffect(() => {
@@ -385,6 +404,19 @@ function MinPttAppShell() {
     setActiveQuery(query);
     setMobileScreen('articles');
   };
+
+  const handleSendMailToUser = useCallback((userId: string, subjectHint?: string) => {
+    setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
+    if (window.innerWidth < 768) {
+      setMobileScreen('mail');
+    } else {
+      setMailModalOpen(true);
+    }
+  }, []);
+
+  const handleConsumeMailPrefill = useCallback(() => {
+    setMailPrefill(null);
+  }, []);
 
   // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume
   useEffect(() => {
@@ -461,7 +493,7 @@ function MinPttAppShell() {
   // Global desktop keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (loginOpen || mailModalOpen || settingsOpen) return;
+      if (loginOpen || mailModalOpen || settingsOpen || composerTarget) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -503,6 +535,7 @@ function MinPttAppShell() {
     loginOpen,
     mailModalOpen,
     settingsOpen,
+    composerTarget,
     loadArticle,
     loadBoard,
   ]);
@@ -672,6 +705,8 @@ function MinPttAppShell() {
             <MailPanel
               onOpenLogin={() => setLoginOpen(true)}
               onUnreadCountChange={setUnreadMailCount}
+              composePrefill={mailPrefill}
+              onConsumePrefill={handleConsumeMailPrefill}
             />
           </div>
         )}
@@ -725,6 +760,8 @@ function MinPttAppShell() {
             onLoadMore={loadMoreArticles}
             onSearch={handleSearchInBoard}
             onConfirmOver18={handleConfirmOver18}
+            onComposePost={(targetBoard) => setComposerTarget({ kind: 'post', board: targetBoard })}
+            onJumpToArticle={handleSelectBookmark}
           />
         </section>
 
@@ -752,6 +789,16 @@ function MinPttAppShell() {
             }}
             onSearchInBoard={handleSearchInBoard}
             onSelectBoard={handleSelectBoard}
+            onComposeReply={(art) => {
+              if (!art.aid) return;
+              setComposerTarget({
+                kind: 'reply',
+                board: art.board,
+                aid: art.aid,
+                originalTitle: art.title,
+              });
+            }}
+            onSendMailToUser={handleSendMailToUser}
             onOpenLogin={() => setLoginOpen(true)}
           />
         </main>
@@ -820,8 +867,14 @@ function MinPttAppShell() {
         </nav>
       )}
 
+      {/* Global Toast */}
+      {globalToast && (
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-emerald-500/35 bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold text-emerald-300 shadow-2xl backdrop-blur-md">
+          {globalToast}
+        </div>
+      )}
+
       {/* Modals */}
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
       {mailModalOpen && (
         <MailPanel
           asModal={true}
@@ -831,14 +884,28 @@ function MinPttAppShell() {
             setLoginOpen(true);
           }}
           onUnreadCountChange={setUnreadMailCount}
+          composePrefill={mailPrefill}
+          onConsumePrefill={handleConsumeMailPrefill}
         />
       )}
+      <PostComposerModal
+        target={composerTarget}
+        onClose={() => setComposerTarget(null)}
+        onOpenLogin={() => setLoginOpen(true)}
+        onPublished={(targetBoard) => {
+          showGlobalToast(`已發表至 ${targetBoard} 板，正在更新列表…`);
+          setTimeout(() => {
+            loadBoard(targetBoard, { refresh: true });
+          }, 900);
+        }}
+      />
       <SettingsPanel
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onOpenLogin={() => setLoginOpen(true)}
         asModal={true}
       />
+      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
     </div>
   );
 }

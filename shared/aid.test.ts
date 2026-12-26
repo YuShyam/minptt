@@ -6,6 +6,7 @@ import {
   getBig5ByteLength,
   isValidArticleId,
   isValidBoardName,
+  parseArticleJumpTarget,
   splitPushText,
 } from './aid.js';
 
@@ -73,5 +74,53 @@ describe('Title extraction & validators', () => {
     expect(isValidBoardName('../etc/passwd')).toBe(false);
     expect(isValidArticleId('M.1798289718.A.B98')).toBe(true);
     expect(isValidArticleId('M.1234.A.XYZ')).toBe(false);
+  });
+});
+
+describe('Direct #AID and PTT URL jump parser', () => {
+  it('parses full PTT web URLs', () => {
+    expect(
+      parseArticleJumpTarget('https://www.ptt.cc/bbs/Gossiping/M.1419434423.A.DF0.html'),
+    ).toEqual({
+      board: 'Gossiping',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+  });
+
+  it('parses #AID (Board), #AID Board, and Board #AID formats', () => {
+    expect(parseArticleJumpTarget('#1Kcjcttm (Baseball)')).toEqual({
+      board: 'Baseball',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+    expect(parseArticleJumpTarget('#1Kcjcttm Stock')).toEqual({
+      board: 'Stock',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+    expect(parseArticleJumpTarget('C_Chat/#1Kcjcttm')).toEqual({
+      board: 'C_Chat',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+  });
+
+  it('uses fallbackBoard for bare #AID and ignores __HOT__', () => {
+    expect(parseArticleJumpTarget('#1Kcjcttm', 'Tech_Job')).toEqual({
+      board: 'Tech_Job',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+    expect(parseArticleJumpTarget('#1Kcjcttm', '__HOT__')).toEqual({
+      board: null,
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+    });
+  });
+
+  it('returns null for normal board names or search queries', () => {
+    expect(parseArticleJumpTarget('Gossiping')).toBeNull();
+    expect(parseArticleJumpTarget('recommend:50')).toBeNull();
   });
 });
