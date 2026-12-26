@@ -1,0 +1,89 @@
+import groovy.json.JsonSlurper
+
+apply plugin: 'com.android.application'
+
+def fallbackPackageVersion = "0.1.0"
+def rootPackageFile = file('../../package.json')
+def rootPackageVersion = rootPackageFile.exists()
+    ? (new JsonSlurper().parseText(rootPackageFile.text)?.version?.toString() ?: fallbackPackageVersion)
+    : fallbackPackageVersion
+def computeSemverVersionCode = { String ver ->
+    def core = (ver ?: fallbackPackageVersion).replaceFirst(/^[vV]/, '').split('[-+]')[0]
+    def parts = core.split('\\.')
+    int maj = parts.length > 0 && parts[0].isInteger() ? Integer.parseInt(parts[0]) : 0
+    int min = parts.length > 1 && parts[1].isInteger() ? Integer.parseInt(parts[1]) : 0
+    int pat = parts.length > 2 && parts[2].isInteger() ? Integer.parseInt(parts[2]) : 0
+    return maj * 10000000 + min * 100000 + pat * 1000 + 1
+}
+def appVersionName = project.hasProperty('versionName') ? project.property('versionName').toString() : rootPackageVersion
+def appVersionCode = project.hasProperty('versionCode')
+    ? Integer.parseInt(project.property('versionCode').toString())
+    : computeSemverVersionCode(appVersionName)
+
+def releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+def hasReleaseKeystore = releaseKeystorePath != null && !releaseKeystorePath.trim().isEmpty() && file(releaseKeystorePath).exists()
+
+android {
+    namespace = "dev.cmwang.minptt"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "dev.cmwang.minptt"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode appVersionCode
+        versionName appVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(releaseKeystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+repositories {
+    flatDir {
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

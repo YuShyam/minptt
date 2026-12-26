@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { isNativeApp } from '../../native/pttNative';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -14,6 +15,7 @@ export function PwaInstallPrompt() {
   const [isStandalone, setIsStandalone] = useState(false);
 
   useEffect(() => {
+    if (isNativeApp()) return;
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
@@ -32,7 +34,7 @@ export function PwaInstallPrompt() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  if (isStandalone || settings.pwaBannerDismissed) return null;
+  if (isNativeApp() || isStandalone || settings.pwaBannerDismissed) return null;
   if (!deferredPrompt && !isIosSafari) return null;
 
   const handleInstall = async () => {

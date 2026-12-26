@@ -1,4 +1,11 @@
+import type { PluginListenerHandle } from '@capacitor/core';
 import type { BbsAuthStatus, PushType } from '../../shared/types';
+import {
+  base64ToBytes,
+  bytesToBase64,
+  isNativeApp,
+  PttNative,
+} from '../native/pttNative';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen, type ScreenCell } from './screen';
 
@@ -16,9 +23,13 @@ export interface BbsSnapshot {
 type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
+const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
+const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
 
 export class PttBbsSession {
   private ws: WebSocket | null = null;
+  private nativeConnected = false;
+  private nativeHandles: PluginListenerHandle[] = [];
   private screen = new AnsiScreen();
   private decoder: PttStreamDecoder;
   private status: BbsAuthStatus = 'disconnected';
@@ -73,7 +84,24 @@ export class PttBbsSession {
     this.emit();
   }
 
-  private resolveWsUrl(): string {
+  private handleIncomingBytes(bytes: Uint8Array): void {
+    const text = this.decoder.feed(bytes);
+    if (text) {
+      this.screen.feed(text);
+      if (this.status === 'connected_guest') {
+        const plain = this.screen.getPlainText();
+        if (plain.includes('請輸入代號')) {
+          this.statusMessage = '已連線（請輸入帳號或以 guest 參觀）';
+        } else if (plain.includes('【主功能表】')) {
+          this.status = 'logged_in';
+          this.statusMessage = '已登入 PTT 主功能表';
+        }
+      }
+      this.emit();
+    }
+  }
+
+  private resolveWebWsUrl(): string {
     const custom = typeof window !== 'undefined' ? window.localStorage.getItem('minptt_ws_url') : null;
     if (custom && /^wss?:\/\//.test(custom.trim())) {
       return custom.trim();
@@ -82,7 +110,24 @@ export class PttBbsSession {
     return `${proto}//${window.location.host}/api/ws/bbs`;
   }
 
+  private async clearNativeListeners(): Promise<void> {
+    const old = this.nativeHandles.splice(0, this.nativeHandles.length);
+    for (const h of old) {
+      try {
+        await h.remove();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   async connect(): Promise<void> {
+    if (isNativeApp()) {
+      if (this.nativeConnected) return;
+      await this.connectNative();
+      return;
+    }
+
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return;
     }
@@ -91,7 +136,7 @@ export class PttBbsSession {
     this.decoder.reset();
     this.setStatus('connecting', '正在連線至 PTT WebSocket...');
 
-    const url = this.resolveWsUrl();
+    const url = this.resolveWebWsUrl();
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
@@ -114,20 +159,7 @@ export class PttBbsSession {
           event.data instanceof ArrayBuffer
             ? new Uint8Array(event.data)
             : encodeUtf8Bytes(String(event.data));
-        const text = this.decoder.feed(bytes);
-        if (text) {
-          this.screen.feed(text);
-          if (this.status === 'connected_guest') {
-            const plain = this.screen.getPlainText();
-            if (plain.includes('請輸入代號')) {
-              this.statusMessage = '已連線（請輸入帳號或以 guest 參觀）';
-            } else if (plain.includes('【主功能表】')) {
-              this.status = 'logged_in';
-              this.statusMessage = '已登入 PTT 主功能表';
-            }
-          }
-          this.emit();
-        }
+        this.handleIncomingBytes(bytes);
       };
 
       ws.onerror = () => {
@@ -151,8 +183,89 @@ export class PttBbsSession {
     });
   }
 
+  private async connectNative(): Promise<void> {
+    this.disconnect();
+    await this.clearNativeListeners();
+    this.screen.reset();
+    this.decoder.reset();
+    this.setStatus('connecting', '正在直連 PTT 官方伺服器...');
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.nativeConnected = false;
+        PttNative.wsClose().catch(() => {});
+        this.setStatus('error', '連線逾時', '直連 PTT WebSocket 逾時，請確認網路連線');
+        reject(new Error('連線逾時'));
+      }, 12_000);
+
+      Promise.all([
+        PttNative.addListener('wsOpen', () => {
+          clearTimeout(timeout);
+          this.nativeConnected = true;
+          this.setStatus('connected_guest', '已直連 PTT，等待登入畫面...');
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        }),
+        PttNative.addListener('wsMessage', (ev) => {
+          if (ev?.dataBase64) {
+            this.handleIncomingBytes(base64ToBytes(ev.dataBase64));
+          }
+        }),
+        PttNative.addListener('wsError', (ev) => {
+          clearTimeout(timeout);
+          const msg = ev?.message || '直連 PTT 發生網路錯誤';
+          this.nativeConnected = false;
+          if (!settled) {
+            settled = true;
+            this.setStatus('error', '連線失敗', msg);
+            reject(new Error(msg));
+          } else {
+            this.setStatus('error', '連線中斷', msg);
+          }
+        }),
+        PttNative.addListener('wsClose', () => {
+          clearTimeout(timeout);
+          this.nativeConnected = false;
+          this.username = null;
+          if (!settled) {
+            settled = true;
+            this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線');
+            reject(new Error('連線已關閉'));
+          } else if (this.status !== 'error') {
+            this.setStatus('disconnected', '已中斷與 PTT 的連線');
+          }
+        }),
+      ])
+        .then((handles) => {
+          this.nativeHandles.push(...handles);
+          return PttNative.wsConnect({
+            url: PTT_DIRECT_WSS,
+            origin: PTT_REQUIRED_ORIGIN,
+          });
+        })
+        .catch((err) => {
+          clearTimeout(timeout);
+          if (!settled) {
+            settled = true;
+            const msg = err instanceof Error ? err.message : '無法啟動原生 WebSocket';
+            this.setStatus('error', '連線失敗', msg);
+            reject(new Error(msg));
+          }
+        });
+    });
+  }
+
   disconnect(): void {
-    if (this.ws) {
+    if (isNativeApp()) {
+      this.nativeConnected = false;
+      PttNative.wsClose().catch(() => {});
+      void this.clearNativeListeners();
+    } else if (this.ws) {
       try {
         this.ws.close(1000, 'User disconnect');
       } catch {
@@ -166,6 +279,12 @@ export class PttBbsSession {
   }
 
   sendBytes(bytes: Uint8Array): void {
+    if (isNativeApp()) {
+      if (this.nativeConnected) {
+        PttNative.wsSend({ dataBase64: bytesToBase64(bytes) }).catch(() => {});
+      }
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(bytes);
     }
@@ -346,7 +465,6 @@ export class PttBbsSession {
             collected.add(m[1]);
           }
         }
-        // Page down to check if more favorites exist
         this.sendRaw(' ');
         await this.delay(450);
         const afterText = this.screen.getPlainText();
@@ -355,7 +473,6 @@ export class PttBbsSession {
         }
       }
 
-      // Return to Main Menu
       this.sendRaw(KEY_LEFT);
       await this.delay(300);
       this.setStatus('logged_in', `已同步 ${collected.size} 個最愛看板`);
@@ -386,13 +503,11 @@ export class PttBbsSession {
     try {
       await this.ensureMainMenu();
 
-      // Jump to board via 's'
       this.sendRaw('s');
       await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
       this.sendRaw(`${board}\r`);
       await this.delay(450);
 
-      // Dismiss board welcome screen if shown
       for (let i = 0; i < 3; i++) {
         const t = this.screen.getPlainText();
         if (t.includes('請按任意鍵繼續')) {
@@ -403,7 +518,6 @@ export class PttBbsSession {
         }
       }
 
-      // Jump directly to article by #AID
       const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
       this.sendRaw(`${aidCmd}\r`);
       await this.delay(500);
@@ -413,7 +527,6 @@ export class PttBbsSession {
         throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
       }
 
-      // Trigger push ('X')
       this.sendRaw('X');
       const promptScreen = await this.waitForCondition(
         (t) =>
@@ -446,7 +559,6 @@ export class PttBbsSession {
         await this.delay(350);
       }
 
-      // Send comment text + Enter
       this.sendRaw(`${cleanText}\r`);
       const confirmScreen = await this.waitForCondition(
         (t) => t.includes('確定[y/N]') || t.includes('確定[Y/n]') || t.includes('確定'),
@@ -457,12 +569,10 @@ export class PttBbsSession {
         await this.delay(500);
       }
 
-      // Return to Main Menu cleanly
       this.sendRaw(KEY_LEFT);
       await this.delay(300);
       this.setStatus('logged_in', `推文已送出至 ${board}`);
     } catch (err) {
-      // Best-effort return to main menu
       this.sendRaw('\x1b[D\x1b[D');
       await this.delay(250);
       this.setStatus('logged_in', `已登入 PTT（${this.username}）`);

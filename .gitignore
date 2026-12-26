@@ -1,6 +1,9 @@
 node_modules/
 dist/
 dist-server/
+_site/
+artifacts/
+ios/build/
 .DS_Store
 *.log
 .env

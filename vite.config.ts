@@ -4,80 +4,86 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
 
+const isMobileBuild = process.env.VITE_MOBILE_BUILD === '1';
+
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    VitePWA({
-      registerType: 'autoUpdate',
-      includeAssets: [
-        'favicon.svg',
-        'icons/icon-192.png',
-        'icons/icon-512.png',
-        'icons/icon-maskable-512.png',
-        'icons/apple-touch-icon.png',
-      ],
-      manifest: {
-        name: 'MinPtt — 純淨無廣告 PTT',
-        short_name: 'MinPtt',
-        description: '零廣告、開源跨平台 PTT 瀏覽與互動 PWA（支援 Web / Android / iOS / 平板）',
-        theme_color: '#0b0f17',
-        background_color: '#0b0f17',
-        display: 'standalone',
-        orientation: 'any',
-        start_url: '/',
-        scope: '/',
-        lang: 'zh-Hant-TW',
-        categories: ['social', 'news', 'utilities'],
-        icons: [
-          {
-            src: '/icons/icon-192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/icons/icon-512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/icons/icon-maskable-512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'maskable',
-          },
-        ],
-      },
-      workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        navigateFallback: '/index.html',
-        navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/sw\.js$/,
-          /^\/workbox-.*\.js$/,
-          /^\/manifest\.webmanifest$/,
-        ],
-        runtimeCaching: [
-          {
-            urlPattern: /^\/api\/boards\//,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'minptt-api-cache',
-              networkTimeoutSeconds: 6,
-              expiration: {
-                maxEntries: 60,
-                maxAgeSeconds: 60 * 10,
-              },
+    ...(!isMobileBuild
+      ? [
+          VitePWA({
+            registerType: 'autoUpdate',
+            includeAssets: [
+              'favicon.svg',
+              'icons/icon-192.png',
+              'icons/icon-512.png',
+              'icons/icon-maskable-512.png',
+              'icons/apple-touch-icon.png',
+            ],
+            manifest: {
+              name: 'MinPtt — 純淨無廣告 PTT',
+              short_name: 'MinPtt',
+              description: '零廣告、開源跨平台 PTT 瀏覽與互動 PWA（支援 Web / Android / iOS / 平板）',
+              theme_color: '#0b0f17',
+              background_color: '#0b0f17',
+              display: 'standalone',
+              orientation: 'any',
+              start_url: '/',
+              scope: '/',
+              lang: 'zh-Hant-TW',
+              categories: ['social', 'news', 'utilities'],
+              icons: [
+                {
+                  src: '/icons/icon-192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                  purpose: 'any',
+                },
+                {
+                  src: '/icons/icon-512.png',
+                  sizes: '512x512',
+                  type: 'image/png',
+                  purpose: 'any',
+                },
+                {
+                  src: '/icons/icon-maskable-512.png',
+                  sizes: '512x512',
+                  type: 'image/png',
+                  purpose: 'maskable',
+                },
+              ],
             },
-          },
-        ],
-      },
-      devOptions: {
-        enabled: false,
-      },
-    }),
+            workbox: {
+              globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+              navigateFallback: '/index.html',
+              navigateFallbackDenylist: [
+                /^\/api\//,
+                /^\/sw\.js$/,
+                /^\/workbox-.*\.js$/,
+                /^\/manifest\.webmanifest$/,
+              ],
+              runtimeCaching: [
+                {
+                  urlPattern: /^\/api\/boards\//,
+                  handler: 'NetworkFirst',
+                  options: {
+                    cacheName: 'minptt-api-cache',
+                    networkTimeoutSeconds: 6,
+                    expiration: {
+                      maxEntries: 60,
+                      maxAgeSeconds: 60 * 10,
+                    },
+                  },
+                },
+              ],
+            },
+            devOptions: {
+              enabled: false,
+            },
+          }),
+        ]
+      : []),
   ],
   resolve: {
     alias: {

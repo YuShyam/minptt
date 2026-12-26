@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { KeyRound, Loader2, LogOut, ShieldCheck, Terminal, User, X } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { isNativeApp } from '../../native/pttNative';
 
 interface LoginModalProps {
   open: boolean;
@@ -86,7 +87,15 @@ export function LoginModal({ open, onClose, onOpenTerminal }: LoginModalProps) {
           <div className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 p-3 text-[11px] leading-relaxed text-emerald-300">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              本機／自架中繼僅作純二進位轉發並注入 Origin 標頭，<strong>不會儲存或記錄任何密碼</strong>。登入後即可在文章頁直接推文、同步我的最愛，並使用完整終端機。
+              {isNativeApp() ? (
+                <>
+                  <strong>零伺服器原生直連模式</strong>：此 App 直接由手機透過 TLS 連線 PTT 官方伺服器，<strong>不經由任何第三方中繼</strong>，也不會儲存你的密碼。
+                </>
+              ) : (
+                <>
+                  本機／自架中繼僅作純二進位轉發並注入 Origin 標頭，<strong>不會儲存或記錄任何密碼</strong>。登入後即可在文章頁直接推文、同步我的最愛，並使用完整終端機。
+                </>
+              )}
             </span>
           </div>
 

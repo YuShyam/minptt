@@ -8,6 +8,8 @@ import {
   X,
 } from 'lucide-react';
 import type { ArticleDetail, ArticleSummary, BoardInfo } from '../shared/types';
+import { App as CapApp } from '@capacitor/app';
+import { isNativeApp } from './native/pttNative';
 import { fetchArticleDetail, fetchBoardPage, fetchHotBoards } from './api/pttApi';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
@@ -247,6 +249,35 @@ function MinPttAppShell() {
     setActiveQuery(query);
     setMobileScreen('articles');
   };
+
+  // Android hardware back button handling in Capacitor native shell
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener('backButton', () => {
+      if (terminalOpen) {
+        setTerminalOpen(false);
+      } else if (loginOpen) {
+        setLoginOpen(false);
+      } else if (settingsOpen) {
+        setSettingsOpen(false);
+      } else if (tabletDrawerOpen) {
+        setTabletDrawerOpen(false);
+      } else if (mobileScreen === 'reader') {
+        setMobileScreen('articles');
+        setSelectedArticleId(null);
+      } else if (mobileScreen === 'settings' || mobileScreen === 'boards') {
+        setMobileScreen('articles');
+      } else {
+        CapApp.exitApp().catch(() => {});
+      }
+    }).then((h) => {
+      handle = h;
+    });
+    return () => {
+      handle?.remove().catch(() => {});
+    };
+  }, [terminalOpen, loginOpen, settingsOpen, tabletDrawerOpen, mobileScreen]);
 
   // Global desktop keyboard shortcuts
   useEffect(() => {

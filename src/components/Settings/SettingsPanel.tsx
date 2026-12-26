@@ -14,6 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useAppStore';
+import { getNativePlatform, isNativeApp } from '../../native/pttNative';
+
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.0';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -283,50 +286,61 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           )}
         </section>
 
-        {/* Self-Hosted Relay Configuration */}
-        <section>
-          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            <Server className="h-3.5 w-3.5" />
-            自訂 BBS WebSocket 中繼（選填）
-          </h3>
-          <form onSubmit={handleSaveWs} className="flex gap-2">
-            <input
-              type="text"
-              value={wsUrl}
-              onChange={(e) => setWsUrl(e.target.value)}
-              placeholder="預設自動使用同源 /api/ws/bbs"
-              className="font-mono-num flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-slate-950"
-            >
-              {savedWs ? '已儲存' : '套用'}
-            </button>
-          </form>
-        </section>
+        {/* Self-Hosted Relay Configuration (Web/PWA only; Native App connects directly) */}
+        {!isNativeApp() && (
+          <section>
+            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <Server className="h-3.5 w-3.5" />
+              自訂 BBS WebSocket 中繼（選填）
+            </h3>
+            <form onSubmit={handleSaveWs} className="flex gap-2">
+              <input
+                type="text"
+                value={wsUrl}
+                onChange={(e) => setWsUrl(e.target.value)}
+                placeholder="預設自動使用同源 /api/ws/bbs"
+                className="font-mono-num flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-slate-950"
+              >
+                {savedWs ? '已儲存' : '套用'}
+              </button>
+            </form>
+          </section>
+        )}
 
-        {/* PWA Install Instructions */}
+        {/* App Runtime Info / PWA Install Instructions */}
         <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-          <div className="mb-1.5 flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
-            <Smartphone className="h-4 w-4 text-[var(--accent-strong)]" />
-            安裝為 iOS / Android / 平板獨立 App (PWA)
-          </div>
-          <ul className="list-disc space-y-1 pl-4 text-[11px]">
-            <li>
-              <strong>iOS / iPadOS Safari</strong>：點選底部「分享」圖示 → 選擇「加入主畫面」，即可全螢幕獨立執行。
-            </li>
-            <li>
-              <strong>Android Chrome</strong>：點選網址列「安裝應用程式」或右上角選單 →「新增至主畫面」。
-            </li>
-            <li>
-              <strong>桌面瀏覽器</strong>：點選網址列右側安裝圖示即可獨立視窗使用。
-            </li>
-          </ul>
+          {isNativeApp() ? (
+            <div className="mb-1.5 flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
+              <Smartphone className="h-4 w-4 text-[var(--accent-strong)]" />
+              單一獨立 App 模式（{getNativePlatform().toUpperCase()} 原生直連 PTT，零伺服器）
+            </div>
+          ) : (
+            <>
+              <div className="mb-1.5 flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
+                <Smartphone className="h-4 w-4 text-[var(--accent-strong)]" />
+                安裝為 iOS / Android / 平板獨立 App (PWA)
+              </div>
+              <ul className="list-disc space-y-1 pl-4 text-[11px]">
+                <li>
+                  <strong>iOS / iPadOS Safari</strong>：點選底部「分享」圖示 → 選擇「加入主畫面」，即可全螢幕獨立執行。
+                </li>
+                <li>
+                  <strong>Android Chrome</strong>：點選網址列「安裝應用程式」或右上角選單 →「新增至主畫面」。
+                </li>
+                <li>
+                  <strong>桌面瀏覽器</strong>：點選網址列右側安裝圖示即可獨立視窗使用。
+                </li>
+              </ul>
+            </>
+          )}
           <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
               <Monitor className="h-3.5 w-3.5" />
-              MinPtt v0.1 · MIT Open Source
+              MinPtt v{APP_VERSION} · MIT Open Source
             </span>
             <button
               type="button"

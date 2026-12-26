@@ -1,0 +1,66 @@
+name: Deploy Site, AltStore & Obtainium Sources to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published, edited]
+  workflow_run:
+    workflows: ["Mobile App (Android APK & iOS Build)"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      pages: read
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       ((github.event.workflow_run.event == 'push' &&
+         (startsWith(github.event.workflow_run.head_branch, 'v') ||
+          github.event.workflow_run.head_branch == 'main')) ||
+        (github.event.workflow_run.event == 'workflow_dispatch' &&
+         github.event.workflow_run.head_branch == 'main')))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Verify Obtainium & AltStore link contracts
+        run: npx vitest run scripts/obtainium-links.test.mjs scripts/generate-altstore-source.test.mjs
+      - name: Assemble landing page, AltStore & Obtainium source lists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/build-site.mjs
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

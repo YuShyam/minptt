@@ -1,0 +1,449 @@
+name: Mobile App (Android APK & iOS Build)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "site/**"
+      - "LICENSE"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "site/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Typecheck, Version Sync & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run version check, typecheck & unit tests
+        run: |
+          npm run version:check
+          npm run typecheck
+          npm run test
+
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    outputs:
+      signing_mode: ${{ steps.sign.outputs.signing_mode }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Accept Android SDK licenses & ensure SDK 36
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          BASE_VERSION="$(node -p "require('./package.json').version")"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            if [[ ! "${GITHUB_REF_NAME}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Release tag '${GITHUB_REF_NAME}' must match SemVer format vMAJOR.MINOR.PATCH[-prerelease]."
+              exit 1
+            fi
+            V_MAJ="${BASH_REMATCH[1]}"
+            V_MIN="${BASH_REMATCH[2]}"
+            V_PAT="${BASH_REMATCH[3]}"
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+            ANDROID_VERSION_NAME="${VERSION_NAME}"
+          else
+            if [[ ! "${BASE_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "::error::package.json version '${BASE_VERSION}' must match MAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            V_MAJ="${BASH_REMATCH[1]}"
+            V_MIN="${BASH_REMATCH[2]}"
+            V_PAT="${BASH_REMATCH[3]}"
+            VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
+            ANDROID_VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}"
+          fi
+          ARTIFACT_VERSION="${VERSION_NAME/+/.}"
+          VERSION_CODE=$(( 10#${V_MAJ} * 10000000 + 10#${V_MIN} * 100000 + 10#${V_PAT} * 1000 + 10#${GITHUB_RUN_NUMBER} ))
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "android_version_name=${ANDROID_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_version=${ARTIFACT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build standalone mobile bundle & sync Android
+        env:
+          VITE_APP_VERSION: ${{ steps.meta.outputs.version_name }}
+        run: |
+          npm run build:mobile
+          npm run cap:sync:android
+
+      - name: Prepare Android release signing keystore
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/minptt-release.jks"
+          IS_TRUSTED_REF=0
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && { [ "${GITHUB_REF}" = "refs/heads/main" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; }; then
+            IS_TRUSTED_REF=1
+          fi
+          if [ "${IS_TRUSTED_REF}" -eq 1 ] && [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but password/alias secret is missing."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=release-secret" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral CI keystore so APK remains installable."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "minptt-ci" \
+              -keypass "minptt-ci" \
+              -alias "minptt" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MinPtt CI, O=MinPtt, C=TW"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.sign.outputs.signing_mode == 'release-secret' && secrets.ANDROID_KEYSTORE_PASSWORD || 'minptt-ci' }}
+          ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.sign.outputs.signing_mode == 'release-secret' && secrets.ANDROID_KEY_ALIAS || 'minptt' }}
+          ANDROID_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && steps.sign.outputs.signing_mode == 'release-secret' && secrets.ANDROID_KEY_PASSWORD || 'minptt-ci' }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          APP_VERSION_NAME: ${{ steps.meta.outputs.android_version_name }}
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2; do
+            if ./gradlew assembleRelease \
+              "-PversionCode=${APP_VERSION_CODE}" \
+              "-PversionName=${APP_VERSION_NAME}"; then
+              break
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            echo "::warning::Gradle build failed on attempt ${attempt}; retrying in 15s..."
+            sleep 15
+          done
+
+      - name: Stage APK artifact
+        env:
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.artifact_version }}
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "artifacts/minptt-${ARTIFACT_VERSION}-android.apk"
+          ls -lh artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minptt-android-apk
+          path: artifacts/*.apk
+          retention-days: 30
+
+  ios:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-latest
+    outputs:
+      ios_marketing_version: ${{ steps.meta.outputs.ios_marketing_version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          BASE_VERSION="$(node -p "require('./package.json').version")"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            if [[ ! "${GITHUB_REF_NAME}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Release tag '${GITHUB_REF_NAME}' must match SemVer format vMAJOR.MINOR.PATCH[-prerelease]."
+              exit 1
+            fi
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
+          fi
+          ARTIFACT_VERSION="${VERSION_NAME/+/.}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_version=${ARTIFACT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "ios_marketing_version=${VERSION_NAME%%[-+]*}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build standalone mobile bundle & sync iOS (SPM)
+        env:
+          VITE_APP_VERSION: ${{ steps.meta.outputs.version_name }}
+          IOS_MARKETING_VERSION: ${{ steps.meta.outputs.ios_marketing_version }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          npm run build:mobile
+          node scripts/sync-version.mjs --ios-only "${IOS_MARKETING_VERSION}" --build-number "${APP_VERSION_CODE}"
+          npm run cap:sync:ios
+
+      - name: Compile iOS App (unsigned ARM64 device build)
+        env:
+          IOS_MARKETING_VERSION: ${{ steps.meta.outputs.ios_marketing_version }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            MARKETING_VERSION="${IOS_MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${APP_VERSION_CODE}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA for sideloading
+        env:
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.artifact_version }}
+        run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Expected device build bundle not found at $APP_PATH"
+            exit 1
+          fi
+
+          STAGE_DIR="${RUNNER_TEMP}/ipa-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR/Payload" artifacts
+          ditto "$APP_PATH" "$STAGE_DIR/Payload/App.app"
+
+          find "$STAGE_DIR/Payload/App.app" -name "_CodeSignature" -type d -exec rm -rf {} +
+          find "$STAGE_DIR/Payload/App.app" -name "embedded.mobileprovision" -type f -delete
+
+          echo "Binary architecture:"
+          file "$STAGE_DIR/Payload/App.app/App"
+          file "$STAGE_DIR/Payload/App.app/App" | grep -q "arm64"
+          echo "CFBundleShortVersionString: $(plutil -extract CFBundleShortVersionString raw "$STAGE_DIR/Payload/App.app/Info.plist")"
+          echo "CFBundleVersion: $(plutil -extract CFBundleVersion raw "$STAGE_DIR/Payload/App.app/Info.plist")"
+
+          IPA_PATH="${GITHUB_WORKSPACE}/artifacts/minptt-${ARTIFACT_VERSION}-ios-unsigned.ipa"
+          (cd "$STAGE_DIR" && zip -r -y -9 "$IPA_PATH" Payload >/dev/null)
+          ls -lh "$IPA_PATH"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minptt-ios-ipa
+          path: artifacts/*.ipa
+          retention-days: 30
+
+  release:
+    name: Publish Mobile Artifacts to GitHub Release
+    needs: [verify, android, ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: minptt-android-apk
+          path: release-assets
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: minptt-ios-ipa
+          path: release-assets
+
+      - name: Verify release assets
+        run: ls -lh release-assets
+
+      - name: Publish APK & IPA to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
+
+  publish-nightly:
+    name: Publish Nightly Preview (APK & IPA)
+    needs: [verify, android, ios]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: minptt-android-apk
+          path: nightly-raw
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: minptt-ios-ipa
+          path: nightly-raw
+
+      - name: Stage nightly asset filenames & Nightly AltStore manifest
+        env:
+          APP_VERSION_CODE: ${{ needs.ios.outputs.version_code }}
+          IOS_MARKETING_VERSION: ${{ needs.ios.outputs.ios_marketing_version }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p nightly-assets
+          APK_SRC="$(ls nightly-raw/*.apk | head -n 1)"
+          IPA_SRC="$(ls nightly-raw/*.ipa | head -n 1)"
+          cp "${APK_SRC}" "nightly-assets/minptt-nightly-android.apk"
+          cp "${IPA_SRC}" "nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa"
+          cp "${IPA_SRC}" "nightly-assets/minptt-nightly-ios-unsigned.ipa"
+          IPA_SIZE="$(wc -c < "nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" | tr -d '[:space:]')"
+          node scripts/generate-altstore-source.mjs --nightly nightly-assets/altstore-nightly-source.json \
+            --version "${IOS_MARKETING_VERSION}" \
+            --build-version "${APP_VERSION_CODE}" \
+            --ipa-size "${IPA_SIZE}" \
+            --ipa-asset "minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" \
+            --sha "${SHA}" \
+            --ref "${REF_NAME}" \
+            --repo "${REPO}"
+          ls -lh nightly-assets
+
+      - name: Update rolling nightly tag & pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          APP_VERSION_CODE: ${{ needs.ios.outputs.version_code }}
+          IOS_MARKETING_VERSION: ${{ needs.ios.outputs.ios_marketing_version }}
+          NIGHTLY_VERSION: ${{ needs.ios.outputs.version_name }}
+          SIGNING_MODE: ${{ needs.android.outputs.signing_mode }}
+        run: |
+          SHORT_SHA="${SHA:0:7}"
+          NIGHTLY_OS_VERSION="${IOS_MARKETING_VERSION}-nightly+${RUN_NUMBER}"
+          RELEASE_TITLE="Nightly Preview (v${NIGHTLY_OS_VERSION} · ${SHORT_SHA})"
+          VERSIONED_IPA="nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa"
+          SIGN_NOTE="signed with the fixed release keystore — upgrades in-place cleanly"
+          if [ "${SIGNING_MODE}" != "release-secret" ]; then
+            SIGN_NOTE="signed with ephemeral CI keystore (add ANDROID_KEYSTORE_* repo secrets for in-place APK upgrades)"
+          fi
+          NOTES=$(cat <<EOF
+          Rolling **Nightly Preview** (\`v${NIGHTLY_VERSION}\`, built from \`${REF_NAME}\` @ \`${SHORT_SHA}\`, run #${RUN_NUMBER}).
+
+          - **Android APK:** \`minptt-nightly-android.apk\` (${SIGN_NOTE}; track via Obtainium)
+          - **iOS IPA (Unsigned):** \`minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa\` (build-pinned for AltStore) & \`minptt-nightly-ios-unsigned.ipa\` (latest direct link)
+          - **iOS Nightly AltStore Source:** \`https://cmwang.dev/minptt/altstore-nightly-source.json\`
+          - **Android Nightly Obtainium JSON:** \`https://cmwang.dev/minptt/obtainium-nightly.json\`
+          - **Workflow Run:** https://github.com/${REPO}/actions/runs/${RUN_ID}
+          EOF
+          )
+          if gh release view nightly --repo "${REPO}" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/${REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true >/dev/null 2>&1 || true
+            gh release upload nightly --repo "${REPO}" --clobber \
+              nightly-assets/minptt-nightly-android.apk \
+              "${VERSIONED_IPA}" \
+              nightly-assets/minptt-nightly-ios-unsigned.ipa
+            gh release upload nightly --repo "${REPO}" --clobber \
+              nightly-assets/altstore-nightly-source.json
+            gh release edit nightly --repo "${REPO}" \
+              --title "${RELEASE_TITLE}" \
+              --notes "${NOTES}" \
+              --prerelease
+            gh release view nightly --repo "${REPO}" --json assets --jq '.assets[].name' \
+              | grep -E '^minptt-nightly-[0-9]+-ios-unsigned\.ipa$' \
+              | sort -t'-' -k3,3nr \
+              | tail -n +6 \
+              | while IFS= read -r stale_asset; do
+                  [ -n "${stale_asset}" ] && [ "${stale_asset}" != "minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" ] \
+                    && gh release delete-asset nightly "${stale_asset}" --repo "${REPO}" --yes || true
+                done
+          else
+            gh release create nightly --repo "${REPO}" \
+              --target "${DEFAULT_BRANCH}" \
+              --title "${RELEASE_TITLE}" \
+              --notes "${NOTES}" \
+              --prerelease \
+              nightly-assets/minptt-nightly-android.apk \
+              "${VERSIONED_IPA}" \
+              nightly-assets/minptt-nightly-ios-unsigned.ipa \
+              nightly-assets/altstore-nightly-source.json
+            gh api --method PATCH "repos/${REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true >/dev/null 2>&1 || true
+          fi
