@@ -91,6 +91,23 @@
   color-scheme: light;
 }
 
+html {
+  font-size: 16px;
+}
+
+/* iOS WKWebView ignores iOS Dynamic Type for CSS px/rem whereas Android WebView
+   applies OS font scaling automatically. Use a comfortable Apple HIG base scale
+   (18.5px ≈ +15.6%) on iPhone, synced with iOS Dynamic Type via --ios-root-font-size. */
+html[data-platform="ios"] {
+  font-size: var(--ios-root-font-size, 18.5px);
+}
+
+@media (min-width: 768px) {
+  html[data-platform="ios"] {
+    font-size: min(var(--ios-root-font-size, 17.5px), 18.5px);
+  }
+}
+
 html,
 body,
 #root {

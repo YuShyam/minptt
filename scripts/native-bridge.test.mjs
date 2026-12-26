@@ -12,12 +12,20 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(scene).not.toMatch(/rootViewController\s*=\s*CAPBridgeViewController\(\)/);
   });
 
-  it('iOS AppBridgeViewController registers PttNativePlugin and locks native webview zoom', () => {
+  it('iOS AppBridgeViewController registers PttNativePlugin, locks zoom, and syncs Dynamic Type', () => {
     const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(vc).toContain('capacitorDidLoad()');
     expect(vc).toContain('registerPluginInstance(PttNativePlugin())');
     expect(vc).toContain('bouncesZoom = false');
     expect(vc).toContain('maximumZoomScale = 1.0');
+    expect(vc).toContain('preferredFont(forTextStyle: .body)');
+    expect(vc).toContain('--ios-root-font-size');
+  });
+
+  it('index.css defines iOS comfortable root typography scale without altering Android default', () => {
+    const css = readFileSync(join(root, 'src/index.css'), 'utf8');
+    expect(css).toContain('html[data-platform="ios"]');
+    expect(css).toContain('--ios-root-font-size');
   });
 
   it('index.html locks viewport scale for native app feel without accidental zoom-in', () => {

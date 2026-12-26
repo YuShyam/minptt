@@ -26,7 +26,7 @@ export function PullToRefreshIndicator({
       className="flex items-center justify-center overflow-hidden bg-[var(--bg-app)]"
     >
       {visible && (
-        <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+        <div className="flex items-center gap-1.5 text-[0.71875rem] font-medium text-[var(--text-secondary)]">
           {state === 'refreshing' ? (
             <>
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-strong)]" />

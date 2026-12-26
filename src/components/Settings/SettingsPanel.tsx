@@ -21,7 +21,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.2';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.3';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -84,7 +84,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
       <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
         <div>
           <h2 className="text-base font-bold">個人化設定</h2>
-          <p className="text-[11px] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
+          <p className="text-[0.6875rem] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
         </div>
         {onClose && (
           <button
@@ -118,14 +118,14 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[13.5px] font-bold text-[var(--text-primary)]">
+                  <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
                     {bbs.isAuthenticated && bbs.username ? bbs.username : '尚未登入 PTT'}
                   </span>
                   {bbs.isAuthenticated && (
                     <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
                   )}
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
                   {bbs.isAuthenticated
                     ? bbs.hasSavedCredentials
                       ? '已連線 · 已啟用本機加密自動登入'
@@ -192,7 +192,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
                   }`}
                 />
                 <span className="mt-1.5 text-xs font-bold">{t.label}</span>
-                <span className="text-[10px] text-[var(--text-muted)]">{t.desc}</span>
+                <span className="text-[0.625rem] text-[var(--text-muted)]">{t.desc}</span>
               </button>
             ))}
           </div>
@@ -202,7 +202,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
         <section>
           <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             <Type className="h-3.5 w-3.5" />
-            內文字體大小
+            介面與閱讀字體大小
           </h3>
           <div className="grid grid-cols-4 gap-2">
             {(
@@ -262,8 +262,8 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-semibold leading-snug">{item.title}</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                <div className="text-[0.8125rem] font-semibold leading-snug">{item.title}</div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                   {item.desc}
                 </div>
               </div>
@@ -396,8 +396,8 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
           </h3>
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
             <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-semibold">清除已讀紀錄</div>
-              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              <div className="text-[0.8125rem] font-semibold">清除已讀紀錄</div>
+              <div className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                 重設文章列表中的已讀變暗狀態
               </div>
             </div>
@@ -451,7 +451,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
         )}
 
         {/* Minimal Footer (miband-pulse style) */}
-        <footer className="border-t border-[var(--border-subtle)] pt-4 pb-6 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
+        <footer className="border-t border-[var(--border-subtle)] pt-4 pb-6 text-center text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
           <div>
             © 2026{' '}
             <a
@@ -480,7 +480,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               GitHub
             </a>
           </div>
-          <div className="font-mono-num mt-1 text-[10.5px] opacity-80">
+          <div className="font-mono-num mt-1 text-[0.65625rem] opacity-80">
             MinPtt · v{APP_VERSION}
           </div>
         </footer>

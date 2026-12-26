@@ -162,11 +162,11 @@ export function BoardsPanel({
               <span className="text-base font-bold tracking-tight text-[var(--text-primary)]">
                 MinPtt
               </span>
-              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-strong)]">
+              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-semibold text-[var(--accent-strong)]">
                 無廣告
               </span>
             </div>
-            <p className="text-[11px] text-[var(--text-muted)]">
+            <p className="text-[0.6875rem] text-[var(--text-muted)]">
               {bbs.isAuthenticated && bbs.username
                 ? `已登入 · ${bbs.username}`
                 : '免登入極速閱讀'}
@@ -204,12 +204,12 @@ export function BoardsPanel({
             </span>
             <span>
               <span className="block text-xs font-bold leading-tight">熱門文章</span>
-              <span className="block text-[10px] text-[var(--text-muted)]">
+              <span className="block text-[0.625rem] text-[var(--text-muted)]">
                 即時聚合全站與最愛高推文
               </span>
             </span>
           </span>
-          <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-400">
+          <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-rose-400">
             HOT
           </span>
         </button>
@@ -276,7 +276,7 @@ export function BoardsPanel({
               className="mt-2 flex w-full items-center justify-between rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-medium text-[var(--accent-strong)] transition hover:brightness-110"
             >
               <span>直接前往看板「{trimmed}」</span>
-              <span className="font-mono-num text-[11px] opacity-80">Enter ↵</span>
+              <span className="font-mono-num text-[0.6875rem] opacity-80">Enter ↵</span>
             </button>
           )}
         </form>
@@ -284,7 +284,7 @@ export function BoardsPanel({
 
       {/* Favorites toolbar */}
       {tab === 'favorites' && (
-        <div className="flex items-center justify-between px-3.5 pb-1.5 text-[11px]">
+        <div className="flex items-center justify-between px-3.5 pb-1.5 text-[0.6875rem]">
           <button
             type="button"
             onClick={handleSyncPttFavorites}
@@ -305,7 +305,7 @@ export function BoardsPanel({
       )}
 
       {syncToast && (
-        <div className="mx-3 mb-2 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--accent-strong)]">
+        <div className="mx-3 mb-2 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
           {syncToast}
         </div>
       )}
@@ -350,7 +350,7 @@ export function BoardsPanel({
                           {info?.name || name}
                         </span>
                         {info?.className && (
-                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
                             {info.className}
                           </span>
                         )}
@@ -391,7 +391,7 @@ export function BoardsPanel({
                       ) : (
                         info?.nuserRaw && (
                           <span
-                            className={`font-mono-num rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${getHotnessColor(
+                            className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
                               info.nuser,
                               info.nuserRaw,
                             )}`}
@@ -443,7 +443,7 @@ export function BoardsPanel({
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono-num w-5 shrink-0 text-[10px] text-[var(--text-muted)]">
+                        <span className="font-mono-num w-5 shrink-0 text-[0.625rem] text-[var(--text-muted)]">
                           {idx + 1}
                         </span>
                         <span
@@ -453,7 +453,7 @@ export function BoardsPanel({
                         >
                           {board.name}
                         </span>
-                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
                           {board.className}
                         </span>
                       </div>
@@ -464,7 +464,7 @@ export function BoardsPanel({
 
                     <div className="ml-2 flex shrink-0 items-center gap-1.5">
                       <span
-                        className={`font-mono-num rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${getHotnessColor(
+                        className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
                           board.nuser,
                           board.nuserRaw,
                         )}`}
@@ -497,7 +497,7 @@ export function BoardsPanel({
               <div className="px-4 py-12 text-center">
                 <Bookmark className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
                 <p className="text-xs font-medium text-[var(--text-secondary)]">尚未收藏任何文章</p>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                   閱讀文章時點選書籤圖示，即可離線保留清單隨時重看
                 </p>
               </div>
@@ -512,7 +512,7 @@ export function BoardsPanel({
                     onClick={() => onSelectBookmark(bm.board, bm.id)}
                     className="min-w-0 flex-1 text-left"
                   >
-                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--accent-strong)]">
+                    <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
                       <span className="font-semibold">{bm.board}</span>
                       <span className="text-[var(--text-muted)]">· {bm.author}</span>
                       <span className="text-[var(--text-muted)]">· {bm.date}</span>

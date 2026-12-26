@@ -66,7 +66,7 @@ export function PwaInstallPrompt() {
             <button
               type="button"
               onClick={handleInstall}
-              className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-slate-950"
+              className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[0.6875rem] font-bold text-slate-950"
             >
               安裝
             </button>

@@ -16,6 +16,7 @@ import {
 import type { MailDetail, MailSummary } from '../../../shared/types';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { useAppStore } from '../../store/useAppStore';
 import { openExternalUrl } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
@@ -74,6 +75,7 @@ export function MailPanel({
   asModal = false,
 }: MailPanelProps) {
   const bbs = useBbsSession();
+  const { settings } = useAppStore();
   const isAuthenticated = bbs.isAuthenticated;
   const isConnecting =
     bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.status === 'connected_guest';
@@ -444,12 +446,22 @@ export function MailPanel({
                         <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
                         {mailDetail.author}
                       </span>
-                      <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                      <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
                         {mailDetail.date}
                       </span>
                     </div>
                   </header>
-                  <div className="mt-4 space-y-0.5 text-[15px] leading-relaxed text-[var(--text-primary)]">
+                  <div
+                    className={`mt-4 space-y-0.5 leading-relaxed text-[var(--text-primary)] ${
+                      settings.fontSize === 'xl'
+                        ? 'text-[1.1875rem]'
+                        : settings.fontSize === 'lg'
+                          ? 'text-[1.0625rem]'
+                          : settings.fontSize === 'sm'
+                            ? 'text-[0.875rem]'
+                            : 'text-[0.9375rem]'
+                    }`}
+                  >
                     {mailDetail.lines.map((line, i) => (
                       <React.Fragment key={i}>{renderMailLine(line)}</React.Fragment>
                     ))}
@@ -469,13 +481,13 @@ export function MailPanel({
                 <div className="flex items-center gap-1.5">
                   <h1 className="truncate text-base font-bold">PTT 信箱</h1>
                   {unreadCount > 0 && (
-                    <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[10.5px] font-bold text-rose-400">
+                    <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[0.65625rem] font-bold text-rose-400">
                       {unreadCount} 未讀
                     </span>
                   )}
                 </div>
                 {(isAuthenticated || isConnecting) && bbs.username && (
-                  <p className="truncate text-[11px] text-[var(--text-muted)]">{bbs.username}</p>
+                  <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">{bbs.username}</p>
                 )}
               </div>
             </div>
@@ -593,7 +605,15 @@ export function MailPanel({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div
-                            className={`truncate text-[14.5px] leading-snug ${
+                            className={`truncate leading-snug ${
+                              settings.fontSize === 'xl'
+                                ? 'text-[1.0625rem]'
+                                : settings.fontSize === 'lg'
+                                  ? 'text-[0.96875rem]'
+                                  : settings.fontSize === 'sm'
+                                    ? 'text-[0.84375rem]'
+                                    : 'text-[0.90625rem]'
+                            } ${
                               mail.isUnread
                                 ? 'font-bold text-[var(--text-primary)]'
                                 : 'font-medium text-[var(--text-secondary)]'
@@ -601,13 +621,13 @@ export function MailPanel({
                           >
                             {mail.title}
                           </div>
-                          <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
                             <span className="truncate font-medium text-[var(--text-secondary)]">
                               {mail.author}
                             </span>
                             <span className="font-mono-num shrink-0">{mail.date}</span>
                             {mail.isReplied && (
-                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[10px] text-sky-400">
+                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[0.625rem] text-sky-400">
                                 已回
                               </span>
                             )}

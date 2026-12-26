@@ -1,7 +1,32 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
+
+function detectPlatformAttr(): 'ios' | 'android' | 'web' {
+  try {
+    const cap = Capacitor.getPlatform();
+    if (cap === 'ios' || cap === 'android') return cap;
+    if (typeof navigator !== 'undefined') {
+      const ua = navigator.userAgent || '';
+      if (
+        /iPhone|iPad|iPod/i.test(ua) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+      ) {
+        return 'ios';
+      }
+      if (/Android/i.test(ua)) return 'android';
+    }
+  } catch {
+    // ignore
+  }
+  return 'web';
+}
+
+if (typeof document !== 'undefined') {
+  document.documentElement.setAttribute('data-platform', detectPlatformAttr());
+}
 
 export interface BookmarkedArticle {
   id: string;
@@ -157,6 +182,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const root = document.documentElement;
+    root.setAttribute('data-platform', detectPlatformAttr());
     root.setAttribute('data-theme', state.settings.theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {

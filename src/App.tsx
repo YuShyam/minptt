@@ -802,7 +802,7 @@ function MinPttAppShell() {
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 text-[10.5px] font-medium transition active:scale-95 ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 text-[0.65625rem] font-medium transition active:scale-95 ${
                 item.active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-muted)]'
               }`}
             >

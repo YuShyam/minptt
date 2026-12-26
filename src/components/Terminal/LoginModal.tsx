@@ -89,7 +89,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             </div>
             <div>
               <h2 className="text-sm font-bold text-[var(--text-primary)]">PTT 帳號</h2>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-[0.6875rem] text-[var(--text-muted)]">
                 {bbs.isAuthenticated ? '目前連線中' : '登入後即可推文與收發站內信'}
               </p>
             </div>
@@ -113,7 +113,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                   {bbs.username}
                 </div>
                 {bbs.hasSavedCredentials && (
-                  <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
                     已啟用本機加密自動登入
                   </div>
                 )}
@@ -175,7 +175,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             </form>
           ) : (
             <form onSubmit={handleLogin} className="space-y-3.5">
-              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2.5 text-[11px] leading-relaxed text-emerald-300">
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-emerald-300">
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   {isNativeApp()
@@ -228,7 +228,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                     <div className="text-xs font-semibold text-[var(--text-primary)]">
                       記住帳密並自動登入
                     </div>
-                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                    <div className="text-[0.65625rem] text-[var(--text-muted)]">
                       切回背景自動重連，免重複輸入密碼
                     </div>
                   </div>

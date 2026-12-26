@@ -62,13 +62,13 @@ function ansiClassToCss(colorClass?: string): string {
 function getFontSizeClass(scale: 'sm' | 'md' | 'lg' | 'xl'): string {
   switch (scale) {
     case 'sm':
-      return 'text-[14px] leading-relaxed';
+      return 'text-[0.875rem] leading-relaxed';
     case 'lg':
-      return 'text-[17px] leading-[1.78]';
+      return 'text-[1.0625rem] leading-[1.78]';
     case 'xl':
-      return 'text-[19px] leading-[1.82]';
+      return 'text-[1.1875rem] leading-[1.82]';
     default:
-      return 'text-[15.5px] leading-[1.72]';
+      return 'text-[0.96875rem] leading-[1.72]';
   }
 }
 
@@ -157,7 +157,7 @@ const PushRow = React.memo(function PushRow({
       {isFirstNew && newCount > 0 && (
         <div
           id="minptt-new-pushes-divider"
-          className="flex items-center gap-2 bg-emerald-500/10 px-3.5 py-1.5 text-[11px] font-semibold text-emerald-400"
+          className="flex items-center gap-2 bg-emerald-500/10 px-3.5 py-1.5 text-[0.6875rem] font-semibold text-emerald-400"
         >
           <span className="h-px flex-1 bg-emerald-500/30" />
           <span>以下為 {newCount} 則新推文</span>
@@ -177,7 +177,7 @@ const PushRow = React.memo(function PushRow({
       >
         <div className="flex items-start gap-2">
           <span
-            className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-bold ${tagColor}`}
+            className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[0.6875rem] font-bold ${tagColor}`}
           >
             {p.tag}
           </span>
@@ -187,35 +187,54 @@ const PushRow = React.memo(function PushRow({
               sameAsPrev && !isFirstNew ? 'border-l-2 border-[var(--border-strong)] pl-2.5' : ''
             }`}
           >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <div className="flex items-center gap-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => onFilterUser(p.userId)}
                 title="點擊只看此 ID 在本篇的所有推文"
-                className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
+                className="min-w-0 truncate font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
               >
                 {p.userId}
               </button>
               {p.isOp && (
-                <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.2 text-[10px] font-bold text-[var(--accent-strong)]">
+                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.2 text-[0.625rem] font-bold text-[var(--accent-strong)]">
                   原PO
                 </span>
               )}
-              <span className="font-mono-num ml-auto text-[10.5px] text-[var(--text-muted)]">
-                {p.ipDatetime}
-              </span>
-              <span className="font-mono-num text-[10.5px] font-medium text-[var(--text-muted)]">
-                {p.floor}F
-              </span>
+              {(() => {
+                const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(.+)$/);
+                const ipOnly = ipMatch ? ipMatch[1] : null;
+                const timeOnly = ipMatch ? ipMatch[2] : p.ipDatetime;
+                return (
+                  <span
+                    title={p.ipDatetime}
+                    className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {ipOnly && (
+                      <span className="font-mono-num hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
+                        {ipOnly}
+                      </span>
+                    )}
+                    <span className="font-mono-num text-[0.65625rem] text-[var(--text-muted)]">
+                      {timeOnly}
+                    </span>
+                    <span className="font-mono-num text-[0.65625rem] font-medium text-[var(--text-muted)]">
+                      {p.floor}F
+                    </span>
+                  </span>
+                );
+              })()}
             </div>
 
             <div
               className={`mt-1 break-words text-[var(--text-primary)] ${
                 fontSize === 'xl'
-                  ? 'text-[16px]'
+                  ? 'text-[1rem]'
                   : fontSize === 'lg'
-                    ? 'text-[15px]'
-                    : 'text-[14px]'
+                    ? 'text-[0.9375rem]'
+                    : fontSize === 'sm'
+                      ? 'text-[0.8125rem]'
+                      : 'text-[0.875rem]'
               }`}
             >
               {renderRichSegments(p.segments, autoLoadImages, onOpenLightbox, true)}
@@ -501,7 +520,7 @@ export function ArticleReader({
         <p className="mt-2 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
           MinPtt 專注純淨、零廣告的閱讀體驗。支援自動開圖、整篇相冊、只看原 PO、推文 ID 追蹤、同標題討論串與即時推文。
         </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-2 text-[11px] text-[var(--text-muted)]">
+        <div className="mt-5 flex flex-wrap justify-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
           <span className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 ring-1 ring-[var(--border-subtle)]">
             j / k 切換文章
           </span>
@@ -578,7 +597,7 @@ export function ArticleReader({
                     type="button"
                     onClick={handleCopyAid}
                     title="複製文章代碼 (#AID)"
-                    className="font-mono-num hidden items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
+                    className="font-mono-num hidden items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
                   >
                     {copiedAid ? (
                       <Check className="h-3 w-3 text-emerald-400" />
@@ -676,7 +695,7 @@ export function ArticleReader({
                           <ImageIcon className="h-4 w-4 text-sky-400" />
                           整篇相冊
                         </span>
-                        <span className="font-mono-num rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                        <span className="font-mono-num rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-secondary)]">
                           {article.media.length}
                         </span>
                       </button>
@@ -845,7 +864,7 @@ export function ArticleReader({
                     )}
                   </div>
 
-                  <div className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                  <div className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
                     {article.date}
                   </div>
                 </div>
@@ -933,7 +952,7 @@ export function ArticleReader({
                     <span className="font-mono-num rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--text-secondary)]">
                       {article.stats.total} 則
                     </span>
-                    <div className="font-mono-num flex items-center gap-1.5 text-[11px]">
+                    <div className="font-mono-num flex items-center gap-1.5 text-[0.6875rem]">
                       <span className="text-emerald-400">推 {article.stats.push}</span>
                       <span className="text-rose-400">噓 {article.stats.boo}</span>
                       <span className="text-[var(--text-muted)]">→ {article.stats.arrow}</span>
@@ -945,7 +964,7 @@ export function ArticleReader({
                     type="button"
                     onClick={() => setLiveMode((v) => !v)}
                     title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
-                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold transition active:scale-95 ${
                       liveMode
                         ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
                         : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -976,7 +995,7 @@ export function ArticleReader({
                         setFilterUserId(null);
                         setPushFilter(chip.id);
                       }}
-                      className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                      className={`shrink-0 rounded-full px-2.5 py-1 text-[0.6875rem] font-medium transition ${
                         pushFilter === chip.id && !filterUserId
                           ? 'bg-[var(--accent)] text-slate-950'
                           : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
@@ -990,7 +1009,7 @@ export function ArticleReader({
                     <button
                       type="button"
                       onClick={() => setFilterUserId(null)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[11px] font-semibold text-sky-300"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[0.6875rem] font-semibold text-sky-300"
                     >
                       ID: {filterUserId}
                       <X className="h-3 w-3" />
@@ -1159,7 +1178,7 @@ export function ArticleReader({
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                   />
                   <span
-                    className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] ${
+                    className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
                       splitLineCount > 1
                         ? 'font-bold text-[var(--accent-strong)]'
                         : 'text-[var(--text-muted)]'

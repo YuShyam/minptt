@@ -375,13 +375,13 @@ export function ArticleList({
                   {isHotFeed ? '熱門文章' : board}
                 </h1>
                 {!isHotFeed && activeQuery && (
-                  <span className="max-w-[140px] truncate rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-strong)]">
+                  <span className="max-w-[140px] truncate rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--accent-strong)]">
                     搜: {activeQuery}
                   </span>
                 )}
               </div>
               {hotSubtitle && (
-                <p className="truncate text-[11px] text-[var(--text-muted)]">{hotSubtitle}</p>
+                <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">{hotSubtitle}</p>
               )}
             </button>
           </div>
@@ -461,7 +461,7 @@ export function ArticleList({
               ))}
             </div>
 
-            <div className="flex shrink-0 items-center rounded-xl bg-[var(--bg-app)] p-0.5 text-[11px] font-medium">
+            <div className="flex shrink-0 items-center rounded-xl bg-[var(--bg-app)] p-0.5 text-[0.6875rem] font-medium">
               {(
                 [
                   { id: '6h', label: '6h' },
@@ -529,7 +529,7 @@ export function ArticleList({
               )}
             </div>
             {!isHotFeed && (
-              <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-[0.6875rem]">
                 {[
                   { label: '爆文 (100+)', q: 'recommend:100' },
                   { label: '推文 50+', q: 'recommend:50' },
@@ -557,7 +557,7 @@ export function ArticleList({
 
         {/* Instant Board Filter Chips for Hot Feed */}
         {isHotFeed && topHotBoards.length > 1 && (
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)]/60 px-3 py-2 text-[11px]">
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)]/60 px-3 py-2 text-[0.6875rem]">
             <button
               type="button"
               onClick={() => setSelectedHotBoard('__all__')}
@@ -588,7 +588,7 @@ export function ArticleList({
 
         {/* Instant Category & Popularity Filter Chips (Regular Board) */}
         {!isHotFeed && !requiresOver18 && articles.length > 0 && (
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3 py-2 text-[11px]">
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3 py-2 text-[0.6875rem]">
             <button
               type="button"
               onClick={() => setSelectedCategory('__all__')}
@@ -739,13 +739,13 @@ export function ArticleList({
                       selectedArticleKey === `${art.board}:${art.id}` ? 'bg-[var(--bg-active)]' : ''
                     }`}
                   >
-                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-400">
+                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-amber-400">
                       置底
                     </span>
                     <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                       {art.title}
                     </span>
-                    <span className="ml-auto shrink-0 text-[11px] text-[var(--text-muted)]">
+                    <span className="ml-auto shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                       {art.author}
                     </span>
                   </button>
@@ -757,7 +757,7 @@ export function ArticleList({
 
         {/* Skipped 18+ Boards Banner in Hot Feed */}
         {isHotFeed && hotMeta && hotMeta.skippedOver18Boards.length > 0 && (
-          <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200">
+          <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3.5 py-2 text-[0.6875rem] text-amber-200">
             <span className="min-w-0 truncate">
               已略過 {hotMeta.skippedOver18Boards.slice(0, 2).join('、')}
               {hotMeta.skippedOver18Boards.length > 2
@@ -768,7 +768,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={onConfirmOver18}
-              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:brightness-110"
+              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.6875rem] font-bold text-slate-950 transition hover:brightness-110"
             >
               滿 18 歲並納入
             </button>
@@ -777,7 +777,7 @@ export function ArticleList({
 
         {/* Hidden Blacklist Notice */}
         {hiddenCount > 0 && (
-          <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-[0.6875rem] text-[var(--text-muted)]">
             <EyeOff className="h-3 w-3" />
             已依黑名單隱藏 {hiddenCount} 篇文章
           </div>
@@ -824,7 +824,7 @@ export function ArticleList({
                   {/* Push Count Pill */}
                   <div className="mt-0.5 flex w-10 shrink-0 justify-center">
                     <span
-                      className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 text-[11px] leading-tight ${getPushBadgeStyle(
+                      className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 text-[0.6875rem] leading-tight ${getPushBadgeStyle(
                         art.pushRaw,
                         art.pushScore,
                       )}`}
@@ -837,7 +837,21 @@ export function ArticleList({
                   <div className="min-w-0 flex-1">
                     <div
                       className={`leading-snug ${
-                        settings.compactList ? 'text-[13.5px]' : 'text-[14.5px]'
+                        settings.compactList
+                          ? settings.fontSize === 'xl'
+                            ? 'text-[0.96875rem]'
+                            : settings.fontSize === 'lg'
+                              ? 'text-[0.90625rem]'
+                              : settings.fontSize === 'sm'
+                                ? 'text-[0.8125rem]'
+                                : 'text-[0.84375rem]'
+                          : settings.fontSize === 'xl'
+                            ? 'text-[1.0625rem]'
+                            : settings.fontSize === 'lg'
+                              ? 'text-[0.96875rem]'
+                              : settings.fontSize === 'sm'
+                                ? 'text-[0.84375rem]'
+                                : 'text-[0.90625rem]'
                       } ${
                         read && !selected
                           ? 'font-normal text-[var(--text-secondary)]'
@@ -845,21 +859,21 @@ export function ArticleList({
                       }`}
                     >
                       {art.isReply && (
-                        <span className="mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle text-[10px] font-semibold text-[var(--text-muted)]">
+                        <span className="mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle text-[0.625rem] font-semibold text-[var(--text-muted)]">
                           Re
                         </span>
                       )}
                       {art.category && (
-                        <span className="mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle text-[11px] font-semibold text-[var(--accent-strong)]">
+                        <span className="mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
                           {art.category}
                         </span>
                       )}
                       <span className="align-middle break-words">{titleWithoutCat}</span>
                     </div>
 
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                    <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
                       {isHotFeed && (
-                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent-strong)]">
+                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]">
                           {art.board}
                         </span>
                       )}
