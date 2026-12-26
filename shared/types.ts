@@ -35,7 +35,12 @@ export interface BoardPageResponse {
 }
 
 export type RichSegment =
-  | { type: 'text'; text: string; colorClass?: string }
+  | {
+      type: 'text';
+      text: string;
+      /** Space-separated PTT ANSI tokens (`f0`..`f7`, `b0`..`b7`, `hl`), e.g. `'f3 b4 hl'`. */
+      colorClass?: string;
+    }
   | { type: 'link'; url: string; label: string }
   | { type: 'image'; url: string; originalUrl: string }
   | { type: 'youtube'; videoId: string; url: string };
@@ -92,6 +97,8 @@ export interface ArticleDetail {
   };
   truncatedWarning?: string;
   requiresOver18?: boolean;
+  /** True when the body contains ANSI block/box art, background-colored art, or wide aligned tables/boxscores suited for 80-column BBS board mode. */
+  hasAnsiArt?: boolean;
 }
 
 export const HOT_ARTICLES_BOARD = '__HOT__';

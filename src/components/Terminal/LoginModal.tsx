@@ -135,17 +135,28 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               <p className="text-sm font-medium text-[var(--text-primary)]">
                 偵測到其他重複登入的連線，要刪除其他連線嗎？
               </p>
+              {(localError || bbs.lastError) && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => pttBbsSession.respondKickDuplicate(true)}
+                  onClick={() => {
+                    setLocalError(null);
+                    pttBbsSession.respondKickDuplicate(true);
+                  }}
                   className="rounded-xl bg-[var(--accent)] py-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
                 >
                   刪除其他連線 (Y)
                 </button>
                 <button
                   type="button"
-                  onClick={() => pttBbsSession.respondKickDuplicate(false)}
+                  onClick={() => {
+                    setLocalError(null);
+                    pttBbsSession.respondKickDuplicate(false);
+                  }}
                   className="rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98]"
                 >
                   保留並共存 (N)
@@ -166,6 +177,11 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 autoFocus
                 className="font-mono-num w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-center text-lg tracking-[0.3em] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
+              {(localError || bbs.lastError) && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
               <button
                 type="submit"
                 className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
@@ -242,7 +258,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                       setRemember((v) => !v);
                     }}
                     className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      remember ? 'bg-[var(--accent)]' : 'bg-slate-600/50'
+                      remember ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
                     }`}
                   >
                     <span

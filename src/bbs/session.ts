@@ -16,16 +16,25 @@ import {
 import {
   choosePushOptionKey,
   detectBbsRestriction,
+  formatScreenDebugSnippet,
   getBottomPromptText,
   isBoardListScreen,
   isEditorScreen,
   isMainMenuScreen,
   isNewMultilineCommentScreen,
+  isPagerScreen,
+  isPostCategoryPrompt,
+  isPostFormScreen,
+  isPostTitlePrompt,
   isPushConfirmPrompt,
   isPushTextInputPrompt,
+  isReplyAdoptTitlePrompt,
+  isReplyDestPrompt,
+  isReplyQuotePrompt,
 } from './prompts';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
+import { classifyBbsError, trackBbsAction } from '../lib/analytics';
 
 export interface BbsSnapshot {
   status: BbsAuthStatus;
@@ -44,6 +53,8 @@ type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
 const KEY_PAGE_UP = '\x1b[5~';
+const KEY_CTRL_C = '\x03';
+const KEY_CTRL_L = '\x0c';
 const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
 const TELNET_NOP = new Uint8Array([255, 241]);
@@ -286,6 +297,7 @@ export class PttBbsSession {
         await this.login(savedUser, savedPass, {
           remember: true,
           autoKeepDuplicate: true,
+          isAutoLogin: true,
         });
         return this.authenticated;
       } catch {
@@ -558,9 +570,10 @@ export class PttBbsSession {
   async login(
     username: string,
     password: string,
-    opts: { remember?: boolean; autoKeepDuplicate?: boolean } = {},
+    opts: { remember?: boolean; autoKeepDuplicate?: boolean; isAutoLogin?: boolean } = {},
   ): Promise<void> {
     const cleanId = username.trim().replace(/,$/, '');
+    const action = opts.isAutoLogin ? 'auto_login' : 'login';
     if (!cleanId || !password) {
       throw new Error('請輸入帳號與密碼');
     }
@@ -568,50 +581,61 @@ export class PttBbsSession {
     this.autoLoginSuppressed = false;
     const remember = opts.remember ?? true;
 
-    await this.connect();
-    this.setStatus('logging_in', '等待 PTT 帳號提示...');
-
-    await this.waitForCondition((t) => t.includes('請輸入代號') || t.includes('guest'), 10_000);
-
-    // Trailing comma instructs PTT to switch output stream to UTF-8
-    this.decoder.armAutoUtf8Switch();
-    this.sendRaw(`${cleanId},\r`);
-    this.setStatus('logging_in', '驗證密碼中...');
-
-    const afterUser = await this.waitForCondition(
-      (t) => t.includes('請輸入您的密碼') || t.includes('無此帳號') || t.includes('系統過載'),
-      8_000,
-    );
-
-    if (afterUser.includes('無此帳號')) {
-      this.setStatus('error', '登入失敗', 'PTT 回報：無此帳號');
-      throw new Error('無此帳號');
-    }
-    if (afterUser.includes('系統過載')) {
-      this.setStatus('error', '登入失敗', 'PTT 目前系統過載，請稍後再試');
-      throw new Error('系統過載');
-    }
-
-    this.sendRaw(`${password}\r`);
-    this.username = cleanId;
-    await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate));
-
     try {
-      window.localStorage.setItem(LAST_USER_STORAGE_KEY, cleanId);
-    } catch {
-      // ignore
-    }
+      await this.connect();
+      this.setStatus('logging_in', '等待 PTT 帳號提示...');
 
-    if (this.authenticated && isNativeApp()) {
-      if (remember) {
-        await PttNative.saveCredentials({ username: cleanId, password }).catch(() => {});
-        this.hasSavedCredentials = true;
-        this.emit();
-      } else {
-        await PttNative.clearCredentials().catch(() => {});
-        this.hasSavedCredentials = false;
-        this.emit();
+      await this.waitForCondition((t) => t.includes('請輸入代號') || t.includes('guest'), 10_000);
+
+      // Trailing comma instructs PTT to switch output stream to UTF-8
+      this.decoder.armAutoUtf8Switch();
+      this.sendRaw(`${cleanId},\r`);
+      this.setStatus('logging_in', '驗證密碼中...');
+
+      const afterUser = await this.waitForCondition(
+        (t) => t.includes('請輸入您的密碼') || t.includes('無此帳號') || t.includes('系統過載'),
+        8_000,
+      );
+
+      if (afterUser.includes('無此帳號')) {
+        this.setStatus('error', '登入失敗', 'PTT 回報：無此帳號');
+        throw new Error('無此帳號');
       }
+      if (afterUser.includes('系統過載')) {
+        this.setStatus('error', '登入失敗', 'PTT 目前系統過載，請稍後再試');
+        throw new Error('系統過載');
+      }
+
+      this.sendRaw(`${password}\r`);
+      this.username = cleanId;
+      await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate));
+
+      try {
+        window.localStorage.setItem(LAST_USER_STORAGE_KEY, cleanId);
+      } catch {
+        // ignore
+      }
+
+      if (this.authenticated && isNativeApp()) {
+        if (remember) {
+          await PttNative.saveCredentials({ username: cleanId, password }).catch(() => {});
+          this.hasSavedCredentials = true;
+          this.emit();
+        } else {
+          await PttNative.clearCredentials().catch(() => {});
+          this.hasSavedCredentials = false;
+          this.emit();
+        }
+      }
+
+      if (this.authenticated) {
+        void trackBbsAction(action, 'ok');
+      } else if (this.status === 'needs_2fa') {
+        void trackBbsAction(action, 'error', 'needs_2fa');
+      }
+    } catch (err) {
+      void trackBbsAction(action, 'error', classifyBbsError(err));
+      throw err;
     }
   }
 
@@ -619,29 +643,49 @@ export class PttBbsSession {
     if (this.status !== 'needs_kick_confirm') return;
     this.setStatus('logging_in', kick ? '正在剔除其他重複登入...' : '保留其他連線並繼續登入...');
     this.sendRaw(kick ? 'y\r' : 'n\r');
-    await this.continuePostLoginFlow(false);
+    try {
+      await this.continuePostLoginFlow(false);
+      if (this.authenticated) {
+        void trackBbsAction('login', 'ok');
+      }
+    } catch (err) {
+      void trackBbsAction('login', 'error', classifyBbsError(err));
+      throw err;
+    }
   }
 
   async submit2faCode(code: string): Promise<void> {
     if (this.status !== 'needs_2fa') return;
     this.setStatus('logging_in', '提交兩步驟驗證碼...');
     this.sendRaw(`${code.trim()}\r`);
-    await this.continuePostLoginFlow(false);
+    try {
+      await this.continuePostLoginFlow(false);
+      if (this.authenticated) {
+        void trackBbsAction('login', 'ok');
+      }
+    } catch (err) {
+      void trackBbsAction('login', 'error', classifyBbsError(err));
+      throw err;
+    }
   }
 
   private async continuePostLoginFlow(autoKeepDuplicate: boolean): Promise<void> {
-    for (let step = 0; step < 12; step++) {
-      await this.delay(240);
+    let sentDuplicate = false;
+    let sentWrongAttempt = false;
+
+    for (let step = 0; step < 15; step++) {
       const text = await this.waitForCondition(
         (t) =>
           t.includes('【主功能表】') ||
           t.includes('(F)avorite') ||
           t.includes('密碼不對') ||
-          t.includes('您想刪除其他重複登入') ||
+          (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
           t.includes('兩步驟驗證') ||
-          t.includes('您要刪除以上錯誤嘗試') ||
+          (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
           t.includes('請按任意鍵繼續') ||
-          t.includes('登入太頻繁'),
+          t.includes('任意鍵') ||
+          t.includes('登入太頻繁') ||
+          t.includes('已超過最大重複登入'),
         9_000,
       );
 
@@ -659,9 +703,16 @@ export class PttBbsSession {
         this.setStatus('error', '登入失敗', '登入太頻繁，請稍後再試');
         throw new Error('登入太頻繁');
       }
-      if (text.includes('您想刪除其他重複登入')) {
+      if (text.includes('【主功能表】') || text.includes('(F)avorite')) {
+        this.decoder.setEncoding('utf-8');
+        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+        return;
+      }
+      if (!sentDuplicate && text.includes('您想刪除其他重複登入')) {
         if (autoKeepDuplicate) {
           this.sendRaw('n\r');
+          sentDuplicate = true;
+          await this.waitForScreenUpdate(text, 2_500);
           continue;
         }
         this.setStatus('needs_kick_confirm', '偵測到其他重複登入連線，是否刪除？');
@@ -671,22 +722,28 @@ export class PttBbsSession {
         this.setStatus('needs_2fa', '請輸入 PTT 兩步驟驗證碼 (2FA)');
         return;
       }
-      if (text.includes('您要刪除以上錯誤嘗試')) {
+      if (!sentWrongAttempt && text.includes('您要刪除以上錯誤嘗試')) {
         this.sendRaw('n\r');
+        sentWrongAttempt = true;
+        await this.waitForScreenUpdate(text, 2_000);
         continue;
       }
-      if (text.includes('【主功能表】') || text.includes('(F)avorite')) {
-        this.decoder.setEncoding('utf-8');
-        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-        return;
-      }
-      if (text.includes('請按任意鍵繼續')) {
+      if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
         this.sendRaw(' ');
+        await this.waitForScreenUpdate(text, 2_000);
         continue;
       }
+      await this.delay(250);
     }
 
-    this.setStatus('logged_in', `已登入（${this.username ?? '未知'}）`);
+    const finalText = this.screen.getPlainText();
+    if (finalText.includes('【主功能表】') || finalText.includes('(F)avorite')) {
+      this.decoder.setEncoding('utf-8');
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      return;
+    }
+    this.setStatus('error', '登入逾時', '登入流程未完成，請重試');
+    throw new Error('登入流程未完成，請重試');
   }
 
   private getScreenLines(): string[] {
@@ -723,11 +780,45 @@ export class PttBbsSession {
   }
 
   private async ensureMainMenu(): Promise<void> {
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 12; i++) {
       const lines = this.getScreenLines();
       if (isMainMenuScreen(lines)) return;
       const snap = this.screen.getPlainText();
-      this.sendRaw(KEY_LEFT);
+      const full = lines.join('\n');
+      const bottom = getBottomPromptText(lines);
+
+      if (isEditorScreen(lines)) {
+        this.sendRaw(`${KEY_CTRL_X}a\r`);
+      } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
+        this.sendRaw(KEY_CTRL_C);
+      } else if (isPushConfirmPrompt(lines)) {
+        this.sendRaw('n\r');
+      } else if (isPushTextInputPrompt(lines)) {
+        // Blank Enter cancels classic push cleanly back to board list
+        this.sendRaw('\r');
+      } else if (isReplyDestPrompt(lines)) {
+        this.sendRaw('q\r');
+      } else if (isPostFormScreen(lines)) {
+        // Left arrow is ignored by pttbbs getdata() prompts inside post/reply forms:
+        // cancel via empty title (`n\r` -> `\r`) or enter editor to abort cleanly via ^X a.
+        if (isPostTitlePrompt(lines)) {
+          this.sendRaw('\r');
+        } else if (isReplyAdoptTitlePrompt(lines)) {
+          this.sendRaw('n\r');
+        } else if (isReplyQuotePrompt(lines)) {
+          this.sendRaw('n\r');
+        } else {
+          this.sendRaw('\r');
+        }
+      } else if (isPagerScreen(lines)) {
+        this.sendRaw('q');
+      } else if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+        this.sendRaw(' ');
+      } else if (i >= 5) {
+        this.sendRaw(`q${KEY_LEFT}`);
+      } else {
+        this.sendRaw(KEY_LEFT);
+      }
       await this.waitForScreenUpdate(snap, 700);
     }
     if (!isMainMenuScreen(this.getScreenLines())) {
@@ -765,9 +856,11 @@ export class PttBbsSession {
 
         await this.ensureMainMenu().catch(() => {});
         this.setStatus('logged_in', `已同步 ${collected.size} 個最愛看板`);
+        void trackBbsAction('favorites_sync', 'ok');
         return Array.from(collected);
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -779,28 +872,80 @@ export class PttBbsSession {
     await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
     const beforeEnter = this.screen.getPlainText();
     this.sendRaw(`${board}\r`);
-    await this.waitForScreenUpdate(beforeEnter, 1_500);
+    await this.waitForScreenUpdate(beforeEnter, 1_800);
 
-    for (let i = 0; i < 5; i++) {
+    let mainMenuStillCount = 0;
+    let dismissedCount = 0;
+
+    for (let i = 0; i < 12; i++) {
       const lines = this.getScreenLines();
       if (isBoardListScreen(lines)) return;
+
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
-      if (full.includes('滿十八歲') || full.includes('滿18歲')) {
+
+      if (bottom.includes('您沒有進入此看板的權限') || full.includes('您沒有進入此看板的權限')) {
+        this.sendRaw(' ');
+        throw new Error(`你沒有進入 ${board} 板的權限`);
+      }
+      if (bottom.includes('沒有這個看板') || bottom.includes('無法建立或進入看板目錄')) {
+        this.sendRaw(' ');
+        throw new Error(`找不到看板「${board}」`);
+      }
+
+      if (full.includes('滿十八歲') || full.includes('滿18歲') || full.includes('年滿十八歲')) {
         const snap = this.screen.getPlainText();
         this.sendRaw('y\r');
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
+      }
+      if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw(full.includes('互動式動畫') ? KEY_CTRL_C : 'q');
         await this.waitForScreenUpdate(snap, 900);
-      } else if (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續')) {
+        continue;
+      }
+      if (isPagerScreen(lines)) {
+        // Multi-page board welcome banner (more_doc): 'q' exits straight to pressanykey/board
+        const snap = this.screen.getPlainText();
+        this.sendRaw('q');
+        await this.waitForScreenUpdate(snap, 900);
+        continue;
+      }
+      if (bottom.includes('任意鍵') || full.includes('任意鍵')) {
         const snap = this.screen.getPlainText();
         this.sendRaw(' ');
-        await this.waitForScreenUpdate(snap, 900);
-      } else {
-        await this.delay(180);
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
       }
+      if (full.includes('請輸入看板名稱')) {
+        // Still echoing board name input; wait briefly for PTT to transition
+        await this.delay(220);
+        continue;
+      }
+      if (isMainMenuScreen(lines)) {
+        // pttbbs ReadSelect() quietly stays on MainMenu if board_enterable() < 0
+        mainMenuStillCount++;
+        if (mainMenuStillCount >= 3) {
+          throw new Error(`無法進入 ${board} 板（找不到該看板或無權限進入）`);
+        }
+        await this.delay(250);
+        continue;
+      }
+
+      // Unlabelled ANSI welcome banner (進板畫面) or partial redraw:
+      // send Space to dismiss, and every 3rd step send Ctrl-L to force a clean 24x80 redraw.
+      const snap = this.screen.getPlainText();
+      dismissedCount++;
+      this.sendRaw(dismissedCount % 3 === 0 ? KEY_CTRL_L : ' ');
+      await this.waitForScreenUpdate(snap, 900);
     }
 
-    if (!isBoardListScreen(this.getScreenLines())) {
-      throw new Error(`無法進入 ${board} 板，請確認看板名稱或連線狀態`);
+    const finalLines = this.getScreenLines();
+    if (!isBoardListScreen(finalLines)) {
+      throw new Error(
+        `無法進入 ${board} 板，請確認看板名稱或連線狀態（${formatScreenDebugSnippet(finalLines)}）`,
+      );
     }
   }
 
@@ -919,23 +1064,20 @@ export class PttBbsSession {
         let sentCategorySkip = false;
         let sentTitle = false;
 
-        for (let step = 0; step < 10; step++) {
+        for (let step = 0; step < 12; step++) {
           const lines = await this.waitForLines((l) => {
             const full = l.join('\n');
             const bottom = getBottomPromptText(l);
             const inPostScreen = full.includes('發表文章於【');
-            const hasTitlePrompt =
-              inPostScreen &&
-              (full.includes('標題：') || full.includes('標題:') || full.includes('標  題'));
             const hasTemplatePrompt =
               full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
             return (
               isEditorScreen(l) ||
+              isPagerScreen(l) ||
               hasTemplatePrompt ||
-              (!sentTitle && hasTitlePrompt) ||
-              (!sentCategorySkip && !sentTitle && inPostScreen) ||
-              (!inPostScreen &&
-                (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續'))) ||
+              (!sentTitle && inPostScreen && isPostTitlePrompt(l)) ||
+              (!sentCategorySkip && !sentTitle && inPostScreen && isPostCategoryPrompt(l)) ||
+              (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
               Boolean(detectBbsRestriction(l))
             );
           }, 6_000);
@@ -953,32 +1095,34 @@ export class PttBbsSession {
           const bottom = getBottomPromptText(lines);
           const inPostScreen = full.includes('發表文章於【');
 
+          if (isPagerScreen(lines)) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('q');
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
           if (full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw('n\r');
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!inPostScreen && (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續'))) {
+          if (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (
-            inPostScreen &&
-            !sentTitle &&
-            (full.includes('標題：') || full.includes('標題:') || full.includes('標  題'))
-          ) {
+          if (inPostScreen && !sentTitle && isPostTitlePrompt(lines)) {
             const snap = this.screen.getPlainText();
             this.sendRaw(`${fullTitle}\r`);
             sentTitle = true;
             await this.waitForScreenUpdate(snap, 1_200);
             continue;
           }
-          if (inPostScreen && !sentCategorySkip) {
+          if (inPostScreen && !sentCategorySkip && isPostCategoryPrompt(lines)) {
             const snap = this.screen.getPlainText();
-            // Blank Enter skips preset category so we enter our clean [分類] 標題 directly
+            // Blank Enter skips preset category (and postsample template) so we enter [分類] 標題 directly
             this.sendRaw('\r');
             sentCategorySkip = true;
             await this.waitForScreenUpdate(snap, 1_000);
@@ -989,13 +1133,56 @@ export class PttBbsSession {
 
         await this.writeEditorAndPublish(body);
         this.setStatus('logged_in', `已發表文章至 ${board}`);
+        void trackBbsAction('post', 'ok');
       } catch (err) {
-        this.sendRaw(`${KEY_CTRL_X}a\r`);
-        await this.delay(180);
+        if (isEditorScreen(this.getScreenLines())) {
+          this.sendRaw(`${KEY_CTRL_X}a\r`);
+          await this.delay(180);
+        }
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('post', 'error', classifyBbsError(err));
         throw err;
       }
     });
+  }
+
+  /**
+   * Jump to an article by `#AID` on the current board list without stalling 1.5s
+   * when the cursor is already on that article, while never racing ahead before
+   * PTT finishes processing `搜尋文章代碼(AID)`.
+   */
+  private async jumpToAid(board: string, aid: string): Promise<void> {
+    const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
+    this.sendRaw(`${aidCmd}\r`);
+
+    await this.waitForLines(
+      (l) => {
+        const bottom = getBottomPromptText(l);
+        return (
+          bottom.includes('找不到這個文章代碼') ||
+          bottom.includes('搜尋文章代碼') ||
+          !isBoardListScreen(l)
+        );
+      },
+      300,
+    ).catch(() => {});
+
+    const afterAid = await this.waitForLines(
+      (l) => {
+        const bottom = getBottomPromptText(l);
+        return (
+          bottom.includes('找不到這個文章代碼') ||
+          (isBoardListScreen(l) && !bottom.includes('搜尋文章代碼'))
+        );
+      },
+      2_500,
+    ).catch(() => this.getScreenLines());
+
+    if (getBottomPromptText(afterAid).includes('找不到這個文章代碼')) {
+      this.sendRaw(' ');
+      throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
+    }
+    await this.delay(70);
   }
 
   /**
@@ -1021,30 +1208,28 @@ export class PttBbsSession {
     return this.runQueuedOp(`正在回覆 ${board} 板文章...`, async () => {
       try {
         await this.enterBoard(board);
-        const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
-        const beforeAid = this.screen.getPlainText();
-        this.sendRaw(`${aidCmd}\r`);
-        await this.waitForScreenUpdate(beforeAid, 1_500);
-        if (getBottomPromptText(this.getScreenLines()).includes('找不到這個文章代碼')) {
-          throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
-        }
+        await this.jumpToAid(board, aid);
 
         this.sendRaw('y');
         let respondedDest = false;
         let respondedTitle = false;
         let respondedQuote = false;
 
-        for (let step = 0; step < 10; step++) {
+        for (let step = 0; step < 12; step++) {
           const lines = await this.waitForLines((l) => {
             const bottom = getBottomPromptText(l);
             const full = l.join('\n');
+            const inPostScreen = isPostFormScreen(l);
+            const hasTemplatePrompt =
+              full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
             return (
               isEditorScreen(l) ||
-              (!respondedDest && (bottom.includes('回應至') || bottom.includes('(F)看板'))) ||
-              (!respondedTitle && bottom.includes('採用原標題')) ||
-              (!respondedQuote && bottom.includes('引用原文')) ||
-              bottom.includes('任意鍵繼續') ||
-              full.includes('請按任意鍵繼續') ||
+              isPagerScreen(l) ||
+              hasTemplatePrompt ||
+              (!respondedDest && isReplyDestPrompt(l)) ||
+              (!respondedTitle && isReplyAdoptTitlePrompt(l)) ||
+              (!respondedQuote && isReplyQuotePrompt(l)) ||
+              (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
               Boolean(detectBbsRestriction(l))
             );
           }, 6_000);
@@ -1058,35 +1243,53 @@ export class PttBbsSession {
             break;
           }
 
+          const full = lines.join('\n');
           const bottom = getBottomPromptText(lines);
-          if (!respondedDest && (bottom.includes('回應至') || bottom.includes('(F)看板'))) {
+          const inPostScreen = isPostFormScreen(lines);
+
+          if (isPagerScreen(lines)) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('q');
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
+          if (full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'))) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('n\r');
+            await this.waitForScreenUpdate(snap, 900);
+            continue;
+          }
+          if (!respondedDest && isReplyDestPrompt(lines)) {
             const snap = this.screen.getPlainText();
             this.sendRaw('f\r');
             respondedDest = true;
-            await this.waitForScreenUpdate(snap, 900);
+            await this.waitForScreenUpdate(snap, 1_000);
             continue;
           }
-          if (!respondedTitle && bottom.includes('採用原標題')) {
+          if (!respondedTitle && isReplyAdoptTitlePrompt(lines)) {
             const snap = this.screen.getPlainText();
             if (customTitle) {
               this.sendRaw('n\r');
-              await this.waitForLines((l) => getBottomPromptText(l).includes('標題'), 4_000);
+              await this.waitForLines((l) => isPostTitlePrompt(l), 4_000);
+              const snapTitle = this.screen.getPlainText();
               this.sendRaw(`${customTitle}\r`);
+              respondedTitle = true;
+              await this.waitForScreenUpdate(snapTitle, 1_000);
             } else {
               this.sendRaw('y\r');
+              respondedTitle = true;
+              await this.waitForScreenUpdate(snap, 1_000);
             }
-            respondedTitle = true;
-            await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!respondedQuote && bottom.includes('引用原文')) {
+          if (!respondedQuote && isReplyQuotePrompt(lines)) {
             const snap = this.screen.getPlainText();
             this.sendRaw(params.quoteOriginal ? 'y\r' : 'n\r');
             respondedQuote = true;
             await this.waitForScreenUpdate(snap, 1_000);
             continue;
           }
-          if (bottom.includes('任意鍵繼續') || lines.join('\n').includes('請按任意鍵繼續')) {
+          if (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 800);
@@ -1097,10 +1300,14 @@ export class PttBbsSession {
 
         await this.writeEditorAndPublish(body);
         this.setStatus('logged_in', `已回文至 ${board}`);
+        void trackBbsAction('reply', 'ok');
       } catch (err) {
-        this.sendRaw(`${KEY_CTRL_X}a\r`);
-        await this.delay(180);
+        if (isEditorScreen(this.getScreenLines())) {
+          this.sendRaw(`${KEY_CTRL_X}a\r`);
+          await this.delay(180);
+        }
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('reply', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -1129,15 +1336,7 @@ export class PttBbsSession {
     return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
       try {
         await this.enterBoard(board);
-
-        const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
-        const beforeAid = this.screen.getPlainText();
-        this.sendRaw(`${aidCmd}\r`);
-        await this.waitForScreenUpdate(beforeAid, 1_500);
-
-        if (getBottomPromptText(this.getScreenLines()).includes('找不到這個文章代碼')) {
-          throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
-        }
+        await this.jumpToAid(board, aid);
 
         let sentLinesTotal = 0;
 
@@ -1210,8 +1409,10 @@ export class PttBbsSession {
               break;
             }
 
-            // Path B: Classic PTT single-line push (bottom line 23 prompt strictly matched)
-            if (bottomLine.includes('您覺得這篇') || bottomLine.includes('加註方式')) {
+            // Path B: Classic PTT single-line push (bottom line 23 prompt strictly matched).
+            // Note: only send 1/2/3 when PTT explicitly asks `您覺得這篇`; when PTT auto-forces
+            // `作者本人/時間太近, 使用 → 加註方式`, it jumps straight to the text input prompt.
+            if (bottomLine.includes('您覺得這篇')) {
               const choice = choosePushOptionKey(lineType, bottomLine);
               this.sendRaw(choice);
               // Wait until PTT actually transitions to the `推/噓/→ id: ` input line!
@@ -1244,11 +1445,13 @@ export class PttBbsSession {
 
         await this.ensureMainMenu().catch(() => {});
         this.setStatus('logged_in', `推文已送出至 ${board}`);
+        void trackBbsAction('push', 'ok');
         return sentLinesTotal;
       } catch (err) {
         this.sendRaw(`${KEY_LEFT}${KEY_LEFT}`);
         await this.delay(180);
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('push', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -1295,6 +1498,7 @@ export class PttBbsSession {
           this.cachedMailList = [];
           this.cachedMailUpdatedAt = Date.now();
           this.cachedMailOwner = this.username;
+          void trackBbsAction('mail_list', 'ok');
           return [];
         }
 
@@ -1303,13 +1507,6 @@ export class PttBbsSession {
         await this.waitForScreenUpdate(beforeEnd, 450);
 
         const byIndex = new Map<number, MailSummary>();
-        // Preserve previously loaded older mails when refreshing page 1
-        if (this.cachedMailOwner === this.username) {
-          for (const existing of this.cachedMailList) {
-            byIndex.set(existing.index, existing);
-          }
-        }
-
         const maxPages = Math.max(1, Math.min(5, pages));
         let minIdx = Infinity;
 
@@ -1332,14 +1529,30 @@ export class PttBbsSession {
           if (afterPage === beforePage) break;
         }
 
+        // Preserve previously loaded older mails strictly below the newly fetched range,
+        // and never resurrect stale entries if cache was invalidated by deleteMail().
+        if (
+          this.cachedMailOwner === this.username &&
+          this.cachedMailUpdatedAt > 0 &&
+          Number.isFinite(minIdx)
+        ) {
+          for (const existing of this.cachedMailList) {
+            if (existing.index < minIdx && !byIndex.has(existing.index)) {
+              byIndex.set(existing.index, existing);
+            }
+          }
+        }
+
         await this.ensureMainMenu().catch(() => {});
         const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
         this.cachedMailList = list;
         this.cachedMailUpdatedAt = Date.now();
         this.cachedMailOwner = this.username;
+        void trackBbsAction('mail_list', 'ok');
         return list;
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_list', 'error', classifyBbsError(err));
         throw err;
       }
     }).finally(() => {
@@ -1386,9 +1599,11 @@ export class PttBbsSession {
         this.cachedMailList = list;
         this.cachedMailUpdatedAt = Date.now();
         this.cachedMailOwner = this.username;
+        void trackBbsAction('mail_list', 'ok');
         return list;
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_list', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -1475,9 +1690,11 @@ export class PttBbsSession {
         this.cachedMailDetails.set(index, detail);
         this.cachedMailOwner = this.username;
         this.markCachedMailRead(index);
+        void trackBbsAction('mail_read', 'ok');
         return detail;
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_read', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -1568,10 +1785,14 @@ export class PttBbsSession {
 
         await this.ensureMainMenu().catch(() => {});
         this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
+        void trackBbsAction('mail_send', 'ok');
       } catch (err) {
-        this.sendRaw(`${KEY_CTRL_X}a\r`);
-        await this.delay(180);
+        if (isEditorScreen(this.getScreenLines())) {
+          this.sendRaw(`${KEY_CTRL_X}a\r`);
+          await this.delay(180);
+        }
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_send', 'error', classifyBbsError(err));
         throw err;
       }
     });
@@ -1595,13 +1816,19 @@ export class PttBbsSession {
         this.sendRaw('y\r');
         await this.waitForScreenUpdate(beforeDel, 700);
 
-        // Update local cache immediately
-        this.cachedMailDetails.delete(index);
-        this.cachedMailList = this.cachedMailList.filter((m) => m.index !== index);
+        // pttbbs compacts .DIR upon leaving the mailbox, decrementing every mail index > deleted index by 1.
+        // Clear cached mail details and re-index cachedMailList so subsequent opens never hit off-by-1 letters.
+        this.cachedMailDetails.clear();
+        this.cachedMailList = this.cachedMailList
+          .filter((m) => m.index !== index)
+          .map((m) => (m.index > index ? { ...m, index: m.index - 1 } : m));
+        this.cachedMailUpdatedAt = 0;
 
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_delete', 'ok');
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('mail_delete', 'error', classifyBbsError(err));
         throw err;
       }
     });

@@ -1,5 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
@@ -114,23 +122,47 @@ function loadState(): PersistedState {
     const normalizedReadIds: Record<string, number> = {};
     if (parsed.readIds && typeof parsed.readIds === 'object') {
       for (const [k, v] of Object.entries(parsed.readIds)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
         const sep = k.indexOf(':');
         const key = sep > 0 ? `${k.slice(0, sep).toLowerCase()}:${k.slice(sep + 1)}` : k;
-        normalizedReadIds[key] = v;
+        normalizedReadIds[key] = Math.max(normalizedReadIds[key] ?? 0, v);
       }
     }
 
+    const normalizedFloors: Record<string, number> = {};
+    if (parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object') {
+      for (const [k, v] of Object.entries(parsed.lastReadFloors)) {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
+        const sep = k.indexOf(':');
+        const key = sep > 0 ? `${k.slice(0, sep).toLowerCase()}:${k.slice(sep + 1)}` : k;
+        normalizedFloors[key] = Math.max(normalizedFloors[key] ?? 0, v);
+      }
+    }
+
+    const dedupeCaseInsensitive = (items: unknown): string[] => {
+      if (!Array.isArray(items)) return [];
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const item of items) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        out.push(clean);
+      }
+      return out;
+    };
+
     return {
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_FAVORITES,
-      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks.slice(0, 200) : [],
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, 100) : [],
       readIds: normalizedReadIds,
-      lastReadFloors:
-        parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object'
-          ? parsed.lastReadFloors
-          : {},
-      blockedAuthors: Array.isArray(parsed.blockedAuthors) ? parsed.blockedAuthors : [],
-      blockedKeywords: Array.isArray(parsed.blockedKeywords) ? parsed.blockedKeywords : [],
+      lastReadFloors: normalizedFloors,
+      blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors),
+      blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords),
       settings: {
         ...DEFAULT_STATE.settings,
         ...(parsed.settings || {}),
@@ -149,6 +181,7 @@ interface AppStoreValue extends PersistedState {
   toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
   isBookmarked: (board: string, id: string) => boolean;
   recordHistory: (item: Omit<ReadingHistoryEntry, 'visitedAt'>) => void;
+  recordArticleVisit: (item: Omit<ReadingHistoryEntry, 'visitedAt'>) => void;
   removeHistoryItem: (board: string, id: string) => void;
   clearHistory: () => void;
   markRead: (board: string, id: string) => void;
@@ -192,8 +225,17 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
     window.addEventListener('pagehide', flush);
-    return () => window.removeEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -209,6 +251,18 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
             ? '#ffffff'
             : '#0b0f17';
       metaTheme.setAttribute('content', color);
+    }
+    if (Capacitor.isNativePlatform()) {
+      try {
+        void SystemBars.setStyle({
+          style:
+            state.settings.theme === 'light'
+              ? SystemBarsStyle.Light
+              : SystemBarsStyle.Dark,
+        }).catch(() => {});
+      } catch {
+        // Ignore on unsupported web/test environments
+      }
     }
   }, [state.settings.theme]);
 
@@ -282,6 +336,29 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const recordArticleVisit = useCallback((item: Omit<ReadingHistoryEntry, 'visitedAt'>) => {
+    const key = makeArticleKey(item.board, item.id);
+    setState((prev) => {
+      const now = Date.now();
+      const rest = prev.history.filter((h) => makeArticleKey(h.board, h.id) !== key);
+      const nextEntry: ReadingHistoryEntry = {
+        ...item,
+        visitedAt: now,
+      };
+      let nextReadIds = prev.readIds;
+      if (!prev.readIds[key]) {
+        const entries = Object.entries(prev.readIds);
+        const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : prev.readIds;
+        nextReadIds = { ...trimmed, [key]: now };
+      }
+      return {
+        ...prev,
+        readIds: nextReadIds,
+        history: [nextEntry, ...rest].slice(0, 100),
+      };
+    });
+  }, []);
+
   const removeHistoryItem = useCallback((board: string, id: string) => {
     const key = makeArticleKey(board, id);
     setState((prev) => ({
@@ -310,8 +387,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const getLastReadFloor = useCallback(
-    (board: string, id: string) => state.lastReadFloors[makeArticleKey(board, id)] ?? 0,
-    [state.lastReadFloors],
+    (board: string, id: string) =>
+      latestStateRef.current.lastReadFloors[makeArticleKey(board, id)] ?? 0,
+    [],
   );
 
   const setLastReadFloor = useCallback((board: string, id: string, floor: number) => {
@@ -330,8 +408,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const addBlockedAuthor = useCallback((author: string) => {
     const clean = author.trim();
     if (!clean) return;
+    const lower = clean.toLowerCase();
     setState((prev) => {
-      if (prev.blockedAuthors.includes(clean)) return prev;
+      if (prev.blockedAuthors.some((a) => a.toLowerCase() === lower)) return prev;
       return { ...prev, blockedAuthors: [clean, ...prev.blockedAuthors] };
     });
   }, []);
@@ -355,16 +434,18 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const addBlockedKeyword = useCallback((kw: string) => {
     const clean = kw.trim();
     if (!clean) return;
+    const lower = clean.toLowerCase();
     setState((prev) => {
-      if (prev.blockedKeywords.includes(clean)) return prev;
+      if (prev.blockedKeywords.some((k) => k.toLowerCase() === lower)) return prev;
       return { ...prev, blockedKeywords: [clean, ...prev.blockedKeywords] };
     });
   }, []);
 
   const removeBlockedKeyword = useCallback((kw: string) => {
+    const lower = kw.trim().toLowerCase();
     setState((prev) => ({
       ...prev,
-      blockedKeywords: prev.blockedKeywords.filter((k) => k !== kw),
+      blockedKeywords: prev.blockedKeywords.filter((k) => k.toLowerCase() !== lower),
     }));
   }, []);
 
@@ -379,35 +460,58 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({ ...prev, readIds: {}, lastReadFloors: {}, history: [] }));
   }, []);
 
-  return (
-    <AppStoreContext.Provider
-      value={{
-        ...state,
-        toggleFavorite,
-        mergeFavorites,
-        moveFavorite,
-        isFavorite,
-        toggleBookmark,
-        isBookmarked,
-        recordHistory,
-        removeHistoryItem,
-        clearHistory,
-        markRead,
-        isRead,
-        getLastReadFloor,
-        setLastReadFloor,
-        addBlockedAuthor,
-        removeBlockedAuthor,
-        isBlockedAuthor,
-        addBlockedKeyword,
-        removeBlockedKeyword,
-        updateSettings,
-        clearReadHistory,
-      }}
-    >
-      {children}
-    </AppStoreContext.Provider>
+  const value = useMemo<AppStoreValue>(
+    () => ({
+      ...state,
+      toggleFavorite,
+      mergeFavorites,
+      moveFavorite,
+      isFavorite,
+      toggleBookmark,
+      isBookmarked,
+      recordHistory,
+      recordArticleVisit,
+      removeHistoryItem,
+      clearHistory,
+      markRead,
+      isRead,
+      getLastReadFloor,
+      setLastReadFloor,
+      addBlockedAuthor,
+      removeBlockedAuthor,
+      isBlockedAuthor,
+      addBlockedKeyword,
+      removeBlockedKeyword,
+      updateSettings,
+      clearReadHistory,
+    }),
+    [
+      state,
+      toggleFavorite,
+      mergeFavorites,
+      moveFavorite,
+      isFavorite,
+      toggleBookmark,
+      isBookmarked,
+      recordHistory,
+      recordArticleVisit,
+      removeHistoryItem,
+      clearHistory,
+      markRead,
+      isRead,
+      getLastReadFloor,
+      setLastReadFloor,
+      addBlockedAuthor,
+      removeBlockedAuthor,
+      isBlockedAuthor,
+      addBlockedKeyword,
+      removeBlockedKeyword,
+      updateSettings,
+      clearReadHistory,
+    ],
   );
+
+  return <AppStoreContext.Provider value={value}>{children}</AppStoreContext.Provider>;
 }
 
 export function useAppStore(): AppStoreValue {

@@ -26,22 +26,77 @@ export function isMainMenuScreen(lines: string[]): boolean {
 }
 
 /**
- * Matches both classic and 2026 PTT board list screens using header (0..2) and footer (23) only.
+ * Matches both classic and 2026 ptt/pttbbs board list screens using header (0..2) and footer (23).
  */
 export function isBoardListScreen(lines: string[]): boolean {
-  const header = `${lines[0] ?? ''}\n${lines[1] ?? ''}\n${lines[2] ?? ''}`;
+  if (isMainMenuScreen(lines)) return false;
+  const line0 = lines[0] ?? '';
+  const line1 = lines[1] ?? '';
+  const line2 = lines[2] ?? '';
+  const header = `${line0}\n${line1}\n${line2}`;
   const footer = lines[23] ?? '';
+
+  const hasColHeader =
+    line2.includes('編號') &&
+    (line2.includes('作  者') || line2.includes('作者')) &&
+    (line2.includes('標  題') || line2.includes('標題'));
   const hasHeader =
+    hasColHeader ||
     header.includes('看板資訊/設定') ||
-    header.includes('[i]看板設定') ||
-    header.includes('看板《');
+    header.includes('看板設定') ||
+    header.includes('看板《') ||
+    line0.includes('【板主:');
   const hasFooter =
     footer.includes('文章選讀') ||
     footer.includes('文章列表') ||
+    footer.includes('系列文章') ||
     footer.includes('相關主題') ||
-    footer.includes('(b)進板') ||
-    footer.includes('(%)評分');
+    footer.includes('進板') ||
+    footer.includes('評分') ||
+    footer.includes('找作者') ||
+    footer.includes('發表');
   return hasHeader && hasFooter;
+}
+
+/** Matches multi-page pttbbs `more_doc()` pagers (board welcome screens & post notices). */
+export function isPagerScreen(lines: string[]): boolean {
+  const bottom = getBottomPromptText(lines);
+  return bottom.includes('瀏覽') && bottom.includes('頁');
+}
+
+/** Matches the `發表文章於【 ... 】` header inside post/reply form screens (rows 18..21). */
+export function isPostFormScreen(lines: string[]): boolean {
+  if (isBoardListScreen(lines) || isMainMenuScreen(lines)) return false;
+  return lines.slice(18, 22).join('\n').includes('發表文章於【');
+}
+
+/** Matches the post category line (`種類：1.閒聊 ...`) strictly on bottom rows 19..22. */
+export function isPostCategoryPrompt(lines: string[]): boolean {
+  const area = lines.slice(19, 23).join('\n');
+  return area.includes('種類：') || area.includes('種類:') || area.includes('或不選)');
+}
+
+/** Matches the post/reply title input prompt strictly on rows 19..23 (never `原標題:` or board rules). */
+export function isPostTitlePrompt(lines: string[]): boolean {
+  return lines.slice(19, 24).some((line) => /^\s*(?:新)?標\s*題\s*[:：]/.test(line));
+}
+
+/** Matches reply destination prompt (`回應至 (F)看板 ...`) on bottom rows 21..23. */
+export function isReplyDestPrompt(lines: string[]): boolean {
+  const area = lines.slice(21, 24).join('\n');
+  return area.includes('回應至') || area.includes('(F)看板');
+}
+
+/** Matches `採用原標題[Y/n]?` on reply form rows 19..23 (never board article titles). */
+export function isReplyAdoptTitlePrompt(lines: string[]): boolean {
+  if (!isPostFormScreen(lines)) return false;
+  return lines.slice(19, 24).join('\n').includes('採用原標題');
+}
+
+/** Matches `請問要引用原文嗎` on reply form rows 19..23 (never board article titles). */
+export function isReplyQuotePrompt(lines: string[]): boolean {
+  if (isBoardListScreen(lines) || isMainMenuScreen(lines)) return false;
+  return lines.slice(19, 24).join('\n').includes('引用原文');
 }
 
 export function isEditorScreen(lines: string[]): boolean {
@@ -154,4 +209,12 @@ export function choosePushOptionKey(pushType: PushType, promptLine: string): str
   }
 
   return available[pushType] ?? firstAvailable ?? (pushType === 'push' ? '1' : pushType === 'boo' ? '2' : '3');
+}
+
+/** Compact non-PII snippet of top/bottom BBS chrome lines for troubleshooting unexpected screens. */
+export function formatScreenDebugSnippet(lines: string[]): string {
+  const clean = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 28);
+  const top = clean(lines[0] ?? '') || clean(lines[1] ?? '') || '(空)';
+  const bot = clean(lines[23] ?? '') || clean(lines[22] ?? '') || '(空)';
+  return `頂:${top} / 底:${bot}`;
 }

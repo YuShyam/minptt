@@ -199,7 +199,12 @@ export function PostComposerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-xs sm:items-center sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-xs sm:items-center sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
+      }}
+    >
       <form
         onSubmit={handleSubmit}
         className="flex h-full w-full flex-col bg-[var(--bg-surface)] sm:h-[85vh] sm:max-h-[720px] sm:max-w-xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-[var(--border-strong)] sm:shadow-2xl"

@@ -1,0 +1,230 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PushItem } from '../../shared/types';
+import type { PttHttpGetOptions, PttHttpResponse } from '../native/pttNative';
+
+const mockNativeState = vi.hoisted(() => ({
+  isNative: false,
+  httpGet: vi.fn<(opts: PttHttpGetOptions) => Promise<PttHttpResponse>>(),
+}));
+
+vi.mock('../native/pttNative', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../native/pttNative')>();
+  return {
+    ...actual,
+    isNativeApp: () => mockNativeState.isNative,
+    PttNative: {
+      ...actual.PttNative,
+      httpGet: (opts: PttHttpGetOptions) => mockNativeState.httpGet(opts),
+    },
+  };
+});
+
+import {
+  extractArticlePollingMeta,
+  fetchArticleDetail,
+  splicePollingContentHtml,
+} from './pttApi';
+import {
+  formatOptimisticPushTime,
+  reconcileOptimisticPushes,
+  type OptimisticPushEntry,
+} from '../components/Reader/ArticleReader';
+
+const SAMPLE_ARTICLE_HTML = `
+<div id="main-content" class="bbs-screen bbs-content">
+  <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opUser ()</span></div>
+  <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Test</span></div>
+  <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[測試] 快取測試</span></div>
+  <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 27 00:47:30 2026</span></div>
+  Hello body
+  --
+  <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+</div>
+<div id="article-polling" data-pollurl="/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&amp;offset=296&amp;offset-sig=abc" data-longpollurl="/v1/longpoll?id=deadbeef" data-offset="296"></div>
+`;
+
+describe('PTT live push polling hydration & cache-busting', () => {
+  afterEach(() => {
+    mockNativeState.isNative = false;
+    mockNativeState.httpGet.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it('extracts #article-polling metadata and splices new push HTML inside #main-content', () => {
+    const meta = extractArticlePollingMeta(SAMPLE_ARTICLE_HTML);
+    expect(meta).not.toBeNull();
+    expect(meta!.pollUrl).toBe('/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&offset=296&offset-sig=abc');
+    expect(meta!.longPollUrl).toBe('/v1/longpoll?id=deadbeef');
+    expect(meta!.offset).toBe(296);
+
+    const deltaHtml =
+      '<div class="push"><span class="push-tag">推 </span><span class="push-userid">alice</span><span class="push-content">: 即時推文</span><span class="push-ipdatetime"> 12/27 01:00</span></div>';
+    const spliced = splicePollingContentHtml(SAMPLE_ARTICLE_HTML, meta!.tagStart, deltaHtml);
+    expect(spliced).toContain('即時推文</span><span class="push-ipdatetime"> 12/27 01:00</span></div></div>');
+
+    // Must reject protocol-relative // URLs
+    const protoRelative = `<div id="article-polling" data-pollurl="//evil.example/poll" data-longpollurl="/v1/longpoll?id=1" data-offset="10"></div>`;
+    expect(extractArticlePollingMeta(protoRelative)).toBeNull();
+    const protoRelativeLp = `<div id="article-polling" data-pollurl="/poll/Test/M.1.A.1.html" data-longpollurl="//evil.example/lp" data-offset="10"></div>`;
+    expect(extractArticlePollingMeta(protoRelativeLp)).toBeNull();
+  });
+
+  it('hydrates live pushes via /v1/longpoll + /poll and sets no-cache headers on native refresh: true', async () => {
+    mockNativeState.isNative = true;
+    const httpGetMock = mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 512, sig: 'sig512' }),
+          url: opts.url,
+        };
+      }
+      if (opts.url.includes('/poll/Test/M.1798303652.A.D8E.html') && opts.url.includes('size=512')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            contentHtml:
+              '<div class="push"><span class="push-tag">→ </span><span class="push-userid">opUser</span><span class="push-content">: 剛推完馬上出現</span><span class="push-ipdatetime"> 12/27 01:02</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    const detail = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: true,
+    });
+
+    expect(detail.pushes).toHaveLength(1);
+    expect(detail.pushes[0]).toMatchObject({
+      tag: '→',
+      userId: 'opUser',
+      content: '剛推完馬上出現',
+      isOp: true,
+    });
+
+    // First call must include cache-buster and Cache-Control: no-cache
+    const firstCall = httpGetMock.mock.calls[0][0];
+    expect(firstCall.url).toMatch(/_t=\d+/);
+    expect(firstCall.headers?.['Cache-Control']).toBe('no-cache');
+    expect(firstCall.headers?.Pragma).toBe('no-cache');
+  });
+
+  it('sends cache: no-store and _t cache-buster on web refresh: true', async () => {
+    mockNativeState.isNative = false;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'M.1798303652.A.D8E',
+          board: 'Test',
+          aid: '#1hB--asE',
+          author: 'opUser',
+          authorId: 'opUser',
+          title: 'test',
+          category: null,
+          cleanTitle: 'test',
+          date: '',
+          url: 'https://www.ptt.cc/bbs/Test/M.1798303652.A.D8E.html',
+          lines: [],
+          pushes: [],
+          media: [],
+          stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      refresh: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/refresh=1&_t=\d+/);
+    expect(init?.cache).toBe('no-store');
+  });
+});
+
+describe('ArticleReader optimistic push reconciliation', () => {
+  const makeRealPush = (floor: number, userId: string, content: string): PushItem => ({
+    floor,
+    tag: '推',
+    userId,
+    content,
+    segments: [{ type: 'text', text: content }],
+    ipDatetime: '12/27 01:05',
+    isOp: false,
+    media: [],
+  });
+
+  it('appends pending optimistic pushes immediately and deduplicates cleanly once server pushes arrive', () => {
+    const existing = [makeRealPush(1, 'bob', 'earlier push')];
+    const optimistic: OptimisticPushEntry[] = [
+      { id: 'o1', tag: '推', userId: 'alice', content: '剛推的留言', ipDatetime: '12/27 01:06', baseCount: 1 },
+      { id: 'o2', tag: '→', userId: 'alice', content: '第二行續推', ipDatetime: '12/27 01:06', baseCount: 1 },
+    ];
+
+    // Before server refresh includes them: both appear immediately at floors 2 & 3
+    const before = reconcileOptimisticPushes(existing, optimistic, 'opUser');
+    expect(before.mergedPushes).toHaveLength(3);
+    expect(before.mergedPushes[1]).toMatchObject({ floor: 2, userId: 'alice', content: '剛推的留言' });
+    expect(before.mergedPushes[2]).toMatchObject({ floor: 3, userId: 'alice', content: '第二行續推' });
+    expect(before.remainingOptimistic).toHaveLength(2);
+
+    // Partial arrival: first line arrives, second stays pending without duplicating first
+    const partial = reconcileOptimisticPushes(
+      [...existing, makeRealPush(2, 'alice', '剛推的留言')],
+      optimistic,
+      'opUser',
+    );
+    expect(partial.mergedPushes).toHaveLength(3);
+    expect(partial.remainingOptimistic).toHaveLength(1);
+    expect(partial.remainingOptimistic[0].id).toBe('o2');
+
+    // Full arrival: both deduplicated cleanly
+    const after = reconcileOptimisticPushes(
+      [
+        ...existing,
+        makeRealPush(2, 'alice', '剛推的留言'),
+        makeRealPush(3, 'alice', '第二行續推'),
+      ],
+      optimistic,
+      'opUser',
+    );
+    expect(after.mergedPushes).toHaveLength(3);
+    expect(after.remainingOptimistic).toHaveLength(0);
+  });
+
+  it('handles repeated identical pushes without collapsing two separate submissions into one', () => {
+    const existing = [makeRealPush(1, 'alice', '推一個')];
+    const optimistic: OptimisticPushEntry[] = [
+      { id: 'o1', tag: '推', userId: 'alice', content: '推一個', ipDatetime: '12/27 01:06', baseCount: 1 },
+      { id: 'o2', tag: '→', userId: 'alice', content: '推一個', ipDatetime: '12/27 01:06', baseCount: 1 },
+    ];
+
+    // Only one new server push arrived -> the second optimistic copy must remain visible
+    const res = reconcileOptimisticPushes(
+      [...existing, makeRealPush(2, 'alice', '推一個')],
+      optimistic,
+      'opUser',
+    );
+    expect(res.mergedPushes).toHaveLength(3);
+    expect(res.remainingOptimistic).toHaveLength(1);
+  });
+
+  it('formats optimistic push timestamp as MM/DD HH:mm', () => {
+    const sample = new Date(2026, 11, 27, 1, 5);
+    expect(formatOptimisticPushTime(sample)).toBe('12/27 01:05');
+  });
+});

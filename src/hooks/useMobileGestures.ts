@@ -29,19 +29,27 @@ export function shouldTriggerSwipeBack(dx: number, durationMs: number): boolean 
   return false;
 }
 
-function isInsideInteractiveHorizontal(target: EventTarget | null): boolean {
+function isInteractiveControl(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
-  if (target.closest('input, textarea, select, [data-no-gesture="true"]')) return true;
-  // Avoid hijacking horizontal chip scrollers
+  return Boolean(target.closest('input, textarea, select, [data-no-gesture="true"]'));
+}
+
+function isInsideInteractiveHorizontal(
+  target: EventTarget | null,
+  boundary?: HTMLElement | null,
+): boolean {
+  if (!(target instanceof Element)) return false;
+  if (isInteractiveControl(target)) return true;
+  // Avoid hijacking horizontal chip scrollers or wide scrollable blocks.
+  // Short-circuit via scrollWidth > clientWidth before calling getComputedStyle
+  // so non-overflowing ancestors never force style/layout recalculation.
   let cur: Element | null = target;
-  while (cur && cur !== document.body) {
-    const style = window.getComputedStyle(cur);
-    const overflowX = style.overflowX;
-    if (
-      (overflowX === 'auto' || overflowX === 'scroll') &&
-      cur.scrollWidth > cur.clientWidth + 4
-    ) {
-      return true;
+  while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
+    if (cur.scrollWidth > cur.clientWidth + 4) {
+      const overflowX = window.getComputedStyle(cur).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') {
+        return true;
+      }
     }
     cur = cur.parentElement;
   }
@@ -83,11 +91,13 @@ export function usePullToRefresh(options: {
     let startX = 0;
     let startY = 0;
     let currentPull = 0;
+    let startTarget: EventTarget | null = null;
 
     const reset = () => {
       active = false;
       locked = false;
       currentPull = 0;
+      startTarget = null;
       setIsDragging(false);
       setPullDistance(0);
     };
@@ -95,10 +105,11 @@ export function usePullToRefresh(options: {
     const onTouchStart = (e: TouchEvent) => {
       if (refreshingRef.current || e.touches.length !== 1) return;
       if (el.scrollTop > 1) return;
-      if (isInsideInteractiveHorizontal(e.target)) return;
+      if (isInteractiveControl(e.target)) return;
       active = true;
       locked = false;
       currentPull = 0;
+      startTarget = e.target;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
     };
@@ -110,8 +121,13 @@ export function usePullToRefresh(options: {
 
       if (!locked) {
         if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-        // Abort if scrolling upward, moved off top, or horizontal swipe dominates
-        if (dy <= 0 || el.scrollTop > 1 || Math.abs(dx) > dy * 0.85) {
+        // Abort if scrolling upward, moved off top, horizontal swipe dominates, or inside horizontal scroller
+        if (
+          dy <= 0 ||
+          el.scrollTop > 1 ||
+          Math.abs(dx) > dy * 0.85 ||
+          isInsideInteractiveHorizontal(startTarget, el)
+        ) {
           active = false;
           return;
         }
@@ -149,6 +165,7 @@ export function usePullToRefresh(options: {
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', reset);
+      reset();
     };
   }, [target, enabled]);
 
@@ -200,11 +217,13 @@ export function useSwipeBack(options: {
     let startY = 0;
     let startTime = 0;
     let lastDx = 0;
+    let startTarget: EventTarget | null = null;
 
     const reset = () => {
       active = false;
       locked = false;
       lastDx = 0;
+      startTarget = null;
       setIsSwiping(false);
       setOffsetX(0);
     };
@@ -214,10 +233,11 @@ export function useSwipeBack(options: {
       if (window.innerWidth >= 768) return;
       const touch = e.touches[0];
       if (edgeOnly && touch.clientX > 44) return;
-      if (isInsideInteractiveHorizontal(e.target)) return;
+      if (isInteractiveControl(e.target)) return;
       active = true;
       locked = false;
       lastDx = 0;
+      startTarget = e.target;
       startX = touch.clientX;
       startY = touch.clientY;
       startTime = Date.now();
@@ -230,7 +250,7 @@ export function useSwipeBack(options: {
 
       if (!locked) {
         if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-        if (dx <= 0 || dx < Math.abs(dy) * 1.4) {
+        if (dx <= 0 || dx < Math.abs(dy) * 1.4 || isInsideInteractiveHorizontal(startTarget, el)) {
           active = false;
           return;
         }
@@ -269,6 +289,7 @@ export function useSwipeBack(options: {
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', reset);
+      reset();
     };
   }, [target, enabled, edgeOnly]);
 

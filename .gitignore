@@ -8,4 +8,5 @@ ios/build/
 *.log
 .env
 .env.local
+.env.*
 coverage/

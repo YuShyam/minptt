@@ -137,4 +137,167 @@ describe('pttParser', () => {
     const emptyNickHtml = `<div id="main-content"><div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">srx080578 ()</span></div></div>`;
     expect(parseArticle(emptyNickHtml, 'Gossiping', 'M.1798289718.A.B98', true).author).toBe('srx080578');
   });
+
+  it('recovers author/date, preserves b0..b7 ANSI classes, and sets hasAnsiArt on metaline-stripped NBA boxscore HTML', () => {
+    const html = `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <title>閱讀文章 - 看板 NBA - 批踢踢實業坊</title>
+        </head>
+        <body>
+          <div id="topbar"><a class="board" href="/bbs/NBA/index.html"><span class="board-label">看板 </span>NBA</a></div>
+          <div id="main-content" class="bbs-screen bbs-content">
+<span class="f0 b4">◤</span><span class="f4 b4 hl">╱╱╱</span> <span class="f0 b3">◤</span><span class="f3 b3 hl">╱╱╱</span>
+<span class="f4 b4 hl">█◣█  </span> <span class="f3 b3 hl">▊▊█  </span>
+<span class="f4">╭──────────────┬──────────────────────╮</span>
+<span class="f4">│</span><span class="f3 b4 hl">ARENA STATS                 </span><span class="f4">│</span><span class="f3 b5 hl">Nuggets                                     </span><span class="f4">│</span>
+<span class="f4">│</span><span class="f2">                            </span><span class="f4">│</span><span class="f0 b7"> Warriors                                   </span><span class="f4">│</span>
+<span class="f4">└──────────────┴──────────────────────┘</span>
+<span class="b1 hl"> Denver Nuggets        (16-12)                                                  </span>
+<span class="b2 hl">PLAYERS        P  MIN  FGM-A 3PM-A FTM-A +/- OR DR TR AS PF ST TO BS BA PTS EFF </span>
+<span class="b5 hl">N. Jokic       C 36:21  8-13 </span><span class="f2 b5 hl">  0-3</span><span class="b5 hl">   6-9  +6  6  8 </span><span class="f1 b5 hl">14</span><span class="b5 hl"> </span><span class="f1 b5 hl">14</span><span class="b5 hl">  2  3  5  1  0 </span><span class="f3 b5 hl"> 22</span><span class="b5 hl"> </span><span class="f1 b5 hl"> 41</span><span class="b5 hl"> </span>
+<span class="b0 f6 hl">Dark canvas cell</span><span class="b6 f0">Cyan bg cell</span>
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 220.132.32.225 (臺灣)
+</span><span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html">https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html</a>
+</span><span class="f2">※ 編輯: jason911152 (220.132.32.225 臺灣), 12/26/2026 14:05:55
+</span><div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">blackheart33</span><span class="f3 push-content">: 失守附加賽了</span><span class="push-ipdatetime"> 12/26 14:05</span></div><span class="f2">※ </span><span class="f2 hl">steven183</span><span class="f2">:轉錄至看板 G-S-WARRIORS</span>                               12/26 14:06
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">jason911152 </span><span class="f3 push-content">: 感謝大家收看 Box</span><span class="push-ipdatetime"> 12/26 14:07</span></div></div>
+        </body>
+      </html>
+    `;
+
+    const art = parseArticle(html, 'NBA', 'M.1798265140.A.C62', true);
+    expect(art.aid).toBe('#1hBraqnY');
+    expect(art.board).toBe('NBA');
+    // Generic <title>閱讀文章 - 看板 NBA - 批踢踢實業坊</title> is ignored so UI can merge board summary
+    expect(art.title).toBe('');
+    expect(art.cleanTitle).toBe('');
+    // Author recovered from `※ 編輯:` (not confused by `※ steven183:轉錄至看板`)
+    expect(art.author).toBe('jason911152');
+    expect(art.authorId).toBe('jason911152');
+    // Date recovered deterministically from M.1798265140.A.C62 in Asia/Taipei (UTC+8)
+    expect(art.date).toBe('Sat Dec 26 14:05:40 2026');
+    expect(art.hasAnsiArt).toBe(true);
+
+    // All b0..b7 background and hl classes preserved on RichSegment
+    const colorClasses = new Set(
+      art.lines
+        .flatMap((l) => l.segments)
+        .filter((s) => s.type === 'text' && s.colorClass)
+        .map((s) => (s.type === 'text' ? s.colorClass : '')),
+    );
+    expect(colorClasses.has('f0 b4')).toBe(true);
+    expect(colorClasses.has('f4 b4 hl')).toBe(true);
+    expect(colorClasses.has('f0 b3')).toBe(true);
+    expect(colorClasses.has('f3 b3 hl')).toBe(true);
+    expect(colorClasses.has('f3 b4 hl')).toBe(true);
+    expect(colorClasses.has('f3 b5 hl')).toBe(true);
+    expect(colorClasses.has('f0 b7')).toBe(true);
+    expect(colorClasses.has('b1 hl')).toBe(true);
+    expect(colorClasses.has('b2 hl')).toBe(true);
+    expect(colorClasses.has('b5 hl')).toBe(true);
+    expect(colorClasses.has('f1 b5 hl')).toBe(true);
+    expect(colorClasses.has('b0 f6 hl')).toBe(true);
+    expect(colorClasses.has('b6 f0')).toBe(true);
+
+    // OP badge works after author recovery from `※ 編輯:`
+    expect(art.pushes).toHaveLength(2);
+    expect(art.pushes[0].isOp).toBe(false);
+    expect(art.pushes[1].userId).toBe('jason911152');
+    expect(art.pushes[1].isOp).toBe(true);
+
+    // Crosspost footer line is annotated as metadata
+    const crosspostLine = art.lines.find((l) =>
+      l.segments.some((s) => s.type === 'text' && s.text.includes('轉錄至看板')),
+    );
+    expect(crosspostLine?.isMeta).toBe(true);
+  });
+
+  it('recovers title from og:title, <title>, and plain-text headers while keeping empty string when truly absent', () => {
+    const ogHtml = `
+      <html>
+        <head>
+          <meta property="og:title" content="[BOX ] Nuggets 116:108 Warriors ">
+          <title>[BOX ] Nuggets 116:108 Warriors - 看板 NBA - 批踢踢實業坊</title>
+        </head>
+        <body><div id="main-content">簡單文字內容</div></body>
+      </html>
+    `;
+    const ogArt = parseArticle(ogHtml, 'NBA', 'M.1798265140.A.C62', true);
+    expect(ogArt.title).toBe('[BOX ] Nuggets 116:108 Warriors');
+    expect(ogArt.category).toBe('BOX');
+    expect(ogArt.cleanTitle).toBe('[BOX ] Nuggets 116:108 Warriors');
+    expect(ogArt.author).toBe('');
+    expect(ogArt.hasAnsiArt).toBe(false);
+
+    const docTitleHtml = `
+      <html>
+        <head>
+          <title>看板 NBA - [情報] 季後賽對戰表 - 看板 NBA - 批踢踢實業坊</title>
+        </head>
+        <body>
+          <div id="main-content">
+            內容
+            --
+            <span class="f2">※ 編輯: modUser (1.2.3.4 臺灣), 12/26/2026 14:05:55</span>
+          </div>
+        </body>
+      </html>
+    `;
+    const docArt = parseArticle(docTitleHtml, 'NBA', 'custom-id', true);
+    expect(docArt.title).toBe('[情報] 季後賽對戰表');
+    expect(docArt.category).toBe('情報');
+    expect(docArt.author).toBe('modUser');
+    // Falls back to footer edit timestamp when articleId has no Unix timestamp
+    expect(docArt.date).toBe('12/26/2026 14:05:55');
+
+    const plainHeaderHtml = `
+      <div id="main-content">
+作者: plainAuthor (測試暱稱) 看板: NBA
+標題: [討論] 無 metaline 純文字標頭
+時間: Sat Dec 26 16:30:00 2026
+
+內文第一行
+      </div>
+    `;
+    const plainArt = parseArticle(plainHeaderHtml, 'NBA', 'M.1798265140.A.C62', true);
+    expect(plainArt.author).toBe('plainAuthor (測試暱稱)');
+    expect(plainArt.authorId).toBe('plainAuthor');
+    expect(plainArt.title).toBe('[討論] 無 metaline 純文字標頭');
+    expect(plainArt.date).toBe('Sat Dec 26 16:30:00 2026');
+  });
+
+  it('detects wide aligned plain-text boxscore tables, merges nested ANSI spans, and avoids false positives on prose', () => {
+    const tableHtml = `
+      <div id="main-content">
+PLAYERS        P  MIN  FGM-A 3PM-A FTM-A +/- OR DR TR AS PTS EFF
+D. Jones Jr.   F 33:23  3-11   1-3   3-5 +11  6  2  8  0  10  12
+C. Johnson     F 32:26  6-11   1-5   2-2  +2  1  4  5  2  15  19
+N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
+<span class="b4"><span class="f3 hl">Nested ANSI</span></span>
+      </div>
+    `;
+    const tableArt = parseArticle(tableHtml, 'NBA', 'M.1798265140.A.C62', true);
+    expect(tableArt.hasAnsiArt).toBe(true);
+    const nestedSeg = tableArt.lines
+      .flatMap((l) => l.segments)
+      .find((s) => s.type === 'text' && s.text === 'Nested ANSI');
+    expect(nestedSeg && nestedSeg.type === 'text' ? nestedSeg.colorClass : '').toBe('f3 b4 hl');
+
+    const proseWithDividerHtml = `
+      <div id="main-content">
+        這是一篇普通的心得文章，沒有任何表格或 ANSI 圖形。
+        ────────────────────────
+        第二段普通文字內容，即使很長也不會被誤判為寬表格或 ANSI 進板圖。
+        --
+        ██████ 簽名檔不應該觸發正文 ANSI 模式 ██████
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+      </div>
+    `;
+    const proseArt = parseArticle(proseWithDividerHtml, 'Gossiping', 'M.1798289718.A.B98', true);
+    expect(proseArt.hasAnsiArt).toBe(false);
+  });
 });

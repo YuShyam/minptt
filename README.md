@@ -39,15 +39,15 @@
 
 都 AI 時代了，居然還沒有一款開源、無廣告的 PTT App，乾脆自己做一個。
 
-所有連線與解析都直接在你的手機端完成，不需要中繼伺服器，也沒有任何廣告或追蹤：
+所有連線與解析都直接在你的手機端完成，不需要中繼伺服器，零廣告與商業追蹤（App 內僅提供可於設定一鍵關閉的無 Cookie 匿名使用統計，絕不收集 PTT 帳號、看板或文章內容）：
 
 | 核心功能 | 說明 |
 |---|---|
 | **單一 App 零伺服器直連** | Android 採原生 **OkHttp**、iOS 採原生 **URLSession / URLSessionWebSocketTask**，直接由手機透過 TLS 連線 `www.ptt.cc` 與 `wss://ws.ptt.cc/bbs`（原生注入 `Origin: https://term.ptt.cc`），免架設任何伺服器；帳密僅加密存於系統 **Apple Keychain / AndroidKeyStore** 並支援靜默自動登入 |
 | **全站與最愛熱門文章聚合** | 零伺服器即時彙整全站熱門與最愛看板高推文，支援 **6h / 24h / 3天** 零延遲時間篩選、看板快篩、右側省流量縮圖預覽與 SWR 秒開快取 |
-| **現代化閱讀與推文體驗** | 極簡 3 鍵閱讀頂欄、本文＋推文集中相冊燈箱（`no-referrer` 防破圖）、**Live 15 秒自動追文**、**一鍵直達底部看最新留言**、長推文自動分段送出，以及點擊推文 ID 滑出快捷選單（只看該 ID 推文、搜作者文章、一鍵寄信、黑名單） |
+| **現代化閱讀、80 欄看板模式與即時推文** | 極簡 3 鍵閱讀頂欄、**80 欄原色 ANSI 看板模式**（自動偵測 NBA Boxscore / ANSI 色塊畫並一鍵切換、手機零斷行不裁切）、本文＋推文集中相冊燈箱（`no-referrer` 防破圖）、**即時推文輪詢＋樂觀顯示**（推文送出後瞬間出現並於 ~350ms 內同步 PTT 即時推文）、**Live 15 秒自動追文**、一鍵直達底部與推文 ID 快捷選單 |
 | **完整互動：發文、回文與站內信** | 支援看板分類發文與文章回文（含自動保存草稿與引用原文開關）、完整 PTT 站內信箱（收件匣快取、閱讀、回覆、寄信與刪除）以及同步 PTT 我的最愛 |
-| **瀏覽紀錄與 `#AID` 直達** | 自動保留最近 100 篇閱讀紀錄；在看板或板內搜尋列直接貼上 `#1xxxxx (看板)`、板內 `#AID` 或完整 `ptt.cc` 網址即可一鍵開啟文章 |
+| **全站看板搜尋、瀏覽紀錄與 `#AID` 直達** | 內建 280+ 精選全站看板索引並搭配即時 `www.ptt.cc` 看板驗證，在最愛或熱門頁皆可直接搜尋全站看板並一鍵收藏；自動保留最近 100 篇閱讀紀錄，貼上 `#1xxxxx (看板)`、板內 `#AID` 或完整 `ptt.cc` 網址即可一鍵開啟文章 |
 | **行動優先與雙主題高對比** | 下拉更新、右滑返回、捲動位置保留、Android 返回鍵防誤退、iPhone 動態字級（Dynamic Type）；提供深邃暗黑、純黑 OLED 與 WCAG 高對比清爽淺色三種主題，橫跨手機、平板雙欄與桌面三欄 |
 
 > 📖 **完整系統架構、PTT 協議與 `#AID` 演算法細節**：請見 **[MinPtt GitHub Wiki](https://github.com/chiehmin/minptt/wiki)**。
@@ -107,7 +107,8 @@ docker run -d -p 3000:3000 --name minptt minptt
 ## 開發與測試
 
 ```bash
-npm run test          # 執行 60 項單元與契約測試（AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
+npm run test          # 執行完整單元與契約測試（全站看板搜尋、匿名統計、AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
+npm run test:live     # 選配：於 PTT Test 板執行真實發文／單行與多行推文／回文／最愛／信箱端對端驗證（需本機 .env）
 npm run typecheck     # 前後端嚴格 TypeScript 檢查
 npm run version:check # 驗證 package.json / Android Gradle / iOS Xcode 版本一致
 ```

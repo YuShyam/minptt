@@ -11,6 +11,7 @@ import type {
 import { parseArticle, parseBoardPage, parseHotBoards } from './pttParser.js';
 
 const PTT_BASE = 'https://www.ptt.cc';
+const MAX_HTTP_BYTES = 8 * 1024 * 1024;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -44,7 +45,61 @@ class SimpleTtlCache {
 
 const cache = new SimpleTtlCache();
 
-async function fetchPttHtml(path: string, over18: boolean): Promise<{ status: number; html: string }> {
+async function readBoundedResponseText(
+  res: Response,
+  controller: AbortController,
+  maxBytes = MAX_HTTP_BYTES,
+): Promise<string> {
+  const contentLength = Number(res.headers.get('content-length') || '');
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    controller.abort();
+    throw new Error('PTT 回應超過安全大小限制');
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('PTT 回應超過安全大小限制');
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        controller.abort();
+        throw new Error('PTT 回應超過安全大小限制');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
+function appendCacheBuster(path: string): string {
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}_t=${Date.now()}`;
+}
+
+async function fetchPttHtml(
+  path: string,
+  over18: boolean,
+  opts: { noCache?: boolean; timeoutMs?: number } = {},
+): Promise<{ status: number; html: string }> {
+  const { noCache = false, timeoutMs = 12_000 } = opts;
   const headers: Record<string, string> = {
     'User-Agent': USER_AGENT,
     Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
@@ -53,20 +108,100 @@ async function fetchPttHtml(path: string, over18: boolean): Promise<{ status: nu
   if (over18) {
     headers.Cookie = 'over18=1';
   }
+  if (noCache) {
+    headers['Cache-Control'] = 'no-cache';
+    headers.Pragma = 'no-cache';
+  }
 
+  const targetPath = noCache ? appendCacheBuster(path) : path;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${PTT_BASE}${path}`, {
+    const res = await fetch(`${PTT_BASE}${targetPath}`, {
       headers,
       redirect: 'follow',
       signal: controller.signal,
     });
-    const html = await res.text();
+    const html = await readBoundedResponseText(res, controller);
     return { status: res.status, html };
   } finally {
     clearTimeout(timer);
   }
+}
+
+interface ArticlePollingMeta {
+  pollUrl: string;
+  longPollUrl: string;
+  offset: number;
+  tagStart: number;
+}
+
+function extractArticlePollingMeta(html: string): ArticlePollingMeta | null {
+  const tagMatch = /<div\b[^>]*\bid=["']article-polling["'][^>]*>/i.exec(html);
+  if (!tagMatch || tagMatch.index === undefined) return null;
+  const tag = tagMatch[0];
+  const pollMatch = /\bdata-pollurl=["']([^"']+)["']/i.exec(tag);
+  const longPollMatch = /\bdata-longpollurl=["']([^"']+)["']/i.exec(tag);
+  const offsetMatch = /\bdata-offset=["'](\d+)["']/i.exec(tag);
+  if (!pollMatch || !longPollMatch || !offsetMatch) return null;
+  const pollUrl = pollMatch[1].replace(/&amp;/g, '&');
+  const longPollUrl = longPollMatch[1].replace(/&amp;/g, '&');
+  const offset = parseInt(offsetMatch[1], 10);
+  if (
+    !pollUrl.startsWith('/') ||
+    pollUrl.startsWith('//') ||
+    !longPollUrl.startsWith('/') ||
+    longPollUrl.startsWith('//') ||
+    !Number.isFinite(offset)
+  ) {
+    return null;
+  }
+  return { pollUrl, longPollUrl, offset, tagStart: tagMatch.index };
+}
+
+function splicePollingContentHtml(html: string, tagStart: number, contentHtml: string): string {
+  if (!contentHtml.trim()) return html;
+  const closeMainIdx = html.lastIndexOf('</div>', tagStart);
+  if (closeMainIdx < 0) return html;
+  return `${html.slice(0, closeMainIdx)}${contentHtml}${html.slice(closeMainIdx)}`;
+}
+
+/**
+ * www.ptt.cc serves article HTML with `Cache-Control: max-age=900s, public` and delivers
+ * newly arrived pushes via `#article-polling` (`/v1/longpoll` + `/poll/...`).
+ * Hydrating the delta ensures refreshed articles & post-push reloads reflect live pushes immediately.
+ */
+async function hydrateLiveArticlePushes(html: string, over18: boolean): Promise<string> {
+  const meta = extractArticlePollingMeta(html);
+  if (!meta) return html;
+
+  try {
+    const lpRes = await fetchPttHtml(meta.longPollUrl, over18, {
+      noCache: true,
+      timeoutMs: 1_500,
+    });
+    if (lpRes.status !== 200) return html;
+    const lp = JSON.parse(lpRes.html) as { size?: number; sig?: string };
+    if (typeof lp.size !== 'number' || lp.size <= meta.offset || !lp.sig) {
+      return html;
+    }
+
+    const deltaPath =
+      `${meta.pollUrl}&size=${encodeURIComponent(String(lp.size))}` +
+      `&size-sig=${encodeURIComponent(lp.sig)}`;
+    const pollRes = await fetchPttHtml(deltaPath, over18, {
+      noCache: false,
+      timeoutMs: 4_000,
+    });
+    if (pollRes.status !== 200) return html;
+    const payload = JSON.parse(pollRes.html) as { success?: boolean; contentHtml?: string };
+    if (payload.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
+      return splicePollingContentHtml(html, meta.tagStart, payload.contentHtml);
+    }
+  } catch {
+    // Graceful fallback: keep static HTML snapshot when longpoll is dormant or times out
+  }
+  return html;
 }
 
 export async function getHotBoards(refresh = false): Promise<BoardInfo[]> {
@@ -75,7 +210,7 @@ export async function getHotBoards(refresh = false): Promise<BoardInfo[]> {
     const cached = cache.get<BoardInfo[]>(cacheKey);
     if (cached) return cached;
   }
-  const { status, html } = await fetchPttHtml('/bbs/hotboards.html', true);
+  const { status, html } = await fetchPttHtml('/bbs/hotboards.html', true, { noCache: refresh });
   if (status >= 400) {
     throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
   }
@@ -114,7 +249,7 @@ export async function getBoardArticles(options: {
     if (cached) return cached;
   }
 
-  const { status, html } = await fetchPttHtml(path, over18);
+  const { status, html } = await fetchPttHtml(path, over18, { noCache: refresh });
   if (status === 404) {
     throw new Error(`找不到看板「${board}」或該頁不存在`);
   }
@@ -152,7 +287,7 @@ export async function getArticleDetail(options: {
     if (cached) return cached;
   }
 
-  const { status, html } = await fetchPttHtml(path, over18);
+  const { status, html } = await fetchPttHtml(path, over18, { noCache: refresh });
   if (status === 404) {
     throw new Error('文章不存在或已被刪除');
   }
@@ -160,7 +295,8 @@ export async function getArticleDetail(options: {
     throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
   }
 
-  const detail = parseArticle(html, board, cleanId, over18);
+  const hydratedHtml = refresh ? await hydrateLiveArticlePushes(html, over18) : html;
+  const detail = parseArticle(hydratedHtml, board, cleanId, over18);
   if (!detail.requiresOver18) {
     cache.set(cacheKey, detail, 15_000);
   }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Ban,
   Check,
+  ChevronDown,
   Database,
   Eye,
   LogIn,
@@ -9,6 +10,7 @@ import {
   Moon,
   Plus,
   Server,
+  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
@@ -20,8 +22,13 @@ import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useA
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
+import {
+  isAnalyticsDisabledByBuild,
+  isAnalyticsOptedOut,
+  setAnalyticsOptOut,
+} from '../../lib/analytics';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.2';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.3';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -49,6 +56,16 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
   const [wsUrl, setWsUrl] = useState(() => window.localStorage.getItem('minptt_ws_url') || '');
   const [savedWs, setSavedWs] = useState(false);
   const [clearedHistory, setClearedHistory] = useState(false);
+  const analyticsDisabledByBuild = isAnalyticsDisabledByBuild();
+  const [analyticsEnabled, setAnalyticsEnabled] = useState(
+    () => !analyticsDisabledByBuild && !isAnalyticsOptedOut(),
+  );
+  const [analyticsDetailsOpen, setAnalyticsDetailsOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setAnalyticsEnabled(!analyticsDisabledByBuild && !isAnalyticsOptedOut());
+  }, [open, analyticsDisabledByBuild]);
 
   React.useEffect(() => {
     if (!open || !asModal || !onClose) return;
@@ -60,6 +77,12 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
   }, [open, asModal, onClose]);
 
   if (!open) return null;
+
+  const handleToggleAnalytics = (nextEnabled: boolean) => {
+    if (analyticsDisabledByBuild) return;
+    setAnalyticsOptOut(!nextEnabled);
+    setAnalyticsEnabled(nextEnabled);
+  };
 
   const handleSaveWs = (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,16 +349,16 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               {blockedAuthors.map((a) => (
                 <span
                   key={a}
-                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 py-1 pr-1.5 pl-2.5 text-xs text-rose-300"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/15 py-0.5 pr-0.5 pl-3 text-xs text-rose-300"
                 >
-                  {a}
+                  <span>{a}</span>
                   <button
                     type="button"
                     aria-label={`解除封鎖 ${a}`}
                     onClick={() => removeBlockedAuthor(a)}
-                    className="rounded-full p-0.5 hover:bg-rose-500/20"
+                    className="flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 hover:bg-rose-500/20"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </span>
               ))}
@@ -371,16 +394,16 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               {blockedKeywords.map((kw) => (
                 <span
                   key={kw}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 py-1 pr-1.5 pl-2.5 text-xs text-amber-300"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 py-0.5 pr-0.5 pl-3 text-xs text-amber-300"
                 >
-                  {kw}
+                  <span>{kw}</span>
                   <button
                     type="button"
                     aria-label={`移除過濾詞 ${kw}`}
                     onClick={() => removeBlockedKeyword(kw)}
-                    className="rounded-full p-0.5 hover:bg-amber-500/20"
+                    className="flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 hover:bg-amber-500/20"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </span>
               ))}
@@ -422,6 +445,87 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
                 </>
               )}
             </button>
+          </div>
+        </section>
+
+        {/* Privacy & Anonymous Usage Statistics */}
+        <section className="space-y-2.5">
+          <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            隱私與使用統計
+          </h3>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <div
+              onClick={() => handleToggleAnalytics(!analyticsEnabled)}
+              className={`flex items-center justify-between gap-3 px-3.5 py-3 transition ${
+                analyticsDisabledByBuild
+                  ? 'cursor-not-allowed opacity-70'
+                  : 'cursor-pointer active:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[0.8125rem] font-semibold leading-snug">匿名使用統計</div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  {analyticsDisabledByBuild
+                    ? '此建置版本已於編譯時停用統計傳送'
+                    : '無 Cookie 匿名統計版本分布與互動穩定度，可隨時關閉'}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={analyticsEnabled}
+                aria-label="匿名使用統計"
+                disabled={analyticsDisabledByBuild}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleAnalytics(!analyticsEnabled);
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                  analyticsEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    analyticsEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setAnalyticsDetailsOpen((v) => !v)}
+                aria-expanded={analyticsDetailsOpen}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <span>查看收集項目與隱私說明</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                    analyticsDetailsOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {analyticsDetailsOpen && (
+                <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3.5 py-3 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  <p>
+                    <span className="font-semibold text-[var(--text-secondary)]">僅收集：</span>
+                    App 版本號、作業系統平台（iOS / Android / Web）、隨機本機安裝識別碼、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼。
+                  </p>
+                  <p>
+                    <span className="font-semibold text-[var(--text-secondary)]">絕不收集：</span>
+                    你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容；不含廣告、商業追蹤 SDK，也不使用任何 Cookie。
+                  </p>
+                  <p>
+                    <span className="font-semibold text-[var(--text-secondary)]">透明可控：</span>
+                    關閉上方開關後立即停止傳送任何統計事件，所有統計實作皆開源於 GitHub 供檢視。
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         </section>
 

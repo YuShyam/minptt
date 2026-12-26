@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -25,7 +25,7 @@ import { parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { useBackHandler } from '../../lib/backButton';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, type FontSizeScale } from '../../store/useAppStore';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
   PullToRefreshIndicator,
@@ -87,6 +87,140 @@ function getPushBadgeStyle(pushRaw: string, score: number): string {
   return 'text-[var(--text-muted)]';
 }
 
+interface ArticleRowProps {
+  article: ArticleSummary;
+  selected: boolean;
+  read: boolean;
+  isHotFeed: boolean;
+  compactList: boolean;
+  fontSize: FontSizeScale;
+  thumbKey: string;
+  thumbUrl?: string;
+  onSelect: (article: ArticleSummary) => void;
+  onThumbError: (thumbKey: string) => void;
+}
+
+const ArticleRow = React.memo(function ArticleRow({
+  article: art,
+  selected,
+  read,
+  isHotFeed,
+  compactList,
+  fontSize,
+  thumbKey,
+  thumbUrl,
+  onSelect,
+  onThumbError,
+}: ArticleRowProps) {
+  const titleWithoutCat = art.category
+    ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
+    : art.title;
+  const hotItem = isHotFeed ? (art as HotArticleItem) : null;
+
+  return (
+    <button
+      type="button"
+      disabled={art.isDeleted}
+      onClick={() => onSelect(art)}
+      style={{
+        contentVisibility: 'auto',
+        containIntrinsicSize: compactList ? 'auto 58px' : 'auto 74px',
+      }}
+      className={`group flex w-full items-start gap-2.5 px-3 text-left transition ${
+        compactList ? 'py-2' : 'py-3'
+      } ${
+        art.isDeleted
+          ? 'cursor-default opacity-45'
+          : selected
+            ? 'bg-[var(--bg-active)]'
+            : 'active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]'
+      }`}
+    >
+      {/* Push Count Pill */}
+      <div className="mt-0.5 flex w-10 shrink-0 justify-center">
+        <span
+          className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 text-[0.6875rem] leading-tight ${getPushBadgeStyle(
+            art.pushRaw,
+            art.pushScore,
+          )}`}
+        >
+          {art.pushRaw || '·'}
+        </span>
+      </div>
+
+      {/* Title + Meta */}
+      <div className="min-w-0 flex-1">
+        <div
+          className={`leading-snug ${
+            compactList
+              ? fontSize === 'xl'
+                ? 'text-[0.96875rem]'
+                : fontSize === 'lg'
+                  ? 'text-[0.90625rem]'
+                  : fontSize === 'sm'
+                    ? 'text-[0.8125rem]'
+                    : 'text-[0.84375rem]'
+              : fontSize === 'xl'
+                ? 'text-[1.0625rem]'
+                : fontSize === 'lg'
+                  ? 'text-[0.96875rem]'
+                  : fontSize === 'sm'
+                    ? 'text-[0.84375rem]'
+                    : 'text-[0.90625rem]'
+          } ${
+            read && !selected
+              ? 'font-normal text-[var(--text-secondary)]'
+              : 'font-medium text-[var(--text-primary)]'
+          }`}
+        >
+          {art.isReply && (
+            <span className="mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle text-[0.625rem] font-semibold text-[var(--text-muted)]">
+              Re
+            </span>
+          )}
+          {art.category && (
+            <span className="mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
+              {art.category}
+            </span>
+          )}
+          <span className="align-middle break-words">{titleWithoutCat}</span>
+        </div>
+
+        <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
+          {isHotFeed && (
+            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]">
+              {art.board}
+            </span>
+          )}
+          <span className="truncate font-medium text-[var(--text-secondary)]">{art.author}</span>
+          <span className="font-mono-num shrink-0">
+            {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
+          </span>
+          {art.aid && !thumbUrl && (
+            <span className="font-mono-num ml-auto hidden opacity-60 group-hover:inline sm:inline">
+              {art.aid}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Right-side thumbnail preview for Hot Articles */}
+      {thumbUrl && (
+        <div className="mt-0.5 h-[56px] w-[74px] shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+          <img
+            src={thumbUrl}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => onThumbError(thumbKey)}
+            className="h-full w-full object-cover"
+          />
+        </div>
+      )}
+    </button>
+  );
+});
+
 export function ArticleList({
   board,
   boardTitle,
@@ -128,9 +262,26 @@ export function ArticleList({
 
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
   const [feedScrollEl, setFeedScrollEl] = useState<HTMLDivElement | null>(null);
+  const feedScrollElRef = useRef<HTMLDivElement | null>(null);
+  feedScrollElRef.current = feedScrollEl;
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
   const feedKey = `${board}:${hotMode}:${activeQuery}`;
+  const feedKeyRef = useRef(feedKey);
+  feedKeyRef.current = feedKey;
+  const onSelectArticleRef = useRef(onSelectArticle);
+  onSelectArticleRef.current = onSelectArticle;
+
+  const handleSelectRow = useCallback((art: ArticleSummary) => {
+    if (feedScrollElRef.current) {
+      scrollPosMapRef.current.set(feedKeyRef.current, feedScrollElRef.current.scrollTop);
+    }
+    onSelectArticleRef.current(art);
+  }, []);
+
+  const handleThumbError = useCallback((thumbKey: string) => {
+    setBrokenThumbs((prev) => (prev[thumbKey] ? prev : { ...prev, [thumbKey]: true }));
+  }, []);
 
   const ptr = usePullToRefresh({
     target: feedScrollEl,
@@ -213,20 +364,6 @@ export function ArticleList({
       setSearchOpen(false);
     }
   }, [board, hotMode]);
-
-  // Politely hydrate right-side image thumbnails for Hot Articles (48KB capped on native)
-  useEffect(() => {
-    if (!isHotFeed || !settings.autoLoadImages || articles.length === 0) return;
-    return hydrateHotThumbnails({
-      articles,
-      over18: settings.over18Confirmed,
-      maxArticles: 14,
-      concurrency: 3,
-      onThumbnail: (key, url) => {
-        setHotThumbs((prev) => (prev[key] === url ? prev : { ...prev, [key]: url }));
-      },
-    });
-  }, [isHotFeed, articles, settings.autoLoadImages, settings.over18Confirmed]);
 
   // Extract top categories present in loaded articles for instant category pills
   const topCategories = useMemo(() => {
@@ -318,6 +455,40 @@ export function ArticleList({
     isHotFeed,
     localHotFilter,
   ]);
+
+  const topVisibleHotKey = useMemo(() => {
+    if (!isHotFeed) return '';
+    return visibleArticles
+      .slice(0, 14)
+      .map((a) => `${a.board}:${a.id}`)
+      .join('|');
+  }, [isHotFeed, visibleArticles]);
+
+  const topVisibleHotArticlesRef = useRef<ArticleSummary[]>([]);
+  topVisibleHotArticlesRef.current = isHotFeed ? visibleArticles.slice(0, 14) : [];
+
+  // Politely hydrate right-side image thumbnails for the currently visible top Hot Articles (48KB capped on native)
+  useEffect(() => {
+    if (!isHotFeed || !settings.autoLoadImages || !topVisibleHotKey) return;
+    return hydrateHotThumbnails({
+      articles: topVisibleHotArticlesRef.current,
+      over18: settings.over18Confirmed,
+      maxArticles: 14,
+      concurrency: 3,
+      onBatch: (updates) => {
+        setHotThumbs((prev) => {
+          let changed = false;
+          for (const [key, url] of Object.entries(updates)) {
+            if (prev[key] !== url) {
+              changed = true;
+              break;
+            }
+          }
+          return changed ? { ...prev, ...updates } : prev;
+        });
+      },
+    });
+  }, [isHotFeed, topVisibleHotKey, settings.autoLoadImages, settings.over18Confirmed]);
 
   const parsedSearchJump = useMemo(
     () =>
@@ -541,13 +712,14 @@ export function ArticleList({
                       : '搜尋標題、author:ID、#AID 或網址...'
                   }
                   autoFocus
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-7 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-9 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
                 {(isHotFeed ? localHotFilter : searchInput) && (
                   <button
                     type="button"
                     onClick={handleClearSearch}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    aria-label="清除搜尋"
+                    className="absolute right-0.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -838,10 +1010,6 @@ export function ArticleList({
               const rowKey = `${art.board}:${art.id}`;
               const selected = selectedArticleKey === rowKey;
               const read = isRead(art.board, art.id);
-              const titleWithoutCat = art.category
-                ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
-                : art.title;
-              const hotItem = isHotFeed ? (art as HotArticleItem) : null;
               const thumbKey = isHotFeed ? getThumbCacheKey(art.board, art.id) : '';
               const thumbUrl =
                 isHotFeed && settings.autoLoadImages && !brokenThumbs[thumbKey]
@@ -849,114 +1017,19 @@ export function ArticleList({
                   : undefined;
 
               return (
-                <button
+                <ArticleRow
                   key={rowKey}
-                  type="button"
-                  disabled={art.isDeleted}
-                  onClick={() => {
-                    if (feedScrollEl) {
-                      scrollPosMapRef.current.set(feedKey, feedScrollEl.scrollTop);
-                    }
-                    onSelectArticle(art);
-                  }}
-                  className={`group flex w-full items-start gap-2.5 px-3 text-left transition ${
-                    settings.compactList ? 'py-2' : 'py-3'
-                  } ${
-                    art.isDeleted
-                      ? 'cursor-default opacity-45'
-                      : selected
-                        ? 'bg-[var(--bg-active)]'
-                        : 'active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  {/* Push Count Pill */}
-                  <div className="mt-0.5 flex w-10 shrink-0 justify-center">
-                    <span
-                      className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 text-[0.6875rem] leading-tight ${getPushBadgeStyle(
-                        art.pushRaw,
-                        art.pushScore,
-                      )}`}
-                    >
-                      {art.pushRaw || '·'}
-                    </span>
-                  </div>
-
-                  {/* Title + Meta */}
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`leading-snug ${
-                        settings.compactList
-                          ? settings.fontSize === 'xl'
-                            ? 'text-[0.96875rem]'
-                            : settings.fontSize === 'lg'
-                              ? 'text-[0.90625rem]'
-                              : settings.fontSize === 'sm'
-                                ? 'text-[0.8125rem]'
-                                : 'text-[0.84375rem]'
-                          : settings.fontSize === 'xl'
-                            ? 'text-[1.0625rem]'
-                            : settings.fontSize === 'lg'
-                              ? 'text-[0.96875rem]'
-                              : settings.fontSize === 'sm'
-                                ? 'text-[0.84375rem]'
-                                : 'text-[0.90625rem]'
-                      } ${
-                        read && !selected
-                          ? 'font-normal text-[var(--text-secondary)]'
-                          : 'font-medium text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {art.isReply && (
-                        <span className="mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle text-[0.625rem] font-semibold text-[var(--text-muted)]">
-                          Re
-                        </span>
-                      )}
-                      {art.category && (
-                        <span className="mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
-                          {art.category}
-                        </span>
-                      )}
-                      <span className="align-middle break-words">{titleWithoutCat}</span>
-                    </div>
-
-                    <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
-                      {isHotFeed && (
-                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]">
-                          {art.board}
-                        </span>
-                      )}
-                      <span className="truncate font-medium text-[var(--text-secondary)]">
-                        {art.author}
-                      </span>
-                      <span className="font-mono-num shrink-0">
-                        {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
-                      </span>
-                      {art.aid && !thumbUrl && (
-                        <span className="font-mono-num ml-auto hidden opacity-60 group-hover:inline sm:inline">
-                          {art.aid}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Right-side thumbnail preview for Hot Articles */}
-                  {thumbUrl && (
-                    <div className="mt-0.5 h-[56px] w-[74px] shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                      <img
-                        src={thumbUrl}
-                        alt=""
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setBrokenThumbs((prev) =>
-                            prev[thumbKey] ? prev : { ...prev, [thumbKey]: true },
-                          )
-                        }
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                  )}
-                </button>
+                  article={art}
+                  selected={selected}
+                  read={read}
+                  isHotFeed={isHotFeed}
+                  compactList={settings.compactList}
+                  fontSize={settings.fontSize}
+                  thumbKey={thumbKey}
+                  thumbUrl={thumbUrl}
+                  onSelect={handleSelectRow}
+                  onThumbError={handleThumbError}
+                />
               );
             })}
           </div>

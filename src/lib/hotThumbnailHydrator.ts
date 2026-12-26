@@ -8,7 +8,14 @@ interface ThumbCacheEntry {
 
 const THUMB_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 240;
+const DEFAULT_BATCH_DELAY_MS = 60;
 const thumbCache = new Map<string, ThumbCacheEntry>();
+const inFlightFetches = new Map<string, Promise<string | null | undefined>>();
+
+export function clearThumbnailCache(): void {
+  thumbCache.clear();
+  inFlightFetches.clear();
+}
 
 export function getThumbCacheKey(board: string, articleId: string): string {
   return `${board.toLowerCase()}:${articleId}`;
@@ -58,40 +65,97 @@ export function extractBestThumbnail(detail: ArticleDetail): string | null {
   return null;
 }
 
+function fetchThumbnailDeduped(
+  board: string,
+  articleId: string,
+  over18: boolean,
+): Promise<string | null | undefined> {
+  const flightKey = `${getThumbCacheKey(board, articleId)}:${over18 ? '1' : '0'}`;
+  const existing = inFlightFetches.get(flightKey);
+  if (existing) return existing;
+
+  const promise = fetchArticlePreviewDetail({
+    board,
+    articleId,
+    over18,
+  })
+    .then((detail) => {
+      if (detail.requiresOver18) return undefined;
+      const thumb = extractBestThumbnail(detail);
+      setCachedThumbnail(board, articleId, thumb);
+      return thumb;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      inFlightFetches.delete(flightKey);
+    });
+
+  inFlightFetches.set(flightKey, promise);
+  return promise;
+}
+
 /**
  * Politely hydrate preview thumbnails for the top hot articles in the background
- * (concurrency = 3) so the hot articles feed renders immediately and fills in
- * Politely hydrates right-side image thumbnails for Hot Articles smoothly without blocking initial paint.
+ * (concurrency = 3, in-flight deduplicated, batched state callbacks) so the hot
+ * articles feed renders immediately and fills in thumbnails without blocking paint.
  */
 export function hydrateHotThumbnails(options: {
   articles: ArticleSummary[];
   over18: boolean;
   maxArticles?: number;
   concurrency?: number;
-  onThumbnail: (key: string, url: string) => void;
+  onThumbnail?: (key: string, url: string) => void;
+  onBatch?: (updates: Record<string, string>) => void;
+  batchDelayMs?: number;
 }): () => void {
-    const {
-      articles,
-      over18,
-      maxArticles = 14,
-      concurrency = 3,
-      onThumbnail,
-    } = options;
+  const {
+    articles,
+    over18,
+    maxArticles = 14,
+    concurrency = 3,
+    onThumbnail,
+    onBatch,
+    batchDelayMs = DEFAULT_BATCH_DELAY_MS,
+  } = options;
 
   let cancelled = false;
-  const targets = articles.slice(0, maxArticles).filter((a) => !a.isDeleted);
+  const targets: ArticleSummary[] = [];
+  const seenKeys = new Set<string>();
+  for (const art of articles.slice(0, maxArticles)) {
+    if (art.isDeleted) continue;
+    const key = getThumbCacheKey(art.board, art.id);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    targets.push(art);
+  }
+
+  const emitBatch = (batch: Record<string, string>) => {
+    if (cancelled) return;
+    const entries = Object.entries(batch);
+    if (entries.length === 0) return;
+    onBatch?.(batch);
+    if (onThumbnail) {
+      for (const [k, url] of entries) {
+        onThumbnail(k, url);
+      }
+    }
+  };
+
+  const initialBatch: Record<string, string> = {};
   const queue: ArticleSummary[] = [];
 
   for (const art of targets) {
     const cached = getCachedThumbnail(art.board, art.id);
     if (cached !== undefined) {
       if (cached) {
-        onThumbnail(getThumbCacheKey(art.board, art.id), cached);
+        initialBatch[getThumbCacheKey(art.board, art.id)] = cached;
       }
     } else {
       queue.push(art);
     }
   }
+
+  emitBatch(initialBatch);
 
   if (queue.length === 0) {
     return () => {
@@ -100,35 +164,62 @@ export function hydrateHotThumbnails(options: {
   }
 
   let cursor = 0;
+  let pendingBatch: Record<string, string> = {};
+  let pendingCount = 0;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const worker = async () => {
-    while (!cancelled && cursor < queue.length) {
-      const art = queue[cursor++];
-      try {
-        const detail = await fetchArticlePreviewDetail({
-          board: art.board,
-          articleId: art.id,
-          over18,
-        });
-        if (cancelled) return;
-        if (detail.requiresOver18) continue;
-        const thumb = extractBestThumbnail(detail);
-        setCachedThumbnail(art.board, art.id, thumb);
-        if (thumb) {
-          onThumbnail(getThumbCacheKey(art.board, art.id), thumb);
-        }
-      } catch {
-        // Silently skip failed articles; do not cache transient errors
-      }
+  const flushPending = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (cancelled || pendingCount === 0) return;
+    const batch = pendingBatch;
+    pendingBatch = {};
+    pendingCount = 0;
+    emitBatch(batch);
+  };
+
+  const scheduleUpdate = (key: string, url: string) => {
+    pendingBatch[key] = url;
+    pendingCount++;
+    if (flushTimer === null) {
+      flushTimer = setTimeout(flushPending, batchDelayMs);
     }
   };
 
   const workerCount = Math.min(concurrency, queue.length);
+  let activeWorkers = workerCount;
+
+  const worker = async () => {
+    try {
+      while (!cancelled && cursor < queue.length) {
+        const art = queue[cursor++];
+        const thumb = await fetchThumbnailDeduped(art.board, art.id, over18);
+        if (cancelled) return;
+        if (thumb) {
+          scheduleUpdate(getThumbCacheKey(art.board, art.id), thumb);
+        }
+      }
+    } finally {
+      activeWorkers--;
+      if (activeWorkers === 0) {
+        flushPending();
+      }
+    }
+  };
+
   for (let i = 0; i < workerCount; i++) {
     void worker();
   }
 
   return () => {
     cancelled = true;
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    pendingBatch = {};
+    pendingCount = 0;
   };
 }

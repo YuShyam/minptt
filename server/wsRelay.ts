@@ -4,17 +4,101 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 const PTT_WSS_ENDPOINT = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
+const MAX_WS_PAYLOAD = 256 * 1024;
+const MAX_CONCURRENT_SESSIONS = 20;
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function getConfiguredAllowedOrigins(): Set<string> {
+  const raw = process.env.ALLOWED_ORIGINS || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export function isAllowedWsOrigin(request: IncomingMessage): boolean {
+  const originHeader = request.headers.origin;
+  if (!originHeader || typeof originHeader !== 'string') {
+    return false;
+  }
+
+  let originUrl: URL;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+
+  const allowedOrigins = getConfiguredAllowedOrigins();
+  if (allowedOrigins.has('*') || allowedOrigins.has(originUrl.origin.toLowerCase())) {
+    return true;
+  }
+
+  const hostHeader = request.headers.host;
+  if (!hostHeader) {
+    return false;
+  }
+
+  if (originUrl.host.toLowerCase() === hostHeader.toLowerCase()) {
+    return true;
+  }
+
+  // Allow Vite dev proxy (e.g. http://localhost:5173 -> 127.0.0.1:3001) outside production
+  if (process.env.NODE_ENV !== 'production') {
+    const reqHostname = hostHeader.replace(/:\d+$/, '').toLowerCase();
+    const originHostname = originUrl.hostname.toLowerCase();
+    if (
+      originHostname === reqHostname ||
+      (LOOPBACK_HOSTS.has(originHostname) && LOOPBACK_HOSTS.has(reqHostname))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function rejectUpgrade(socket: Duplex, statusCode: number, statusText: string): void {
+  try {
+    socket.write(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\n\r\n`);
+  } catch {
+    // ignore write errors on closing sockets
+  }
+  socket.destroy();
+}
 
 /**
  * Pure zero-logging binary WebSocket relay between MinPtt PWA and wss://ws.ptt.cc/bbs.
  * Injects the required Origin header that browsers cannot set natively.
  */
 export function attachPttWsRelay(server: HttpServer): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
+  let activeSessions = 0;
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(request.url || '/', 'http://localhost');
+    let url: URL;
+    try {
+      url = new URL(request.url || '/', 'http://localhost');
+    } catch {
+      rejectUpgrade(socket, 400, 'Bad Request');
+      return;
+    }
+
     if (url.pathname !== '/api/ws/bbs') {
+      rejectUpgrade(socket, 404, 'Not Found');
+      return;
+    }
+
+    if (!isAllowedWsOrigin(request)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
+      rejectUpgrade(socket, 503, 'Service Unavailable');
       return;
     }
 
@@ -24,6 +108,12 @@ export function attachPttWsRelay(server: HttpServer): void {
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
+    if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
+      clientWs.close(1013, 'Too many concurrent sessions');
+      return;
+    }
+    activeSessions++;
+
     const pendingFromClient: Array<{ data: Buffer | string; isBinary: boolean }> = [];
     let closed = false;
 
@@ -38,6 +128,7 @@ export function attachPttWsRelay(server: HttpServer): void {
     const cleanup = (code = 1000, reason = '') => {
       if (closed) return;
       closed = true;
+      activeSessions = Math.max(0, activeSessions - 1);
       clearInterval(keepAlive);
       if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
         try {

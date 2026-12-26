@@ -1,6 +1,6 @@
 {
   "name": "minptt",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "description": "MinPtt — 零廣告、開源跨平台 PTT PWA（Web / Android / iOS / 平板）",
@@ -23,6 +23,7 @@
     "version:check": "node scripts/sync-version.mjs --check",
     "start": "NODE_ENV=production node dist-server/server/index.js",
     "test": "vitest run",
+    "test:live": "PTT_LIVE_TEST=1 vitest run src/bbs/live.integration.test.ts",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
   },

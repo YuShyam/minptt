@@ -29,6 +29,48 @@
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <meta name="theme-color" content="#09090b" />
+    <!-- Cookieless Umami Analytics with automatic mp-edge fallback -->
+    <script>
+      (function () {
+        var WEBSITE_ID = 'ce747077-7657-4d7a-bb01-34db0f8cce28';
+        var PRIMARY_SRC = 'https://cloud.umami.is/script.js';
+        var FALLBACK_HOST = 'https://mp-edge.chiehmin18.workers.dev/np';
+        var FALLBACK_SRC = FALLBACK_HOST + '/x.js';
+        var settled = false;
+        var fallbackLoaded = false;
+
+        function loadFallback() {
+          if (settled || fallbackLoaded) return;
+          fallbackLoaded = true;
+          if (primary.parentNode) primary.parentNode.removeChild(primary);
+          var fb = document.createElement('script');
+          fb.defer = true;
+          fb.src = FALLBACK_SRC;
+          fb.setAttribute('data-website-id', WEBSITE_ID);
+          fb.setAttribute('data-host-url', FALLBACK_HOST);
+          fb.setAttribute('data-domains', 'cmwang.dev');
+          document.head.appendChild(fb);
+        }
+
+        var primary = document.createElement('script');
+        primary.defer = true;
+        primary.src = PRIMARY_SRC;
+        primary.setAttribute('data-website-id', WEBSITE_ID);
+        primary.setAttribute('data-domains', 'cmwang.dev');
+        var timer = setTimeout(function () {
+          if (!settled && !window.umami) loadFallback();
+        }, 4000);
+        primary.onload = function () {
+          settled = true;
+          clearTimeout(timer);
+        };
+        primary.onerror = function () {
+          clearTimeout(timer);
+          loadFallback();
+        };
+        document.head.appendChild(primary);
+      })();
+    </script>
     <script>
       (function () {
         var TITLES = {
@@ -860,12 +902,12 @@
         </p>
 
         <div class="cta">
-          <a class="btn btn-primary" href="#download">
+          <a class="btn btn-primary" href="#download" data-umami-event="minptt-hero-download">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span lang="zh-TW">下載 Android / iOS App</span>
             <span lang="en">Download Android / iOS</span>
           </a>
-          <a class="btn btn-ghost" href="#altstore-source">
+          <a class="btn btn-ghost" href="#altstore-source" data-umami-event="minptt-hero-sources">
             <span lang="zh-TW">AltStore / Obtainium 軟體源</span>
             <span lang="en">AltStore / Obtainium Feeds</span>
           </a>
@@ -883,8 +925,8 @@
         <div class="metrics">
           <div class="metric">
             <strong style="color:var(--emerald)">0</strong>
-            <span lang="zh-TW">廣告與背景追蹤</span>
-            <span lang="en">Ads &amp; Trackers</span>
+            <span lang="zh-TW">廣告與商業追蹤</span>
+            <span lang="en">Ads &amp; Ad Trackers</span>
           </div>
           <div class="metric">
             <strong style="color:var(--cyan)">0</strong>
@@ -969,14 +1011,14 @@
 
           <div class="feat" style="--c:var(--amber)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
-            <h3><span lang="zh-TW">Live 追文、推文 ID 選單與直達底部</span><span lang="en">Live Mode, ID Sheet &amp; Jump Bottom</span></h3>
-            <p><span lang="zh-TW">15 秒自動更新 Live 追文、一鍵直達底部看最新留言、長推文自動分段送出，點任一 ID 即可篩選、搜文、寄信或封鎖。</span><span lang="en">15s auto-refresh, one-tap jump to latest comment, auto-split long pushes, and a push-user action sheet for filter/search/mail/block.</span></p>
+            <h3><span lang="zh-TW">80 欄 ANSI 看板模式與即時推文</span><span lang="en">80-Col ANSI Mode &amp; Instant Pushes</span></h3>
+            <p><span lang="zh-TW">自動偵測 NBA Boxscore／色塊畫切換 80 欄原色全寬檢視；推文送出立即顯示並同步 PTT 即時輪詢、15 秒 Live 追文與推文 ID 快捷選單。</span><span lang="en">Auto-detected 80-column ANSI board mode for boxscores &amp; ANSI art, instant optimistic push + live poll hydration, 15s Live mode, and ID action sheet.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--indigo)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
-            <h3><span lang="zh-TW">集中相冊、瀏覽紀錄與 #AID 直達</span><span lang="en">Unified Album, History &amp; #AID Jump</span></h3>
-            <p><span lang="zh-TW">整合本文與推文圖片於單一燈箱（<code>no-referrer</code> 防破圖）；自動留存 100 篇瀏覽紀錄，貼上 <code>#AID</code> 或網址一鍵直達文章。</span><span lang="en">One zoomable lightbox for all body &amp; push images, 100-item reading history, and instant #AID / PTT URL direct jump.</span></p>
+            <h3><span lang="zh-TW">全站看板搜尋、集中相冊與 #AID 直達</span><span lang="en">Full-Site Search, Album &amp; #AID Jump</span></h3>
+            <p><span lang="zh-TW">任一頁皆可搜尋 280+ 全站看板索引並即時驗證看板；整合本文與推文相冊燈箱、100 篇閱讀紀錄與 <code>#AID</code>／網址一鍵直達。</span><span lang="en">Search 280+ boards + live PTT verification from any tab, unified zoomable image lightbox, 100-item history, and instant #AID / URL jump.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--rose)">
@@ -1135,15 +1177,15 @@
             </div>
             <div class="platform-actions">
               <div class="platform-btns">
-                <a class="btn btn-primary btn-sm" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
+                <a class="btn btn-primary btn-sm" data-umami-event="minptt-obtainium-stable" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
                   <span lang="zh-TW">一鍵加入 Obtainium</span><span lang="en">Add to Obtainium</span>
                 </a>
-                <a class="btn btn-ghost btn-sm" href="__LATEST_APK_URL__">
+                <a class="btn btn-ghost btn-sm" data-umami-event="minptt-download-apk" href="__LATEST_APK_URL__">
                   <span lang="zh-TW">直接下載 APK</span><span lang="en">Download APK</span>
                 </a>
               </div>
               <div class="platform-foot">
-                <button type="button" class="foot-btn" data-copy="https://cmwang.dev/minptt/obtainium-stable.json">
+                <button type="button" class="foot-btn" data-umami-event="minptt-copy-obtainium-stable" data-copy="https://cmwang.dev/minptt/obtainium-stable.json">
                   <span lang="zh-TW">複製 Obtainium JSON 網址</span><span lang="en">Copy Obtainium JSON URL</span>
                 </button>
                 <span>·</span>
@@ -1178,15 +1220,15 @@
             </div>
             <div class="platform-actions">
               <div class="platform-btns">
-                <a class="btn btn-primary btn-sm" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-source.json">
+                <a class="btn btn-primary btn-sm" data-umami-event="minptt-altstore-stable" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-source.json">
                   <span lang="zh-TW">一鍵加入 AltStore</span><span lang="en">Add to AltStore</span>
                 </a>
-                <a class="btn btn-ghost btn-sm" href="__LATEST_IPA_URL__">
+                <a class="btn btn-ghost btn-sm" data-umami-event="minptt-download-ipa" href="__LATEST_IPA_URL__">
                   <span lang="zh-TW">直接下載 IPA</span><span lang="en">Download IPA</span>
                 </a>
               </div>
               <div class="platform-foot">
-                <button type="button" class="foot-btn" data-copy="https://cmwang.dev/minptt/altstore-source.json">
+                <button type="button" class="foot-btn" data-umami-event="minptt-copy-altstore-stable" data-copy="https://cmwang.dev/minptt/altstore-source.json">
                   <span lang="zh-TW">複製 AltStore 軟體源網址</span><span lang="en">Copy AltStore Source URL</span>
                 </button>
                 <span>·</span>
@@ -1224,7 +1266,7 @@
                 <p><span lang="zh-TW">與正式版使用相同固定簽章金鑰，可直接無痛升級測試。</span><span lang="en">Signed with the same fixed release keystore for clean in-place testing.</span></p>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                <a class="btn btn-violet btn-xs" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">Obtainium Nightly</a>
+                <a class="btn btn-violet btn-xs" data-umami-event="minptt-obtainium-nightly" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">Obtainium Nightly</a>
                 <a class="btn btn-ghost btn-xs" href="https://cmwang.dev/minptt/obtainium-nightly.json" target="_blank" rel="noopener">JSON</a>
               </div>
             </div>
@@ -1235,8 +1277,8 @@
                 <p><span lang="zh-TW">指向 build-pinned IPA，下拉重整絕不發生版號衝突。</span><span lang="en">Points to immutable build-pinned IPAs to prevent AltStore cache mismatches.</span></p>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                <a class="btn btn-violet btn-xs" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">AltStore Nightly</a>
-                <button type="button" class="btn btn-ghost btn-xs" data-copy="https://cmwang.dev/minptt/altstore-nightly-source.json"><span lang="zh-TW">複製網址</span><span lang="en">Copy URL</span></button>
+                <a class="btn btn-violet btn-xs" data-umami-event="minptt-altstore-nightly" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">AltStore Nightly</a>
+                <button type="button" class="btn btn-ghost btn-xs" data-umami-event="minptt-copy-altstore-nightly" data-copy="https://cmwang.dev/minptt/altstore-nightly-source.json"><span lang="zh-TW">複製網址</span><span lang="en">Copy URL</span></button>
               </div>
             </div>
 
@@ -1246,7 +1288,7 @@
                 <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA 或檢視當次建置記錄。</span><span lang="en">Browse direct pre-release assets and CI build logs on GitHub.</span></p>
               </div>
               <div>
-                <a class="btn btn-ghost btn-xs" href="https://github.com/chiehmin/minptt/releases/tag/nightly" target="_blank" rel="noopener">Nightly Release →</a>
+                <a class="btn btn-ghost btn-xs" data-umami-event="minptt-nightly-release" href="https://github.com/chiehmin/minptt/releases/tag/nightly" target="_blank" rel="noopener">Nightly Release →</a>
               </div>
             </div>
           </div>
@@ -1309,6 +1351,10 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
             <summary><span lang="zh-TW">Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？</span><span lang="en">Will updating Android APK via Obtainium wipe my favorites or blacklist?</span></summary>
             <p><span lang="zh-TW">不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。</span><span lang="en">No. Both Stable and Nightly APKs are signed with the same persistent release keystore so Obtainium upgrades in-place cleanly while preserving all local settings, favorites, bookmarks, and mute lists.</span></p>
           </details>
+          <details class="faq-item">
+            <summary><span lang="zh-TW">MinPtt 會收集我的使用資料嗎？隱私如何保障？</span><span lang="en">Does MinPtt collect personal data or track my PTT activity?</span></summary>
+            <p><span lang="zh-TW">MinPtt 零廣告與商業追蹤，也絕不收集你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容。App 與官網僅採用無 Cookie 的開源 Umami 進行匿名彙總統計（版本號、作業系統平台與操作成功／失敗代碼），你可隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。</span><span lang="en">MinPtt has zero ads and zero commercial trackers, and never collects your PTT credentials, boards, articles, comments, or mail. It uses cookieless open-source Umami for anonymous aggregate counts (app version, OS platform, and coarse reliability codes), which can be turned off anytime in Settings → Anonymous Usage Statistics.</span></p>
+          </details>
         </div>
       </div>
     </section>
@@ -1322,7 +1368,7 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
           <span lang="en">100% MIT open source. Install on Android or subscribe in AltStore today.</span>
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="#download"><span lang="zh-TW">立即下載 MinPtt</span><span lang="en">Download MinPtt</span></a>
+          <a class="btn btn-primary" href="#download" data-umami-event="minptt-footer-download"><span lang="zh-TW">立即下載 MinPtt</span><span lang="en">Download MinPtt</span></a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub Repo</a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">Wiki</a>
         </div>

@@ -12,10 +12,32 @@ import { attachPttWsRelay } from './wsRelay.js';
 
 const app = new Hono();
 
+const configuredCorsOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+  .filter(Boolean);
+
 app.use(
   '/api/*',
   cors({
-    origin: '*',
+    origin: (origin, c) => {
+      if (!origin) return null;
+      if (configuredCorsOrigins.includes('*')) return '*';
+      const normalized = origin.replace(/\/+$/, '').toLowerCase();
+      if (configuredCorsOrigins.includes(normalized)) return origin;
+      const host = c.req.header('host');
+      if (host) {
+        try {
+          const parsed = new URL(origin);
+          if (parsed.host.toLowerCase() === host.toLowerCase()) {
+            return origin;
+          }
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
     allowMethods: ['GET', 'OPTIONS'],
   }),
 );
@@ -107,6 +129,11 @@ app.get('/api/boards/:board/articles/:articleId', async (c) => {
 // Serve built PWA frontend in production
 const distDir = path.resolve(process.cwd(), 'dist');
 if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
+  const indexPath = path.join(distDir, 'index.html');
+  const cachedIndexHtml = fs.existsSync(indexPath)
+    ? fs.readFileSync(indexPath, 'utf-8')
+    : null;
+
   app.use('/sw.js', async (c, next) => {
     await next();
     c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -117,9 +144,10 @@ if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
     if (reqPath.startsWith('/api/') || /\.(?:js|css|png|svg|ico|webmanifest|map)$/.test(reqPath)) {
       return c.notFound();
     }
-    const indexPath = path.join(distDir, 'index.html');
-    const html = fs.readFileSync(indexPath, 'utf-8');
-    return c.html(html);
+    if (cachedIndexHtml === null) {
+      return c.notFound();
+    }
+    return c.html(cachedIndexHtml);
   });
 }
 

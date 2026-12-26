@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import androidx.annotation.NonNull;
@@ -23,15 +24,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -39,6 +43,7 @@ import okhttp3.ResponseBody;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -52,15 +57,44 @@ import org.json.JSONObject;
 public class PttNativePlugin extends Plugin {
 
     private static final int MAX_HTTP_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_REDIRECTS = 5;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "minptt_ptt_cred_v1";
     private static final String PREFS_NAME = "minptt_secure_vault";
     private static final String PREF_IV = "cred_iv";
     private static final String PREF_DATA = "cred_data";
 
+    private static boolean isRedirectStatus(int code) {
+        return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
+    }
+
     private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(chain -> {
+            Request currentReq = chain.request();
+            Response response = chain.proceed(currentReq);
+            int redirects = 0;
+            while (isRedirectStatus(response.code())) {
+                String location = response.header("Location");
+                if (location == null || location.isEmpty()) {
+                    return response;
+                }
+                if (++redirects > MAX_REDIRECTS) {
+                    response.close();
+                    throw new IOException("Too many redirects");
+                }
+                HttpUrl nextUrl = currentReq.url().resolve(location);
+                if (nextUrl == null || !isAllowedHttpUrl(nextUrl.toString())) {
+                    response.close();
+                    throw new IOException("Redirect to disallowed host blocked");
+                }
+                response.close();
+                currentReq = currentReq.newBuilder().url(nextUrl).build();
+                response = chain.proceed(currentReq);
+            }
+            return response;
+        })
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build();
@@ -105,11 +139,18 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
-    private static byte[] readBoundedBytes(@Nullable ResponseBody body, int maxBytes, boolean truncateAtLimit)
-        throws IOException {
+    private static byte[] readBoundedBytes(
+        @NonNull Call httpCall,
+        @Nullable ResponseBody body,
+        int maxBytes,
+        boolean truncateAtLimit
+    ) throws IOException {
         if (body == null) return new byte[0];
         int limit = Math.max(1024, Math.min(maxBytes, MAX_HTTP_BYTES));
-        try (InputStream in = body.byteStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        InputStream in = body.byteStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        boolean cancelledEarly = false;
+        try {
             byte[] buf = new byte[8192];
             int total = 0;
             int read;
@@ -120,14 +161,26 @@ public class PttNativePlugin extends Plugin {
                         if (remaining > 0) {
                             out.write(buf, 0, remaining);
                         }
+                        cancelledEarly = true;
+                        httpCall.cancel();
                         break;
                     }
+                    cancelledEarly = true;
+                    httpCall.cancel();
                     throw new IOException("Response exceeds 8 MB safety limit");
                 }
                 out.write(buf, 0, read);
                 total += read;
             }
             return out.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException closeEx) {
+                if (!cancelledEarly) {
+                    throw closeEx;
+                }
+            }
         }
     }
 
@@ -204,10 +257,7 @@ public class PttNativePlugin extends Plugin {
             @Override
             public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
                 try (Response res = response) {
-                    byte[] raw = readBoundedBytes(res.body(), effectiveMaxBytes, truncate);
-                    if (truncate) {
-                        httpCall.cancel();
-                    }
+                    byte[] raw = readBoundedBytes(httpCall, res.body(), effectiveMaxBytes, truncate);
                     JSObject out = new JSObject();
                     out.put("status", res.code());
                     out.put("body", new String(raw, StandardCharsets.UTF_8));
@@ -277,9 +327,16 @@ public class PttNativePlugin extends Plugin {
             out.put("username", payload.optString("username", ""));
             out.put("password", payload.optString("password", ""));
             call.resolve(out);
-        } catch (Exception ex) {
-            // Key invalidated or corrupted: clear cleanly so app never crashes
+        } catch (KeyPermanentlyInvalidatedException ex) {
+            // Key permanently invalidated by OS security state change: wipe vault cleanly
             prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
+            call.resolve(empty);
+        } catch (AEADBadTagException | InvalidKeyException | JSONException | IllegalArgumentException ex) {
+            // Ciphertext tampered or key/payload permanently corrupted: wipe vault cleanly
+            prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
+            call.resolve(empty);
+        } catch (Exception ex) {
+            // Transient Keystore/binder failure (e.g. shortly after boot): preserve vault for retry
             call.resolve(empty);
         }
     }
@@ -448,16 +505,26 @@ public class PttNativePlugin extends Plugin {
             call.reject("Missing dataBase64");
             return;
         }
+        byte[] bytes;
+        try {
+            bytes = Base64.decode(dataBase64, Base64.DEFAULT);
+        } catch (IllegalArgumentException ex) {
+            call.reject("Invalid dataBase64", "INVALID_ARGUMENT", ex);
+            return;
+        }
         WebSocket socket;
         synchronized (wsLock) {
             socket = activeSocket;
         }
         if (socket == null) {
-            call.reject("WebSocket is not connected");
+            call.reject("WebSocket is not connected", "NOT_CONNECTED");
             return;
         }
-        byte[] bytes = Base64.decode(dataBase64, Base64.DEFAULT);
-        socket.send(ByteString.of(bytes));
+        boolean sent = socket.send(ByteString.of(bytes));
+        if (!sent) {
+            call.reject("WebSocket send failed", "SEND_FAILED");
+            return;
+        }
         call.resolve();
     }
 

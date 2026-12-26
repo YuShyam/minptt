@@ -1,21 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  CheckCircle2,
   Clock,
   CornerDownRight,
   Flame,
+  Loader2,
   RefreshCw,
   Search,
   Sparkles,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
-import type { BoardInfo } from '../../../shared/types';
+import type { BoardInfo, BoardPageResponse } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
+import { fetchBoardPage } from '../../api/pttApi';
+import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -23,6 +28,44 @@ import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
+
+type LiveBoardProbe =
+  | { status: 'checking'; query: string }
+  | { status: 'found'; query: string; board: string; subtitle: string; className?: string }
+  | { status: 'not_found'; query: string }
+  | { status: 'error'; query: string };
+
+const LIVE_PROBE_DEBOUNCE_MS = 350;
+
+function extractCanonicalBoardName(res: BoardPageResponse, fallback: string): string {
+  const items = [...res.articles, ...res.pinnedArticles];
+  for (const item of items) {
+    if (!item.url) continue;
+    const match = /\/bbs\/([A-Za-z0-9_.-]{1,32})\//i.exec(item.url);
+    if (match?.[1]) return match[1];
+  }
+  return res.board || fallback;
+}
+
+function extractLiveBoardSubtitle(res: BoardPageResponse, canonicalBoard: string): {
+  subtitle: string;
+  className?: string;
+} {
+  const dirInfo = getDirectoryBoard(canonicalBoard);
+  if (dirInfo?.title) {
+    return { subtitle: dirInfo.title, className: dirInfo.className || undefined };
+  }
+  if (res.requiresOver18) {
+    return { subtitle: 'PTT 全站驗證看板（18+ 分級看板）' };
+  }
+  const latest =
+    res.articles.find((a) => !a.isDeleted && a.title) ??
+    res.pinnedArticles.find((a) => !a.isDeleted && a.title);
+  if (latest) {
+    return { subtitle: `最新：${latest.cleanTitle || latest.title}` };
+  }
+  return { subtitle: 'PTT 全站驗證看板' };
+}
 
 interface BoardsPanelProps {
   hotBoards: BoardInfo[];
@@ -68,11 +111,18 @@ export function BoardsPanel({
   const [syncingFavs, setSyncingFavs] = useState(false);
   const [syncToast, setSyncToast] = useState<string | null>(null);
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
+  const [liveProbe, setLiveProbe] = useState<LiveBoardProbe | null>(null);
+  const liveProbeCacheRef = useRef<Map<string, LiveBoardProbe>>(new Map());
+  const probeSeqRef = useRef(0);
+
+  const trimmed = filter.trim();
+  const lower = trimmed.toLowerCase();
+
   const ptr = usePullToRefresh({
     target: listScrollEl,
     onRefresh: onRefreshHot,
     refreshing: loadingHot,
-    enabled: tab === 'favorites' || tab === 'hot',
+    enabled: (tab === 'favorites' || tab === 'hot') && !trimmed,
   });
 
   const {
@@ -97,33 +147,17 @@ export function BoardsPanel({
     return m;
   }, [hotBoards]);
 
-  const trimmed = filter.trim();
-  const lower = trimmed.toLowerCase();
-
-  const filteredHot = useMemo(() => {
-    if (!lower) return hotBoards;
-    return hotBoards.filter(
-      (b) =>
-        b.name.toLowerCase().includes(lower) ||
-        b.title.toLowerCase().includes(lower) ||
-        b.className.toLowerCase().includes(lower),
-    );
-  }, [hotBoards, lower]);
-
-  const filteredFavs = useMemo(() => {
-    if (!lower) return favorites;
-    return favorites.filter((name) => {
-      const info = hotMap.get(name.toLowerCase());
-      return (
-        name.toLowerCase().includes(lower) ||
-        (info && info.title.toLowerCase().includes(lower))
-      );
-    });
-  }, [favorites, hotMap, lower]);
-
   const parsedJump = useMemo(
     () => parseArticleJumpTarget(trimmed, selectedBoard),
     [trimmed, selectedBoard],
+  );
+
+  const isBoardSearchMode =
+    (tab === 'favorites' || tab === 'hot') && trimmed.length > 0 && !parsedJump;
+
+  const siteSearch = useMemo(
+    () => (isBoardSearchMode ? searchAllBoards(trimmed, hotBoards, favorites) : null),
+    [isBoardSearchMode, trimmed, hotBoards, favorites],
   );
 
   const filteredHistory = useMemo(() => {
@@ -137,10 +171,70 @@ export function BoardsPanel({
   }, [history, lower]);
 
   const canDirectJump =
-    !parsedJump &&
+    isBoardSearchMode &&
     trimmed.length >= 2 &&
     isValidBoardName(trimmed) &&
-    !hotBoards.some((b) => b.name.toLowerCase() === lower);
+    !siteSearch?.hasExactMatch;
+
+  // Lightweight 350ms-debounced live PTT verification for valid unlisted board names
+  useEffect(() => {
+    if (!canDirectJump) {
+      setLiveProbe(null);
+      return;
+    }
+
+    const cached = liveProbeCacheRef.current.get(lower);
+    if (cached) {
+      setLiveProbe({ ...cached, query: trimmed });
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++probeSeqRef.current;
+    setLiveProbe({ status: 'checking', query: trimmed });
+
+    const timer = window.setTimeout(async () => {
+      if (cancelled || seq !== probeSeqRef.current) return;
+      try {
+        const res = await fetchBoardPage({ board: trimmed, over18: true });
+        if (cancelled || seq !== probeSeqRef.current) return;
+        const canonicalBoard = extractCanonicalBoardName(res, trimmed);
+        const { subtitle, className } = extractLiveBoardSubtitle(res, canonicalBoard);
+        const found: LiveBoardProbe = {
+          status: 'found',
+          query: trimmed,
+          board: canonicalBoard,
+          subtitle,
+          className,
+        };
+        if (liveProbeCacheRef.current.size >= 40) {
+          const oldest = liveProbeCacheRef.current.keys().next().value;
+          if (oldest) liveProbeCacheRef.current.delete(oldest);
+        }
+        liveProbeCacheRef.current.set(lower, found);
+        setLiveProbe(found);
+      } catch (err) {
+        if (cancelled || seq !== probeSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : '';
+        if (/找不到看板|404/i.test(msg)) {
+          const notFound: LiveBoardProbe = { status: 'not_found', query: trimmed };
+          if (liveProbeCacheRef.current.size >= 40) {
+            const oldest = liveProbeCacheRef.current.keys().next().value;
+            if (oldest) liveProbeCacheRef.current.delete(oldest);
+          }
+          liveProbeCacheRef.current.set(lower, notFound);
+          setLiveProbe(notFound);
+        } else {
+          setLiveProbe({ status: 'error', query: trimmed });
+        }
+      }
+    }, LIVE_PROBE_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [canDirectJump, lower, trimmed]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,6 +242,31 @@ export function BoardsPanel({
     if (parsedJump && parsedJump.board) {
       onSelectBookmark(parsedJump.board, parsedJump.articleId);
       setFilter('');
+      return;
+    }
+    if (siteSearch) {
+      const exactMatch =
+        siteSearch.matchedFavorites.find((b) => b.name.toLowerCase() === lower) ??
+        siteSearch.matchedSiteBoards.find((b) => b.name.toLowerCase() === lower);
+      if (exactMatch) {
+        onSelectBoard(exactMatch.name);
+        return;
+      }
+      if (liveProbe?.status === 'found') {
+        onSelectBoard(liveProbe.board);
+        return;
+      }
+      if (liveProbe?.status === 'not_found') {
+        return;
+      }
+      if (isValidBoardName(trimmed)) {
+        onSelectBoard(trimmed);
+        return;
+      }
+      const firstMatch = siteSearch.matchedFavorites[0] ?? siteSearch.matchedSiteBoards[0];
+      if (firstMatch) {
+        onSelectBoard(firstMatch.name);
+      }
       return;
     }
     const exactHot = hotBoards.find((b) => b.name.toLowerCase() === lower);
@@ -306,10 +425,23 @@ export function BoardsPanel({
               placeholder={
                 tab === 'history'
                   ? '篩選瀏覽紀錄或貼上 #AID 網址...'
-                  : '看板名稱、#AID 代碼或 PTT 網址...'
+                  : '搜尋全站看板、#AID 代碼或網址...'
               }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-3 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+              className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
+                filter ? 'pr-9' : 'pr-3'
+              }`}
             />
+            {filter && (
+              <button
+                type="button"
+                onClick={() => setFilter('')}
+                aria-label="清除搜尋"
+                title="清除搜尋"
+                className="absolute right-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
           {parsedJump && parsedJump.board && (
             <button
@@ -331,20 +463,11 @@ export function BoardsPanel({
               ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
             </div>
           )}
-          {canDirectJump && (
-            <button
-              type="submit"
-              className="mt-2 flex w-full items-center justify-between rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-medium text-[var(--accent-strong)] transition hover:brightness-110"
-            >
-              <span>直接前往看板「{trimmed}」</span>
-              <span className="font-mono-num text-[0.6875rem] opacity-80">Enter ↵</span>
-            </button>
-          )}
         </form>
       )}
 
-      {/* Favorites toolbar */}
-      {tab === 'favorites' && (
+      {/* Favorites toolbar (hidden while searching across all boards) */}
+      {tab === 'favorites' && !isBoardSearchMode && (
         <div className="flex items-center justify-between px-3.5 pb-1.5 text-[0.6875rem]">
           <button
             type="button"
@@ -378,15 +501,259 @@ export function BoardsPanel({
           state={ptr.state}
           isDragging={ptr.isDragging}
         />
-        {tab === 'favorites' && (
+        {/* Unified Full-Site Board Search Results (active on both Favorites & Hot tabs) */}
+        {isBoardSearchMode && siteSearch && (
+          <div className="space-y-3 pt-0.5">
+            {/* Direct Jump & Live PTT Verification for Unlisted Board Names */}
+            {canDirectJump && (
+              <div className="px-0.5">
+                {liveProbe?.status === 'found' ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 py-2 transition">
+                    <button
+                      type="button"
+                      onClick={() => onSelectBoard(liveProbe.board)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-semibold text-[var(--accent-strong)]">
+                          {liveProbe.board}
+                        </span>
+                        {liveProbe.className && (
+                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                            {liveProbe.className}
+                          </span>
+                        )}
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-emerald-400">
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          全站看板
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                        {liveProbe.subtitle}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(liveProbe.board)}
+                      title={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
+                      aria-label={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${
+                        isFavorite(liveProbe.board)
+                          ? 'text-amber-400 hover:bg-amber-500/10'
+                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Star
+                        className={`h-4 w-4 ${isFavorite(liveProbe.board) ? 'fill-current' : ''}`}
+                      />
+                    </button>
+                  </div>
+                ) : liveProbe?.status === 'not_found' ? (
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-xs text-[var(--text-secondary)]">
+                    找不到看板「<span className="font-semibold text-[var(--text-primary)]">{trimmed}</span>」，請確認英文看板名稱是否正確
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onSelectBoard(trimmed)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2.5 text-left text-xs font-medium text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                      <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">直接前往看板「{trimmed}」</span>
+                    </span>
+                    <span className="font-mono-num inline-flex shrink-0 items-center gap-1 text-[0.6875rem] opacity-85">
+                      {liveProbe?.status === 'checking' ? (
+                        <>
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          查詢全站...
+                        </>
+                      ) : (
+                        'Enter ↵'
+                      )}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Matched Favorites Group */}
+            {siteSearch.matchedFavorites.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                  <span>最愛看板</span>
+                  <span className="font-mono-num">{siteSearch.matchedFavorites.length}</span>
+                </div>
+                <div className="space-y-0.5">
+                  {siteSearch.matchedFavorites.map((board) => {
+                    const active = selectedBoard.toLowerCase() === board.name.toLowerCase();
+                    const fav = isFavorite(board.name);
+                    return (
+                      <div
+                        key={`fav-${board.name}`}
+                        className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                          active
+                            ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                            : 'hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectBoard(board.name)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`truncate text-sm font-semibold ${
+                                active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {board.name}
+                            </span>
+                            {board.className && (
+                              <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                                {board.className}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                            {board.title || '自訂最愛看板'}
+                          </p>
+                        </button>
+
+                        <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                          {board.nuserRaw && (
+                            <span
+                              className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                                board.nuser,
+                                board.nuserRaw,
+                              )}`}
+                            >
+                              {board.nuserRaw}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(board.name)}
+                            title={fav ? '取消最愛' : '加入最愛'}
+                            aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+                              fav
+                                ? 'text-amber-400 hover:bg-amber-500/10'
+                                : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
+                            }`}
+                          >
+                            <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Matched Site Boards Group (Live HotBoards + Curated Directory) */}
+            {siteSearch.matchedSiteBoards.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                  <span>全站看板</span>
+                  <span className="font-mono-num">{siteSearch.matchedSiteBoards.length}</span>
+                </div>
+                <div className="space-y-0.5">
+                  {siteSearch.matchedSiteBoards.map((board) => {
+                    const active = selectedBoard.toLowerCase() === board.name.toLowerCase();
+                    const fav = isFavorite(board.name);
+                    return (
+                      <div
+                        key={`site-${board.name}`}
+                        className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                          active
+                            ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                            : 'hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectBoard(board.name)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`truncate text-sm font-semibold ${
+                                active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {board.name}
+                            </span>
+                            {board.className && (
+                              <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                                {board.className}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                            {board.title}
+                          </p>
+                        </button>
+
+                        <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                          {board.nuserRaw && (
+                            <span
+                              className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                                board.nuser,
+                                board.nuserRaw,
+                              )}`}
+                            >
+                              {board.nuserRaw}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(board.name)}
+                            title={fav ? '取消最愛' : '加入最愛'}
+                            aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+                              fav
+                                ? 'text-amber-400 hover:bg-amber-500/10'
+                                : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
+                            }`}
+                          >
+                            <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Empty State when no local matches and query isn't a valid direct-jump board name */}
+            {siteSearch.matchedFavorites.length === 0 &&
+              siteSearch.matchedSiteBoards.length === 0 &&
+              !canDirectJump && (
+                <div className="px-4 py-10 text-center">
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">
+                    找不到符合「{trimmed}」的看板
+                  </p>
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    可輸入完整英文板名（如 NTUcourse）即時查詢 PTT 全站看板
+                  </p>
+                </div>
+              )}
+          </div>
+        )}
+
+        {tab === 'favorites' && !isBoardSearchMode && (
           <div className="space-y-0.5">
-            {filteredFavs.length === 0 ? (
+            {favorites.length === 0 ? (
               <div className="px-4 py-10 text-center text-xs text-[var(--text-muted)]">
-                沒有符合的最愛看板，可以切換到「熱門」點擊星號加入！
+                尚未加入最愛看板，可用上方搜尋或切換到「熱門」點擊星號加入！
               </div>
             ) : (
-              filteredFavs.map((name) => {
-                const info = hotMap.get(name.toLowerCase());
+              favorites.map((name) => {
+                const info = hotMap.get(name.toLowerCase()) ?? getDirectoryBoard(name);
                 const active = selectedBoard.toLowerCase() === name.toLowerCase();
                 return (
                   <div
@@ -421,32 +788,35 @@ export function BoardsPanel({
                       </p>
                     </button>
 
-                    <div className="ml-2 flex shrink-0 items-center gap-1">
+                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
                       {editMode ? (
                         <>
                           <button
                             type="button"
                             onClick={() => moveFavorite(name, -1)}
-                            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-elevated)]"
                             title="上移"
+                            aria-label={`上移 ${name}`}
                           >
-                            <ArrowUp className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
                             onClick={() => moveFavorite(name, 1)}
-                            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-elevated)]"
                             title="下移"
+                            aria-label={`下移 ${name}`}
                           >
-                            <ArrowDown className="h-3.5 w-3.5" />
+                            <ArrowDown className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
                             onClick={() => toggleFavorite(name)}
-                            className="rounded p-1 text-rose-400 hover:bg-rose-500/15"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-400 transition active:scale-95 hover:bg-rose-500/15"
                             title="移除最愛"
+                            aria-label={`移除最愛 ${name}`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </>
                       ) : (
@@ -469,7 +839,7 @@ export function BoardsPanel({
           </div>
         )}
 
-        {tab === 'hot' && (
+        {tab === 'hot' && !isBoardSearchMode && (
           <div className="space-y-0.5">
             {hotError && (
               <div className="m-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
@@ -486,7 +856,7 @@ export function BoardsPanel({
                 ))}
               </div>
             ) : (
-              filteredHot.map((board, idx) => {
+              hotBoards.map((board, idx) => {
                 const active = selectedBoard.toLowerCase() === board.name.toLowerCase();
                 const fav = isFavorite(board.name);
                 return (
@@ -536,13 +906,14 @@ export function BoardsPanel({
                         type="button"
                         onClick={() => toggleFavorite(board.name)}
                         title={fav ? '取消最愛' : '加入最愛'}
-                        className={`rounded-lg p-1 transition ${
+                        aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
                           fav
                             ? 'text-amber-400 hover:bg-amber-500/10'
                             : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
                         }`}
                       >
-                        <Star className={`h-3.5 w-3.5 ${fav ? 'fill-current' : ''}`} />
+                        <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
                       </button>
                     </div>
                   </div>
@@ -586,9 +957,10 @@ export function BoardsPanel({
                     type="button"
                     onClick={() => toggleBookmark(bm)}
                     title="移除收藏"
-                    className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                    aria-label="移除收藏"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
               ))
@@ -648,9 +1020,10 @@ export function BoardsPanel({
                     type="button"
                     onClick={() => removeHistoryItem(item.board, item.id)}
                     title="移除此筆紀錄"
-                    className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                    aria-label="移除此筆紀錄"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
               ))

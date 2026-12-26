@@ -160,20 +160,50 @@ interface ImageLightboxProps {
 export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomed, setZoomed] = useState(false);
+  const [zoomWidth, setZoomWidth] = useState<number | null>(null);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const touchRef = useRef<{ x: number; y: number; time: number; axis: 'none' | 'x' | 'y' } | null>(
     null,
   );
 
   const current = media[index];
 
-  const goPrev = () => {
+  const resetZoom = () => {
     setZoomed(false);
+    setZoomWidth(null);
+  };
+
+  const toggleZoom = () => {
+    if (zoomed) {
+      resetZoom();
+      return;
+    }
+    const img = imgRef.current;
+    if (img) {
+      const rect = img.getBoundingClientRect();
+      const baseW = rect.width;
+      const naturalW = img.naturalWidth;
+      if (baseW > 0) {
+        const targetW = Math.round(
+          Math.max(baseW * 1.75, Math.min(naturalW || baseW * 1.75, baseW * 2.5)),
+        );
+        setZoomWidth(targetW);
+      } else {
+        setZoomWidth(null);
+      }
+    }
+    setDragOffset({ x: 0, y: 0 });
+    setZoomed(true);
+  };
+
+  const goPrev = () => {
+    resetZoom();
     setIndex((i) => (i - 1 + media.length) % media.length);
   };
 
   const goNext = () => {
-    setZoomed(false);
+    resetZoom();
     setIndex((i) => (i + 1) % media.length);
   };
 
@@ -182,9 +212,11 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       if (e.key === 'Escape') onClose();
       else if (e.key === 'ArrowRight') {
         setZoomed(false);
+        setZoomWidth(null);
         setIndex((i) => (i + 1) % media.length);
       } else if (e.key === 'ArrowLeft') {
         setZoomed(false);
+        setZoomWidth(null);
         setIndex((i) => (i - 1 + media.length) % media.length);
       }
     };
@@ -262,7 +294,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setZoomed((z) => !z)}
+            onClick={toggleZoom}
             className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
             title={zoomed ? '縮小' : '放大'}
           >
@@ -293,51 +325,60 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       </div>
 
       {/* Main Image Stage (supports swipe left/right between photos & swipe down to close) */}
-      <div
-        onTouchStart={handleStageTouchStart}
-        onTouchMove={handleStageTouchMove}
-        onTouchEnd={handleStageTouchEnd}
-        onTouchCancel={() => {
-          touchRef.current = null;
-          setDragOffset({ x: 0, y: 0 });
-        }}
-        className="relative flex flex-1 items-center justify-center overflow-auto p-4"
-      >
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {media.length > 1 && (
           <button
             type="button"
             onClick={goPrev}
             aria-label="上一張圖片"
-            className="absolute left-3 z-10 hidden h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className="absolute left-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
         )}
 
-        <img
-          src={current.url}
-          alt=""
-          referrerPolicy="no-referrer"
-          onClick={() => setZoomed((z) => !z)}
-          style={
-            dragOffset.x !== 0 || dragOffset.y !== 0
-              ? {
-                  transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-                  opacity: dragOffset.y > 0 ? Math.max(0.45, 1 - dragOffset.y / 240) : 1,
-                }
-              : undefined
-          }
-          className={`cursor-pointer rounded-lg transition-transform duration-200 ${
-            zoomed ? 'max-h-none max-w-none scale-125' : 'max-h-[82vh] max-w-full object-contain'
-          }`}
-        />
+        <div
+          onTouchStart={handleStageTouchStart}
+          onTouchMove={handleStageTouchMove}
+          onTouchEnd={handleStageTouchEnd}
+          onTouchCancel={() => {
+            touchRef.current = null;
+            setDragOffset({ x: 0, y: 0 });
+          }}
+          style={{ touchAction: zoomed ? 'pan-x pan-y' : 'none' }}
+          className="flex h-full w-full overflow-auto p-4"
+        >
+          <img
+            ref={imgRef}
+            src={current.url}
+            alt=""
+            referrerPolicy="no-referrer"
+            onClick={toggleZoom}
+            style={{
+              ...(zoomed && zoomWidth
+                ? { width: `${zoomWidth}px`, height: 'auto' }
+                : undefined),
+              ...(dragOffset.x !== 0 || dragOffset.y !== 0
+                ? {
+                    transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                    opacity: dragOffset.y > 0 ? Math.max(0.45, 1 - dragOffset.y / 240) : 1,
+                  }
+                : undefined),
+            }}
+            className={`m-auto shrink-0 rounded-lg ${
+              zoomed
+                ? `max-h-none max-w-none cursor-zoom-out ${zoomWidth ? '' : 'w-[150%] h-auto'}`
+                : 'max-h-[82vh] max-w-full cursor-zoom-in object-contain transition-transform duration-200'
+            }`}
+          />
+        </div>
 
         {media.length > 1 && (
           <button
             type="button"
             onClick={goNext}
             aria-label="下一張圖片"
-            className="absolute right-3 z-10 hidden h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className="absolute right-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronRight className="h-6 w-6" />
           </button>
@@ -352,7 +393,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               key={m.id}
               type="button"
               onClick={() => {
-                setZoomed(false);
+                resetZoom();
                 setIndex(idx);
               }}
               className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${

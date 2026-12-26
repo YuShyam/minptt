@@ -41,12 +41,187 @@ const ALLOWED_ANSI_CLASSES = new Set([
   'hl',
 ]);
 
+const SKIP_BODY_TAGS = new Set(['script', 'style']);
+const SKIP_BODY_CLASSES = new Set([
+  'article-metaline',
+  'article-metaline-right',
+  'push',
+  'richcontent',
+]);
+
+const PTT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const PTT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const ANSI_BLOCK_ART_REGEX = /[█▉▊▋▌▍▎▏▄▀▆▇▅▃▂▁▓▒░◢◣◤◥]/g;
+const ANSI_BOX_STRUCTURE_REGEX = /[╭╮╰╯┌┐└┘├┤┬┴┼│║╔╗╚╝╠╣╦╩╬╞╟╡╢╤╥╧╨╪╫]/g;
+const ANSI_ALL_ART_REGEX = /[█▉▊▋▌▍▎▏▄▀▆▇▅▃▂▁▓▒░◢◣◤◥╭╮╰╯┌┐└┘├┤┬┴┼│─═║╔╗╚╝╠╣╦╩╬╞╟╡╢╤╥╧╨╪╫]/g;
+const ANSI_BG_COLOR_REGEX = /\bb[1-7]\b/;
+const CROSSPOST_META_REGEX = /^※\s*[A-Za-z0-9_]+:轉錄至看板\s/;
+
 function filterAnsiClass(rawClass?: string): string | undefined {
   if (!rawClass) return undefined;
   const kept = rawClass
     .split(/\s+/)
     .filter((token) => ALLOWED_ANSI_CLASSES.has(token));
   return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
+function mergeAnsiClass(inherited?: string, own?: string): string | undefined {
+  if (!own) return inherited;
+  if (!inherited) return own;
+  let fg: string | undefined;
+  let bg: string | undefined;
+  let hl = false;
+  for (const token of inherited.split(/\s+/)) {
+    if (token.startsWith('f')) fg = token;
+    else if (token.startsWith('b')) bg = token;
+    else if (token === 'hl') hl = true;
+  }
+  for (const token of own.split(/\s+/)) {
+    if (token.startsWith('f')) fg = token;
+    else if (token.startsWith('b')) bg = token;
+    else if (token === 'hl') hl = true;
+  }
+  const merged = [fg, bg, hl ? 'hl' : undefined].filter(Boolean);
+  return merged.length > 0 ? merged.join(' ') : undefined;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanFallbackTitle(raw: string | undefined | null, board: string): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  // Strip trailing PTT site & board suffixes
+  cleaned = cleaned.replace(/\s*-\s*看板\s+[^\s-]+\s*-\s*批踢踢實業坊\s*$/i, '').trim();
+  cleaned = cleaned.replace(/\s*-\s*批踢踢實業坊\s*$/i, '').trim();
+  // Strip leading PTT site / board prefixes (never stripping article categories like [BOX ] or [問卦])
+  cleaned = cleaned.replace(/^批踢踢實業坊\s*[-–—:|]\s*/i, '').trim();
+  cleaned = cleaned.replace(/^看板\s+[A-Za-z0-9_.-]+\s*[-–—:|]\s*/i, '').trim();
+  if (board) {
+    const boardPrefixRe = new RegExp(`^${escapeRegExp(board)}\\s*看板\\s*[-–—:|]\\s*`, 'i');
+    cleaned = cleaned.replace(boardPrefixRe, '').trim();
+  }
+  // Reject PTT's generic placeholders for metaline-stripped articles
+  if (
+    !cleaned ||
+    cleaned === '閱讀文章' ||
+    cleaned === '批踢踢實業坊' ||
+    cleaned === '看板' ||
+    cleaned === '(無標題)' ||
+    cleaned === '無標題' ||
+    (board && cleaned.toLowerCase() === `看板 ${board.toLowerCase()}`)
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function formatPttTimestamp(articleId: string): string {
+  const m = /^[MG]\.(\d+)\.A(?:\.[0-9A-Fa-f]{1,3})?$/.exec(articleId);
+  if (!m) return '';
+  const ts = parseInt(m[1], 10);
+  if (!Number.isFinite(ts) || ts < 946684800 || ts > 4102444800) return '';
+  // PTT operates in Asia/Taipei (fixed UTC+8, no DST)
+  const d = new Date((ts + 8 * 3600) * 1000);
+  const dow = PTT_DAYS[d.getUTCDay()];
+  const mon = PTT_MONTHS[d.getUTCMonth()];
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(d.getUTCSeconds()).padStart(2, '0');
+  return `${dow} ${mon} ${day} ${hh}:${mm}:${ss} ${d.getUTCFullYear()}`;
+}
+
+function getLinePlainText(line: ArticleLine): string {
+  return line.segments
+    .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+    .join('');
+}
+
+function getDisplayColumns(text: string): number {
+  let cols = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    cols += cp <= 0x7f ? 1 : 2;
+  }
+  return cols;
+}
+
+function detectHasAnsiArt(lines: ArticleLine[]): boolean {
+  let blockChars = 0;
+  let blockLines = 0;
+  let boxStructureChars = 0;
+  let boxStructureLines = 0;
+  let totalArtChars = 0;
+  let artLines = 0;
+  let bgColorLines = 0;
+  let wideTableLines = 0;
+
+  for (const line of lines) {
+    if (line.isMeta || line.isSignature) continue;
+    const plain = getLinePlainText(line);
+    const trimmed = plain.trim();
+    if (!trimmed) continue;
+
+    if (
+      line.segments.some(
+        (seg) => seg.type === 'text' && seg.colorClass && ANSI_BG_COLOR_REGEX.test(seg.colorClass),
+      )
+    ) {
+      bgColorLines++;
+      if (bgColorLines >= 3) return true;
+    }
+
+    const blockCount = plain.match(ANSI_BLOCK_ART_REGEX)?.length ?? 0;
+    if (blockCount > 0) {
+      blockChars += blockCount;
+      blockLines++;
+      if (blockChars >= 8 || blockLines >= 2) return true;
+    }
+
+    const boxCount = plain.match(ANSI_BOX_STRUCTURE_REGEX)?.length ?? 0;
+    if (boxCount > 0) {
+      boxStructureChars += boxCount;
+      boxStructureLines++;
+      if (boxStructureChars >= 6 || boxStructureLines >= 3) return true;
+    }
+
+    const allArtCount = plain.match(ANSI_ALL_ART_REGEX)?.length ?? 0;
+    if (allArtCount >= 2) {
+      totalArtChars += allArtCount;
+      artLines++;
+      if (totalArtChars >= 10 && artLines >= 3) return true;
+    }
+
+    // Wide aligned table / boxscore lines (>= 45 display cols with >= 3 aligned columns)
+    if (!line.isQuote && !/^https?:\/\//i.test(trimmed)) {
+      const cols = getDisplayColumns(plain.trimEnd());
+      if (cols >= 45) {
+        const columns = trimmed.split(/ {2,}|\t+/).filter(Boolean);
+        if (columns.length >= 3) {
+          wideTableLines++;
+          if (wideTableLines >= 4) return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
 export function parsePushScore(raw: string): number {
@@ -339,8 +514,16 @@ export function parseArticle(
     if (tag === '看板' && val) parsedBoard = val;
   });
 
-  const authorId = author.split(/\s+/)[0] || '';
-  const { category, cleanTitle } = extractTitleParts(title);
+  if (!parsedBoard) {
+    const topbarBoard = $('#topbar a.board')
+      .first()
+      .text()
+      .replace(/^\s*看板\s*/, '')
+      .trim();
+    if (topbarBoard) parsedBoard = topbarBoard;
+  }
+
+  let authorId = author.split(/\s+/)[0] || '';
 
   const media: MediaItem[] = [];
   const seenMediaUrls = new Set<string>();
@@ -368,11 +551,7 @@ export function parseArticle(
 
   const warningText = $main.find('.richcontent .warning-box, .warning-box').first().text().trim() || undefined;
 
-  // Clone main content first so body media appears before push media in album order
-  const $bodyClone = $main.clone();
-  $bodyClone.find('.article-metaline, .article-metaline-right, .push, .richcontent, script, style').remove();
-
-  // Walk child nodes recursively to build flat styled tokens, then split into lines
+  // Walk #main-content directly, skipping metalines/pushes/richcontent/scripts without cloning
   const lines: ArticleLine[] = [{ segments: [] }];
 
   const appendTextToken = (text: string, colorClass?: string) => {
@@ -394,6 +573,13 @@ export function parseArticle(
     });
   };
 
+  const shouldSkipBodyNode = ($el: cheerio.Cheerio<AnyNode>, tagName: string): boolean => {
+    if (SKIP_BODY_TAGS.has(tagName)) return true;
+    const rawClass = $el.attr('class');
+    if (!rawClass) return false;
+    return rawClass.split(/\s+/).some((cls) => SKIP_BODY_CLASSES.has(cls));
+  };
+
   const walk = (node: AnyNode, inheritedColor?: string) => {
     if (node.type === 'text') {
       appendTextToken((node as { data?: string }).data || '', inheritedColor);
@@ -402,6 +588,7 @@ export function parseArticle(
     if (node.type === 'tag') {
       const $el = $(node);
       const tagName = node.name.toLowerCase();
+      if (shouldSkipBodyNode($el, tagName)) return;
       if (tagName === 'br') {
         lines.push({ segments: [] });
         return;
@@ -422,14 +609,137 @@ export function parseArticle(
           return;
         }
       }
-      const nextColor = filterAnsiClass($el.attr('class')) || inheritedColor;
+      const nextColor = mergeAnsiClass(inheritedColor, filterAnsiClass($el.attr('class')));
       $el.contents().each((_, child) => walk(child, nextColor));
     }
   };
 
-  $bodyClone.contents().each((_, child) => walk(child));
+  $main.contents().each((_, child) => walk(child));
 
-  // Extract pushes after body so push images append cleanly after body images
+  // Trim leading and trailing empty lines
+  while (lines.length > 0 && lines[0].segments.length === 0) lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1].segments.length === 0) lines.pop();
+
+  // Annotate quotes, signature block, and PTT footer metadata
+  let inSignature = false;
+  const plainLines: string[] = [];
+  for (const line of lines) {
+    const plain = getLinePlainText(line);
+    plainLines.push(plain);
+
+    const trimmed = plain.trim();
+    if (trimmed === '--') {
+      inSignature = true;
+      line.isSignature = true;
+      continue;
+    }
+    if (
+      trimmed.startsWith('※ 發信站:') ||
+      trimmed.startsWith('※ 文章網址:') ||
+      trimmed.startsWith('※ 編輯:') ||
+      trimmed.startsWith('※ 轉錄者:') ||
+      CROSSPOST_META_REGEX.test(trimmed)
+    ) {
+      line.isMeta = true;
+      continue;
+    }
+    if (inSignature) {
+      line.isSignature = true;
+    } else if (plain.startsWith('※ 引述') || plain.startsWith(': ') || plain.startsWith('> ')) {
+      line.isQuote = true;
+    }
+  }
+
+  // Fallback metadata recovery for metaline-stripped PTT posts
+  if (!title) {
+    const ogTitle = $('meta[property="og:title"]').attr('content');
+    title = cleanFallbackTitle(ogTitle, parsedBoard);
+  }
+  if (!title) {
+    const docTitle = $('title').first().text();
+    title = cleanFallbackTitle(docTitle, parsedBoard);
+  }
+
+  // Inspect leading plain-text header fallback lines (first 6 non-empty body lines before signature/meta)
+  if (!title || !author || !date) {
+    let checked = 0;
+    for (let i = 0; i < lines.length && checked < 6; i++) {
+      if (lines[i].isSignature || lines[i].isMeta || lines[i].isQuote) break;
+      const t = plainLines[i].trim();
+      if (!t) continue;
+      checked++;
+      if (!author) {
+        const m = /^作者\s*[:：]\s*([A-Za-z][A-Za-z0-9_]{1,15}(?:\s*\([^)]*\))?)(?:\s+看板\s*[:：]\s*([A-Za-z0-9_.-]+))?\s*$/.exec(
+          t,
+        );
+        if (m) {
+          author = m[1].replace(/\s*\(\s*\)$/, '').trim();
+          if (!parsedBoard && m[2]) parsedBoard = m[2];
+          continue;
+        }
+      }
+      if (!title) {
+        const m = /^標題\s*[:：]\s*(.+)$/.exec(t);
+        if (m) {
+          title = cleanFallbackTitle(m[1], parsedBoard);
+          continue;
+        }
+      }
+      if (!date) {
+        const m = /^時間\s*[:：]\s*(.+)$/.exec(t);
+        if (m) {
+          date = m[1].trim();
+          continue;
+        }
+      }
+    }
+  }
+
+  // Footer recovery for author (`※ 編輯:` -> `※ 發信站:... 作者:` -> `※ 轉錄者:`) and fallback footer timestamp
+  let footerTimestamp = '';
+  let forwardAuthor = '';
+  let stationAuthor = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].isMeta) continue;
+    const t = plainLines[i].trim();
+    if (!author) {
+      const editMatch = /^※\s*編輯\s*[:：]\s*([A-Za-z][A-Za-z0-9_]{1,15})\b/.exec(t);
+      if (editMatch) {
+        author = editMatch[1];
+      } else if (!stationAuthor) {
+        const stMatch = /^※\s*發信站:.*作者\s*[:：]\s*([A-Za-z][A-Za-z0-9_]{1,15})\b/.exec(t);
+        if (stMatch) stationAuthor = stMatch[1];
+      }
+      if (!author && !forwardAuthor) {
+        const fwdMatch = /^※\s*轉錄者\s*[:：]\s*([A-Za-z][A-Za-z0-9_]{1,15})\b/.exec(t);
+        if (fwdMatch) forwardAuthor = fwdMatch[1];
+      }
+    }
+    if (!footerTimestamp) {
+      const tsMatch =
+        /^※\s*(?:編輯|轉錄者)\s*[:：].*?,\s*(\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}:\d{2})\b/.exec(t) ||
+        /^※\s*(?:編輯|轉錄者)\s*[:：].*?\((\d{2}\/\d{2}(?:\/\d{4})?\s+\d{2}:\d{2}(?::\d{2})?)\)/.exec(t);
+      if (tsMatch) footerTimestamp = tsMatch[1].trim();
+    }
+  }
+  if (!author) {
+    author = stationAuthor || forwardAuthor || '';
+  }
+  if (!date) {
+    date = formatPttTimestamp(cleanId) || footerTimestamp;
+  }
+
+  authorId = author.split(/\s+/)[0] || '';
+  if (authorId) {
+    for (const item of media) {
+      if (item.source === 'body' && !item.author) {
+        item.author = authorId;
+      }
+    }
+  }
+  const { category, cleanTitle } = extractTitleParts(title);
+
+  // Extract pushes after body & authorId recovery so push images follow body images and OP badge works
   const pushes: PushItem[] = [];
   let pushCount = 0;
   let booCount = 0;
@@ -472,37 +782,7 @@ export function parseArticle(
     });
   });
 
-  // Trim leading and trailing empty lines
-  while (lines.length > 0 && lines[0].segments.length === 0) lines.shift();
-  while (lines.length > 0 && lines[lines.length - 1].segments.length === 0) lines.pop();
-
-  // Annotate quotes, signature block, and PTT footer metadata
-  let inSignature = false;
-  for (const line of lines) {
-    const plain = line.segments
-      .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
-      .join('');
-
-    if (plain.trim() === '--') {
-      inSignature = true;
-      line.isSignature = true;
-      continue;
-    }
-    if (
-      plain.startsWith('※ 發信站:') ||
-      plain.startsWith('※ 文章網址:') ||
-      plain.startsWith('※ 編輯:') ||
-      plain.startsWith('※ 轉錄者:')
-    ) {
-      line.isMeta = true;
-      continue;
-    }
-    if (inSignature) {
-      line.isSignature = true;
-    } else if (plain.startsWith('※ 引述') || plain.startsWith(': ') || plain.startsWith('> ')) {
-      line.isQuote = true;
-    }
-  }
+  const hasAnsiArt = detectHasAnsiArt(lines);
 
   return {
     id: cleanId,
@@ -525,6 +805,7 @@ export function parseArticle(
       arrow: arrowCount,
       score: pushCount - booCount,
     },
+    hasAnsiArt,
     ...(warningText ? { truncatedWarning: warningText } : {}),
   };
 }

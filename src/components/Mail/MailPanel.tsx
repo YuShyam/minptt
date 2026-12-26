@@ -117,10 +117,19 @@ export function MailPanel({
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
   const inboxReqSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2600);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
   };
 
   const loadInbox = useCallback(
@@ -191,9 +200,11 @@ export function MailPanel({
     } else if (bbs.hasSavedCredentials && isDisconnected) {
       void pttBbsSession.tryAutoLogin(true);
     } else if (!isConnecting && isDisconnected && !bbs.hasSavedCredentials) {
+      detailReqSeqRef.current++;
       setMails([]);
       setSelectedMail(null);
       setMailDetail(null);
+      setLoadingDetail(false);
       onUnreadCountChange?.(0);
     }
   }, [isAuthenticated, isConnecting, isDisconnected, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
@@ -206,8 +217,10 @@ export function MailPanel({
       onOpenLogin();
       return;
     }
+    detailReqSeqRef.current++;
     setSelectedMail(null);
     setMailDetail(null);
+    setLoadingDetail(false);
     setComposeTo(composePrefill.to);
     setComposeSubject(composePrefill.subject || '');
     setComposeBody('');
@@ -224,8 +237,10 @@ export function MailPanel({
   });
 
   const handleCloseReader = useCallback(() => {
+    detailReqSeqRef.current++;
     setSelectedMail(null);
     setMailDetail(null);
+    setLoadingDetail(false);
     setDetailError(null);
     setConfirmDelete(false);
   }, []);
@@ -261,6 +276,7 @@ export function MailPanel({
   });
 
   const handleOpenMail = async (mail: MailSummary) => {
+    const reqSeq = ++detailReqSeqRef.current;
     setSelectedMail(mail);
     setDetailError(null);
     setConfirmDelete(false);
@@ -286,6 +302,7 @@ export function MailPanel({
         title: mail.title,
         date: mail.date,
       });
+      if (reqSeq !== detailReqSeqRef.current) return;
       setMailDetail(detail);
       setMails((prev) => {
         const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
@@ -293,9 +310,12 @@ export function MailPanel({
         return next;
       });
     } catch (err) {
+      if (reqSeq !== detailReqSeqRef.current) return;
       setDetailError(err instanceof Error ? err.message : '讀取信件失敗');
     } finally {
-      setLoadingDetail(false);
+      if (reqSeq === detailReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -351,9 +371,16 @@ export function MailPanel({
     try {
       const targetIndex = selectedMail.index;
       await pttBbsSession.deleteMail(targetIndex);
-      setMails((prev) => prev.filter((m) => m.index !== targetIndex));
+      setMails((prev) => {
+        const next = prev
+          .filter((m) => m.index !== targetIndex)
+          .map((m) => (m.index > targetIndex ? { ...m, index: m.index - 1 } : m));
+        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
+        return next;
+      });
       handleCloseReader();
       showToast('已刪除信件');
+      void loadInbox(true);
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : '刪除失敗');
     } finally {

@@ -11,7 +11,7 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
   - Native plugin **`PttNative`** (`src/native/pttNative.ts`):
     - **Android**: `android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java` (`OkHttp` TLS HTTP + WebSocket with `Origin: https://term.ptt.cc`, `AndroidKeyStore` AES-256-GCM credential vault, Chrome Custom Tabs, Android Share sheet).
     - **iOS**: `ios/App/App/PttNativePlugin.swift` (`URLSession` + `URLSessionWebSocketTask` with `Origin: https://term.ptt.cc`, Apple Keychain `kSecClassGenericPassword`, `SFSafariViewController`, `UIActivityViewController`).
-  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`) and Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap).
+  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`, incl. full ANSI `f0..f7`/`b0..b7`/`hl` tokens, 80-col `hasAnsiArt` detection, and metaline-stripped fallback recovery), real-time push hydration via `www.ptt.cc`'s `#article-polling` `/v1/longpoll` + `/poll` delta endpoints (`src/api/pttApi.ts`, `server/pttClient.ts`), Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap), full-site board search (`src/data/pttBoardDirectory.ts`), and opt-out cookieless Umami telemetry with `mp-edge` failover (`src/lib/analytics/`).
 - **Optional Web PWA / Self-Host Mode (`server/`)**:
   - Lightweight Hono + `ws` server (`server/index.ts`, `server/pttClient.ts`, `server/pttParser.ts`, `server/wsRelay.ts`) serving `dist/` and proxying `www.ptt.cc` / `wss://ws.ptt.cc/bbs` for desktop/NAS browsers.
 - **Headless PTT BBS Engine (`src/bbs/`)**:
@@ -33,6 +33,7 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 npm run dev           # Run local Hono relay + Vite dev server
 npm run typecheck     # Strict TypeScript check (web + server)
 npm run test          # Run Vitest unit & contract test suite
+npm run test:live     # Run live PTT Test-board BBS E2E (requires local .env)
 npm run build:mobile  # Build standalone mobile web bundle (VITE_MOBILE_BUILD=1)
 npm run build         # Build Web PWA + Node server
 npm run version:sync -- <X.Y.Z>  # Sync version across package.json, package-lock, Android Gradle, iOS Xcode

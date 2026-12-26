@@ -1,9 +1,41 @@
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+const TEXT_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.html',
+  '.md',
+  '.json',
+  '.java',
+  '.swift',
+  '.xml',
+]);
+
+function walkFiles(dir, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry === 'dist' || entry === 'dist-server' || entry === '_site') {
+      continue;
+    }
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      walkFiles(full, out);
+    } else if (TEXT_EXTENSIONS.has(extname(entry).toLowerCase())) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 describe('Native Capacitor bridge plugin registration contracts', () => {
   it('iOS SceneDelegate mounts AppBridgeViewController (not bare CAPBridgeViewController)', () => {
@@ -90,5 +122,94 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     const app = readFileSync(join(root, 'src/App.tsx'), 'utf8');
     expect(app).toContain("CapApp.addListener('backButton'");
     expect(app).not.toContain('exitApp(');
+  });
+
+  it('enforces native redirect host allowlist, backup hardening, and safe WS/VC handling', () => {
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    expect(androidPlugin).toContain('.followRedirects(false)');
+    expect(androidPlugin).toContain('.followSslRedirects(false)');
+    expect(androidPlugin).toContain('isAllowedHttpUrl(nextUrl.toString())');
+    expect(androidPlugin).toContain('KeyPermanentlyInvalidatedException');
+    expect(androidPlugin).toContain('AEADBadTagException');
+    expect(androidPlugin).toContain('httpCall.cancel();');
+    expect(androidPlugin).toContain('boolean sent = socket.send(');
+
+    const manifest = readFileSync(
+      join(root, 'android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    expect(manifest).toContain('android:allowBackup="false"');
+
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    expect(iosPlugin).toContain('willPerformHTTPRedirection');
+    expect(iosPlugin).toContain('PttNativePlugin.isAllowedHttpUrl(targetUrl)');
+    expect(iosPlugin).toContain('topMostViewController()');
+    expect(iosPlugin).toContain('task.sendPing { [weak self] error in');
+
+    const iosVc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
+    expect(iosVc).toContain('if (!document.documentElement)');
+    expect(iosVc).toContain('installDynamicTypeUserScript()');
+  });
+
+  it('enforces WebSocket relay Origin validation, maxPayload limit, session cap, and non-wildcard CORS', () => {
+    const wsRelay = readFileSync(join(root, 'server/wsRelay.ts'), 'utf8');
+    expect(wsRelay).toContain('isAllowedWsOrigin');
+    expect(wsRelay).toContain('ALLOWED_ORIGINS');
+    expect(wsRelay).toMatch(/maxPayload:\s*(?:MAX_WS_PAYLOAD|256 \* 1024)/);
+    expect(wsRelay).toContain('256 * 1024');
+    expect(wsRelay).toContain('MAX_CONCURRENT_SESSIONS = 20');
+    expect(wsRelay).toContain('404');
+    expect(wsRelay).toContain('socket.destroy()');
+
+    const serverIndex = readFileSync(join(root, 'server/index.ts'), 'utf8');
+    expect(serverIndex).not.toMatch(/origin:\s*['"]\*['"]/);
+    expect(serverIndex).toContain('CORS_ORIGIN');
+    expect(serverIndex).toContain('cachedIndexHtml');
+  });
+
+  it('contains zero hardcoded pixel font sizes (text-[Npx]) in UI source files', () => {
+    const uiFiles = [...walkFiles(join(root, 'src')), join(root, 'index.html')];
+    const pixelFontRe = /text-\[\d+(?:\.\d+)?px\]/;
+    const offenders = [];
+    for (const file of uiFiles) {
+      const content = readFileSync(file, 'utf8');
+      if (pixelFontRe.test(content)) {
+        offenders.push(file.slice(root.length + 1));
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('contains zero mentions of competing PTT clients across code, docs, and site', () => {
+    const forbiddenRe = new RegExp(
+      '\\b(?:' + ['j', 'be', 'mo', 'pi'].map((p) => `${p}ptt`).join('|') + ')\\b',
+      'i',
+    );
+    const scanFiles = [
+      ...walkFiles(join(root, 'src')),
+      ...walkFiles(join(root, 'server')),
+      ...walkFiles(join(root, 'shared')),
+      ...walkFiles(join(root, 'site')),
+      ...walkFiles(join(root, 'docs')),
+      ...walkFiles(join(root, 'scripts')),
+      join(root, 'index.html'),
+    ];
+    for (const entry of readdirSync(root)) {
+      if (/^README/i.test(entry) && entry.endsWith('.md')) {
+        scanFiles.push(join(root, entry));
+      }
+    }
+    const offenders = [];
+    for (const file of scanFiles) {
+      if (!existsSync(file)) continue;
+      const content = readFileSync(file, 'utf8');
+      if (forbiddenRe.test(content)) {
+        offenders.push(file.slice(root.length + 1));
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });

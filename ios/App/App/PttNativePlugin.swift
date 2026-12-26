@@ -35,7 +35,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 20
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: PttRedirectGuardDelegate(), delegateQueue: nil)
     }()
 
     private let wsQueue = DispatchQueue(label: "dev.cmwang.minptt.ws")
@@ -44,8 +44,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
     private var pingTimer: DispatchSourceTimer?
     private var connectionToken: Int = 0
 
-    private func isAllowedHttpUrl(_ url: URL) -> Bool {
+    fileprivate static func isAllowedHttpUrl(_ url: URL) -> Bool {
         return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.ptt.cc"
+    }
+
+    private func isAllowedHttpUrl(_ url: URL) -> Bool {
+        return Self.isAllowedHttpUrl(url)
     }
 
     private func isAllowedWsUrl(_ url: URL) -> Bool {
@@ -198,6 +202,42 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         call.resolve()
     }
 
+    private func topMostViewController() -> UIViewController? {
+        guard var top = bridge?.viewController else { return nil }
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+
+    private func presentOnTopMost(
+        _ controller: UIViewController,
+        call: CAPPluginCall,
+        configurePopover: ((UIViewController) -> Void)? = nil
+    ) {
+        guard let presenter = topMostViewController() else {
+            call.reject("No active view controller")
+            return
+        }
+        let performPresent = { [weak presenter] in
+            guard let presenter = presenter else {
+                call.reject("No active view controller")
+                return
+            }
+            configurePopover?(presenter)
+            presenter.present(controller, animated: true) {
+                call.resolve()
+            }
+        }
+        if let coordinator = presenter.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in
+                performPresent()
+            }
+        } else {
+            performPresent()
+        }
+    }
+
     @objc public func openBrowser(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url"),
               let url = URL(string: urlStr),
@@ -207,7 +247,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
 
         DispatchQueue.main.async { [weak self] in
-            guard let presenter = self?.bridge?.viewController else {
+            guard let self = self else {
                 call.reject("No active view controller")
                 return
             }
@@ -215,9 +255,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
             safari.preferredBarTintColor = UIColor(red: 17.0 / 255.0, green: 23.0 / 255.0, blue: 34.0 / 255.0, alpha: 1.0)
             safari.preferredControlTintColor = UIColor(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
             safari.dismissButtonStyle = .close
-            presenter.present(safari, animated: true) {
-                call.resolve()
-            }
+            self.presentOnTopMost(safari, call: call)
         }
     }
 
@@ -240,18 +278,17 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
 
         DispatchQueue.main.async { [weak self] in
-            guard let presenter = self?.bridge?.viewController else {
+            guard let self = self else {
                 call.reject("No active view controller")
                 return
             }
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-            if let popover = sheet.popoverPresentationController {
-                popover.sourceView = presenter.view
-                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: 120, width: 1, height: 1)
-                popover.permittedArrowDirections = []
-            }
-            presenter.present(sheet, animated: true) {
-                call.resolve()
+            self.presentOnTopMost(sheet, call: call) { presenter in
+                if let popover = sheet.popoverPresentationController {
+                    popover.sourceView = presenter.view
+                    popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: 120, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
             }
         }
     }
@@ -337,7 +374,20 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         timer.schedule(deadline: .now() + 25, repeating: 25)
         timer.setEventHandler { [weak self] in
             guard let self = self, self.connectionToken == token, self.wsTask === task else { return }
-            task.sendPing { _ in }
+            task.sendPing { [weak self] error in
+                guard let error = error, let self = self else { return }
+                self.wsQueue.async {
+                    guard self.connectionToken == token, self.wsTask === task else { return }
+                    let nsErr = error as NSError
+                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                        return
+                    }
+                    self.teardownSocketLocked()
+                    self.notifyListeners("wsError", data: [
+                        "message": error.localizedDescription
+                    ])
+                }
+            }
         }
         pingTimer = timer
         timer.resume()
@@ -409,9 +459,28 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
     }
 
     deinit {
+        httpSession.invalidateAndCancel()
         wsQueue.sync {
             teardownSocketLocked()
         }
+    }
+}
+
+/// Blocks HTTP redirects that leave https://www.ptt.cc so caller headers are never leaked to other hosts.
+private final class PttRedirectGuardDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let targetUrl = request.url, PttNativePlugin.isAllowedHttpUrl(targetUrl) else {
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 
@@ -424,6 +493,7 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
     private var statusCode = 200
     private var finalUrl: String
     private var settled = false
+    private var redirectBlocked = false
 
     init(maxBytes: Int, fallbackUrl: String, call: CAPPluginCall) {
         self.maxBytes = maxBytes
@@ -442,6 +512,22 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
             "body": bodyStr,
             "url": finalUrl
         ])
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let targetUrl = request.url, PttNativePlugin.isAllowedHttpUrl(targetUrl) else {
+            redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(
@@ -471,6 +557,11 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard !settled else { return }
+        if redirectBlocked {
+            settled = true
+            call.reject("Redirect to disallowed host blocked", "FORBIDDEN_REDIRECT")
+            return
+        }
         if let error = error {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && !buffer.isEmpty {

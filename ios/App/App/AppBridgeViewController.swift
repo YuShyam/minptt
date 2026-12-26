@@ -6,6 +6,8 @@ import Capacitor
 /// for zero-server direct PTT HTTP and WebSocket connections on iOS & iPadOS.
 @objc(AppBridgeViewController)
 class AppBridgeViewController: CAPBridgeViewController {
+    private var dynamicTypeUserScript: WKUserScript?
+
     private func preferredRootFontPx() -> CGFloat {
         // iOS default Dynamic Type .body is 17pt. Map 17pt -> 18.5px root (~1.156x)
         // to match Android WebView readability & Apple HIG body proportions while
@@ -17,9 +19,36 @@ class AppBridgeViewController: CAPBridgeViewController {
     private func dynamicTypeScriptSource() -> String {
         let px = String(format: "%.2f", preferredRootFontPx())
         return """
-        document.documentElement.setAttribute('data-platform', 'ios');
-        document.documentElement.style.setProperty('--ios-root-font-size', '\(px)px');
+        (function() {
+          var apply = function() {
+            if (!document.documentElement) return false;
+            document.documentElement.setAttribute('data-platform', 'ios');
+            document.documentElement.style.setProperty('--ios-root-font-size', '\(px)px');
+            return true;
+          };
+          if (!apply()) {
+            document.addEventListener('DOMContentLoaded', apply, { once: true });
+          }
+        })();
         """
+    }
+
+    private func installDynamicTypeUserScript() {
+        guard let ucc = webView?.configuration.userContentController else { return }
+        let newScript = WKUserScript(
+            source: dynamicTypeScriptSource(),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        if let previous = dynamicTypeUserScript {
+            let preserved = ucc.userScripts.filter { $0 !== previous }
+            ucc.removeAllUserScripts()
+            for script in preserved {
+                ucc.addUserScript(script)
+            }
+        }
+        ucc.addUserScript(newScript)
+        dynamicTypeUserScript = newScript
     }
 
     private func applyDynamicTypeToWebView() {
@@ -31,12 +60,7 @@ class AppBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PttNativePlugin())
 
         // Inject iOS Dynamic Type root scale at document start (zero FOUC)
-        let userScript = WKUserScript(
-            source: dynamicTypeScriptSource(),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        webView?.configuration.userContentController.addUserScript(userScript)
+        installDynamicTypeUserScript()
         applyDynamicTypeToWebView()
 
         // Behave like a native iOS app: never pinch-zoom or auto-zoom the webview chrome
@@ -51,6 +75,7 @@ class AppBridgeViewController: CAPBridgeViewController {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            installDynamicTypeUserScript()
             applyDynamicTypeToWebView()
         }
     }

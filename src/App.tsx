@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Flame,
   List,
+  Loader2,
   Mail,
   Settings,
   User,
@@ -17,7 +18,8 @@ import type {
 import { HOT_ARTICLES_BOARD } from '../shared/types';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
-import { dispatchBackButton } from './lib/backButton';
+import { dispatchBackButton, useBackHandler } from './lib/backButton';
+import { trackHeartbeat } from './lib/analytics';
 import { pttBbsSession } from './bbs/session';
 import {
   fetchArticleDetail,
@@ -32,14 +34,42 @@ import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import { ArticleReader } from './components/Reader/ArticleReader';
-import { LoginModal } from './components/Terminal/LoginModal';
-import { MailPanel, type MailComposePrefill } from './components/Mail/MailPanel';
-import { SettingsPanel } from './components/Settings/SettingsPanel';
-import {
-  PostComposerModal,
-  type PostComposerTarget,
-} from './components/Composer/PostComposerModal';
+import type { MailComposePrefill } from './components/Mail/MailPanel';
+import type { PostComposerTarget } from './components/Composer/PostComposerModal';
 import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
+
+const LoginModal = React.lazy(() =>
+  import('./components/Terminal/LoginModal').then((m) => ({ default: m.LoginModal })),
+);
+const MailPanel = React.lazy(() =>
+  import('./components/Mail/MailPanel').then((m) => ({ default: m.MailPanel })),
+);
+const SettingsPanel = React.lazy(() =>
+  import('./components/Settings/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
+);
+const PostComposerModal = React.lazy(() =>
+  import('./components/Composer/PostComposerModal').then((m) => ({
+    default: m.PostComposerModal,
+  })),
+);
+
+function LazyPanelFallback() {
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-[var(--bg-app)] text-[var(--text-muted)]">
+      <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-strong)]" />
+    </div>
+  );
+}
+
+function LazyModalFallback() {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl">
+        <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-strong)]" />
+      </div>
+    </div>
+  );
+}
 
 type MobileScreen = 'boards' | 'articles' | 'reader' | 'mail' | 'settings';
 
@@ -48,20 +78,34 @@ interface SelectedArticleRef {
   id: string;
 }
 
+interface ArticleMetaHint {
+  title?: string;
+  author?: string;
+  date?: string;
+}
+
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function parseHashRoute(): { board: string; article: SelectedArticleRef | null } {
   const hash = window.location.hash.replace(/^#\/?/, '').trim();
   if (!hash) return { board: HOT_ARTICLES_BOARD, article: null };
   const parts = hash.split('/').filter(Boolean);
-  const first = decodeURIComponent(parts[0] || HOT_ARTICLES_BOARD);
+  const first = safeDecodeURIComponent(parts[0] || HOT_ARTICLES_BOARD);
   if (first === '_hot' || first === HOT_ARTICLES_BOARD) {
-    const artBoard = parts[1] ? decodeURIComponent(parts[1]) : null;
-    const artId = parts[2] ? decodeURIComponent(parts[2]) : null;
+    const artBoard = parts[1] ? safeDecodeURIComponent(parts[1]) : null;
+    const artId = parts[2] ? safeDecodeURIComponent(parts[2]) : null;
     return {
       board: HOT_ARTICLES_BOARD,
       article: artBoard && artId ? { board: artBoard, id: artId } : null,
     };
   }
-  const articleId = parts[1] ? decodeURIComponent(parts[1]) : null;
+  const articleId = parts[1] ? safeDecodeURIComponent(parts[1]) : null;
   return {
     board: first,
     article: articleId ? { board: first, id: articleId } : null,
@@ -70,7 +114,8 @@ function parseHashRoute(): { board: string; article: SelectedArticleRef | null }
 
 function MinPttAppShell() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
-  const { settings, favorites, updateSettings, markRead, recordHistory } = useAppStore();
+  const { settings, favorites, bookmarks, history, updateSettings, recordArticleVisit } =
+    useAppStore();
   const bbs = useBbsSession();
 
   // Hot boards (SWR instant hydrate from last session)
@@ -129,10 +174,37 @@ function MinPttAppShell() {
   const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
+    setIsDesktopViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const publishReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
+      if (publishReloadTimerRef.current) clearTimeout(publishReloadTimerRef.current);
+    };
+  }, []);
 
   const showGlobalToast = useCallback((msg: string) => {
     setGlobalToast(msg);
-    setTimeout(() => setGlobalToast((cur) => (cur === msg ? null : cur)), 3000);
+    if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
+    globalToastTimerRef.current = setTimeout(
+      () => setGlobalToast((cur) => (cur === msg ? null : cur)),
+      3000,
+    );
   }, []);
 
   const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
@@ -144,7 +216,140 @@ function MinPttAppShell() {
   hotBoardsRef.current = hotBoards;
   const favoritesRef = useRef<string[]>(favorites);
   favoritesRef.current = favorites;
+  const bookmarksRef = useRef(bookmarks);
+  bookmarksRef.current = bookmarks;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const articlesRef = useRef<ArticleSummary[]>(articles);
+  articlesRef.current = articles;
+  const pinnedArticlesRef = useRef<ArticleSummary[]>(pinnedArticles);
+  pinnedArticlesRef.current = pinnedArticles;
+  const articleDetailRef = useRef<ArticleDetail | null>(articleDetail);
+  articleDetailRef.current = articleDetail;
+  const selectedBoardRef = useRef(selectedBoard);
+  selectedBoardRef.current = selectedBoard;
+  const activeQueryRef = useRef(activeQuery);
+  activeQueryRef.current = activeQuery;
+  const articleMetaMapRef = useRef<Map<string, ArticleMetaHint>>(new Map());
   const favoritesKey = useMemo(() => favorites.join(','), [favorites]);
+
+  const rememberArticleMeta = useCallback(
+    (board: string, id: string, hint: ArticleMetaHint) => {
+      const key = `${board.toLowerCase()}:${id}`;
+      const existing = articleMetaMapRef.current.get(key);
+      const cleanHintTitle =
+        hint.title?.trim() && hint.title.trim() !== '(無標題)' ? hint.title.trim() : undefined;
+      const merged: ArticleMetaHint = {
+        title: cleanHintTitle || existing?.title,
+        author: hint.author?.trim() || existing?.author,
+        date: hint.date?.trim() || existing?.date,
+      };
+      if (!merged.title && !merged.author && !merged.date) return;
+      if (articleMetaMapRef.current.size >= 100 && !articleMetaMapRef.current.has(key)) {
+        const oldest = articleMetaMapRef.current.keys().next().value;
+        if (oldest) articleMetaMapRef.current.delete(oldest);
+      }
+      articleMetaMapRef.current.set(key, merged);
+    },
+    [],
+  );
+
+  const mergeArticleMetadata = useCallback(
+    (detail: ArticleDetail): ArticleDetail => {
+      const boardLower = detail.board.toLowerCase();
+      const key = `${boardLower}:${detail.id}`;
+      const remembered = articleMetaMapRef.current.get(key);
+      const currentPrev =
+        articleDetailRef.current &&
+        articleDetailRef.current.board.toLowerCase() === boardLower &&
+        articleDetailRef.current.id === detail.id
+          ? articleDetailRef.current
+          : null;
+      const fromList =
+        articlesRef.current.find(
+          (a) => a.board.toLowerCase() === boardLower && a.id === detail.id,
+        ) ??
+        pinnedArticlesRef.current.find(
+          (a) => a.board.toLowerCase() === boardLower && a.id === detail.id,
+        );
+      const fromBookmark = bookmarksRef.current.find(
+        (b) => b.board.toLowerCase() === boardLower && b.id === detail.id,
+      );
+      const fromHistory = historyRef.current.find(
+        (h) => h.board.toLowerCase() === boardLower && h.id === detail.id,
+      );
+
+      const pick = (...vals: Array<string | null | undefined>): string => {
+        for (const v of vals) {
+          if (v && v.trim()) return v.trim();
+        }
+        return '';
+      };
+
+      const pickTitle = (...vals: Array<string | null | undefined>): string => {
+        for (const v of vals) {
+          const trimmed = v?.trim();
+          if (trimmed && trimmed !== '(無標題)') return trimmed;
+        }
+        return '';
+      };
+
+      const title = pickTitle(
+        detail.title,
+        remembered?.title,
+        fromList?.title,
+        fromBookmark?.title,
+        fromHistory?.title,
+        currentPrev?.title,
+      );
+      const author = pick(
+        detail.author,
+        remembered?.author,
+        fromList?.author,
+        fromBookmark?.author,
+        fromHistory?.author,
+        currentPrev?.author,
+      );
+      const authorId = pick(
+        detail.authorId,
+        author ? author.split(/\s+/)[0] : '',
+        currentPrev?.authorId,
+      );
+      const date = pick(
+        detail.date,
+        remembered?.date,
+        fromList?.date,
+        fromBookmark?.date,
+        fromHistory?.date,
+        currentPrev?.date,
+      );
+
+      const catMatch = title.match(/^(?:(?:Re|Fw|R):\s*)?\[([^\]]+)\]\s*(.*)$/i);
+      const category =
+        detail.category ?? fromList?.category ?? (catMatch ? catMatch[1].trim() : null);
+      const cleanTitle = pick(
+        detail.cleanTitle,
+        fromList?.cleanTitle,
+        catMatch ? catMatch[2].trim() : title,
+        title,
+      );
+
+      if (title || author || date) {
+        rememberArticleMeta(detail.board, detail.id, { title, author, date });
+      }
+
+      return {
+        ...detail,
+        title,
+        cleanTitle,
+        category,
+        author,
+        authorId,
+        date,
+      };
+    },
+    [rememberArticleMeta],
+  );
 
   // Sync URL hash
   useEffect(() => {
@@ -182,6 +387,8 @@ function MinPttAppShell() {
 
   const boardReqSeqRef = useRef(0);
   const articleReqSeqRef = useRef(0);
+  const pendingOver18BoardRefreshRef = useRef(false);
+  const pendingOver18ArticleRefreshRef = useRef(false);
 
   const loadBoard = useCallback(
     async (
@@ -197,6 +404,7 @@ function MinPttAppShell() {
       const query = opts.query ?? '';
       const over18 = opts.over18Override ?? settings.over18Confirmed;
       setLoadingBoard(true);
+      setLoadingMore(false);
       setBoardError(null);
       setRequiresOver18(false);
       try {
@@ -263,7 +471,9 @@ function MinPttAppShell() {
   );
 
   useEffect(() => {
-    loadBoard(selectedBoard, { query: activeQuery });
+    const refresh = pendingOver18BoardRefreshRef.current;
+    pendingOver18BoardRefreshRef.current = false;
+    void loadBoard(selectedBoard, { query: activeQuery, refresh });
   }, [selectedBoard, activeQuery, loadBoard]);
 
   // Reload hot favorites feed when the user edits favorites while viewing it
@@ -272,12 +482,13 @@ function MinPttAppShell() {
     if (prevFavKeyRef.current === favoritesKey) return;
     prevFavKeyRef.current = favoritesKey;
     if (selectedBoard === HOT_ARTICLES_BOARD && hotMode === 'favorites') {
-      loadBoard(HOT_ARTICLES_BOARD, { hotModeOverride: 'favorites' });
+      void loadBoard(HOT_ARTICLES_BOARD, { hotModeOverride: 'favorites' });
     }
   }, [favoritesKey, selectedBoard, hotMode, loadBoard]);
 
   const loadMoreArticles = useCallback(async () => {
     if (selectedBoard === HOT_ARTICLES_BOARD || !prevPage || loadingMore) return;
+    const seq = boardReqSeqRef.current;
     setLoadingMore(true);
     try {
       const res = await fetchBoardPage({
@@ -286,6 +497,7 @@ function MinPttAppShell() {
         query: activeQuery || null,
         over18: settings.over18Confirmed,
       });
+      if (seq !== boardReqSeqRef.current) return;
       setArticles((prev) => {
         const seen = new Set(prev.map((a) => `${a.board}:${a.id}`));
         const next = res.articles.filter((a) => !seen.has(`${a.board}:${a.id}`));
@@ -295,7 +507,9 @@ function MinPttAppShell() {
     } catch {
       // keep existing articles
     } finally {
-      setLoadingMore(false);
+      if (seq === boardReqSeqRef.current) {
+        setLoadingMore(false);
+      }
     }
   }, [prevPage, loadingMore, selectedBoard, activeQuery, settings.over18Confirmed]);
 
@@ -306,13 +520,23 @@ function MinPttAppShell() {
       opts: { refresh?: boolean; over18Override?: boolean } = {},
     ) => {
       const seq = ++articleReqSeqRef.current;
+      if (!opts.refresh) {
+        setArticleDetail((prev) =>
+          prev &&
+          prev.board.toLowerCase() === board.toLowerCase() &&
+          prev.id === articleId
+            ? prev
+            : null,
+        );
+      }
       setLoadingArticle(true);
       setArticleError(null);
       try {
+        const effectiveOver18 = opts.over18Override ?? settings.over18Confirmed;
         const detail = await fetchArticleDetail({
           board,
           articleId,
-          over18: opts.over18Override ?? settings.over18Confirmed,
+          over18: effectiveOver18,
           refresh: Boolean(opts.refresh),
         });
         if (seq !== articleReqSeqRef.current) return;
@@ -321,15 +545,75 @@ function MinPttAppShell() {
           setArticleDetail(null);
           return;
         }
-        setArticleDetail(detail);
-        markRead(board, articleId);
-        recordHistory({
-          id: detail.id,
-          board: detail.board,
-          title: detail.title,
-          author: detail.authorId || detail.author,
-          date: detail.date,
+        const merged = mergeArticleMetadata(detail);
+        setArticleDetail(merged);
+        recordArticleVisit({
+          id: merged.id,
+          board: merged.board,
+          title: merged.title || '(無標題)',
+          author: merged.authorId || merged.author,
+          date: merged.date,
         });
+
+        // Direct link / off-page-1 metaline-stripped post (e.g. NBA boxscore): recover real
+        // title via a single lightweight author search on the board.
+        if (!merged.title && merged.authorId) {
+          void fetchBoardPage({
+            board: merged.board,
+            query: `author:${merged.authorId}`,
+            over18: effectiveOver18,
+          })
+            .then((searchRes) => {
+              if (seq !== articleReqSeqRef.current) return;
+              const match =
+                searchRes.articles.find((a) => a.id === merged.id) ??
+                searchRes.pinnedArticles.find((a) => a.id === merged.id);
+              const recoveredTitle = match?.title?.trim();
+              if (!match || !recoveredTitle) return;
+              rememberArticleMeta(merged.board, merged.id, {
+                title: recoveredTitle,
+                author: match.author,
+                date: match.date,
+              });
+              const patched = mergeArticleMetadata({
+                ...merged,
+                title: recoveredTitle,
+                cleanTitle: match.cleanTitle || merged.cleanTitle,
+                category: match.category ?? merged.category,
+                author: merged.author || match.author,
+                date: merged.date || match.date,
+              });
+              setArticleDetail((cur) => {
+                if (
+                  !cur ||
+                  cur.board.toLowerCase() !== patched.board.toLowerCase() ||
+                  cur.id !== patched.id ||
+                  cur.title
+                ) {
+                  return cur;
+                }
+                return {
+                  ...cur,
+                  title: patched.title,
+                  cleanTitle: patched.cleanTitle,
+                  category: patched.category,
+                  author: cur.author || patched.author,
+                  authorId: cur.authorId || patched.authorId,
+                  date: cur.date || patched.date,
+                };
+              });
+              recordArticleVisit({
+                id: patched.id,
+                board: patched.board,
+                title: patched.title,
+                author: patched.authorId || patched.author,
+                date: patched.date,
+              });
+            })
+            .catch(() => {
+              // Non-fatal: keep rendered article intact if author lookup fails
+            });
+        }
       } catch (err) {
         if (seq !== articleReqSeqRef.current) return;
         setArticleError(err instanceof Error ? err.message : '無法載入文章');
@@ -339,12 +623,55 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed, markRead, recordHistory],
+    [settings.over18Confirmed, mergeArticleMetadata, rememberArticleMeta, recordArticleVisit],
   );
+
+  // Re-merge title/metadata when the board page finishes loading right after a direct-link article
+  useEffect(() => {
+    if (!articleDetail || articleDetail.title) return;
+    const boardLower = articleDetail.board.toLowerCase();
+    const match =
+      articles.find((a) => a.board.toLowerCase() === boardLower && a.id === articleDetail.id) ??
+      pinnedArticles.find(
+        (a) => a.board.toLowerCase() === boardLower && a.id === articleDetail.id,
+      );
+    const recoveredTitle = match?.title?.trim();
+    if (!match || !recoveredTitle) return;
+    rememberArticleMeta(articleDetail.board, articleDetail.id, {
+      title: recoveredTitle,
+      author: match.author,
+      date: match.date,
+    });
+    const patched = mergeArticleMetadata({
+      ...articleDetail,
+      title: recoveredTitle,
+      cleanTitle: match.cleanTitle || articleDetail.cleanTitle,
+      category: match.category ?? articleDetail.category,
+      author: articleDetail.author || match.author,
+      date: articleDetail.date || match.date,
+    });
+    setArticleDetail(patched);
+    recordArticleVisit({
+      id: patched.id,
+      board: patched.board,
+      title: patched.title,
+      author: patched.authorId || patched.author,
+      date: patched.date,
+    });
+  }, [
+    articles,
+    pinnedArticles,
+    articleDetail,
+    rememberArticleMeta,
+    mergeArticleMetadata,
+    recordArticleVisit,
+  ]);
 
   useEffect(() => {
     if (selectedArticle) {
-      loadArticle(selectedArticle.board, selectedArticle.id);
+      const refresh = pendingOver18ArticleRefreshRef.current;
+      pendingOver18ArticleRefreshRef.current = false;
+      void loadArticle(selectedArticle.board, selectedArticle.id, { refresh });
     }
   }, [selectedArticle, loadArticle]);
 
@@ -356,10 +683,13 @@ function MinPttAppShell() {
       setRequiresOver18(false);
       setHotMeta(null);
     }
+    articleReqSeqRef.current++;
     setSelectedBoard(board);
     setActiveQuery('');
     setSelectedArticle(null);
     setArticleDetail(null);
+    setArticleError(null);
+    setLoadingArticle(false);
     setMobileScreen('articles');
     setTabletDrawerOpen(false);
   };
@@ -372,11 +702,32 @@ function MinPttAppShell() {
   };
 
   const handleSelectArticle = (article: ArticleSummary) => {
+    rememberArticleMeta(article.board, article.id, {
+      title: article.title,
+      author: article.author,
+      date: article.date,
+    });
+    setArticleDetail((prev) =>
+      prev &&
+      prev.board.toLowerCase() === article.board.toLowerCase() &&
+      prev.id === article.id
+        ? prev
+        : null,
+    );
+    setArticleError(null);
     setSelectedArticle({ board: article.board, id: article.id });
     setMobileScreen('reader');
   };
 
   const handleSelectBookmark = (board: string, articleId: string) => {
+    setArticleDetail((prev) =>
+      prev &&
+      prev.board.toLowerCase() === board.toLowerCase() &&
+      prev.id === articleId
+        ? prev
+        : null,
+    );
+    setArticleError(null);
     setSelectedBoard(board);
     setActiveQuery('');
     setSelectedArticle({ board, id: articleId });
@@ -385,10 +736,22 @@ function MinPttAppShell() {
   };
 
   const handleConfirmOver18 = () => {
-    updateSettings({ over18Confirmed: true });
-    loadBoard(selectedBoard, { query: activeQuery, over18Override: true, refresh: true });
+    if (!settings.over18Confirmed) {
+      // Flipping over18Confirmed -> true updates loadBoard/loadArticle callbacks and
+      // triggers their effects once; flag refresh: true so we don't fire duplicate fetches.
+      pendingOver18BoardRefreshRef.current = true;
+      if (selectedArticle) {
+        pendingOver18ArticleRefreshRef.current = true;
+      }
+      updateSettings({ over18Confirmed: true });
+      return;
+    }
+    void loadBoard(selectedBoard, { query: activeQuery, over18Override: true, refresh: true });
     if (selectedArticle) {
-      loadArticle(selectedArticle.board, selectedArticle.id, { over18Override: true, refresh: true });
+      void loadArticle(selectedArticle.board, selectedArticle.id, {
+        over18Override: true,
+        refresh: true,
+      });
     }
   };
 
@@ -418,23 +781,46 @@ function MinPttAppShell() {
     setMailPrefill(null);
   }, []);
 
-  // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume
+  // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume.
+  // Also send coarse anonymous heartbeat telemetry on mount & foreground resume.
   useEffect(() => {
+    void trackHeartbeat();
     if (!isNativeApp()) return;
     void pttBbsSession.tryAutoLogin(true);
 
+    let active = true;
     let stateHandle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
         void pttBbsSession.handleAppResume();
+        void trackHeartbeat();
       }
-    }).then((h) => {
-      stateHandle = h;
-    });
+    })
+      .then((h) => {
+        if (!active) {
+          void h.remove().catch(() => {});
+        } else {
+          stateHandle = h;
+        }
+      })
+      .catch(() => {});
     return () => {
+      active = false;
       stateHandle?.remove().catch(() => {});
     };
   }, []);
+
+  // Register top-level overlays on the shared LIFO back-button stack so nested
+  // sub-views (e.g. MailPanel reader/compose) always dismiss before their host modal.
+  useBackHandler(tabletDrawerOpen, () => {
+    setTabletDrawerOpen(false);
+  });
+  useBackHandler(settingsOpen, () => {
+    setSettingsOpen(false);
+  });
+  useBackHandler(mailModalOpen, () => {
+    setMailModalOpen(false);
+  });
 
   // Android hardware / gesture back button handling in Capacitor native shell.
   // Registered ONCE on mount via a ref so rapid back presses never hit an
@@ -448,15 +834,13 @@ function MinPttAppShell() {
     if (dispatchBackButton()) {
       return;
     }
-    if (mailModalOpen) {
-      setMailModalOpen(false);
-    } else if (settingsOpen) {
-      setSettingsOpen(false);
-    } else if (tabletDrawerOpen) {
-      setTabletDrawerOpen(false);
-    } else if (mobileScreen === 'reader') {
+    if (mobileScreen === 'reader') {
+      articleReqSeqRef.current++;
       setMobileScreen('articles');
       setSelectedArticle(null);
+      setArticleDetail(null);
+      setArticleError(null);
+      setLoadingArticle(false);
     } else if (mobileScreen === 'articles') {
       if (activeQuery) {
         setActiveQuery('');
@@ -479,13 +863,21 @@ function MinPttAppShell() {
 
   useEffect(() => {
     if (!isNativeApp()) return;
+    let active = true;
     let handle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('backButton', () => {
       backHandlerRef.current();
-    }).then((h) => {
-      handle = h;
-    });
+    })
+      .then((h) => {
+        if (!active) {
+          void h.remove().catch(() => {});
+        } else {
+          handle = h;
+        }
+      })
+      .catch(() => {});
     return () => {
+      active = false;
       handle?.remove().catch(() => {});
     };
   }, []);
@@ -513,6 +905,11 @@ function MinPttAppShell() {
               ? 0
               : curIdx - 1;
         const next = readable[nextIdx];
+        rememberArticleMeta(next.board, next.id, {
+          title: next.title,
+          author: next.author,
+          date: next.date,
+        });
         setSelectedArticle({ board: next.board, id: next.id });
       } else if (e.key === 'r') {
         if (selectedArticle) {
@@ -538,6 +935,7 @@ function MinPttAppShell() {
     composerTarget,
     loadArticle,
     loadBoard,
+    rememberArticleMeta,
   ]);
 
   const activeBoardInfo = useMemo(
@@ -702,23 +1100,27 @@ function MinPttAppShell() {
         {/* Mobile Fullscreen Mail Screen (< md) */}
         {mobileScreen === 'mail' && (
           <div className="h-full w-full md:hidden">
-            <MailPanel
-              onOpenLogin={() => setLoginOpen(true)}
-              onUnreadCountChange={setUnreadMailCount}
-              composePrefill={mailPrefill}
-              onConsumePrefill={handleConsumeMailPrefill}
-            />
+            <Suspense fallback={<LazyPanelFallback />}>
+              <MailPanel
+                onOpenLogin={() => setLoginOpen(true)}
+                onUnreadCountChange={setUnreadMailCount}
+                composePrefill={mailPrefill}
+                onConsumePrefill={handleConsumeMailPrefill}
+              />
+            </Suspense>
           </div>
         )}
 
         {/* Mobile Fullscreen Settings Screen (< md) */}
         {mobileScreen === 'settings' && (
           <div className="h-full w-full md:hidden">
-            <SettingsPanel
-              open={true}
-              asModal={false}
-              onOpenLogin={() => setLoginOpen(true)}
-            />
+            <Suspense fallback={<LazyPanelFallback />}>
+              <SettingsPanel
+                open={true}
+                asModal={false}
+                onOpenLogin={() => setLoginOpen(true)}
+              />
+            </Suspense>
           </div>
         )}
 
@@ -744,7 +1146,7 @@ function MinPttAppShell() {
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
-            isVisible={mobileScreen === 'articles'}
+            isVisible={mobileScreen === 'articles' || isDesktopViewport}
             scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
             onOpenHotFeed={() => handleSelectBoard(HOT_ARTICLES_BOARD)}
@@ -776,10 +1178,15 @@ function MinPttAppShell() {
             loading={loadingArticle}
             error={articleError}
             showBackButton={mobileScreen === 'reader'}
+            isVisible={mobileScreen === 'reader' || isDesktopViewport}
             onBack={() => {
               setMobileScreen('articles');
               if (window.innerWidth < 768) {
+                articleReqSeqRef.current++;
                 setSelectedArticle(null);
+                setArticleDetail(null);
+                setArticleError(null);
+                setLoadingArticle(false);
               }
             }}
             onRefresh={() => {
@@ -873,38 +1280,58 @@ function MinPttAppShell() {
         </div>
       )}
 
-      {/* Modals */}
+      {/* Modals (code-split via React.lazy & isolated Suspense boundaries) */}
       {mailModalOpen && (
-        <MailPanel
-          asModal={true}
-          onClose={() => setMailModalOpen(false)}
-          onOpenLogin={() => {
-            setMailModalOpen(false);
-            setLoginOpen(true);
-          }}
-          onUnreadCountChange={setUnreadMailCount}
-          composePrefill={mailPrefill}
-          onConsumePrefill={handleConsumeMailPrefill}
-        />
+        <Suspense fallback={<LazyModalFallback />}>
+          <MailPanel
+            asModal={true}
+            onClose={() => setMailModalOpen(false)}
+            onOpenLogin={() => {
+              setMailModalOpen(false);
+              setLoginOpen(true);
+            }}
+            onUnreadCountChange={setUnreadMailCount}
+            composePrefill={mailPrefill}
+            onConsumePrefill={handleConsumeMailPrefill}
+          />
+        </Suspense>
       )}
-      <PostComposerModal
-        target={composerTarget}
-        onClose={() => setComposerTarget(null)}
-        onOpenLogin={() => setLoginOpen(true)}
-        onPublished={(targetBoard) => {
-          showGlobalToast(`已發表至 ${targetBoard} 板，正在更新列表…`);
-          setTimeout(() => {
-            loadBoard(targetBoard, { refresh: true });
-          }, 900);
-        }}
-      />
-      <SettingsPanel
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onOpenLogin={() => setLoginOpen(true)}
-        asModal={true}
-      />
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
+      {composerTarget && (
+        <Suspense fallback={<LazyModalFallback />}>
+          <PostComposerModal
+            target={composerTarget}
+            onClose={() => setComposerTarget(null)}
+            onOpenLogin={() => setLoginOpen(true)}
+            onPublished={(targetBoard) => {
+              showGlobalToast(`已發表至 ${targetBoard} 板，正在更新列表…`);
+              if (publishReloadTimerRef.current) clearTimeout(publishReloadTimerRef.current);
+              publishReloadTimerRef.current = setTimeout(() => {
+                if (selectedBoardRef.current.toLowerCase() === targetBoard.toLowerCase()) {
+                  void loadBoard(targetBoard, {
+                    query: activeQueryRef.current,
+                    refresh: true,
+                  });
+                }
+              }, 900);
+            }}
+          />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={<LazyModalFallback />}>
+          <SettingsPanel
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            onOpenLogin={() => setLoginOpen(true)}
+            asModal={true}
+          />
+        </Suspense>
+      )}
+      {loginOpen && (
+        <Suspense fallback={<LazyModalFallback />}>
+          <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
