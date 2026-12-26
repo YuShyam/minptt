@@ -30,11 +30,11 @@ jobs:
     name: Typecheck, Version Sync & Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
       - name: Install dependencies
@@ -52,20 +52,20 @@ jobs:
     outputs:
       signing_mode: ${{ steps.sign.outputs.signing_mode }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "21"
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-home-cache-cleanup: true
 
@@ -142,6 +142,9 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
             echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
             echo "signing_mode=release-secret" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets."
+            exit 1
           else
             echo "::notice::ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral CI keystore so APK remains installable."
             keytool -genkeypair -v \
@@ -190,7 +193,7 @@ jobs:
             "artifacts/minptt-${ARTIFACT_VERSION}-android.apk"
           ls -lh artifacts/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: minptt-android-apk
           path: artifacts/*.apk
@@ -204,11 +207,11 @@ jobs:
       version_code: ${{ steps.meta.outputs.version_code }}
       version_name: ${{ steps.meta.outputs.version_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
       - name: Install dependencies
@@ -293,7 +296,7 @@ jobs:
           (cd "$STAGE_DIR" && zip -r -y -9 "$IPA_PATH" Payload >/dev/null)
           ls -lh "$IPA_PATH"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: minptt-ios-ipa
           path: artifacts/*.ipa
@@ -308,13 +311,13 @@ jobs:
       contents: write
     steps:
       - name: Download Android APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: minptt-android-apk
           path: release-assets
 
       - name: Download iOS IPA artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: minptt-ios-ipa
           path: release-assets
@@ -323,7 +326,7 @@ jobs:
         run: ls -lh release-assets
 
       - name: Publish APK & IPA to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*
           generate_release_notes: true
@@ -340,20 +343,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Download Android APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: minptt-android-apk
           path: nightly-raw
 
       - name: Download iOS IPA artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: minptt-ios-ipa
           path: nightly-raw

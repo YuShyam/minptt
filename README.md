@@ -70,15 +70,6 @@ npm run dev       # 本機啟動 Web PWA (http://localhost:5173) + 本機中繼
 npm run build && npm start  # 單一 port 正式版 (http://localhost:3000)
 ```
 
-### Android 固定簽章金鑰設定（選配，強烈建議用於正式版無痛覆蓋升級）
-若希望日後每次發佈新版 APK 都能直接覆蓋安裝而不必先移除舊版，請在 GitHub Repo 的 **Settings → Secrets and variables → Actions** 設定四個 Secrets（與 `miband-pulse` 相同命名）：
-- `ANDROID_KEYSTORE_BASE64`
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
-
-未設定時 CI 仍會以臨時金鑰自動簽章，方便即時測試建置與安裝。
-
 ## 測試
 
 ```bash
