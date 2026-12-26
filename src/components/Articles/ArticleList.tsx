@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -15,7 +15,13 @@ import {
 import type { ArticleSummary, HotArticleItem, HotArticlesMode } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { formatRelativeAge } from '../../../shared/hotRank';
+import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { useAppStore } from '../../store/useAppStore';
+import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import {
+  PullToRefreshIndicator,
+  SwipeBackEdgeBadge,
+} from '../Layout/PullToRefreshIndicator';
 
 export interface HotFeedMeta {
   scannedCount: number;
@@ -39,6 +45,8 @@ interface ArticleListProps {
   isHotFeed?: boolean;
   hotMode?: HotArticlesMode;
   hotMeta?: HotFeedMeta | null;
+  isVisible?: boolean;
+  scrollToTopSignal?: number;
   onHotModeChange?: (mode: HotArticlesMode) => void;
   onOpenHotFeed?: () => void;
   onOpenBoardsDrawer?: () => void;
@@ -84,6 +92,8 @@ export function ArticleList({
   isHotFeed = false,
   hotMode = 'all',
   hotMeta = null,
+  isVisible = true,
+  scrollToTopSignal = 0,
   onHotModeChange,
   onOpenHotFeed,
   onOpenBoardsDrawer,
@@ -99,6 +109,60 @@ export function ArticleList({
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
   const [selectedHotBoard, setSelectedHotBoard] = useState<string>('__all__');
   const [showPinned, setShowPinned] = useState(false);
+  const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
+
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const [feedScrollEl, setFeedScrollEl] = useState<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const scrollPosMapRef = useRef<Map<string, number>>(new Map());
+  const feedKey = `${board}:${hotMode}:${activeQuery}`;
+
+  const ptr = usePullToRefresh({
+    target: feedScrollEl,
+    onRefresh,
+    refreshing: loading,
+    enabled: !requiresOver18,
+  });
+
+  const edgeSwipe = useSwipeBack({
+    target: rootEl,
+    onBack: () => onOpenBoardsDrawer?.(),
+    enabled: Boolean(onOpenBoardsDrawer),
+    edgeOnly: true,
+  });
+
+  // Restore saved scroll position when returning from Reader on mobile
+  useLayoutEffect(() => {
+    if (!isVisible || !feedScrollEl) return;
+    const saved = scrollPosMapRef.current.get(feedKey);
+    if (saved !== undefined && saved > 0) {
+      feedScrollEl.scrollTop = saved;
+    }
+  }, [isVisible, feedKey, feedScrollEl]);
+
+  // Smooth scroll to top when tapping active mobile nav tab
+  useEffect(() => {
+    if (scrollToTopSignal > 0) {
+      feedScrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [scrollToTopSignal, feedScrollEl]);
+
+  // Infinite scroll: automatically load older pages when approaching bottom
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !feedScrollEl || !hasMore || loadingMore || loading || requiresOver18) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onLoadMore();
+        }
+      },
+      { root: feedScrollEl, rootMargin: '260px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, loadingMore, loading, requiresOver18, onLoadMore, articles.length, feedScrollEl]);
 
   const {
     isFavorite,
@@ -124,6 +188,20 @@ export function ArticleList({
       setSearchOpen(false);
     }
   }, [board, hotMode]);
+
+  // Politely hydrate JPTT-style right-side image thumbnails for Hot Articles in the background
+  useEffect(() => {
+    if (!isHotFeed || !settings.autoLoadImages || articles.length === 0) return;
+    return hydrateHotThumbnails({
+      articles,
+      over18: settings.over18Confirmed,
+      maxArticles: 24,
+      concurrency: 3,
+      onThumbnail: (key, url) => {
+        setHotThumbs((prev) => (prev[key] === url ? prev : { ...prev, [key]: url }));
+      },
+    });
+  }, [isHotFeed, articles, settings.autoLoadImages, settings.over18Confirmed]);
 
   // Extract top categories present in loaded articles (JPTT+ instant category pills!)
   const topCategories = useMemo(() => {
@@ -236,22 +314,32 @@ export function ArticleList({
   }, [isHotFeed, boardTitle, loading, articles.length, hotMeta, hotMode]);
 
   return (
-    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)]">
+    <div
+      ref={setRootEl}
+      className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)]"
+    >
+      <SwipeBackEdgeBadge offsetX={edgeSwipe.offsetX} progress={edgeSwipe.progress} label="看板" />
       {/* Sticky Top Header */}
       <div className="pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
-        <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             {showMenuButton && (
               <button
                 type="button"
                 onClick={onOpenBoardsDrawer}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] xl:hidden"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] xl:hidden"
                 title="切換看板"
+                aria-label="切換看板"
               >
                 <Menu className="h-4.5 w-4.5" />
               </button>
             )}
-            <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => feedScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
+              className="min-w-0 flex-1 text-left"
+              title="點擊回到頂部"
+            >
               <div className="flex items-center gap-1.5">
                 {isHotFeed && <Flame className="h-4 w-4 shrink-0 text-rose-400" />}
                 <h1 className="truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
@@ -266,16 +354,17 @@ export function ArticleList({
               {hotSubtitle && (
                 <p className="truncate text-[11px] text-[var(--text-muted)]">{hotSubtitle}</p>
               )}
-            </div>
+            </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             {!isHotFeed && onOpenHotFeed && (
               <button
                 type="button"
                 onClick={onOpenHotFeed}
                 title="檢視全站熱門文章"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-400 transition hover:bg-rose-500/12 xl:hidden"
+                aria-label="檢視全站熱門文章"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-rose-400 transition active:scale-95 hover:bg-rose-500/12 xl:hidden"
               >
                 <Flame className="h-4 w-4" />
               </button>
@@ -285,7 +374,8 @@ export function ArticleList({
                 type="button"
                 onClick={() => toggleFavorite(board)}
                 title={fav ? '從最愛移除' : '加入最愛'}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
+                aria-label={fav ? '從最愛移除' : '加入最愛'}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
                   fav ? 'text-amber-400' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -296,7 +386,8 @@ export function ArticleList({
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
               title={isHotFeed ? '過濾熱門文章標題或看板' : '搜尋看板文章'}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
+              aria-label={isHotFeed ? '過濾熱門文章' : '搜尋看板文章'}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
                 searchOpen || activeQuery || localHotFilter
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-strong)]'
                   : 'text-[var(--text-secondary)]'
@@ -308,7 +399,8 @@ export function ArticleList({
               type="button"
               onClick={onRefresh}
               title="重新整理文章列表 (r)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+              aria-label="重新整理文章列表"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -361,7 +453,7 @@ export function ArticleList({
                       : '搜尋標題、author:ID、recommend:50...'
                   }
                   autoFocus
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-7 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
                 {(isHotFeed ? localHotFilter : searchInput) && (
                   <button
@@ -495,8 +587,21 @@ export function ArticleList({
         )}
       </div>
 
-      {/* Main Scrollable Feed */}
-      <div className="flex-1 overflow-y-auto">
+      {/* Main Scrollable Feed (Pull-to-Refresh + Scroll Preservation + Infinite Scroll) */}
+      <div
+        ref={setFeedScrollEl}
+        onScroll={(e) => {
+          if (isVisible) {
+            scrollPosMapRef.current.set(feedKey, e.currentTarget.scrollTop);
+          }
+        }}
+        className="flex-1 overflow-y-auto overscroll-y-contain"
+      >
+        <PullToRefreshIndicator
+          pullDistance={ptr.pullDistance}
+          state={ptr.state}
+          isDragging={ptr.isDragging}
+        />
         {/* 18+ Verification Gate */}
         {requiresOver18 && (
           <div className="flex h-full items-center justify-center p-6">
@@ -635,21 +740,31 @@ export function ArticleList({
                 ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
                 : art.title;
               const hotItem = isHotFeed ? (art as HotArticleItem) : null;
+              const thumbKey = isHotFeed ? getThumbCacheKey(art.board, art.id) : '';
+              const thumbUrl =
+                isHotFeed && settings.autoLoadImages && !brokenThumbs[thumbKey]
+                  ? hotThumbs[thumbKey]
+                  : undefined;
 
               return (
                 <button
                   key={rowKey}
                   type="button"
                   disabled={art.isDeleted}
-                  onClick={() => onSelectArticle(art)}
+                  onClick={() => {
+                    if (feedScrollEl) {
+                      scrollPosMapRef.current.set(feedKey, feedScrollEl.scrollTop);
+                    }
+                    onSelectArticle(art);
+                  }}
                   className={`group flex w-full items-start gap-2.5 px-3 text-left transition ${
-                    settings.compactList ? 'py-2' : 'py-2.5'
+                    settings.compactList ? 'py-2' : 'py-3'
                   } ${
                     art.isDeleted
                       ? 'cursor-default opacity-45'
                       : selected
                         ? 'bg-[var(--bg-active)]'
-                        : 'hover:bg-[var(--bg-hover)]'
+                        : 'active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
                   {/* Push Count Pill */}
@@ -700,13 +815,31 @@ export function ArticleList({
                       <span className="font-mono-num shrink-0">
                         {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
                       </span>
-                      {art.aid && (
+                      {art.aid && !thumbUrl && (
                         <span className="font-mono-num ml-auto hidden opacity-60 group-hover:inline sm:inline">
                           {art.aid}
                         </span>
                       )}
                     </div>
                   </div>
+
+                  {/* JPTT-style right-side thumbnail for Hot Articles */}
+                  {thumbUrl && (
+                    <div className="mt-0.5 h-[56px] w-[74px] shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                      <img
+                        src={thumbUrl}
+                        alt=""
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenThumbs((prev) =>
+                            prev[thumbKey] ? prev : { ...prev, [thumbKey]: true },
+                          )
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -730,14 +863,14 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Load Older Pagination Button */}
+        {/* Load Older Pagination Button + Infinite Scroll Sentinel */}
         {!requiresOver18 && hasMore && articles.length > 0 && (
-          <div className="p-4 text-center">
+          <div ref={loadMoreSentinelRef} className="p-4 text-center">
             <button
               type="button"
               onClick={onLoadMore}
               disabled={loadingMore}
-              className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] disabled:opacity-50"
+              className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
             >
               {loadingMore ? '正在載入更早文章...' : '載入更早的文章'}
             </button>

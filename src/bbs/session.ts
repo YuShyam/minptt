@@ -1,11 +1,17 @@
 import type { PluginListenerHandle } from '@capacitor/core';
-import type { BbsAuthStatus, PushType } from '../../shared/types';
+import type { BbsAuthStatus, MailDetail, MailSummary, PushType } from '../../shared/types';
 import {
   base64ToBytes,
   bytesToBase64,
   isNativeApp,
   PttNative,
 } from '../native/pttNative';
+import {
+  mergePagerPageLines,
+  parseMailContent,
+  parseMailListLines,
+  parseMailPagerFooter,
+} from './mailParser';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen, type ScreenCell } from './screen';
 
@@ -23,6 +29,8 @@ export interface BbsSnapshot {
 type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
+const KEY_PAGE_UP = '\x1b[5~';
+const KEY_CTRL_X = '\x18';
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
 
@@ -303,7 +311,7 @@ export class PttBbsSession {
 
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error('等待 PTT 回應逾時，可開啟終端機畫面檢視目前狀態'));
+        reject(new Error('等待 PTT 回應逾時，請稍後重試'));
       }, timeoutMs);
 
       const check = () => {
@@ -421,7 +429,7 @@ export class PttBbsSession {
       }
     }
 
-    this.setStatus('logged_in', `已連線（${this.username ?? '未知'}），請透過終端機確認畫面`);
+    this.setStatus('logged_in', `已連線（${this.username ?? '未知'}）`);
   }
 
   private async ensureMainMenu(): Promise<void> {
@@ -429,11 +437,11 @@ export class PttBbsSession {
       const text = this.screen.getPlainText();
       if (text.includes('【主功能表】') || text.includes('(F)avorite')) return;
       this.sendRaw(KEY_LEFT);
-      await this.delay(350);
+      await this.delay(320);
     }
     const finalText = this.screen.getPlainText();
     if (!finalText.includes('【主功能表】') && !finalText.includes('(F)avorite')) {
-      throw new Error('目前終端機不在主功能表，請打開終端機返回主選單後再試');
+      throw new Error('無法返回 PTT 主選單，請重新登入後再試');
     }
   }
 
@@ -546,7 +554,7 @@ export class PttBbsSession {
         promptScreen.includes('登入次數不足')
       ) {
         this.sendRaw(' ');
-        throw new Error('此看板或文章限制推文權限（請開啟終端機查看詳細原因）');
+        throw new Error('此看板或文章限制推文權限');
       }
       if (promptScreen.includes('太快了')) {
         this.sendRaw(' ');
@@ -575,6 +583,298 @@ export class PttBbsSession {
     } catch (err) {
       this.sendRaw('\x1b[D\x1b[D');
       await this.delay(250);
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      throw err;
+    } finally {
+      this.opLock = false;
+    }
+  }
+
+  private async enterMailInbox(): Promise<boolean> {
+    await this.ensureMainMenu();
+    this.sendRaw('m\r');
+    await this.waitForCondition(
+      (t) => t.includes('【電子郵件】') || t.includes('(R)ead') || t.includes('讀取信件'),
+      6_000,
+    );
+    this.sendRaw('r\r');
+    const inboxScreen = await this.waitForCondition(
+      (t) =>
+        t.includes('【私人信件區】') ||
+        t.includes('信 件 標 題') ||
+        t.includes('沒有任何信件'),
+      6_000,
+    );
+    if (inboxScreen.includes('沒有任何信件')) {
+      this.sendRaw(' ');
+      await this.delay(250);
+      await this.ensureMainMenu().catch(() => {});
+      return false;
+    }
+    await this.delay(250);
+    return true;
+  }
+
+  async fetchMailList(pages = 2): Promise<MailSummary[]> {
+    if (this.status !== 'logged_in') {
+      throw new Error('請先登入 PTT 帳號才能開啟信箱');
+    }
+    if (this.opLock) {
+      throw new Error('正在與 PTT 同步中，請稍候');
+    }
+
+    this.opLock = true;
+    this.setStatus('busy', '正在讀取 PTT 站內信...');
+    try {
+      const hasMail = await this.enterMailInbox();
+      if (!hasMail) {
+        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+        return [];
+      }
+
+      // Jump to latest mail at the end of inbox
+      this.sendRaw('$');
+      await this.delay(280);
+
+      const byIndex = new Map<number, MailSummary>();
+      const maxPages = Math.max(1, Math.min(5, pages));
+
+      for (let p = 0; p < maxPages; p++) {
+        const rows: string[] = [];
+        for (let r = 3; r <= 22; r++) {
+          rows.push(this.screen.getLineText(r));
+        }
+        const parsed = parseMailListLines(rows);
+        const beforeSize = byIndex.size;
+        let minIdx = Infinity;
+        for (const item of parsed) {
+          byIndex.set(item.index, item);
+          if (item.index < minIdx) minIdx = item.index;
+        }
+        if (p + 1 >= maxPages || minIdx <= 1 || (p > 0 && byIndex.size === beforeSize)) {
+          break;
+        }
+        this.sendRaw(KEY_PAGE_UP);
+        await this.delay(380);
+      }
+
+      await this.ensureMainMenu().catch(() => {});
+      const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      return list;
+    } catch (err) {
+      await this.ensureMainMenu().catch(() => {});
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      throw err;
+    } finally {
+      this.opLock = false;
+    }
+  }
+
+  async fetchMailDetail(
+    index: number,
+    fallback: { author?: string; title?: string; date?: string } = {},
+  ): Promise<MailDetail> {
+    if (this.status !== 'logged_in') {
+      throw new Error('請先登入 PTT 帳號');
+    }
+    if (this.opLock) {
+      throw new Error('正在與 PTT 同步中，請稍候');
+    }
+
+    this.opLock = true;
+    this.setStatus('busy', `正在讀取第 ${index} 封信件...`);
+    try {
+      const hasMail = await this.enterMailInbox();
+      if (!hasMail) {
+        throw new Error('信箱目前沒有信件');
+      }
+
+      this.sendRaw(`${index}\r`);
+      await this.delay(260);
+      this.sendRaw('\r');
+
+      await this.waitForCondition(
+        (t) => t.includes('瀏覽 第') || t.includes('100%') || t.includes('作者'),
+        6_000,
+      );
+      await this.delay(220);
+
+      let accumulated: string[] = [];
+      let prevEndLine: number | null = null;
+      let lastFooter = '';
+
+      for (let page = 0; page < 24; page++) {
+        const pageLines: string[] = [];
+        for (let r = 0; r <= 22; r++) {
+          pageLines.push(this.screen.getLineText(r));
+        }
+        const footer = this.screen.getLineText(23);
+        const status = parseMailPagerFooter(footer);
+
+        accumulated = mergePagerPageLines(accumulated, pageLines, prevEndLine, status.startLine);
+        if (status.endLine !== null) {
+          prevEndLine = status.endLine;
+        }
+
+        if (status.isEnd || (page > 0 && footer === lastFooter)) {
+          break;
+        }
+        lastFooter = footer;
+
+        this.sendRaw(' ');
+        await this.delay(320);
+      }
+
+      this.sendRaw(KEY_LEFT);
+      await this.delay(220);
+      await this.ensureMainMenu().catch(() => {});
+
+      const parsed = parseMailContent(accumulated, fallback);
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      return {
+        index,
+        author: parsed.author,
+        authorId: parsed.authorId,
+        title: parsed.title,
+        date: parsed.date,
+        lines: parsed.bodyLines,
+      };
+    } catch (err) {
+      await this.ensureMainMenu().catch(() => {});
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      throw err;
+    } finally {
+      this.opLock = false;
+    }
+  }
+
+  async sendMail(params: {
+    to: string;
+    subject: string;
+    body: string;
+    saveCopy?: boolean;
+  }): Promise<void> {
+    if (this.status !== 'logged_in') {
+      throw new Error('請先登入 PTT 帳號才能寄信');
+    }
+    if (this.opLock) {
+      throw new Error('正在與 PTT 同步中，請稍候');
+    }
+    const recipient = params.to.trim();
+    const subject = params.subject.replace(/\r?\n/g, ' ').trim();
+    const body = params.body.replace(/\r\n/g, '\n');
+    if (!recipient) throw new Error('請輸入收件人 PTT ID');
+    if (!subject) throw new Error('請輸入信件主旨');
+
+    this.opLock = true;
+    this.setStatus('busy', `正在寄信給 ${recipient}...`);
+    try {
+      await this.ensureMainMenu();
+      this.sendRaw('m\r');
+      await this.waitForCondition(
+        (t) => t.includes('【電子郵件】') || t.includes('(S)end') || t.includes('站內寄信'),
+        6_000,
+      );
+      this.sendRaw('s\r');
+      await this.waitForCondition(
+        (t) => t.includes('收信人') || t.includes('使用者代號'),
+        5_000,
+      );
+      this.sendRaw(`${recipient}\r`);
+
+      const afterTo = await this.waitForCondition(
+        (t) =>
+          t.includes('主題') ||
+          t.includes('無此使用者') ||
+          t.includes('拒絕') ||
+          t.includes('信箱已滿') ||
+          t.includes('無法寄信') ||
+          t.includes('【電子郵件】'),
+        5_000,
+      );
+      if (!afterTo.includes('主題')) {
+        if (afterTo.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
+        if (afterTo.includes('拒絕')) throw new Error('對方目前拒收站內信');
+        throw new Error(`找不到使用者「${recipient}」或無法寄信`);
+      }
+
+      this.sendRaw(`${subject}\r`);
+      await this.waitForCondition(
+        (t) => t.includes('編輯文章') || t.includes('^X') || t.includes('Ctrl-X') || t.includes('第 1 行'),
+        5_000,
+      );
+      await this.delay(200);
+
+      const lines = body.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        this.sendRaw(`${lines[i]}\r`);
+        if (i % 8 === 7) {
+          await this.delay(80);
+        }
+      }
+      await this.delay(180);
+
+      this.sendRaw(KEY_CTRL_X);
+      await this.waitForCondition(
+        (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
+        5_000,
+      );
+      this.sendRaw('s\r');
+
+      for (let step = 0; step < 6; step++) {
+        await this.delay(360);
+        const t = this.screen.getPlainText();
+        if (t.includes('【電子郵件】') || t.includes('【主功能表】')) break;
+        if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔')) {
+          this.sendRaw('0\r');
+        } else if (t.includes('自存底稿')) {
+          this.sendRaw(params.saveCopy ? 'y\r' : 'n\r');
+        } else if (t.includes('請按任意鍵繼續')) {
+          this.sendRaw(' ');
+        }
+      }
+
+      await this.ensureMainMenu().catch(() => {});
+      this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
+    } catch (err) {
+      this.sendRaw(`${KEY_CTRL_X}a\r`);
+      await this.delay(250);
+      await this.ensureMainMenu().catch(() => {});
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+      throw err;
+    } finally {
+      this.opLock = false;
+    }
+  }
+
+  async deleteMail(index: number): Promise<void> {
+    if (this.status !== 'logged_in') {
+      throw new Error('請先登入 PTT 帳號');
+    }
+    if (this.opLock) {
+      throw new Error('正在與 PTT 同步中，請稍候');
+    }
+
+    this.opLock = true;
+    this.setStatus('busy', '正在刪除信件...');
+    try {
+      const hasMail = await this.enterMailInbox();
+      if (!hasMail) return;
+
+      this.sendRaw(`${index}\r`);
+      await this.delay(250);
+      this.sendRaw('d');
+      await this.waitForCondition(
+        (t) => t.includes('確定') || t.includes('[y/N]') || t.includes('[Y/n]'),
+        4_000,
+      );
+      this.sendRaw('y\r');
+      await this.delay(400);
+      await this.ensureMainMenu().catch(() => {});
+      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+    } catch (err) {
+      await this.ensureMainMenu().catch(() => {});
       this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
       throw err;
     } finally {

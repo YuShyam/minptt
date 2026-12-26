@@ -130,3 +130,23 @@ export type BbsAuthStatus =
   | 'error';
 
 export type PushType = 'push' | 'boo' | 'arrow';
+
+export interface MailSummary {
+  index: number;
+  date: string;
+  author: string;
+  title: string;
+  isUnread: boolean;
+  isReplied: boolean;
+  isMarked: boolean;
+  isReply: boolean;
+}
+
+export interface MailDetail {
+  index: number;
+  author: string;
+  authorId: string;
+  title: string;
+  date: string;
+  lines: string[];
+}

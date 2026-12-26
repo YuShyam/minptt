@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -151,8 +151,22 @@ interface ImageLightboxProps {
 export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomed, setZoomed] = useState(false);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const touchRef = useRef<{ x: number; y: number; time: number; axis: 'none' | 'x' | 'y' } | null>(
+    null,
+  );
 
   const current = media[index];
+
+  const goPrev = () => {
+    setZoomed(false);
+    setIndex((i) => (i - 1 + media.length) % media.length);
+  };
+
+  const goNext = () => {
+    setZoomed(false);
+    setIndex((i) => (i + 1) % media.length);
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -168,6 +182,51 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [media.length, onClose]);
+
+  const handleStageTouchStart = (e: React.TouchEvent) => {
+    if (zoomed || e.touches.length !== 1) return;
+    touchRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      time: Date.now(),
+      axis: 'none',
+    };
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent) => {
+    const start = touchRef.current;
+    if (!start || zoomed || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+
+    if (start.axis === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      start.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+    }
+
+    if (start.axis === 'x' && media.length > 1) {
+      setDragOffset({ x: Math.max(-160, Math.min(160, dx)), y: 0 });
+    } else if (start.axis === 'y' && dy > 0) {
+      setDragOffset({ x: 0, y: Math.min(180, dy) });
+    }
+  };
+
+  const handleStageTouchEnd = () => {
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (!start) return;
+    const { x, y } = dragOffset;
+    setDragOffset({ x: 0, y: 0 });
+
+    if (start.axis === 'y' && y >= 72) {
+      onClose();
+      return;
+    }
+    if (start.axis === 'x' && media.length > 1) {
+      if (x <= -54) goNext();
+      else if (x >= 54) goPrev();
+    }
+  };
 
   if (!current) return null;
 
@@ -219,16 +278,23 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         </div>
       </div>
 
-      {/* Main Image Stage */}
-      <div className="relative flex flex-1 items-center justify-center overflow-auto p-4">
+      {/* Main Image Stage (supports swipe left/right between photos & swipe down to close) */}
+      <div
+        onTouchStart={handleStageTouchStart}
+        onTouchMove={handleStageTouchMove}
+        onTouchEnd={handleStageTouchEnd}
+        onTouchCancel={() => {
+          touchRef.current = null;
+          setDragOffset({ x: 0, y: 0 });
+        }}
+        className="relative flex flex-1 items-center justify-center overflow-auto p-4"
+      >
         {media.length > 1 && (
           <button
             type="button"
-            onClick={() => {
-              setZoomed(false);
-              setIndex((i) => (i - 1 + media.length) % media.length);
-            }}
-            className="absolute left-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+            onClick={goPrev}
+            aria-label="上一張圖片"
+            className="absolute left-3 z-10 hidden h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
@@ -239,6 +305,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           alt=""
           referrerPolicy="no-referrer"
           onClick={() => setZoomed((z) => !z)}
+          style={
+            dragOffset.x !== 0 || dragOffset.y !== 0
+              ? {
+                  transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                  opacity: dragOffset.y > 0 ? Math.max(0.45, 1 - dragOffset.y / 240) : 1,
+                }
+              : undefined
+          }
           className={`cursor-pointer rounded-lg transition-transform duration-200 ${
             zoomed ? 'max-h-none max-w-none scale-125' : 'max-h-[82vh] max-w-full object-contain'
           }`}
@@ -247,11 +321,9 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         {media.length > 1 && (
           <button
             type="button"
-            onClick={() => {
-              setZoomed(false);
-              setIndex((i) => (i + 1) % media.length);
-            }}
-            className="absolute right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+            onClick={goNext}
+            aria-label="下一張圖片"
+            className="absolute right-3 z-10 hidden h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronRight className="h-6 w-6" />
           </button>

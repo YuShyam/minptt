@@ -12,10 +12,18 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(scene).not.toMatch(/rootViewController\s*=\s*CAPBridgeViewController\(\)/);
   });
 
-  it('iOS AppBridgeViewController registers PttNativePlugin in capacitorDidLoad', () => {
+  it('iOS AppBridgeViewController registers PttNativePlugin and locks native webview zoom', () => {
     const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(vc).toContain('capacitorDidLoad()');
     expect(vc).toContain('registerPluginInstance(PttNativePlugin())');
+    expect(vc).toContain('bouncesZoom = false');
+    expect(vc).toContain('maximumZoomScale = 1.0');
+  });
+
+  it('index.html locks viewport scale for native app feel without accidental zoom-in', () => {
+    const html = readFileSync(join(root, 'index.html'), 'utf8');
+    expect(html).toContain('maximum-scale=1.0');
+    expect(html).toContain('user-scalable=no');
   });
 
   it('iOS PttNativePlugin conforms to CAPBridgedPlugin with jsName "PttNative"', () => {

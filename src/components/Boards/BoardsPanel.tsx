@@ -8,7 +8,6 @@ import {
   Search,
   Sparkles,
   Star,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import type { BoardInfo } from '../../../shared/types';
@@ -17,6 +16,8 @@ import { isValidBoardName } from '../../../shared/aid';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
+import { usePullToRefresh } from '../../hooks/useMobileGestures';
+import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks';
 
@@ -30,7 +31,6 @@ interface BoardsPanelProps {
   onSelectBoard: (board: string) => void;
   onSelectBookmark: (board: string, articleId: string) => void;
   onRefreshHot: () => void;
-  onOpenTerminal: () => void;
   onOpenLogin: () => void;
 }
 
@@ -51,7 +51,6 @@ export function BoardsPanel({
   onSelectBoard,
   onSelectBookmark,
   onRefreshHot,
-  onOpenTerminal,
   onOpenLogin,
 }: BoardsPanelProps) {
   const [internalTab, setInternalTab] = useState<BoardTab>('favorites');
@@ -65,6 +64,13 @@ export function BoardsPanel({
   const [editMode, setEditMode] = useState(false);
   const [syncingFavs, setSyncingFavs] = useState(false);
   const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
+  const ptr = usePullToRefresh({
+    target: listScrollEl,
+    onRefresh: onRefreshHot,
+    refreshing: loadingHot,
+    enabled: tab !== 'bookmarks',
+  });
 
   const { favorites, bookmarks, toggleFavorite, mergeFavorites, moveFavorite, isFavorite, toggleBookmark } =
     useAppStore();
@@ -171,21 +177,10 @@ export function BoardsPanel({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onOpenTerminal}
-            title="開啟 BBS 終端機"
-            className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
-              bbs.status === 'logged_in'
-                ? 'text-[var(--accent-strong)]'
-                : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            <Terminal className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
             onClick={onRefreshHot}
             title="重新整理熱門看板"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+            aria-label="重新整理熱門看板"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
           >
             <RefreshCw className={`h-4 w-4 ${loadingHot ? 'animate-spin' : ''}`} />
           </button>
@@ -272,7 +267,7 @@ export function BoardsPanel({
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="搜尋看板或輸入英文板名直達..."
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-3 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
             />
           </div>
           {canDirectJump && (
@@ -316,7 +311,12 @@ export function BoardsPanel({
       )}
 
       {/* List Content */}
-      <div className="flex-1 overflow-y-auto px-2 pb-4">
+      <div ref={setListScrollEl} className="flex-1 overflow-y-auto px-2 pb-4">
+        <PullToRefreshIndicator
+          pullDistance={ptr.pullDistance}
+          state={ptr.state}
+          isDragging={ptr.isDragging}
+        />
         {tab === 'favorites' && (
           <div className="space-y-0.5">
             {filteredFavs.length === 0 ? (

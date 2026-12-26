@@ -1,0 +1,651 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Loader2,
+  Mail,
+  MailOpen,
+  PenSquare,
+  RefreshCw,
+  Reply,
+  Send,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import type { MailDetail, MailSummary } from '../../../shared/types';
+import { pttBbsSession } from '../../bbs/session';
+import { useBbsSession } from '../../hooks/useBbsSession';
+import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import {
+  PullToRefreshIndicator,
+  SwipeBackEdgeBadge,
+} from '../Layout/PullToRefreshIndicator';
+
+interface MailPanelProps {
+  onOpenLogin: () => void;
+  onUnreadCountChange?: (count: number) => void;
+  onClose?: () => void;
+  asModal?: boolean;
+}
+
+const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
+
+function renderMailLine(line: string) {
+  if (!line.trim()) return <div className="h-3" />;
+  const parts = line.split(URL_SPLIT_RE);
+  return (
+    <div className="min-h-[1.35em] break-words">
+      {parts.map((part, i) => {
+        if (/^https?:\/\//i.test(part)) {
+          const clean = part.replace(/[.,;:!?)]+$/, '');
+          const trail = part.slice(clean.length);
+          return (
+            <React.Fragment key={i}>
+              <a
+                href={clean}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="break-all text-sky-400 underline-offset-2 hover:underline"
+              >
+                {clean}
+              </a>
+              {trail}
+            </React.Fragment>
+          );
+        }
+        return <React.Fragment key={i}>{part}</React.Fragment>;
+      })}
+    </div>
+  );
+}
+
+export function MailPanel({
+  onOpenLogin,
+  onUnreadCountChange,
+  onClose,
+  asModal = false,
+}: MailPanelProps) {
+  const bbs = useBbsSession();
+  const isLoggedIn = bbs.status === 'logged_in';
+
+  const [mails, setMails] = useState<MailSummary[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+
+  const [selectedMail, setSelectedMail] = useState<MailSummary | null>(null);
+  const [mailDetail, setMailDetail] = useState<MailDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // Compose / Reply sheet
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeTo, setComposeTo] = useState('');
+  const [composeSubject, setComposeSubject] = useState('');
+  const [composeBody, setComposeBody] = useState('');
+  const [saveCopy, setSaveCopy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [composeError, setComposeError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
+  const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  const loadInbox = useCallback(async () => {
+    if (pttBbsSession.getSnapshot().status !== 'logged_in') return;
+    setLoadingList(true);
+    setListError(null);
+    try {
+      const items = await pttBbsSession.fetchMailList(2);
+      setMails(items);
+      setHasLoadedOnce(true);
+      onUnreadCountChange?.(items.filter((m) => m.isUnread).length);
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : '無法讀取站內信');
+    } finally {
+      setLoadingList(false);
+    }
+  }, [onUnreadCountChange]);
+
+  // Auto-load inbox once logged in
+  useEffect(() => {
+    if (isLoggedIn && !hasLoadedOnce && !loadingList) {
+      void loadInbox();
+    }
+    if (!isLoggedIn && bbs.status === 'disconnected') {
+      setHasLoadedOnce(false);
+      setMails([]);
+      setSelectedMail(null);
+      setMailDetail(null);
+      onUnreadCountChange?.(0);
+    }
+  }, [isLoggedIn, bbs.status, hasLoadedOnce, loadingList, loadInbox, onUnreadCountChange]);
+
+  const ptr = usePullToRefresh({
+    target: listScrollEl,
+    onRefresh: loadInbox,
+    refreshing: loadingList,
+    enabled: isLoggedIn && !selectedMail && !composeOpen,
+  });
+
+  const handleCloseReader = useCallback(() => {
+    setSelectedMail(null);
+    setMailDetail(null);
+    setDetailError(null);
+    setConfirmDelete(false);
+  }, []);
+
+  useEffect(() => {
+    if (!asModal || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (composeOpen) setComposeOpen(false);
+      else if (selectedMail) handleCloseReader();
+      else onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [asModal, onClose, composeOpen, selectedMail, handleCloseReader]);
+
+  const swipeBack = useSwipeBack({
+    target: readerEl,
+    onBack: handleCloseReader,
+    enabled: Boolean(selectedMail) && !composeOpen,
+    edgeOnly: false,
+  });
+
+  const handleOpenMail = async (mail: MailSummary) => {
+    setSelectedMail(mail);
+    setMailDetail(null);
+    setDetailError(null);
+    setConfirmDelete(false);
+    setLoadingDetail(true);
+    try {
+      const detail = await pttBbsSession.fetchMailDetail(mail.index, {
+        author: mail.author,
+        title: mail.title,
+        date: mail.date,
+      });
+      setMailDetail(detail);
+      // Mark read locally
+      setMails((prev) => {
+        const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
+        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
+        return next;
+      });
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : '讀取信件失敗');
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleOpenNewCompose = () => {
+    setComposeTo('');
+    setComposeSubject('');
+    setComposeBody('');
+    setComposeError(null);
+    setComposeOpen(true);
+  };
+
+  const handleReplyCurrent = () => {
+    const targetAuthor = mailDetail?.authorId || selectedMail?.author || '';
+    const rawTitle = mailDetail?.title || selectedMail?.title || '';
+    const subject = /^Re:/i.test(rawTitle) ? rawTitle : `Re: ${rawTitle}`;
+    setComposeTo(targetAuthor);
+    setComposeSubject(subject);
+    setComposeBody('');
+    setComposeError(null);
+    setComposeOpen(true);
+  };
+
+  const handleSendMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setComposeError(null);
+    setSending(true);
+    try {
+      await pttBbsSession.sendMail({
+        to: composeTo,
+        subject: composeSubject,
+        body: composeBody,
+        saveCopy,
+      });
+      setComposeOpen(false);
+      showToast(`已寄出站內信給 ${composeTo.trim()}`);
+      if (saveCopy) {
+        void loadInbox();
+      }
+    } catch (err) {
+      setComposeError(err instanceof Error ? err.message : '寄信失敗');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleDeleteCurrent = async () => {
+    if (!selectedMail) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setDeleting(true);
+    try {
+      const targetIndex = selectedMail.index;
+      await pttBbsSession.deleteMail(targetIndex);
+      handleCloseReader();
+      showToast('已刪除信件');
+      void loadInbox();
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : '刪除失敗');
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
+
+  const unreadCount = mails.filter((m) => m.isUnread).length;
+
+  const panelBody = (
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {/* Toast banner */}
+      {toast && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-emerald-500/30 bg-[var(--bg-surface)]/95 px-4 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5">
+            <Check className="h-3.5 w-3.5" />
+            {toast}
+          </span>
+        </div>
+      )}
+
+      {/* Reader View when a mail is open */}
+      {selectedMail ? (
+        <div ref={setReaderEl} className="relative flex h-full flex-col overflow-hidden">
+          <SwipeBackEdgeBadge
+            offsetX={swipeBack.offsetX}
+            progress={swipeBack.progress}
+            label="返回信箱"
+          />
+
+          <div
+            style={
+              swipeBack.offsetX > 0
+                ? {
+                    transform: `translate3d(${Math.round(swipeBack.offsetX * 0.32)}px, 0, 0)`,
+                    transition: swipeBack.isSwiping ? 'none' : 'transform 180ms ease-out',
+                  }
+                : undefined
+            }
+            className="flex h-full flex-col bg-[var(--bg-app)]"
+          >
+            {/* Mail Reader Header */}
+            <div className="pt-safe flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleCloseReader}
+                  aria-label="返回收件匣"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                >
+                  <ArrowLeft className="h-4.5 w-4.5" />
+                </button>
+                <span className="truncate text-sm font-bold">信件內容</span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleReplyCurrent}
+                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
+                >
+                  <Reply className="h-3.5 w-3.5" />
+                  回覆
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteCurrent}
+                  disabled={deleting}
+                  className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition active:scale-95 ${
+                    confirmDelete
+                      ? 'bg-rose-500 text-white'
+                      : 'text-[var(--text-secondary)] hover:bg-rose-500/12 hover:text-rose-400'
+                  }`}
+                >
+                  {deleting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  {confirmDelete && <span>確認刪除</span>}
+                </button>
+              </div>
+            </div>
+
+            {/* Mail Reader Body */}
+            <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+              {loadingDetail ? (
+                <div className="mx-auto max-w-2xl space-y-3">
+                  <div className="h-6 w-3/4 animate-pulse rounded bg-[var(--bg-elevated)]" />
+                  <div className="h-4 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
+                  <div className="mt-5 space-y-2">
+                    {Array.from({ length: 8 }).map((_, i) => (
+                      <div key={i} className="h-4 w-full animate-pulse rounded bg-[var(--bg-elevated)]" />
+                    ))}
+                  </div>
+                </div>
+              ) : detailError ? (
+                <div className="mx-auto max-w-md rounded-2xl border border-rose-500/30 bg-rose-500/10 p-5 text-center text-xs text-rose-300">
+                  <p>{detailError}</p>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenMail(selectedMail)}
+                    className="mt-3 rounded-lg bg-rose-500/20 px-4 py-1.5 font-semibold"
+                  >
+                    重試
+                  </button>
+                </div>
+              ) : mailDetail ? (
+                <article className="mx-auto max-w-2xl pb-8">
+                  <header className="border-b border-[var(--border-subtle)] pb-4">
+                    <h1 className="text-lg font-bold leading-snug text-[var(--text-primary)]">
+                      {mailDetail.title}
+                    </h1>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                        <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                        {mailDetail.author}
+                      </span>
+                      <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                        {mailDetail.date}
+                      </span>
+                    </div>
+                  </header>
+                  <div className="mt-4 space-y-0.5 text-[15px] leading-relaxed text-[var(--text-primary)]">
+                    {mailDetail.lines.map((line, i) => (
+                      <React.Fragment key={i}>{renderMailLine(line)}</React.Fragment>
+                    ))}
+                  </div>
+                </article>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Inbox List View */
+        <>
+          <div className="pt-safe flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-2">
+              <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h1 className="truncate text-base font-bold">PTT 信箱</h1>
+                  {unreadCount > 0 && (
+                    <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[10.5px] font-bold text-rose-400">
+                      {unreadCount} 未讀
+                    </span>
+                  )}
+                </div>
+                {isLoggedIn && bbs.username && (
+                  <p className="truncate text-[11px] text-[var(--text-muted)]">{bbs.username}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {isLoggedIn && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleOpenNewCompose}
+                    title="寫新信"
+                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
+                  >
+                    <PenSquare className="h-3.5 w-3.5" />
+                    寫信
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadInbox()}
+                    disabled={loadingList}
+                    title="重新整理信箱"
+                    aria-label="重新整理信箱"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${loadingList ? 'animate-spin' : ''}`} />
+                  </button>
+                </>
+              )}
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="關閉信箱"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!isLoggedIn ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="w-full max-w-xs rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-lg">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+                  <Mail className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">PTT 站內信</h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  登入你的 PTT 帳號後，即可直接在 App 內閱讀、回覆與寄送站內信。
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-slate-950 transition active:scale-[0.98] hover:brightness-110"
+                >
+                  登入 PTT 帳號
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div ref={setListScrollEl} className="flex-1 overflow-y-auto overscroll-y-contain">
+              <PullToRefreshIndicator
+                pullDistance={ptr.pullDistance}
+                state={ptr.state}
+                isDragging={ptr.isDragging}
+              />
+
+              {listError && (
+                <div className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300">
+                  <p>{listError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadInbox()}
+                    className="mt-2 rounded-lg bg-rose-500/20 px-3 py-1 font-medium"
+                  >
+                    重試
+                  </button>
+                </div>
+              )}
+
+              {loadingList && mails.length === 0 ? (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className="space-y-2 px-4 py-3.5">
+                      <div className="h-4 w-3/4 animate-pulse rounded bg-[var(--bg-elevated)]" />
+                      <div className="h-3 w-1/3 animate-pulse rounded bg-[var(--bg-elevated)]" />
+                    </div>
+                  ))}
+                </div>
+              ) : mails.length === 0 ? (
+                <div className="flex flex-col items-center justify-center px-6 py-16 text-center text-xs text-[var(--text-muted)]">
+                  <MailOpen className="mb-2.5 h-8 w-8 opacity-40" />
+                  <p>信箱目前沒有信件</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {mails.map((mail) => (
+                    <button
+                      key={mail.index}
+                      type="button"
+                      onClick={() => void handleOpenMail(mail)}
+                      className="flex w-full items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
+                        {mail.isUnread && (
+                          <span className="h-2 w-2 rounded-full bg-[var(--accent-strong)]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`truncate text-[14.5px] leading-snug ${
+                            mail.isUnread
+                              ? 'font-bold text-[var(--text-primary)]'
+                              : 'font-medium text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {mail.title}
+                        </div>
+                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="truncate font-medium text-[var(--text-secondary)]">
+                            {mail.author}
+                          </span>
+                          <span className="font-mono-num shrink-0">{mail.date}</span>
+                          {mail.isReplied && (
+                            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[10px] text-sky-400">
+                              已回
+                            </span>
+                          )}
+                          <span className="font-mono-num ml-auto opacity-60">#{mail.index}</span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Compose / Reply Modal */}
+      {composeOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="pb-safe-nav flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:max-w-lg sm:rounded-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">撰寫站內信</h2>
+              <button
+                type="button"
+                onClick={() => setComposeOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendMail} className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  收件人 PTT ID
+                </label>
+                <input
+                  type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={composeTo}
+                  onChange={(e) => setComposeTo(e.target.value)}
+                  placeholder="輸入對方 ID"
+                  disabled={sending}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  主旨
+                </label>
+                <input
+                  type="text"
+                  value={composeSubject}
+                  onChange={(e) => setComposeSubject(e.target.value)}
+                  placeholder="輸入信件標題"
+                  disabled={sending}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-1 flex-col">
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                  內容
+                </label>
+                <textarea
+                  rows={6}
+                  value={composeBody}
+                  onChange={(e) => setComposeBody(e.target.value)}
+                  placeholder="輸入站內信內文..."
+                  disabled={sending}
+                  className="w-full flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2.5 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              {composeError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {composeError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={saveCopy}
+                    onChange={(e) => setSaveCopy(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-500"
+                  />
+                  自存底稿
+                </label>
+                <button
+                  type="submit"
+                  disabled={sending || !composeTo.trim() || !composeSubject.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                >
+                  {sending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  {sending ? '寄出中...' : '送出信件'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (!asModal) return panelBody;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="h-[82vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl">
+        {panelBody}
+      </div>
+    </div>
+  );
+}

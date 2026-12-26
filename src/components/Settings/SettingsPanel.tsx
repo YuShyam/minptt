@@ -1,30 +1,37 @@
 import React, { useState } from 'react';
 import {
   Ban,
+  Check,
+  Database,
   Eye,
-  Monitor,
+  LogIn,
+  LogOut,
   Moon,
   Plus,
   Server,
-  Smartphone,
   Sparkles,
   Sun,
   Trash2,
   Type,
+  User,
   X,
 } from 'lucide-react';
 import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useAppStore';
-import { getNativePlatform, isNativeApp } from '../../native/pttNative';
+import { useBbsSession } from '../../hooks/useBbsSession';
+import { pttBbsSession } from '../../bbs/session';
+import { isNativeApp } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.2';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.3';
 
 interface SettingsPanelProps {
   open: boolean;
   onClose?: () => void;
+  onOpenLogin?: () => void;
   asModal?: boolean;
 }
 
-export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelProps) {
+export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: SettingsPanelProps) {
+  const bbs = useBbsSession();
   const {
     settings,
     blockedAuthors,
@@ -41,6 +48,7 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
   const [kwInput, setKwInput] = useState('');
   const [wsUrl, setWsUrl] = useState(() => window.localStorage.getItem('minptt_ws_url') || '');
   const [savedWs, setSavedWs] = useState(false);
+  const [clearedHistory, setClearedHistory] = useState(false);
 
   React.useEffect(() => {
     if (!open || !asModal || !onClose) return;
@@ -65,9 +73,15 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
     setTimeout(() => setSavedWs(false), 1800);
   };
 
+  const handleClearReadHistory = () => {
+    clearReadHistory();
+    setClearedHistory(true);
+    setTimeout(() => setClearedHistory(false), 2000);
+  };
+
   const content = (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]">
-      <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+      <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
         <div>
           <h2 className="text-base font-bold">個人化設定</h2>
           <p className="text-[11px] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
@@ -76,14 +90,74 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-label="關閉設定"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4.5 w-4.5" />
           </button>
         )}
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto p-5">
+      <div className="flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-5">
+        {/* PTT Account Card (integrated cleanly inside Settings) */}
+        <section>
+          <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <User className="h-3.5 w-3.5" />
+            PTT 帳號
+          </h3>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  bbs.status === 'logged_in'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
+                }`}
+              >
+                <User className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[13.5px] font-bold text-[var(--text-primary)]">
+                    {bbs.status === 'logged_in' && bbs.username ? bbs.username : '尚未登入 PTT'}
+                  </span>
+                  {bbs.status === 'logged_in' && (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                  )}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                  {bbs.status === 'logged_in'
+                    ? '已連線 · 可推文、收發信箱與同步最愛'
+                    : '登入後可使用推文、信箱與同步最愛'}
+                </div>
+              </div>
+            </div>
+
+            {bbs.status === 'logged_in' ? (
+              <button
+                type="button"
+                onClick={() => pttBbsSession.disconnect()}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                登出
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.();
+                  onOpenLogin?.();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                登入
+              </button>
+            )}
+          </div>
+        </section>
+
         {/* Theme Selector */}
         <section>
           <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -102,7 +176,7 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
                 key={t.id}
                 type="button"
                 onClick={() => updateSettings({ theme: t.id })}
-                className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                className={`flex flex-col items-start rounded-xl border p-3 text-left transition active:scale-[0.98] ${
                   settings.theme === t.id
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
@@ -141,7 +215,7 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
                 key={f.id}
                 type="button"
                 onClick={() => updateSettings({ fontSize: f.id })}
-                className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                className={`rounded-xl border py-2.5 text-xs font-semibold transition active:scale-[0.97] ${
                   settings.fontSize === f.id
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -153,7 +227,7 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           </div>
         </section>
 
-        {/* Toggles */}
+        {/* Toggles (Mobile-friendly pill switches) */}
         <section className="space-y-2.5">
           <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             <Eye className="h-3.5 w-3.5" />
@@ -163,38 +237,54 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           {[
             {
               title: '自動展開文章與推文圖片',
-              desc: '關閉後改為點擊才載入，可大幅節省行動網路流量',
+              desc: '關閉後改為點擊才載入，可節省行動網路流量',
               checked: settings.autoLoadImages,
               onChange: (v: boolean) => updateSettings({ autoLoadImages: v }),
             },
             {
-              title: '精簡高密度列表（JPTT 風格）',
-              desc: '縮小文章列距，在單一畫面瀏覽更多文章標題',
+              title: '精簡高密度列表',
+              desc: '縮小文章列距，在單一畫面瀏覽更多標題',
               checked: settings.compactList,
               onChange: (v: boolean) => updateSettings({ compactList: v }),
             },
             {
               title: '已年滿 18 歲（自動通過分級看板）',
-              desc: '進入八卦板、西斯板等看板時自動帶入 over18 確認',
+              desc: '進入八卦板、西洽板等看板及熱門文章時自動納入',
               checked: settings.over18Confirmed,
               onChange: (v: boolean) => updateSettings({ over18Confirmed: v }),
             },
           ].map((item) => (
-            <label
+            <div
               key={item.title}
-              className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3"
+              onClick={() => item.onChange(!item.checked)}
+              className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
             >
-              <div>
-                <div className="text-xs font-semibold">{item.title}</div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{item.desc}</div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold leading-snug">{item.title}</div>
+                <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {item.desc}
+                </div>
               </div>
-              <input
-                type="checkbox"
-                checked={item.checked}
-                onChange={(e) => item.onChange(e.target.checked)}
-                className="h-4 w-4 accent-emerald-500"
-              />
-            </label>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={item.checked}
+                aria-label={item.title}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  item.onChange(!item.checked);
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  item.checked ? 'bg-[var(--accent)]' : 'bg-slate-600/50'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    item.checked ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           ))}
         </section>
 
@@ -218,11 +308,11 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
               value={authorInput}
               onChange={(e) => setAuthorInput(e.target.value)}
               placeholder="新增封鎖 PTT ID..."
-              className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               封鎖 ID
@@ -234,10 +324,15 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
               {blockedAuthors.map((a) => (
                 <span
                   key={a}
-                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300"
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 py-1 pr-1.5 pl-2.5 text-xs text-rose-300"
                 >
                   {a}
-                  <button type="button" onClick={() => removeBlockedAuthor(a)}>
+                  <button
+                    type="button"
+                    aria-label={`解除封鎖 ${a}`}
+                    onClick={() => removeBlockedAuthor(a)}
+                    className="rounded-full p-0.5 hover:bg-rose-500/20"
+                  >
                     <X className="h-3 w-3" />
                   </button>
                 </span>
@@ -258,11 +353,11 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
               value={kwInput}
               onChange={(e) => setKwInput(e.target.value)}
               placeholder="新增隱藏標題關鍵字..."
-              className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               過濾詞
@@ -274,10 +369,15 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
               {blockedKeywords.map((kw) => (
                 <span
                   key={kw}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs text-amber-300"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 py-1 pr-1.5 pl-2.5 text-xs text-amber-300"
                 >
                   {kw}
-                  <button type="button" onClick={() => removeBlockedKeyword(kw)}>
+                  <button
+                    type="button"
+                    aria-label={`移除過濾詞 ${kw}`}
+                    onClick={() => removeBlockedKeyword(kw)}
+                    className="rounded-full p-0.5 hover:bg-amber-500/20"
+                  >
                     <X className="h-3 w-3" />
                   </button>
                 </span>
@@ -286,7 +386,44 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           )}
         </section>
 
-        {/* Self-Hosted Relay Configuration (Web/PWA only; Native App connects directly) */}
+        {/* Data Management */}
+        <section className="space-y-2.5">
+          <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <Database className="h-3.5 w-3.5" />
+            資料管理
+          </h3>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-semibold">清除已讀紀錄</div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                重設文章列表中的已讀變暗狀態
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearReadHistory}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                clearedHistory
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-rose-500/12 text-rose-400 hover:bg-rose-500/20'
+              }`}
+            >
+              {clearedHistory ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  已清除
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  清除
+                </>
+              )}
+            </button>
+          </div>
+        </section>
+
+        {/* Self-Hosted Relay Configuration (Web/PWA only) */}
         {!isNativeApp() && (
           <section>
             <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -299,11 +436,11 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
                 value={wsUrl}
                 onChange={(e) => setWsUrl(e.target.value)}
                 placeholder="預設自動使用同源 /api/ws/bbs"
-                className="font-mono-num flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
+                className="font-mono-num min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none sm:text-xs"
               />
               <button
                 type="submit"
-                className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-slate-950"
+                className="shrink-0 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-slate-950 transition active:scale-95"
               >
                 {savedWs ? '已儲存' : '套用'}
               </button>
@@ -311,47 +448,32 @@ export function SettingsPanel({ open, onClose, asModal = true }: SettingsPanelPr
           </section>
         )}
 
-        {/* App Runtime Info / PWA Install Instructions */}
-        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-          {isNativeApp() ? (
-            <div className="mb-1.5 flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
-              <Smartphone className="h-4 w-4 text-[var(--accent-strong)]" />
-              單一獨立 App 模式（{getNativePlatform().toUpperCase()} 原生直連 PTT，零伺服器）
-            </div>
-          ) : (
-            <>
-              <div className="mb-1.5 flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
-                <Smartphone className="h-4 w-4 text-[var(--accent-strong)]" />
-                安裝為 iOS / Android / 平板獨立 App (PWA)
-              </div>
-              <ul className="list-disc space-y-1 pl-4 text-[11px]">
-                <li>
-                  <strong>iOS / iPadOS Safari</strong>：點選底部「分享」圖示 → 選擇「加入主畫面」，即可全螢幕獨立執行。
-                </li>
-                <li>
-                  <strong>Android Chrome</strong>：點選網址列「安裝應用程式」或右上角選單 →「新增至主畫面」。
-                </li>
-                <li>
-                  <strong>桌面瀏覽器</strong>：點選網址列右側安裝圖示即可獨立視窗使用。
-                </li>
-              </ul>
-            </>
-          )}
-          <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-              <Monitor className="h-3.5 w-3.5" />
-              MinPtt v{APP_VERSION} · MIT Open Source
-            </span>
-            <button
-              type="button"
-              onClick={clearReadHistory}
-              className="inline-flex items-center gap-1 text-[11px] text-rose-400 hover:underline"
+        {/* Minimal Footer (miband-pulse style) */}
+        <footer className="border-t border-[var(--border-subtle)] pt-4 pb-6 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
+          <div>
+            © 2026{' '}
+            <a
+              href="https://cmwang.dev"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--text-secondary)] underline-offset-2 transition hover:text-[var(--accent-strong)] hover:underline"
             >
-              <Trash2 className="h-3 w-3" />
-              清除已讀紀錄
-            </button>
+              cmwang.dev
+            </a>
+            {' · '}
+            <a
+              href="https://github.com/chiehmin/minptt"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--text-secondary)] underline-offset-2 transition hover:text-[var(--accent-strong)] hover:underline"
+            >
+              GitHub
+            </a>
           </div>
-        </section>
+          <div className="font-mono-num mt-1 text-[10.5px] opacity-80">
+            MinPtt · v{APP_VERSION}
+          </div>
+        </footer>
       </div>
     </div>
   );

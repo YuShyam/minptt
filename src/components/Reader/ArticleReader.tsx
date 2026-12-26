@@ -13,7 +13,6 @@ import {
   MessageSquare,
   RefreshCw,
   Send,
-  Terminal,
   User,
   X,
 } from 'lucide-react';
@@ -23,6 +22,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { AutoImage, ImageLightbox, YouTubeCard } from './MediaWidgets';
+import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import {
+  PullToRefreshIndicator,
+  SwipeBackEdgeBadge,
+} from '../Layout/PullToRefreshIndicator';
 
 type PushFilter = 'all' | 'op' | 'push' | 'boo' | 'media';
 
@@ -36,7 +40,6 @@ interface ArticleReaderProps {
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
   onOpenLogin: () => void;
-  onOpenTerminal: () => void;
 }
 
 function ansiClassToCss(colorClass?: string): string {
@@ -70,9 +73,9 @@ export function ArticleReader({
   onSearchInBoard,
   onSelectBoard,
   onOpenLogin,
-  onOpenTerminal,
 }: ArticleReaderProps) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const pushSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [copiedAid, setCopiedAid] = useState(false);
@@ -81,6 +84,23 @@ export function ArticleReader({
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
   const [floorJump, setFloorJump] = useState('');
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
+  const [inPushZone, setInPushZone] = useState(false);
+
+  // Pull-to-refresh inside article reader to fetch latest pushes
+  const ptr = usePullToRefresh({
+    target: scrollEl,
+    onRefresh,
+    refreshing: loading,
+    enabled: Boolean(article) && lightboxIdx === null,
+  });
+
+  // Swipe right anywhere in mobile reader to return to article list
+  const swipeBack = useSwipeBack({
+    target: readerRootEl,
+    onBack: () => onBack?.(),
+    enabled: Boolean(showBackButton && onBack) && lightboxIdx === null,
+    edgeOnly: false,
+  });
 
   // Quick Push Composer state
   const [pushType, setPushType] = useState<PushType>('push');
@@ -104,8 +124,9 @@ export function ArticleReader({
     setFloorJump('');
     setShowAuthorMenu(false);
     setPushFeedback(null);
-    scrollRef.current?.scrollTo({ top: 0 });
-  }, [article?.id, article?.board]);
+    setInPushZone(false);
+    scrollEl?.scrollTo({ top: 0 });
+  }, [article?.id, article?.board, scrollEl]);
 
   const blockedSet = useMemo(
     () => new Set(blockedAuthors.map((a) => a.toLowerCase())),
@@ -241,7 +262,7 @@ export function ArticleReader({
         </div>
         <h2 className="text-lg font-bold text-[var(--text-primary)]">選擇一篇文章開始閱讀</h2>
         <p className="mt-2 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
-          MinPtt 專注純淨、零廣告的閱讀體驗。支援自動開圖、整篇相冊、只看原 PO、推文 ID 追蹤、同標題討論串與即時 PTT WebSocket 推文。
+          MinPtt 專注純淨、零廣告的閱讀體驗。支援自動開圖、整篇相冊、只看原 PO、推文 ID 追蹤、同標題討論串與即時推文。
         </p>
         <div className="mt-5 flex flex-wrap justify-center gap-2 text-[11px] text-[var(--text-muted)]">
           <span className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 ring-1 ring-[var(--border-subtle)]">
@@ -253,9 +274,6 @@ export function ArticleReader({
           <span className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 ring-1 ring-[var(--border-subtle)]">
             g 跳至推文區
           </span>
-          <span className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 ring-1 ring-[var(--border-subtle)]">
-            t BBS 終端機
-          </span>
         </div>
       </div>
     );
@@ -266,15 +284,33 @@ export function ArticleReader({
   const byteLimit = 46;
 
   return (
-    <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
+    <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
+      <SwipeBackEdgeBadge
+        offsetX={swipeBack.offsetX}
+        progress={swipeBack.progress}
+        label="返回列表"
+      />
+
+      <div
+        style={
+          swipeBack.offsetX > 0
+            ? {
+                transform: `translate3d(${Math.round(swipeBack.offsetX * 0.32)}px, 0, 0)`,
+                transition: swipeBack.isSwiping ? 'none' : 'transform 180ms ease-out',
+              }
+            : undefined
+        }
+        className="relative flex h-full flex-col bg-[var(--bg-app)]"
+      >
+
       {/* Sticky Top Reader Bar */}
-      <div className="pt-safe z-10 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 backdrop-blur-md">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="pt-safe z-10 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {showBackButton && (
             <button
               type="button"
               onClick={onBack}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-hover)] md:hidden"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:hidden"
               title="返回列表"
               aria-label="返回列表"
             >
@@ -287,7 +323,7 @@ export function ArticleReader({
                 type="button"
                 onClick={() => onSelectBoard?.(article.board)}
                 title={`前往 ${article.board} 看板`}
-                className="shrink-0 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--accent-soft)]"
+                className="shrink-0 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
               >
                 {article.board}
               </button>
@@ -302,18 +338,26 @@ export function ArticleReader({
                   {article.aid}
                 </button>
               )}
+              {/* Tap empty header bar space to jump to top (classic iOS habit) */}
+              <button
+                type="button"
+                aria-label="回到頂部"
+                onClick={() => scrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="h-8 flex-1"
+              />
             </>
           )}
         </div>
 
         {article && (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {article.cleanTitle && (
               <button
                 type="button"
                 onClick={() => onSearchInBoard(`thread:${article.cleanTitle}`, article.board)}
                 title="搜尋同標題討論串"
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                aria-label="搜尋同標題討論串"
+                className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
               >
                 <Layers className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
                 <span className="hidden sm:inline">同標題串</span>
@@ -324,7 +368,8 @@ export function ArticleReader({
                 type="button"
                 onClick={() => setLightboxIdx(0)}
                 title="開啟本文＋推文完整相冊"
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                aria-label="開啟相冊"
+                className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
               >
                 <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
                 <span className="font-mono-num">{article.media.length}</span>
@@ -342,7 +387,8 @@ export function ArticleReader({
                 })
               }
               title={bookmarked ? '取消收藏' : '收藏文章'}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-[var(--bg-hover)] ${
+              aria-label={bookmarked ? '取消收藏' : '收藏文章'}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
                 bookmarked ? 'text-amber-400' : 'text-[var(--text-secondary)]'
               }`}
             >
@@ -353,7 +399,8 @@ export function ArticleReader({
               target="_blank"
               rel="noopener noreferrer"
               title="在 ptt.cc 開啟原文"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+              aria-label="在 ptt.cc 開啟原文"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
             >
               <ExternalLink className="h-4 w-4" />
             </a>
@@ -361,7 +408,8 @@ export function ArticleReader({
               type="button"
               onClick={onRefresh}
               title="重新整理推文"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+              aria-label="重新整理推文"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -369,8 +417,24 @@ export function ArticleReader({
         )}
       </div>
 
-      {/* Scrollable Content */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
+      {/* Scrollable Content (Pull-to-Refresh for pushes) */}
+      <div
+        ref={setScrollEl}
+        onScroll={(e) => {
+          const scroller = e.currentTarget;
+          const pushEl = pushSectionRef.current;
+          if (!pushEl) return;
+          const threshold = pushEl.offsetTop - scroller.clientHeight * 0.45;
+          const nextInPush = scroller.scrollTop >= Math.max(120, threshold);
+          setInPushZone((prev) => (prev === nextInPush ? prev : nextInPush));
+        }}
+        className="flex-1 overflow-y-auto overscroll-y-contain"
+      >
+        <PullToRefreshIndicator
+          pullDistance={ptr.pullDistance}
+          state={ptr.state}
+          isDragging={ptr.isDragging}
+        />
         {loading && !article && (
           <div className="mx-auto max-w-3xl space-y-4 p-5">
             <div className="h-7 w-4/5 animate-pulse rounded-lg bg-[var(--bg-elevated)]" />
@@ -427,7 +491,7 @@ export function ArticleReader({
                         type="button"
                         onClick={() => {
                           setShowAuthorMenu(false);
-                          onSearchInBoard(`author:${article.authorId}`);
+                          onSearchInBoard(`author:${article.authorId}`, article.board);
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
@@ -553,7 +617,7 @@ export function ArticleReader({
                       value={floorJump}
                       onChange={(e) => setFloorJump(e.target.value)}
                       placeholder="跳樓層"
-                      className="font-mono-num w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      className="font-mono-num w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-[11px]"
                     />
                     <button
                       type="submit"
@@ -694,9 +758,37 @@ export function ArticleReader({
         )}
       </div>
 
+      {/* Mobile Floating Quick-Jump Pill (Jump to Pushes / Back to Top) */}
+      {article && (
+        <button
+          type="button"
+          onClick={() => {
+            if (inPushZone) {
+              scrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+              pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+            }
+          }}
+          aria-label={inPushZone ? '回到頂部' : '跳至推文區'}
+          className="fixed right-3 bottom-[calc(env(safe-area-inset-bottom,0px)*0.45+62px)] z-20 inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95 sm:hidden"
+        >
+          {inPushZone ? (
+            <>
+              <ArrowUp className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+              <span>頂部</span>
+            </>
+          ) : (
+            <>
+              <ArrowDown className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+              <span>推文{article.stats.total > 0 ? ` (${article.stats.total})` : ''}</span>
+            </>
+          )}
+        </button>
+      )}
+
       {/* Sticky Bottom Quick Push & JPTT-style Action Bar */}
       {article && (
-        <div className="pb-safe border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 backdrop-blur-md">
+        <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
           {pushFeedback && (
             <div
               className={`mb-2 flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
@@ -706,21 +798,9 @@ export function ArticleReader({
               }`}
             >
               <span>{pushFeedback.text}</span>
-              <div className="flex items-center gap-2">
-                {pushFeedback.kind === 'err' && (
-                  <button
-                    type="button"
-                    onClick={onOpenTerminal}
-                    className="inline-flex items-center gap-1 font-semibold underline"
-                  >
-                    <Terminal className="h-3 w-3" />
-                    開終端機
-                  </button>
-                )}
-                <button type="button" onClick={() => setPushFeedback(null)}>
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <button type="button" onClick={() => setPushFeedback(null)}>
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 
@@ -729,7 +809,7 @@ export function ArticleReader({
             <div className="hidden shrink-0 items-center gap-1 sm:flex">
               <button
                 type="button"
-                onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+                onClick={() => scrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
                 title="回到頂部"
                 className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
@@ -784,9 +864,9 @@ export function ArticleReader({
                   placeholder={
                     bbs.status === 'logged_in'
                       ? `以 ${bbs.username} 推文...`
-                      : '輸入推文（送出時登入）...'
+                      : '輸入推文...'
                   }
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-12 pl-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-12 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
                 <span
                   className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] ${
@@ -809,6 +889,8 @@ export function ArticleReader({
           </div>
         </div>
       )}
+
+      </div>
 
       {/* Full-Screen Media Album Lightbox */}
       {article && lightboxIdx !== null && article.media.length > 0 && (

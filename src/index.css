@@ -105,6 +105,8 @@ body,
     "Segoe UI", Roboto, sans-serif;
   overflow: hidden;
   overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -120,6 +122,9 @@ body,
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pb-safe-nav {
+  padding-bottom: max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
 }
 
 /* PTT ANSI colors in modern article reader */

@@ -3,8 +3,8 @@ import {
   Compass,
   Flame,
   List,
+  Mail,
   Settings,
-  Terminal,
   User,
   X,
 } from 'lucide-react';
@@ -24,11 +24,11 @@ import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import { ArticleReader } from './components/Reader/ArticleReader';
 import { LoginModal } from './components/Terminal/LoginModal';
-import { BbsTerminalModal } from './components/Terminal/BbsTerminalModal';
+import { MailPanel } from './components/Mail/MailPanel';
 import { SettingsPanel } from './components/Settings/SettingsPanel';
 import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
 
-type MobileScreen = 'boards' | 'articles' | 'reader' | 'settings';
+type MobileScreen = 'boards' | 'articles' | 'reader' | 'mail' | 'settings';
 
 interface SelectedArticleRef {
   board: string;
@@ -93,8 +93,10 @@ function MinPttAppShell() {
   );
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [mailModalOpen, setMailModalOpen] = useState(false);
+  const [unreadMailCount, setUnreadMailCount] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [listScrollTopTick, setListScrollTopTick] = useState(0);
 
   const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
   const selectedArticleKey = selectedArticle
@@ -364,10 +366,10 @@ function MinPttAppShell() {
     if (!isNativeApp()) return;
     let handle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('backButton', () => {
-      if (terminalOpen) {
-        setTerminalOpen(false);
-      } else if (loginOpen) {
+      if (loginOpen) {
         setLoginOpen(false);
+      } else if (mailModalOpen) {
+        setMailModalOpen(false);
       } else if (settingsOpen) {
         setSettingsOpen(false);
       } else if (tabletDrawerOpen) {
@@ -375,7 +377,11 @@ function MinPttAppShell() {
       } else if (mobileScreen === 'reader') {
         setMobileScreen('articles');
         setSelectedArticle(null);
-      } else if (mobileScreen === 'settings' || mobileScreen === 'boards') {
+      } else if (
+        mobileScreen === 'settings' ||
+        mobileScreen === 'boards' ||
+        mobileScreen === 'mail'
+      ) {
         setMobileScreen('articles');
       } else {
         CapApp.exitApp().catch(() => {});
@@ -386,12 +392,12 @@ function MinPttAppShell() {
     return () => {
       handle?.remove().catch(() => {});
     };
-  }, [terminalOpen, loginOpen, settingsOpen, tabletDrawerOpen, mobileScreen]);
+  }, [loginOpen, mailModalOpen, settingsOpen, tabletDrawerOpen, mobileScreen]);
 
   // Global desktop keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (loginOpen || terminalOpen || settingsOpen) return;
+      if (loginOpen || mailModalOpen || settingsOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -420,8 +426,6 @@ function MinPttAppShell() {
         }
       } else if (e.key === 'g') {
         document.getElementById('minptt-pushes')?.scrollIntoView({ behavior: 'smooth' });
-      } else if (e.key === 't') {
-        setTerminalOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -433,7 +437,7 @@ function MinPttAppShell() {
     selectedBoard,
     activeQuery,
     loginOpen,
-    terminalOpen,
+    mailModalOpen,
     settingsOpen,
     loadArticle,
     loadBoard,
@@ -463,13 +467,12 @@ function MinPttAppShell() {
               onSelectBoard={handleSelectBoard}
               onSelectBookmark={handleSelectBookmark}
               onRefreshHot={() => loadHot(true)}
-              onOpenTerminal={() => setTerminalOpen(true)}
               onOpenLogin={() => setLoginOpen(true)}
             />
           </div>
 
-          {/* Desktop Sidebar Bottom Account & Settings Dock */}
-          <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
+          {/* Desktop Sidebar Bottom Account, Mail & Settings Dock */}
+          <div className="flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
             <button
               type="button"
               onClick={() => setLoginOpen(true)}
@@ -483,6 +486,17 @@ function MinPttAppShell() {
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {bbs.status === 'logged_in' && bbs.username ? bbs.username : '登入 PTT 帳號'}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMailModalOpen(true)}
+              title="PTT 站內信箱"
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <Mail className="h-4 w-4" />
+              {unreadMailCount > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-400" />
+              )}
             </button>
             <button
               type="button"
@@ -510,10 +524,6 @@ function MinPttAppShell() {
                   onSelectBoard={handleSelectBoard}
                   onSelectBookmark={handleSelectBookmark}
                   onRefreshHot={() => loadHot(true)}
-                  onOpenTerminal={() => {
-                    setTabletDrawerOpen(false);
-                    setTerminalOpen(true);
-                  }}
                   onOpenLogin={() => {
                     setTabletDrawerOpen(false);
                     setLoginOpen(true);
@@ -531,6 +541,20 @@ function MinPttAppShell() {
                 >
                   <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
                   {bbs.status === 'logged_in' && bbs.username ? bbs.username : '登入 PTT'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabletDrawerOpen(false);
+                    setMailModalOpen(true);
+                  }}
+                  title="PTT 信箱"
+                  className="relative rounded-xl bg-[var(--bg-elevated)] p-2 text-[var(--text-secondary)]"
+                >
+                  <Mail className="h-4 w-4" />
+                  {unreadMailCount > 0 && (
+                    <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-rose-400" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -573,8 +597,17 @@ function MinPttAppShell() {
               onSelectBoard={handleSelectBoard}
               onSelectBookmark={handleSelectBookmark}
               onRefreshHot={() => loadHot(true)}
-              onOpenTerminal={() => setTerminalOpen(true)}
               onOpenLogin={() => setLoginOpen(true)}
+            />
+          </div>
+        )}
+
+        {/* Mobile Fullscreen Mail Screen (< md) */}
+        {mobileScreen === 'mail' && (
+          <div className="h-full w-full md:hidden">
+            <MailPanel
+              onOpenLogin={() => setLoginOpen(true)}
+              onUnreadCountChange={setUnreadMailCount}
             />
           </div>
         )}
@@ -582,7 +615,11 @@ function MinPttAppShell() {
         {/* Mobile Fullscreen Settings Screen (< md) */}
         {mobileScreen === 'settings' && (
           <div className="h-full w-full md:hidden">
-            <SettingsPanel open={true} asModal={false} />
+            <SettingsPanel
+              open={true}
+              asModal={false}
+              onOpenLogin={() => setLoginOpen(true)}
+            />
           </div>
         )}
 
@@ -608,6 +645,8 @@ function MinPttAppShell() {
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
+            isVisible={mobileScreen === 'articles'}
+            scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
             onOpenHotFeed={() => handleSelectBoard(HOT_ARTICLES_BOARD)}
             onOpenBoardsDrawer={() => {
@@ -650,14 +689,13 @@ function MinPttAppShell() {
             onSearchInBoard={handleSearchInBoard}
             onSelectBoard={handleSelectBoard}
             onOpenLogin={() => setLoginOpen(true)}
-            onOpenTerminal={() => setTerminalOpen(true)}
           />
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (< md, hidden when reading an article so Push Composer takes bottom edge) */}
+      {/* Mobile Bottom Navigation Bar (< md, compact safe-area spacing) */}
       {mobileScreen !== 'reader' && (
-        <nav className="pb-safe grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md md:hidden">
+        <nav className="pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md md:hidden">
           {[
             {
               id: 'boards',
@@ -671,28 +709,28 @@ function MinPttAppShell() {
               label: isHotFeed ? '熱門文章' : selectedBoard,
               icon: isHotFeed ? Flame : List,
               active: mobileScreen === 'articles',
-              onClick: () => setMobileScreen('articles'),
+              onClick: () => {
+                if (mobileScreen === 'articles') {
+                  setListScrollTopTick((n) => n + 1);
+                } else {
+                  setMobileScreen('articles');
+                }
+              },
             },
             {
-              id: 'account',
-              label: bbs.status === 'logged_in' ? '已登入' : '帳號',
-              icon: User,
-              active: loginOpen,
-              dot: bbs.status === 'logged_in',
-              onClick: () => setLoginOpen(true),
-            },
-            {
-              id: 'terminal',
-              label: '終端機',
-              icon: Terminal,
-              active: terminalOpen,
-              onClick: () => setTerminalOpen(true),
+              id: 'mail',
+              label: '信箱',
+              icon: Mail,
+              active: mobileScreen === 'mail',
+              dotColor: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
+              onClick: () => setMobileScreen('mail'),
             },
             {
               id: 'settings',
               label: '設定',
               icon: Settings,
               active: mobileScreen === 'settings',
+              dotColor: bbs.status === 'logged_in' ? 'bg-emerald-400' : undefined,
               onClick: () => setMobileScreen('settings'),
             },
           ].map((item) => (
@@ -700,14 +738,16 @@ function MinPttAppShell() {
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[10.5px] font-medium transition ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 text-[10.5px] font-medium transition active:scale-95 ${
                 item.active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <div className="relative">
                 <item.icon className="h-5 w-5" />
-                {item.dot && (
-                  <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-emerald-400" />
+                {item.dotColor && (
+                  <span
+                    className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotColor}`}
+                  />
                 )}
               </div>
               <span className="max-w-full truncate px-1">{item.label}</span>
@@ -717,13 +757,24 @@ function MinPttAppShell() {
       )}
 
       {/* Modals */}
-      <LoginModal
-        open={loginOpen}
-        onClose={() => setLoginOpen(false)}
-        onOpenTerminal={() => setTerminalOpen(true)}
+      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
+      {mailModalOpen && (
+        <MailPanel
+          asModal={true}
+          onClose={() => setMailModalOpen(false)}
+          onOpenLogin={() => {
+            setMailModalOpen(false);
+            setLoginOpen(true);
+          }}
+          onUnreadCountChange={setUnreadMailCount}
+        />
+      )}
+      <SettingsPanel
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onOpenLogin={() => setLoginOpen(true)}
+        asModal={true}
       />
-      <BbsTerminalModal open={terminalOpen} onClose={() => setTerminalOpen(false)} />
-      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} asModal={true} />
     </div>
   );
 }
