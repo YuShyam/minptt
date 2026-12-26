@@ -538,7 +538,7 @@ export function MailPanel({
                     disabled={loadingList}
                     title="重新整理信箱"
                     aria-label="重新整理信箱"
-                    className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                    className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
                   >
                     <RefreshCw className={`h-4 w-4 ${loadingList ? 'animate-spin' : ''}`} />
                   </button>

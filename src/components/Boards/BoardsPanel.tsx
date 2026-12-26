@@ -185,43 +185,32 @@ export function BoardsPanel({
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)]">
-      {/* Brand + Account Header */}
-      <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+      {/* Desktop / Tablet Sidebar Brand Header (hidden on mobile to maximize board list space) */}
+      <div className="pt-safe hidden items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 md:flex">
         <div className="flex items-center gap-2.5">
           <img
             src={`${import.meta.env.BASE_URL}favicon.svg`}
             alt="MinPtt"
-            className="h-8 w-8 shrink-0 rounded-xl shadow-sm"
+            className="h-7 w-7 shrink-0 rounded-lg shadow-xs"
           />
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-base font-bold tracking-tight text-[var(--text-primary)]">
-                MinPtt
-              </span>
-            </div>
-            <p className="text-[0.6875rem] text-[var(--text-muted)]">
-              {bbs.isAuthenticated && bbs.username
-                ? `已登入 · ${bbs.username}`
-                : '免登入極速閱讀'}
-            </p>
-          </div>
+          <span className="text-base font-bold tracking-tight text-[var(--text-primary)]">
+            MinPtt
+          </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onRefreshHot}
-            title="重新整理熱門看板"
-            aria-label="重新整理熱門看板"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
-          >
-            <RefreshCw className={`h-4 w-4 ${loadingHot ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onRefreshHot}
+          title="重新整理熱門看板"
+          aria-label="重新整理熱門看板"
+          className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+        >
+          <RefreshCw className={`h-4 w-4 ${loadingHot ? 'animate-spin' : ''}`} />
+        </button>
       </div>
 
-      {/* Quick Hot Articles Entry */}
-      <div className="px-3 pt-3">
+      {/* Quick Hot Articles Entry (Desktop / Tablet only; mobile has dedicated bottom nav tab) */}
+      <div className="hidden px-3 pt-3 md:block">
         <button
           type="button"
           onClick={() => onSelectBoard(HOT_ARTICLES_BOARD)}
@@ -247,6 +236,9 @@ export function BoardsPanel({
           </span>
         </button>
       </div>
+
+      {/* Mobile safe-area spacer above segmented tabs */}
+      <div className="pt-safe md:hidden" />
 
       {/* Segmented Tabs */}
       <div className="px-3 pt-2.5">
