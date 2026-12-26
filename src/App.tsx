@@ -17,6 +17,7 @@ import type {
 import { HOT_ARTICLES_BOARD } from '../shared/types';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
+import { dispatchBackButton } from './lib/backButton';
 import { pttBbsSession } from './bbs/session';
 import {
   fetchArticleDetail,
@@ -403,38 +404,59 @@ function MinPttAppShell() {
     };
   }, []);
 
-  // Android hardware back button handling in Capacitor native shell
+  // Android hardware / gesture back button handling in Capacitor native shell.
+  // Registered ONCE on mount via a ref so rapid back presses never hit an
+  // unregister/re-register gap, and never exits the app when reaching the root feed.
+  const backHandlerRef = useRef<() => void>(() => {});
+  backHandlerRef.current = () => {
+    if (loginOpen) {
+      setLoginOpen(false);
+      return;
+    }
+    if (dispatchBackButton()) {
+      return;
+    }
+    if (mailModalOpen) {
+      setMailModalOpen(false);
+    } else if (settingsOpen) {
+      setSettingsOpen(false);
+    } else if (tabletDrawerOpen) {
+      setTabletDrawerOpen(false);
+    } else if (mobileScreen === 'reader') {
+      setMobileScreen('articles');
+      setSelectedArticle(null);
+    } else if (mobileScreen === 'articles') {
+      if (activeQuery) {
+        setActiveQuery('');
+      } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
+        setMobileScreen('boards');
+      } else {
+        // Already at root Hot Articles feed: scroll back to top, never exit the app
+        setListScrollTopTick((n) => n + 1);
+      }
+    } else if (
+      mobileScreen === 'settings' ||
+      mobileScreen === 'boards' ||
+      mobileScreen === 'mail'
+    ) {
+      setSelectedBoard(HOT_ARTICLES_BOARD);
+      setActiveQuery('');
+      setMobileScreen('articles');
+    }
+  };
+
   useEffect(() => {
     if (!isNativeApp()) return;
     let handle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('backButton', () => {
-      if (loginOpen) {
-        setLoginOpen(false);
-      } else if (mailModalOpen) {
-        setMailModalOpen(false);
-      } else if (settingsOpen) {
-        setSettingsOpen(false);
-      } else if (tabletDrawerOpen) {
-        setTabletDrawerOpen(false);
-      } else if (mobileScreen === 'reader') {
-        setMobileScreen('articles');
-        setSelectedArticle(null);
-      } else if (
-        mobileScreen === 'settings' ||
-        mobileScreen === 'boards' ||
-        mobileScreen === 'mail'
-      ) {
-        setMobileScreen('articles');
-      } else {
-        CapApp.exitApp().catch(() => {});
-      }
+      backHandlerRef.current();
     }).then((h) => {
       handle = h;
     });
     return () => {
       handle?.remove().catch(() => {});
     };
-  }, [loginOpen, mailModalOpen, settingsOpen, tabletDrawerOpen, mobileScreen]);
+  }, []);
 
   // Global desktop keyboard shortcuts
   useEffect(() => {

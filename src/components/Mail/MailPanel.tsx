@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -17,6 +17,7 @@ import type { MailDetail, MailSummary } from '../../../shared/types';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { openExternalUrl } from '../../native/pttNative';
+import { useBackHandler } from '../../lib/backButton';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
   PullToRefreshIndicator,
@@ -103,6 +104,7 @@ export function MailPanel({
 
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
+  const inboxReqSeqRef = useRef(0);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -117,21 +119,28 @@ export function MailPanel({
       const cached = pttBbsSession.getCachedMailList();
       if (!force && cached.mails.length > 0 && Date.now() - cached.updatedAt < MAIL_STALE_MS) {
         setMails(cached.mails);
+        setListError(null);
         onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
         return;
       }
 
+      const seq = ++inboxReqSeqRef.current;
       setLoadingList(true);
       setListError(null);
       try {
-        // Fast 1-page fetch (~350ms for latest 20 mails)
+        // Fast 1-page fetch (~350ms for latest 20 mails); deduplicated & queued inside session
         const items = await pttBbsSession.fetchMailList(1);
+        if (seq !== inboxReqSeqRef.current) return;
         setMails(items);
+        setListError(null);
         onUnreadCountChange?.(items.filter((m) => m.isUnread).length);
       } catch (err) {
+        if (seq !== inboxReqSeqRef.current) return;
         setListError(err instanceof Error ? err.message : '無法讀取站內信');
       } finally {
-        setLoadingList(false);
+        if (seq === inboxReqSeqRef.current) {
+          setLoadingList(false);
+        }
       }
     },
     [onUnreadCountChange],
@@ -153,26 +162,29 @@ export function MailPanel({
     }
   };
 
-  // Load inbox once authenticated (or silently kick off auto-login if credentials are saved)
+  const isDisconnected = bbs.status === 'disconnected';
+
+  // Load inbox once authenticated (does NOT re-trigger when status toggles logged_in <-> busy)
   useEffect(() => {
     if (isAuthenticated) {
       const cached = pttBbsSession.getCachedMailList();
       if (cached.mails.length > 0) {
         setMails(cached.mails);
+        setListError(null);
         onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
       }
       if (cached.mails.length === 0 || Date.now() - cached.updatedAt >= MAIL_STALE_MS) {
         void loadInbox(false);
       }
-    } else if (bbs.hasSavedCredentials && bbs.status === 'disconnected') {
+    } else if (bbs.hasSavedCredentials && isDisconnected) {
       void pttBbsSession.tryAutoLogin(true);
-    } else if (!isConnecting && bbs.status === 'disconnected' && !bbs.hasSavedCredentials) {
+    } else if (!isConnecting && isDisconnected && !bbs.hasSavedCredentials) {
       setMails([]);
       setSelectedMail(null);
       setMailDetail(null);
       onUnreadCountChange?.(0);
     }
-  }, [isAuthenticated, isConnecting, bbs.status, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
+  }, [isAuthenticated, isConnecting, isDisconnected, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
@@ -205,6 +217,17 @@ export function MailPanel({
     onBack: handleCloseReader,
     enabled: Boolean(selectedMail) && !composeOpen,
     edgeOnly: false,
+  });
+
+  // Android back-button sub-views in priority order (compose > delete confirm > mail detail)
+  useBackHandler(Boolean(selectedMail), () => {
+    handleCloseReader();
+  });
+  useBackHandler(confirmDelete, () => {
+    setConfirmDelete(false);
+  });
+  useBackHandler(composeOpen, () => {
+    setComposeOpen(false);
   });
 
   const handleOpenMail = async (mail: MailSummary) => {
@@ -494,7 +517,7 @@ export function MailPanel({
             </div>
           </div>
 
-          {!isAuthenticated && (isConnecting || bbs.hasSavedCredentials) ? (
+          {!isAuthenticated && (isConnecting || (bbs.hasSavedCredentials && isDisconnected)) ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--text-secondary)]">
               <Loader2 className="h-6 w-6 animate-spin text-[var(--accent-strong)]" />
               <span>正在連線至 PTT 信箱…</span>

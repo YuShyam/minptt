@@ -25,6 +25,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
+import { useBackHandler } from '../../lib/backButton';
 import { AutoImage, ImageLightbox, YouTubeCard } from './MediaWidgets';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
@@ -289,6 +290,20 @@ export function ArticleReader({
     onBack: () => onBack?.(),
     enabled: Boolean(showBackButton && onBack) && lightboxIdx === null,
     edgeOnly: false,
+  });
+
+  // Android back-button overlays in priority order (LIFO: lightbox > menus > user filter)
+  useBackHandler(filterUserId !== null, () => {
+    setFilterUserId(null);
+  });
+  useBackHandler(showAuthorMenu, () => {
+    setShowAuthorMenu(false);
+  });
+  useBackHandler(showMoreMenu, () => {
+    setShowMoreMenu(false);
+  });
+  useBackHandler(lightboxIdx !== null, () => {
+    setLightboxIdx(null);
   });
 
   // Track article transitions & record baseline floor for "new pushes" highlight

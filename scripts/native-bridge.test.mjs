@@ -77,4 +77,10 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(regIdx).toBeGreaterThan(-1);
     expect(superIdx).toBeGreaterThan(regIdx);
   });
+
+  it('App.tsx handles Android backButton on a stable mount listener and never exits the app', () => {
+    const app = readFileSync(join(root, 'src/App.tsx'), 'utf8');
+    expect(app).toContain("CapApp.addListener('backButton'");
+    expect(app).not.toContain('exitApp(');
+  });
 });

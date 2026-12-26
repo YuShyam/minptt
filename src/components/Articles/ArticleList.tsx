@@ -21,6 +21,7 @@ import type {
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
+import { useBackHandler } from '../../lib/backButton';
 import { useAppStore } from '../../store/useAppStore';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
@@ -136,6 +137,17 @@ export function ArticleList({
     onBack: () => onOpenBoardsDrawer?.(),
     enabled: Boolean(onOpenBoardsDrawer),
     edgeOnly: true,
+  });
+
+  // Android back closes open search bar & clears active search query instead of leaving the board
+  useBackHandler(isVisible && searchOpen, () => {
+    setSearchOpen(false);
+    if (isHotFeed) {
+      setLocalHotFilter('');
+    } else {
+      setSearchInput('');
+      if (activeQuery) onSearch('');
+    }
   });
 
   // Restore saved scroll position when returning from Reader on mobile

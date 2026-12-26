@@ -57,6 +57,8 @@ export class PttBbsSession {
   private listeners = new Set<Listener>();
   private screenWaiters: Array<() => void> = [];
   private opLock = false;
+  private opQueue: Promise<void> = Promise.resolve();
+  private inFlightMailList: Promise<MailSummary[]> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private autoLoginPromise: Promise<boolean> | null = null;
 
@@ -123,6 +125,34 @@ export class PttBbsSession {
     this.cachedMailUpdatedAt = 0;
     this.cachedMailDetails.clear();
     this.cachedMailOwner = null;
+    this.inFlightMailList = null;
+  }
+
+  /**
+   * Runs interactive BBS operations strictly sequentially on a FIFO queue
+   * instead of rejecting concurrent calls with a busy error banner.
+   */
+  private runQueuedOp<T>(busyMessage: string, fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      await this.ensureAuthenticated();
+      this.opLock = true;
+      this.setStatus('busy', busyMessage);
+      try {
+        return await fn();
+      } finally {
+        this.opLock = false;
+        if (this.authenticated && this.status === 'busy') {
+          this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+        }
+      }
+    };
+
+    const resultPromise = this.opQueue.then(run, run);
+    this.opQueue = resultPromise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return resultPromise;
   }
 
   private emit(): void {
@@ -661,48 +691,41 @@ export class PttBbsSession {
   }
 
   async fetchFavorites(): Promise<string[]> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
+    return this.runQueuedOp('正在同步 PTT 我的最愛...', async () => {
+      try {
+        await this.ensureMainMenu();
+        this.sendRaw('f\r');
+        await this.waitForCondition((t) => t.includes('【我的最愛】') || t.includes('看板列表'), 6_000);
+        await this.delay(140);
 
-    this.opLock = true;
-    this.setStatus('busy', '正在同步 PTT 我的最愛...');
-    try {
-      await this.ensureMainMenu();
-      this.sendRaw('f\r');
-      await this.waitForCondition((t) => t.includes('【我的最愛】') || t.includes('看板列表'), 6_000);
-      await this.delay(140);
+        const collected = new Set<string>();
+        const boardRowRegex = /^\s*[●ˇ\s]*\d+\s+[ˇ●\s]*([A-Za-z0-9_.-]{2,24})\s+/;
 
-      const collected = new Set<string>();
-      const boardRowRegex = /^\s*[●ˇ\s]*\d+\s+[ˇ●\s]*([A-Za-z0-9_.-]{2,24})\s+/;
-
-      for (let page = 0; page < 4; page++) {
-        const beforeCount = collected.size;
-        for (let r = 3; r <= 22; r++) {
-          const line = this.screen.getLineText(r);
-          const m = boardRowRegex.exec(line);
-          if (m && !['目錄', '分隔線'].includes(m[1])) {
-            collected.add(m[1]);
+        for (let page = 0; page < 4; page++) {
+          const beforeCount = collected.size;
+          for (let r = 3; r <= 22; r++) {
+            const line = this.screen.getLineText(r);
+            const m = boardRowRegex.exec(line);
+            if (m && !['目錄', '分隔線'].includes(m[1])) {
+              collected.add(m[1]);
+            }
+          }
+          const snap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          const afterText = await this.waitForScreenUpdate(snap, 800);
+          if (!afterText.includes('【我的最愛】') || (page > 0 && collected.size === beforeCount)) {
+            break;
           }
         }
-        const snap = this.screen.getPlainText();
-        this.sendRaw(' ');
-        const afterText = await this.waitForScreenUpdate(snap, 800);
-        if (!afterText.includes('【我的最愛】') || (page > 0 && collected.size === beforeCount)) {
-          break;
-        }
-      }
 
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已同步 ${collected.size} 個最愛看板`);
-      return Array.from(collected);
-    } catch (err) {
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已同步 ${collected.size} 個最愛看板`);
+        return Array.from(collected);
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
   }
 
   /**
@@ -716,126 +739,119 @@ export class PttBbsSession {
     text: string,
     onProgress?: (sent: number, total: number) => void,
   ): Promise<number> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
     const chunks = splitPushText(text, 46);
     if (chunks.length === 0) {
       throw new Error('推文內容不可為空');
     }
 
-    this.opLock = true;
-    this.setStatus('busy', `正在前往 ${board} 板推文...`);
+    return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
+      try {
+        await this.ensureMainMenu();
 
-    try {
-      await this.ensureMainMenu();
+        this.sendRaw('s');
+        await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
+        const beforeEnter = this.screen.getPlainText();
+        this.sendRaw(`${board}\r`);
+        await this.waitForScreenUpdate(beforeEnter, 1_500);
 
-      this.sendRaw('s');
-      await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
-      const beforeEnter = this.screen.getPlainText();
-      this.sendRaw(`${board}\r`);
-      await this.waitForScreenUpdate(beforeEnter, 1_500);
-
-      for (let i = 0; i < 3; i++) {
-        const t = this.screen.getPlainText();
-        if (t.includes('請按任意鍵繼續')) {
-          this.sendRaw(' ');
-          await this.waitForScreenUpdate(t, 800);
-        } else {
-          break;
-        }
-      }
-
-      const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
-      const beforeAid = this.screen.getPlainText();
-      this.sendRaw(`${aidCmd}\r`);
-      const boardScreen = await this.waitForScreenUpdate(beforeAid, 1_500);
-
-      if (boardScreen.includes('找不到這個文章代碼')) {
-        throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
-      }
-
-      for (let idx = 0; idx < chunks.length; idx++) {
-        const chunk = chunks[idx];
-        const lineType: PushType = idx === 0 ? type : 'arrow';
-        onProgress?.(idx + 1, chunks.length);
-        if (chunks.length > 1) {
-          this.setStatus('busy', `正在送出第 ${idx + 1}/${chunks.length} 行推文...`);
-        }
-
-        let sent = false;
-        for (let attempt = 0; attempt < 2 && !sent; attempt++) {
-          this.sendRaw('X');
-          const promptScreen = await this.waitForCondition(
-            (t) =>
-              t.includes('您覺得這篇文章') ||
-              t.includes('使用 →') ||
-              t.includes('禁止推薦') ||
-              t.includes('太快了') ||
-              t.includes('發文數不足') ||
-              t.includes('登入次數不足') ||
-              t.includes('只加→註解'),
-            6_000,
-          );
-
-          if (
-            promptScreen.includes('禁止推薦') ||
-            promptScreen.includes('發文數不足') ||
-            promptScreen.includes('登入次數不足')
-          ) {
+        for (let i = 0; i < 3; i++) {
+          const t = this.screen.getPlainText();
+          if (t.includes('請按任意鍵繼續')) {
             this.sendRaw(' ');
-            throw new Error('此看板或文章限制推文權限');
+            await this.waitForScreenUpdate(t, 800);
+          } else {
+            break;
           }
-          if (promptScreen.includes('太快了')) {
-            this.sendRaw(' ');
-            if (idx > 0 && attempt === 0) {
-              // Brief cooldown wait before retrying continuation line
-              await this.delay(1400);
-              continue;
-            }
-            throw new Error(
-              idx > 0
-                ? `已送出前 ${idx} 行，後續推文觸發冷卻時間`
-                : '推文冷卻時間尚未結束，請稍候再試',
+        }
+
+        const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
+        const beforeAid = this.screen.getPlainText();
+        this.sendRaw(`${aidCmd}\r`);
+        const boardScreen = await this.waitForScreenUpdate(beforeAid, 1_500);
+
+        if (boardScreen.includes('找不到這個文章代碼')) {
+          throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
+        }
+
+        for (let idx = 0; idx < chunks.length; idx++) {
+          const chunk = chunks[idx];
+          const lineType: PushType = idx === 0 ? type : 'arrow';
+          onProgress?.(idx + 1, chunks.length);
+          if (chunks.length > 1) {
+            this.setStatus('busy', `正在送出第 ${idx + 1}/${chunks.length} 行推文...`);
+          }
+
+          let sent = false;
+          for (let attempt = 0; attempt < 2 && !sent; attempt++) {
+            this.sendRaw('X');
+            const promptScreen = await this.waitForCondition(
+              (t) =>
+                t.includes('您覺得這篇文章') ||
+                t.includes('使用 →') ||
+                t.includes('禁止推薦') ||
+                t.includes('太快了') ||
+                t.includes('發文數不足') ||
+                t.includes('登入次數不足') ||
+                t.includes('只加→註解'),
+              6_000,
             );
+
+            if (
+              promptScreen.includes('禁止推薦') ||
+              promptScreen.includes('發文數不足') ||
+              promptScreen.includes('登入次數不足')
+            ) {
+              this.sendRaw(' ');
+              throw new Error('此看板或文章限制推文權限');
+            }
+            if (promptScreen.includes('太快了')) {
+              this.sendRaw(' ');
+              if (idx > 0 && attempt === 0) {
+                // Brief cooldown wait before retrying continuation line
+                await this.delay(1400);
+                continue;
+              }
+              throw new Error(
+                idx > 0
+                  ? `已送出前 ${idx} 行，後續推文觸發冷卻時間`
+                  : '推文冷卻時間尚未結束，請稍候再試',
+              );
+            }
+
+            if (promptScreen.includes('您覺得這篇文章')) {
+              const choice = lineType === 'push' ? '1' : lineType === 'boo' ? '2' : '3';
+              this.sendRaw(choice);
+              await this.delay(180);
+            }
+
+            this.sendRaw(`${chunk}\r`);
+            const confirmScreen = await this.waitForCondition(
+              (t) => t.includes('確定[y/N]') || t.includes('確定[Y/n]') || t.includes('確定'),
+              5_000,
+            );
+            if (confirmScreen.includes('確定')) {
+              const beforeConfirm = this.screen.getPlainText();
+              this.sendRaw('y\r');
+              await this.waitForScreenUpdate(beforeConfirm, 1_200);
+            }
+            sent = true;
           }
 
-          if (promptScreen.includes('您覺得這篇文章')) {
-            const choice = lineType === 'push' ? '1' : lineType === 'boo' ? '2' : '3';
-            this.sendRaw(choice);
-            await this.delay(180);
+          if (idx + 1 < chunks.length) {
+            await this.delay(750);
           }
-
-          this.sendRaw(`${chunk}\r`);
-          const confirmScreen = await this.waitForCondition(
-            (t) => t.includes('確定[y/N]') || t.includes('確定[Y/n]') || t.includes('確定'),
-            5_000,
-          );
-          if (confirmScreen.includes('確定')) {
-            const beforeConfirm = this.screen.getPlainText();
-            this.sendRaw('y\r');
-            await this.waitForScreenUpdate(beforeConfirm, 1_200);
-          }
-          sent = true;
         }
 
-        if (idx + 1 < chunks.length) {
-          await this.delay(750);
-        }
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `推文已送出至 ${board}`);
+        return chunks.length;
+      } catch (err) {
+        this.sendRaw(`${KEY_LEFT}${KEY_LEFT}`);
+        await this.delay(180);
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
       }
-
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `推文已送出至 ${board}`);
-      return chunks.length;
-    } catch (err) {
-      this.sendRaw(`${KEY_LEFT}${KEY_LEFT}`);
-      await this.delay(180);
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+    });
   }
 
   private async enterMailInbox(): Promise<boolean> {
@@ -865,124 +881,117 @@ export class PttBbsSession {
 
   /**
    * Fetch latest mail list quickly (default 1 page = 20 newest mails in ~350ms,
-   * cached in memory so tab switches are instant).
+   * cached in memory so tab switches are instant and concurrent callers share the same fetch).
    */
   async fetchMailList(pages = 1): Promise<MailSummary[]> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
+    if (this.inFlightMailList) {
+      return this.inFlightMailList;
     }
 
-    this.opLock = true;
-    this.setStatus('busy', '正在同步站內信...');
-    try {
-      const hasMail = await this.enterMailInbox();
-      if (!hasMail) {
-        this.cachedMailList = [];
+    const promise = this.runQueuedOp('正在同步站內信...', async () => {
+      try {
+        const hasMail = await this.enterMailInbox();
+        if (!hasMail) {
+          this.cachedMailList = [];
+          this.cachedMailUpdatedAt = Date.now();
+          this.cachedMailOwner = this.username;
+          return [];
+        }
+
+        const beforeEnd = this.screen.getPlainText();
+        this.sendRaw('$');
+        await this.waitForScreenUpdate(beforeEnd, 450);
+
+        const byIndex = new Map<number, MailSummary>();
+        // Preserve previously loaded older mails when refreshing page 1
+        if (this.cachedMailOwner === this.username) {
+          for (const existing of this.cachedMailList) {
+            byIndex.set(existing.index, existing);
+          }
+        }
+
+        const maxPages = Math.max(1, Math.min(5, pages));
+        let minIdx = Infinity;
+
+        for (let p = 0; p < maxPages; p++) {
+          const rows: string[] = [];
+          for (let r = 3; r <= 22; r++) {
+            rows.push(this.screen.getLineText(r));
+          }
+          const parsed = parseMailListLines(rows);
+          for (const item of parsed) {
+            byIndex.set(item.index, item);
+            if (item.index < minIdx) minIdx = item.index;
+          }
+          if (p + 1 >= maxPages || minIdx <= 1) {
+            break;
+          }
+          const beforePage = this.screen.getPlainText();
+          this.sendRaw(KEY_PAGE_UP);
+          const afterPage = await this.waitForScreenUpdate(beforePage, 900);
+          if (afterPage === beforePage) break;
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
+        this.cachedMailList = list;
         this.cachedMailUpdatedAt = Date.now();
         this.cachedMailOwner = this.username;
-        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-        return [];
+        return list;
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
       }
-
-      const beforeEnd = this.screen.getPlainText();
-      this.sendRaw('$');
-      await this.waitForScreenUpdate(beforeEnd, 450);
-
-      const byIndex = new Map<number, MailSummary>();
-      // Preserve previously loaded older mails when refreshing page 1
-      if (this.cachedMailOwner === this.username) {
-        for (const existing of this.cachedMailList) {
-          byIndex.set(existing.index, existing);
-        }
+    }).finally(() => {
+      if (this.inFlightMailList === promise) {
+        this.inFlightMailList = null;
       }
+    });
 
-      const maxPages = Math.max(1, Math.min(5, pages));
-      let minIdx = Infinity;
-
-      for (let p = 0; p < maxPages; p++) {
-        const rows: string[] = [];
-        for (let r = 3; r <= 22; r++) {
-          rows.push(this.screen.getLineText(r));
-        }
-        const parsed = parseMailListLines(rows);
-        for (const item of parsed) {
-          byIndex.set(item.index, item);
-          if (item.index < minIdx) minIdx = item.index;
-        }
-        if (p + 1 >= maxPages || minIdx <= 1) {
-          break;
-        }
-        const beforePage = this.screen.getPlainText();
-        this.sendRaw(KEY_PAGE_UP);
-        const afterPage = await this.waitForScreenUpdate(beforePage, 900);
-        if (afterPage === beforePage) break;
-      }
-
-      await this.ensureMainMenu().catch(() => {});
-      const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
-      this.cachedMailList = list;
-      this.cachedMailUpdatedAt = Date.now();
-      this.cachedMailOwner = this.username;
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      return list;
-    } catch (err) {
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+    this.inFlightMailList = promise;
+    return promise;
   }
 
   /**
    * Load the next older page of mails right before `beforeIndex`.
    */
   async fetchOlderMails(beforeIndex: number): Promise<MailSummary[]> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
     const target = Math.max(1, beforeIndex - 1);
     if (beforeIndex <= 1) return this.cachedMailList;
 
-    this.opLock = true;
-    this.setStatus('busy', '正在載入更早信件...');
-    try {
-      const hasMail = await this.enterMailInbox();
-      if (!hasMail) return [];
+    return this.runQueuedOp('正在載入更早信件...', async () => {
+      try {
+        const hasMail = await this.enterMailInbox();
+        if (!hasMail) return [];
 
-      const snap = this.screen.getPlainText();
-      this.sendRaw(`${target}\r`);
-      await this.waitForScreenUpdate(snap, 700);
+        const snap = this.screen.getPlainText();
+        this.sendRaw(`${target}\r`);
+        await this.waitForScreenUpdate(snap, 700);
 
-      const rows: string[] = [];
-      for (let r = 3; r <= 22; r++) {
-        rows.push(this.screen.getLineText(r));
-      }
-      const parsed = parseMailListLines(rows);
-      const byIndex = new Map<number, MailSummary>();
-      for (const existing of this.cachedMailList) {
-        byIndex.set(existing.index, existing);
-      }
-      for (const item of parsed) {
-        byIndex.set(item.index, item);
-      }
+        const rows: string[] = [];
+        for (let r = 3; r <= 22; r++) {
+          rows.push(this.screen.getLineText(r));
+        }
+        const parsed = parseMailListLines(rows);
+        const byIndex = new Map<number, MailSummary>();
+        for (const existing of this.cachedMailList) {
+          byIndex.set(existing.index, existing);
+        }
+        for (const item of parsed) {
+          byIndex.set(item.index, item);
+        }
 
-      await this.ensureMainMenu().catch(() => {});
-      const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
-      this.cachedMailList = list;
-      this.cachedMailUpdatedAt = Date.now();
-      this.cachedMailOwner = this.username;
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      return list;
-    } catch (err) {
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+        await this.ensureMainMenu().catch(() => {});
+        const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
+        this.cachedMailList = list;
+        this.cachedMailUpdatedAt = Date.now();
+        this.cachedMailOwner = this.username;
+        return list;
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
   }
 
   async fetchMailDetail(
@@ -998,82 +1007,80 @@ export class PttBbsSession {
       }
     }
 
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
-
-    this.opLock = true;
-    this.setStatus('busy', `正在讀取第 ${index} 封信件...`);
-    try {
-      const hasMail = await this.enterMailInbox();
-      if (!hasMail) {
-        throw new Error('信箱目前沒有信件');
+    return this.runQueuedOp(`正在讀取第 ${index} 封信件...`, async () => {
+      if (!refresh) {
+        const cachedAfterQueue = this.getCachedMailDetail(index);
+        if (cachedAfterQueue) {
+          this.markCachedMailRead(index);
+          return cachedAfterQueue;
+        }
       }
-
-      const beforeJump = this.screen.getPlainText();
-      this.sendRaw(`${index}\r`);
-      await this.waitForScreenUpdate(beforeJump, 500);
-      this.sendRaw('\r');
-
-      await this.waitForCondition(
-        (t) => t.includes('瀏覽 第') || t.includes('100%') || t.includes('作者'),
-        6_000,
-      );
-      await this.delay(80);
-
-      let accumulated: string[] = [];
-      let prevEndLine: number | null = null;
-      let lastFooter = '';
-
-      for (let page = 0; page < 24; page++) {
-        const pageLines: string[] = [];
-        for (let r = 0; r <= 22; r++) {
-          pageLines.push(this.screen.getLineText(r));
-        }
-        const footer = this.screen.getLineText(23);
-        const status = parseMailPagerFooter(footer);
-
-        accumulated = mergePagerPageLines(accumulated, pageLines, prevEndLine, status.startLine);
-        if (status.endLine !== null) {
-          prevEndLine = status.endLine;
+      try {
+        const hasMail = await this.enterMailInbox();
+        if (!hasMail) {
+          throw new Error('信箱目前沒有信件');
         }
 
-        if (status.isEnd || (page > 0 && footer === lastFooter)) {
-          break;
-        }
-        lastFooter = footer;
+        const beforeJump = this.screen.getPlainText();
+        this.sendRaw(`${index}\r`);
+        await this.waitForScreenUpdate(beforeJump, 500);
+        this.sendRaw('\r');
 
-        const beforeNext = this.screen.getPlainText();
-        this.sendRaw(' ');
-        await this.waitForScreenUpdate(beforeNext, 800);
+        await this.waitForCondition(
+          (t) => t.includes('瀏覽 第') || t.includes('100%') || t.includes('作者'),
+          6_000,
+        );
+        await this.delay(80);
+
+        let accumulated: string[] = [];
+        let prevEndLine: number | null = null;
+        let lastFooter = '';
+
+        for (let page = 0; page < 24; page++) {
+          const pageLines: string[] = [];
+          for (let r = 0; r <= 22; r++) {
+            pageLines.push(this.screen.getLineText(r));
+          }
+          const footer = this.screen.getLineText(23);
+          const status = parseMailPagerFooter(footer);
+
+          accumulated = mergePagerPageLines(accumulated, pageLines, prevEndLine, status.startLine);
+          if (status.endLine !== null) {
+            prevEndLine = status.endLine;
+          }
+
+          if (status.isEnd || (page > 0 && footer === lastFooter)) {
+            break;
+          }
+          lastFooter = footer;
+
+          const beforeNext = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(beforeNext, 800);
+        }
+
+        this.sendRaw(KEY_LEFT);
+        await this.delay(100);
+        await this.ensureMainMenu().catch(() => {});
+
+        const parsed = parseMailContent(accumulated, fallback);
+        const detail: MailDetail = {
+          index,
+          author: parsed.author,
+          authorId: parsed.authorId,
+          title: parsed.title,
+          date: parsed.date,
+          lines: parsed.bodyLines,
+        };
+        this.cachedMailDetails.set(index, detail);
+        this.cachedMailOwner = this.username;
+        this.markCachedMailRead(index);
+        return detail;
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
       }
-
-      this.sendRaw(KEY_LEFT);
-      await this.delay(100);
-      await this.ensureMainMenu().catch(() => {});
-
-      const parsed = parseMailContent(accumulated, fallback);
-      const detail: MailDetail = {
-        index,
-        author: parsed.author,
-        authorId: parsed.authorId,
-        title: parsed.title,
-        date: parsed.date,
-        lines: parsed.bodyLines,
-      };
-      this.cachedMailDetails.set(index, detail);
-      this.cachedMailOwner = this.username;
-      this.markCachedMailRead(index);
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      return detail;
-    } catch (err) {
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+    });
   }
 
   async sendMail(params: {
@@ -1082,138 +1089,122 @@ export class PttBbsSession {
     body: string;
     saveCopy?: boolean;
   }): Promise<void> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
     const recipient = params.to.trim();
     const subject = params.subject.replace(/\r?\n/g, ' ').trim();
     const body = params.body.replace(/\r\n/g, '\n');
     if (!recipient) throw new Error('請輸入收件人 PTT ID');
     if (!subject) throw new Error('請輸入信件主旨');
 
-    this.opLock = true;
-    this.setStatus('busy', `正在寄信給 ${recipient}...`);
-    try {
-      await this.ensureMainMenu();
-      this.sendRaw('m\r');
-      await this.waitForCondition(
-        (t) => t.includes('【電子郵件】') || t.includes('(S)end') || t.includes('站內寄信'),
-        6_000,
-      );
-      this.sendRaw('s\r');
-      await this.waitForCondition(
-        (t) => t.includes('收信人') || t.includes('使用者代號'),
-        5_000,
-      );
-      this.sendRaw(`${recipient}\r`);
+    return this.runQueuedOp(`正在寄信給 ${recipient}...`, async () => {
+      try {
+        await this.ensureMainMenu();
+        this.sendRaw('m\r');
+        await this.waitForCondition(
+          (t) => t.includes('【電子郵件】') || t.includes('(S)end') || t.includes('站內寄信'),
+          6_000,
+        );
+        this.sendRaw('s\r');
+        await this.waitForCondition(
+          (t) => t.includes('收信人') || t.includes('使用者代號'),
+          5_000,
+        );
+        this.sendRaw(`${recipient}\r`);
 
-      const afterTo = await this.waitForCondition(
-        (t) =>
-          t.includes('主題') ||
-          t.includes('無此使用者') ||
-          t.includes('拒絕') ||
-          t.includes('信箱已滿') ||
-          t.includes('無法寄信') ||
-          t.includes('【電子郵件】'),
-        5_000,
-      );
-      if (!afterTo.includes('主題')) {
-        if (afterTo.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
-        if (afterTo.includes('拒絕')) throw new Error('對方目前拒收站內信');
-        throw new Error(`找不到使用者「${recipient}」或無法寄信`);
-      }
-
-      this.sendRaw(`${subject}\r`);
-      await this.waitForCondition(
-        (t) =>
-          t.includes('編輯文章') ||
-          t.includes('^X') ||
-          t.includes('Ctrl-X') ||
-          t.includes('第 1 行'),
-        5_000,
-      );
-      await this.delay(140);
-
-      const lines = body.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        this.sendRaw(`${lines[i]}\r`);
-        if (i % 8 === 7) {
-          await this.delay(60);
+        const afterTo = await this.waitForCondition(
+          (t) =>
+            t.includes('主題') ||
+            t.includes('無此使用者') ||
+            t.includes('拒絕') ||
+            t.includes('信箱已滿') ||
+            t.includes('無法寄信') ||
+            t.includes('【電子郵件】'),
+          5_000,
+        );
+        if (!afterTo.includes('主題')) {
+          if (afterTo.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
+          if (afterTo.includes('拒絕')) throw new Error('對方目前拒收站內信');
+          throw new Error(`找不到使用者「${recipient}」或無法寄信`);
         }
-      }
-      await this.delay(140);
 
-      this.sendRaw(KEY_CTRL_X);
-      await this.waitForCondition(
-        (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
-        5_000,
-      );
-      this.sendRaw('s\r');
+        this.sendRaw(`${subject}\r`);
+        await this.waitForCondition(
+          (t) =>
+            t.includes('編輯文章') ||
+            t.includes('^X') ||
+            t.includes('Ctrl-X') ||
+            t.includes('第 1 行'),
+          5_000,
+        );
+        await this.delay(140);
 
-      for (let step = 0; step < 6; step++) {
-        await this.delay(240);
-        const t = this.screen.getPlainText();
-        if (t.includes('【電子郵件】') || t.includes('【主功能表】')) break;
-        if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔')) {
-          this.sendRaw('0\r');
-        } else if (t.includes('自存底稿')) {
-          this.sendRaw(params.saveCopy ? 'y\r' : 'n\r');
-        } else if (t.includes('請按任意鍵繼續')) {
-          this.sendRaw(' ');
+        const lines = body.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          this.sendRaw(`${lines[i]}\r`);
+          if (i % 8 === 7) {
+            await this.delay(60);
+          }
         }
-      }
+        await this.delay(140);
 
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
-    } catch (err) {
-      this.sendRaw(`${KEY_CTRL_X}a\r`);
-      await this.delay(180);
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+        this.sendRaw(KEY_CTRL_X);
+        await this.waitForCondition(
+          (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
+          5_000,
+        );
+        this.sendRaw('s\r');
+
+        for (let step = 0; step < 6; step++) {
+          await this.delay(240);
+          const t = this.screen.getPlainText();
+          if (t.includes('【電子郵件】') || t.includes('【主功能表】')) break;
+          if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔')) {
+            this.sendRaw('0\r');
+          } else if (t.includes('自存底稿')) {
+            this.sendRaw(params.saveCopy ? 'y\r' : 'n\r');
+          } else if (t.includes('請按任意鍵繼續')) {
+            this.sendRaw(' ');
+          }
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
+      } catch (err) {
+        this.sendRaw(`${KEY_CTRL_X}a\r`);
+        await this.delay(180);
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
   }
 
   async deleteMail(index: number): Promise<void> {
-    await this.ensureAuthenticated();
-    if (this.opLock) {
-      throw new Error('正在與 PTT 同步中，請稍候');
-    }
+    return this.runQueuedOp('正在刪除信件...', async () => {
+      try {
+        const hasMail = await this.enterMailInbox();
+        if (!hasMail) return;
 
-    this.opLock = true;
-    this.setStatus('busy', '正在刪除信件...');
-    try {
-      const hasMail = await this.enterMailInbox();
-      if (!hasMail) return;
+        const beforeJump = this.screen.getPlainText();
+        this.sendRaw(`${index}\r`);
+        await this.waitForScreenUpdate(beforeJump, 500);
+        this.sendRaw('d');
+        await this.waitForCondition(
+          (t) => t.includes('確定') || t.includes('[y/N]') || t.includes('[Y/n]'),
+          4_000,
+        );
+        const beforeDel = this.screen.getPlainText();
+        this.sendRaw('y\r');
+        await this.waitForScreenUpdate(beforeDel, 700);
 
-      const beforeJump = this.screen.getPlainText();
-      this.sendRaw(`${index}\r`);
-      await this.waitForScreenUpdate(beforeJump, 500);
-      this.sendRaw('d');
-      await this.waitForCondition(
-        (t) => t.includes('確定') || t.includes('[y/N]') || t.includes('[Y/n]'),
-        4_000,
-      );
-      const beforeDel = this.screen.getPlainText();
-      this.sendRaw('y\r');
-      await this.waitForScreenUpdate(beforeDel, 700);
+        // Update local cache immediately
+        this.cachedMailDetails.delete(index);
+        this.cachedMailList = this.cachedMailList.filter((m) => m.index !== index);
 
-      // Update local cache immediately
-      this.cachedMailDetails.delete(index);
-      this.cachedMailList = this.cachedMailList.filter((m) => m.index !== index);
-
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-    } catch (err) {
-      await this.ensureMainMenu().catch(() => {});
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      throw err;
-    } finally {
-      this.opLock = false;
-    }
+        await this.ensureMainMenu().catch(() => {});
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
   }
 }
 
