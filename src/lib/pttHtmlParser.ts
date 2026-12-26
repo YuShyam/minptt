@@ -12,7 +12,8 @@ import type {
 import { articleIdToAid, extractTitleParts } from '../../shared/aid';
 
 const URL_REGEX = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
-const DIRECT_IMAGE_REGEX = /\.(?:jpe?g|png|gif|webp)(?:\?.*)?$/i;
+const DIRECT_IMAGE_REGEX =
+  /(?:\.(?:jpe?g|png|gif|webp)(?:\?.*)?$|^https?:\/\/pbs\.twimg\.com\/media\/[A-Za-z0-9_-]+(?:\?.*)?$)/i;
 const IMGUR_SINGLE_REGEX =
   /^https?:\/\/(?:www\.|m\.)?imgur\.com\/([A-Za-z0-9]{5,10})(?:\/)?(?:\?.*)?$/i;
 const IMGUR_DIRECT_REGEX =

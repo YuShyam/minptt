@@ -10,6 +10,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { MediaItem } from '../../../shared/types';
+import { openExternalUrl } from '../../native/pttNative';
 
 interface AutoImageProps {
   url: string;
@@ -41,6 +42,10 @@ export function AutoImage({
         href={originalUrl}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={(e) => {
+          e.preventDefault();
+          void openExternalUrl(originalUrl);
+        }}
         className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-sky-400 hover:underline"
       >
         <ExternalLink className="h-3.5 w-3.5 shrink-0" />
@@ -133,6 +138,10 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
           href={url}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => {
+            e.preventDefault();
+            void openExternalUrl(url);
+          }}
           className="ml-2 shrink-0 text-sky-400 hover:underline"
         >
           另開
@@ -262,6 +271,10 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
             href={current.originalUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(current.originalUrl);
+            }}
             className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
             title="開啟原圖"
           >

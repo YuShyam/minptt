@@ -11,27 +11,32 @@ interface LoginModalProps {
 
 export function LoginModal({ open, onClose }: LoginModalProps) {
   const bbs = useBbsSession();
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => pttBbsSession.getLastUsername());
   const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(true);
   const [twoFaCode, setTwoFaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const wasLoggedInWhenOpenedRef = useRef(false);
+  const wasAuthWhenOpenedRef = useRef(false);
 
   // Track whether modal was opened while already logged in (account view) vs logging in
   useEffect(() => {
     if (open) {
-      wasLoggedInWhenOpenedRef.current = bbs.status === 'logged_in';
+      wasAuthWhenOpenedRef.current = bbs.isAuthenticated;
       setLocalError(null);
+      if (!username) {
+        const last = pttBbsSession.getLastUsername();
+        if (last) setUsername(last);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   // Auto-close immediately once login succeeds instead of trapping the user on the modal
   useEffect(() => {
-    if (open && bbs.status === 'logged_in' && !wasLoggedInWhenOpenedRef.current) {
+    if (open && bbs.isAuthenticated && !wasAuthWhenOpenedRef.current) {
       onClose();
     }
-  }, [open, bbs.status, onClose]);
+  }, [open, bbs.isAuthenticated, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -44,13 +49,13 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
 
   if (!open) return null;
 
-  const isBusy = bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.status === 'busy';
+  const isBusy = bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.isBusy;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
     try {
-      await pttBbsSession.login(username, password);
+      await pttBbsSession.login(username, password, { remember });
       setPassword('');
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '登入失敗');
@@ -85,7 +90,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             <div>
               <h2 className="text-sm font-bold text-[var(--text-primary)]">PTT 帳號</h2>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {bbs.status === 'logged_in' ? '目前連線中' : '登入後即可推文與同步最愛看板'}
+                {bbs.isAuthenticated ? '目前連線中' : '登入後即可推文與收發站內信'}
               </p>
             </div>
           </div>
@@ -100,24 +105,29 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
         </div>
 
         <div className="p-5">
-          {bbs.status === 'logged_in' ? (
+          {bbs.isAuthenticated ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
                 <div className="text-xs text-[var(--text-muted)]">已登入 PTT 帳號</div>
                 <div className="mt-1 text-lg font-bold text-[var(--accent-strong)]">
                   {bbs.username}
                 </div>
+                {bbs.hasSavedCredentials && (
+                  <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    已啟用本機加密自動登入
+                  </div>
+                )}
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  pttBbsSession.disconnect();
+                  pttBbsSession.disconnect(true);
                   onClose();
                 }}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 py-2.5 text-sm font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/25"
               >
                 <LogOut className="h-4 w-4" />
-                登出帳號
+                登出並清除已儲存密碼
               </button>
             </div>
           ) : bbs.status === 'needs_kick_confirm' ? (
@@ -169,8 +179,8 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
                   {isNativeApp()
-                    ? '直連 PTT 官方伺服器，密碼不經由第三方也不會儲存在裝置上。'
-                    : '密碼僅用於即時登入 PTT，不會儲存在裝置或伺服器。'}
+                    ? '直連 PTT 官方伺服器，密碼僅以系統 Keychain / Keystore 加密存於本機。'
+                    : '密碼僅用於即時登入 PTT，不會儲存在伺服器或瀏覽器明文中。'}
                 </span>
               </div>
 
@@ -208,6 +218,41 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                   />
                 </div>
               </div>
+
+              {isNativeApp() && (
+                <div
+                  onClick={() => setRemember((v) => !v)}
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+                >
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      記住帳密並自動登入
+                    </div>
+                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                      切回背景自動重連，免重複輸入密碼
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={remember}
+                    aria-label="記住帳密並自動登入"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRemember((v) => !v);
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      remember ? 'bg-[var(--accent)]' : 'bg-slate-600/50'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                        remember ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
 
               {(localError || bbs.lastError) && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">

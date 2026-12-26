@@ -16,6 +16,7 @@ import {
 import type { MailDetail, MailSummary } from '../../../shared/types';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { openExternalUrl } from '../../native/pttNative';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
   PullToRefreshIndicator,
@@ -30,6 +31,7 @@ interface MailPanelProps {
 }
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
+const MAIL_STALE_MS = 60_000;
 
 function renderMailLine(line: string) {
   if (!line.trim()) return <div className="h-3" />;
@@ -46,6 +48,10 @@ function renderMailLine(line: string) {
                 href={clean}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(clean);
+                }}
                 className="break-all text-sky-400 underline-offset-2 hover:underline"
               >
                 {clean}
@@ -67,12 +73,16 @@ export function MailPanel({
   asModal = false,
 }: MailPanelProps) {
   const bbs = useBbsSession();
-  const isLoggedIn = bbs.status === 'logged_in';
+  const isAuthenticated = bbs.isAuthenticated;
+  const isConnecting =
+    bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.status === 'connected_guest';
 
-  const [mails, setMails] = useState<MailSummary[]>([]);
+  // Hydrate immediately from session cache so tab switch is 0ms with zero flash!
+  const initialCache = pttBbsSession.getCachedMailList();
+  const [mails, setMails] = useState<MailSummary[]>(initialCache.mails);
   const [loadingList, setLoadingList] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
 
   const [selectedMail, setSelectedMail] = useState<MailSummary | null>(null);
   const [mailDetail, setMailDetail] = useState<MailDetail | null>(null);
@@ -99,41 +109,76 @@ export function MailPanel({
     setTimeout(() => setToast(null), 2600);
   };
 
-  const loadInbox = useCallback(async () => {
-    if (pttBbsSession.getSnapshot().status !== 'logged_in') return;
-    setLoadingList(true);
-    setListError(null);
-    try {
-      const items = await pttBbsSession.fetchMailList(2);
-      setMails(items);
-      setHasLoadedOnce(true);
-      onUnreadCountChange?.(items.filter((m) => m.isUnread).length);
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : '無法讀取站內信');
-    } finally {
-      setLoadingList(false);
-    }
-  }, [onUnreadCountChange]);
+  const loadInbox = useCallback(
+    async (force = false) => {
+      const snap = pttBbsSession.getSnapshot();
+      if (!snap.isAuthenticated && !snap.hasSavedCredentials) return;
 
-  // Auto-load inbox once logged in
-  useEffect(() => {
-    if (isLoggedIn && !hasLoadedOnce && !loadingList) {
-      void loadInbox();
+      const cached = pttBbsSession.getCachedMailList();
+      if (!force && cached.mails.length > 0 && Date.now() - cached.updatedAt < MAIL_STALE_MS) {
+        setMails(cached.mails);
+        onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
+        return;
+      }
+
+      setLoadingList(true);
+      setListError(null);
+      try {
+        // Fast 1-page fetch (~350ms for latest 20 mails)
+        const items = await pttBbsSession.fetchMailList(1);
+        setMails(items);
+        onUnreadCountChange?.(items.filter((m) => m.isUnread).length);
+      } catch (err) {
+        setListError(err instanceof Error ? err.message : '無法讀取站內信');
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [onUnreadCountChange],
+  );
+
+  const handleLoadOlder = async () => {
+    if (loadingOlder || mails.length === 0) return;
+    const minIndex = mails[mails.length - 1]?.index ?? 1;
+    if (minIndex <= 1) return;
+    setLoadingOlder(true);
+    try {
+      const updated = await pttBbsSession.fetchOlderMails(minIndex);
+      setMails(updated);
+      onUnreadCountChange?.(updated.filter((m) => m.isUnread).length);
+    } catch {
+      // keep existing mails
+    } finally {
+      setLoadingOlder(false);
     }
-    if (!isLoggedIn && bbs.status === 'disconnected') {
-      setHasLoadedOnce(false);
+  };
+
+  // Load inbox once authenticated (or silently kick off auto-login if credentials are saved)
+  useEffect(() => {
+    if (isAuthenticated) {
+      const cached = pttBbsSession.getCachedMailList();
+      if (cached.mails.length > 0) {
+        setMails(cached.mails);
+        onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
+      }
+      if (cached.mails.length === 0 || Date.now() - cached.updatedAt >= MAIL_STALE_MS) {
+        void loadInbox(false);
+      }
+    } else if (bbs.hasSavedCredentials && bbs.status === 'disconnected') {
+      void pttBbsSession.tryAutoLogin(true);
+    } else if (!isConnecting && bbs.status === 'disconnected' && !bbs.hasSavedCredentials) {
       setMails([]);
       setSelectedMail(null);
       setMailDetail(null);
       onUnreadCountChange?.(0);
     }
-  }, [isLoggedIn, bbs.status, hasLoadedOnce, loadingList, loadInbox, onUnreadCountChange]);
+  }, [isAuthenticated, isConnecting, bbs.status, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
-    onRefresh: loadInbox,
+    onRefresh: () => loadInbox(true),
     refreshing: loadingList,
-    enabled: isLoggedIn && !selectedMail && !composeOpen,
+    enabled: isAuthenticated && !selectedMail && !composeOpen,
   });
 
   const handleCloseReader = useCallback(() => {
@@ -164,9 +209,23 @@ export function MailPanel({
 
   const handleOpenMail = async (mail: MailSummary) => {
     setSelectedMail(mail);
-    setMailDetail(null);
     setDetailError(null);
     setConfirmDelete(false);
+
+    // 0ms instant open if already cached
+    const cached = pttBbsSession.getCachedMailDetail(mail.index);
+    if (cached) {
+      setMailDetail(cached);
+      setLoadingDetail(false);
+      setMails((prev) => {
+        const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
+        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
+        return next;
+      });
+      return;
+    }
+
+    setMailDetail(null);
     setLoadingDetail(true);
     try {
       const detail = await pttBbsSession.fetchMailDetail(mail.index, {
@@ -175,7 +234,6 @@ export function MailPanel({
         date: mail.date,
       });
       setMailDetail(detail);
-      // Mark read locally
       setMails((prev) => {
         const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
         onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
@@ -221,7 +279,7 @@ export function MailPanel({
       setComposeOpen(false);
       showToast(`已寄出站內信給 ${composeTo.trim()}`);
       if (saveCopy) {
-        void loadInbox();
+        void loadInbox(true);
       }
     } catch (err) {
       setComposeError(err instanceof Error ? err.message : '寄信失敗');
@@ -240,9 +298,9 @@ export function MailPanel({
     try {
       const targetIndex = selectedMail.index;
       await pttBbsSession.deleteMail(targetIndex);
+      setMails((prev) => prev.filter((m) => m.index !== targetIndex));
       handleCloseReader();
       showToast('已刪除信件');
-      void loadInbox();
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : '刪除失敗');
     } finally {
@@ -252,6 +310,7 @@ export function MailPanel({
   };
 
   const unreadCount = mails.filter((m) => m.isUnread).length;
+  const oldestIndex = mails.length > 0 ? mails[mails.length - 1].index : 1;
 
   const panelBody = (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
@@ -392,14 +451,14 @@ export function MailPanel({
                     </span>
                   )}
                 </div>
-                {isLoggedIn && bbs.username && (
+                {(isAuthenticated || isConnecting) && bbs.username && (
                   <p className="truncate text-[11px] text-[var(--text-muted)]">{bbs.username}</p>
                 )}
               </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              {isLoggedIn && (
+              {isAuthenticated && (
                 <>
                   <button
                     type="button"
@@ -412,7 +471,7 @@ export function MailPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void loadInbox()}
+                    onClick={() => void loadInbox(true)}
                     disabled={loadingList}
                     title="重新整理信箱"
                     aria-label="重新整理信箱"
@@ -435,7 +494,12 @@ export function MailPanel({
             </div>
           </div>
 
-          {!isLoggedIn ? (
+          {!isAuthenticated && (isConnecting || bbs.hasSavedCredentials) ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--text-secondary)]">
+              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent-strong)]" />
+              <span>正在連線至 PTT 信箱…</span>
+            </div>
+          ) : !isAuthenticated ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="w-full max-w-xs rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-lg">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
@@ -467,7 +531,7 @@ export function MailPanel({
                   <p>{listError}</p>
                   <button
                     type="button"
-                    onClick={() => void loadInbox()}
+                    onClick={() => void loadInbox(true)}
                     className="mt-2 rounded-lg bg-rose-500/20 px-3 py-1 font-medium"
                   >
                     重試
@@ -490,45 +554,60 @@ export function MailPanel({
                   <p>信箱目前沒有信件</p>
                 </div>
               ) : (
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {mails.map((mail) => (
-                    <button
-                      key={mail.index}
-                      type="button"
-                      onClick={() => void handleOpenMail(mail)}
-                      className="flex w-full items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
-                        {mail.isUnread && (
-                          <span className="h-2 w-2 rounded-full bg-[var(--accent-strong)]" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`truncate text-[14.5px] leading-snug ${
-                            mail.isUnread
-                              ? 'font-bold text-[var(--text-primary)]'
-                              : 'font-medium text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {mail.title}
-                        </div>
-                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                          <span className="truncate font-medium text-[var(--text-secondary)]">
-                            {mail.author}
-                          </span>
-                          <span className="font-mono-num shrink-0">{mail.date}</span>
-                          {mail.isReplied && (
-                            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[10px] text-sky-400">
-                              已回
-                            </span>
+                <>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {mails.map((mail) => (
+                      <button
+                        key={mail.index}
+                        type="button"
+                        onClick={() => void handleOpenMail(mail)}
+                        className="flex w-full items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
+                          {mail.isUnread && (
+                            <span className="h-2 w-2 rounded-full bg-[var(--accent-strong)]" />
                           )}
-                          <span className="font-mono-num ml-auto opacity-60">#{mail.index}</span>
                         </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`truncate text-[14.5px] leading-snug ${
+                              mail.isUnread
+                                ? 'font-bold text-[var(--text-primary)]'
+                                : 'font-medium text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {mail.title}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                            <span className="truncate font-medium text-[var(--text-secondary)]">
+                              {mail.author}
+                            </span>
+                            <span className="font-mono-num shrink-0">{mail.date}</span>
+                            {mail.isReplied && (
+                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[10px] text-sky-400">
+                                已回
+                              </span>
+                            )}
+                            <span className="font-mono-num ml-auto opacity-60">#{mail.index}</span>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {oldestIndex > 1 && (
+                    <div className="p-4 text-center">
+                      <button
+                        type="button"
+                        onClick={handleLoadOlder}
+                        disabled={loadingOlder}
+                        className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
+                      >
+                        {loadingOlder ? '載入中…' : '載入更早信件'}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

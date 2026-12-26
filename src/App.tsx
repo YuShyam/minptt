@@ -17,7 +17,15 @@ import type {
 import { HOT_ARTICLES_BOARD } from '../shared/types';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
-import { fetchArticleDetail, fetchBoardPage, fetchHotArticles, fetchHotBoards } from './api/pttApi';
+import { pttBbsSession } from './bbs/session';
+import {
+  fetchArticleDetail,
+  fetchBoardPage,
+  fetchHotArticles,
+  fetchHotBoards,
+  getStaleHotArticles,
+  getStaleHotBoards,
+} from './api/pttApi';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
@@ -60,18 +68,34 @@ function MinPttAppShell() {
   const { settings, favorites, updateSettings, markRead } = useAppStore();
   const bbs = useBbsSession();
 
-  // Hot boards
-  const [hotBoards, setHotBoards] = useState<BoardInfo[]>([]);
+  // Hot boards (SWR instant hydrate from last session)
+  const [hotBoards, setHotBoards] = useState<BoardInfo[]>(() => getStaleHotBoards());
   const [loadingHot, setLoadingHot] = useState(false);
   const [hotError, setHotError] = useState<string | null>(null);
   const [boardTab, setBoardTab] = useState<BoardTab>('favorites');
 
-  // Active board & articles (selectedBoard can be HOT_ARTICLES_BOARD for virtual hot feed)
+  // Active board & articles (SWR instant hydrate when launching into Hot Articles)
+  const initialStaleHot = useMemo(
+    () =>
+      initialRoute.board === HOT_ARTICLES_BOARD
+        ? getStaleHotArticles('all', settings.over18Confirmed)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const [selectedBoard, setSelectedBoard] = useState<string>(initialRoute.board);
   const [hotMode, setHotMode] = useState<HotArticlesMode>('all');
-  const [hotMeta, setHotMeta] = useState<HotFeedMeta | null>(null);
+  const [hotMeta, setHotMeta] = useState<HotFeedMeta | null>(() =>
+    initialStaleHot
+      ? {
+          scannedCount: initialStaleHot.scannedBoards.length,
+          skippedOver18Boards: initialStaleHot.skippedOver18Boards,
+          updatedAt: initialStaleHot.updatedAt,
+        }
+      : null,
+  );
   const [activeQuery, setActiveQuery] = useState<string>('');
-  const [articles, setArticles] = useState<ArticleSummary[]>([]);
+  const [articles, setArticles] = useState<ArticleSummary[]>(() => initialStaleHot?.articles ?? []);
   const [pinnedArticles, setPinnedArticles] = useState<ArticleSummary[]>([]);
   const [prevPage, setPrevPage] = useState<number | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
@@ -361,6 +385,24 @@ function MinPttAppShell() {
     setMobileScreen('articles');
   };
 
+  // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    void pttBbsSession.tryAutoLogin(true);
+
+    let stateHandle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        void pttBbsSession.handleAppResume();
+      }
+    }).then((h) => {
+      stateHandle = h;
+    });
+    return () => {
+      stateHandle?.remove().catch(() => {});
+    };
+  }, []);
+
   // Android hardware back button handling in Capacitor native shell
   useEffect(() => {
     if (!isNativeApp()) return;
@@ -480,11 +522,11 @@ function MinPttAppShell() {
             >
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  bbs.status === 'logged_in' ? 'bg-emerald-400' : 'bg-slate-500'
+                  bbs.isAuthenticated ? 'bg-emerald-400' : 'bg-slate-500'
                 }`}
               />
               <span className="truncate font-semibold text-[var(--text-primary)]">
-                {bbs.status === 'logged_in' && bbs.username ? bbs.username : '登入 PTT 帳號'}
+                {bbs.isAuthenticated && bbs.username ? bbs.username : '登入 PTT 帳號'}
               </span>
             </button>
             <button
@@ -540,7 +582,7 @@ function MinPttAppShell() {
                   className="flex flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
                 >
                   <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  {bbs.status === 'logged_in' && bbs.username ? bbs.username : '登入 PTT'}
+                  {bbs.isAuthenticated && bbs.username ? bbs.username : '登入 PTT'}
                 </button>
                 <button
                   type="button"
@@ -730,7 +772,7 @@ function MinPttAppShell() {
               label: '設定',
               icon: Settings,
               active: mobileScreen === 'settings',
-              dotColor: bbs.status === 'logged_in' ? 'bg-emerald-400' : undefined,
+              dotColor: bbs.isAuthenticated ? 'bg-emerald-400' : undefined,
               onClick: () => setMobileScreen('settings'),
             },
           ].map((item) => (

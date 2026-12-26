@@ -1,8 +1,18 @@
 package dev.cmwang.minptt;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -13,8 +23,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.OkHttpClient;
@@ -24,16 +39,25 @@ import okhttp3.ResponseBody;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
+import org.json.JSONObject;
 
 /**
- * Zero-server native transport plugin for MinPtt on Android.
- * Connects directly to https://www.ptt.cc (CORS-free) and wss://ws.ptt.cc/bbs
- * (with required Origin: https://term.ptt.cc header) via OkHttp.
+ * Zero-server native plugin for MinPtt on Android:
+ * - Direct CORS-free HTTPS to https://www.ptt.cc (with optional maxBytes cap for low-data thumbnails)
+ * - Direct WebSocket to wss://ws.ptt.cc/bbs (with Origin: https://term.ptt.cc)
+ * - Hardware-backed AndroidKeyStore AES-256-GCM credential vault
+ * - Chrome Custom Tabs in-app browser & native Android share sheet
  */
 @CapacitorPlugin(name = "PttNative")
 public class PttNativePlugin extends Plugin {
 
     private static final int MAX_HTTP_BYTES = 8 * 1024 * 1024;
+    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String KEY_ALIAS = "minptt_ptt_cred_v1";
+    private static final String PREFS_NAME = "minptt_secure_vault";
+    private static final String PREF_IV = "cred_iv";
+    private static final String PREF_DATA = "cred_data";
+
     private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
@@ -69,21 +93,68 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
-    private static byte[] readBoundedBytes(@Nullable ResponseBody body) throws IOException {
+    private static boolean isSafeExternalUrl(String rawUrl) {
+        try {
+            URI uri = URI.create(rawUrl);
+            String scheme = uri.getScheme();
+            return ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                && uri.getHost() != null
+                && !uri.getHost().isEmpty();
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private static byte[] readBoundedBytes(@Nullable ResponseBody body, int maxBytes, boolean truncateAtLimit)
+        throws IOException {
         if (body == null) return new byte[0];
+        int limit = Math.max(1024, Math.min(maxBytes, MAX_HTTP_BYTES));
         try (InputStream in = body.byteStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int total = 0;
             int read;
             while ((read = in.read(buf)) != -1) {
-                total += read;
-                if (total > MAX_HTTP_BYTES) {
+                if (total + read > limit) {
+                    if (truncateAtLimit) {
+                        int remaining = limit - total;
+                        if (remaining > 0) {
+                            out.write(buf, 0, remaining);
+                        }
+                        break;
+                    }
                     throw new IOException("Response exceeds 8 MB safety limit");
                 }
                 out.write(buf, 0, read);
+                total += read;
             }
             return out.toByteArray();
         }
+    }
+
+    private SecretKey getOrCreateSecretKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) {
+            KeyStore.Entry entry = ks.getEntry(KEY_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+        }
+        KeyGenerator keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build();
+        keyGen.init(spec);
+        return keyGen.generateKey();
+    }
+
+    private SharedPreferences getVaultPrefs() {
+        return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
     @PluginMethod
@@ -95,6 +166,10 @@ public class PttNativePlugin extends Plugin {
         }
 
         int timeoutMs = call.getInt("timeoutMs", 12000);
+        Integer requestedMaxBytes = call.getInt("maxBytes");
+        boolean truncate = requestedMaxBytes != null && requestedMaxBytes > 0;
+        int effectiveMaxBytes = truncate ? requestedMaxBytes : MAX_HTTP_BYTES;
+
         Request.Builder reqBuilder = new Request.Builder().url(url).get();
 
         JSObject reqHeaders = call.getObject("headers");
@@ -109,22 +184,30 @@ public class PttNativePlugin extends Plugin {
             }
         }
 
-        OkHttpClient client = HTTP_CLIENT.newBuilder()
-            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .callTimeout(timeoutMs + 3000L, TimeUnit.MILLISECONDS)
-            .build();
+        OkHttpClient client = timeoutMs == 12000
+            ? HTTP_CLIENT
+            : HTTP_CLIENT.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs + 3000L, TimeUnit.MILLISECONDS)
+                .build();
 
         client.newCall(reqBuilder.build()).enqueue(new Callback() {
             @Override
             public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
-                call.reject("無法連線至 PTT: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()), e);
+                call.reject(
+                    "無法連線至 PTT: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()),
+                    e
+                );
             }
 
             @Override
             public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
                 try (Response res = response) {
-                    byte[] raw = readBoundedBytes(res.body());
+                    byte[] raw = readBoundedBytes(res.body(), effectiveMaxBytes, truncate);
+                    if (truncate) {
+                        httpCall.cancel();
+                    }
                     JSObject out = new JSObject();
                     out.put("status", res.code());
                     out.put("body", new String(raw, StandardCharsets.UTF_8));
@@ -133,6 +216,146 @@ public class PttNativePlugin extends Plugin {
                 } catch (Exception ex) {
                     call.reject("讀取 PTT 回應失敗: " + ex.getMessage(), ex);
                 }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveCredentials(PluginCall call) {
+        String username = call.getString("username");
+        String password = call.getString("password");
+        if (username == null || username.trim().isEmpty() || password == null || password.isEmpty()) {
+            call.reject("Missing username or password");
+            return;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("username", username.trim());
+            payload.put("password", password);
+
+            SecretKey key = getOrCreateSecretKey();
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            byte[] encrypted = cipher.doFinal(payload.toString().getBytes(StandardCharsets.UTF_8));
+
+            getVaultPrefs()
+                .edit()
+                .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(PREF_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .apply();
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("無法安全儲存憑證: " + ex.getMessage(), ex);
+        }
+    }
+
+    @PluginMethod
+    public void loadCredentials(PluginCall call) {
+        JSObject empty = new JSObject();
+        empty.put("username", JSONObject.NULL);
+        empty.put("password", JSONObject.NULL);
+
+        SharedPreferences prefs = getVaultPrefs();
+        String ivB64 = prefs.getString(PREF_IV, null);
+        String dataB64 = prefs.getString(PREF_DATA, null);
+        if (ivB64 == null || dataB64 == null) {
+            call.resolve(empty);
+            return;
+        }
+
+        try {
+            SecretKey key = getOrCreateSecretKey();
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            byte[] iv = Base64.decode(ivB64, Base64.NO_WRAP);
+            byte[] encrypted = Base64.decode(dataB64, Base64.NO_WRAP);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            String jsonStr = new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+            JSONObject payload = new JSONObject(jsonStr);
+
+            JSObject out = new JSObject();
+            out.put("username", payload.optString("username", ""));
+            out.put("password", payload.optString("password", ""));
+            call.resolve(out);
+        } catch (Exception ex) {
+            // Key invalidated or corrupted: clear cleanly so app never crashes
+            prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
+            call.resolve(empty);
+        }
+    }
+
+    @PluginMethod
+    public void clearCredentials(PluginCall call) {
+        getVaultPrefs().edit().remove(PREF_IV).remove(PREF_DATA).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openBrowser(PluginCall call) {
+        String url = call.getString("url");
+        if (url == null || !isSafeExternalUrl(url)) {
+            call.reject("Invalid external URL");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("No active activity");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                CustomTabColorSchemeParams darkParams = new CustomTabColorSchemeParams.Builder()
+                    .setToolbarColor(Color.parseColor("#111722"))
+                    .build();
+                CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
+                    .setDefaultColorSchemeParams(darkParams)
+                    .setShowTitle(true)
+                    .setUrlBarHidingEnabled(true)
+                    .build();
+                customTabsIntent.launchUrl(activity, Uri.parse(url));
+                call.resolve();
+            } catch (Exception ex) {
+                try {
+                    Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    activity.startActivity(fallback);
+                    call.resolve();
+                } catch (Exception inner) {
+                    call.reject("無法開啟連結: " + inner.getMessage(), inner);
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void share(PluginCall call) {
+        String title = call.getString("title", "");
+        String text = call.getString("text", "");
+        String url = call.getString("url", "");
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("No active activity");
+            return;
+        }
+        StringBuilder body = new StringBuilder();
+        if (text != null && !text.trim().isEmpty()) {
+            body.append(text.trim());
+        }
+        if (url != null && !url.trim().isEmpty()) {
+            if (body.length() > 0) body.append("\n");
+            body.append(url.trim());
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType("text/plain");
+                if (title != null && !title.trim().isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+                }
+                sendIntent.putExtra(Intent.EXTRA_TEXT, body.toString());
+                activity.startActivity(Intent.createChooser(sendIntent, "分享文章"));
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("無法開啟分享視窗: " + ex.getMessage(), ex);
             }
         });
     }

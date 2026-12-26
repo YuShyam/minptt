@@ -127,7 +127,7 @@ export function BoardsPanel({
   };
 
   const handleSyncPttFavorites = async () => {
-    if (bbs.status !== 'logged_in') {
+    if (!bbs.isAuthenticated && !bbs.hasSavedCredentials) {
       onOpenLogin();
       return;
     }
@@ -139,7 +139,7 @@ export function BoardsPanel({
         mergeFavorites(synced);
         setSyncToast(`已從 PTT 同步 ${synced.length} 個最愛看板`);
       } else {
-        setSyncToast('未偵測到最愛看板（可透過終端機確認）');
+        setSyncToast('目前 PTT 最愛清單為空');
       }
     } catch (err) {
       setSyncToast(err instanceof Error ? err.message : '同步失敗');
@@ -167,7 +167,7 @@ export function BoardsPanel({
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)]">
-              {bbs.status === 'logged_in' && bbs.username
+              {bbs.isAuthenticated && bbs.username
                 ? `已登入 · ${bbs.username}`
                 : '免登入極速閱讀'}
             </p>
@@ -292,7 +292,7 @@ export function BoardsPanel({
             className="flex items-center gap-1 text-[var(--accent-strong)] transition hover:underline disabled:opacity-50"
           >
             <Sparkles className={`h-3 w-3 ${syncingFavs ? 'animate-spin' : ''}`} />
-            {bbs.status === 'logged_in' ? '從 PTT 同步最愛' : '登入同步 PTT 最愛'}
+            {bbs.isAuthenticated ? '從 PTT 同步最愛' : '登入同步 PTT 最愛'}
           </button>
           <button
             type="button"

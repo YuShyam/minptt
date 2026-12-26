@@ -189,13 +189,13 @@ export function ArticleList({
     }
   }, [board, hotMode]);
 
-  // Politely hydrate JPTT-style right-side image thumbnails for Hot Articles in the background
+  // Politely hydrate JPTT-style right-side image thumbnails for Hot Articles (48KB capped on native)
   useEffect(() => {
     if (!isHotFeed || !settings.autoLoadImages || articles.length === 0) return;
     return hydrateHotThumbnails({
       articles,
       over18: settings.over18Confirmed,
-      maxArticles: 24,
+      maxArticles: 14,
       concurrency: 3,
       onThumbnail: (key, url) => {
         setHotThumbs((prev) => (prev[key] === url ? prev : { ...prev, [key]: url }));

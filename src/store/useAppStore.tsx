@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
@@ -25,6 +25,7 @@ interface PersistedState {
   favorites: string[];
   bookmarks: BookmarkedArticle[];
   readIds: Record<string, number>;
+  lastReadFloors: Record<string, number>;
   blockedAuthors: string[];
   blockedKeywords: string[];
   settings: AppSettings;
@@ -50,6 +51,7 @@ const DEFAULT_STATE: PersistedState = {
   favorites: DEFAULT_FAVORITES,
   bookmarks: [],
   readIds: {},
+  lastReadFloors: {},
   blockedAuthors: [],
   blockedKeywords: [],
   settings: {
@@ -62,15 +64,34 @@ const DEFAULT_STATE: PersistedState = {
   },
 };
 
+function makeArticleKey(board: string, id: string): string {
+  return `${board.toLowerCase()}:${id}`;
+}
+
 function loadState(): PersistedState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_STATE;
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
+
+    // Normalize legacy mixed-case readIds keys to lowercase board keys
+    const normalizedReadIds: Record<string, number> = {};
+    if (parsed.readIds && typeof parsed.readIds === 'object') {
+      for (const [k, v] of Object.entries(parsed.readIds)) {
+        const sep = k.indexOf(':');
+        const key = sep > 0 ? `${k.slice(0, sep).toLowerCase()}:${k.slice(sep + 1)}` : k;
+        normalizedReadIds[key] = v;
+      }
+    }
+
     return {
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : DEFAULT_FAVORITES,
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
-      readIds: parsed.readIds && typeof parsed.readIds === 'object' ? parsed.readIds : {},
+      readIds: normalizedReadIds,
+      lastReadFloors:
+        parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object'
+          ? parsed.lastReadFloors
+          : {},
       blockedAuthors: Array.isArray(parsed.blockedAuthors) ? parsed.blockedAuthors : [],
       blockedKeywords: Array.isArray(parsed.blockedKeywords) ? parsed.blockedKeywords : [],
       settings: {
@@ -92,6 +113,8 @@ interface AppStoreValue extends PersistedState {
   isBookmarked: (board: string, id: string) => boolean;
   markRead: (board: string, id: string) => void;
   isRead: (board: string, id: string) => boolean;
+  getLastReadFloor: (board: string, id: string) => number;
+  setLastReadFloor: (board: string, id: string, floor: number) => void;
   addBlockedAuthor: (author: string) => void;
   removeBlockedAuthor: (author: string) => void;
   addBlockedKeyword: (kw: string) => void;
@@ -104,14 +127,33 @@ const AppStoreContext = createContext<AppStoreValue | null>(null);
 
 export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadState());
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
 
+  // Debounced localStorage persistence (avoids main-thread jank on rapid navigation)
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors
-    }
+    const timer = setTimeout(() => {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 300);
+    return () => clearTimeout(timer);
   }, [state]);
+
+  // Flush immediately if app is backgrounded or closed before debounce completes
+  useEffect(() => {
+    const flush = () => {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -165,21 +207,26 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const toggleBookmark = useCallback((item: Omit<BookmarkedArticle, 'savedAt'>) => {
     setState((prev) => {
-      const exists = prev.bookmarks.some((b) => b.board === item.board && b.id === item.id);
+      const exists = prev.bookmarks.some(
+        (b) => b.board.toLowerCase() === item.board.toLowerCase() && b.id === item.id,
+      );
       const bookmarks = exists
-        ? prev.bookmarks.filter((b) => !(b.board === item.board && b.id === item.id))
+        ? prev.bookmarks.filter(
+            (b) => !(b.board.toLowerCase() === item.board.toLowerCase() && b.id === item.id),
+          )
         : [{ ...item, savedAt: Date.now() }, ...prev.bookmarks].slice(0, 200);
       return { ...prev, bookmarks };
     });
   }, []);
 
   const isBookmarked = useCallback(
-    (board: string, id: string) => state.bookmarks.some((b) => b.board === board && b.id === id),
+    (board: string, id: string) =>
+      state.bookmarks.some((b) => b.board.toLowerCase() === board.toLowerCase() && b.id === id),
     [state.bookmarks],
   );
 
   const markRead = useCallback((board: string, id: string) => {
-    const key = `${board}:${id}`;
+    const key = makeArticleKey(board, id);
     setState((prev) => {
       if (prev.readIds[key]) return prev;
       const entries = Object.entries(prev.readIds);
@@ -189,9 +236,27 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const isRead = useCallback(
-    (board: string, id: string) => Boolean(state.readIds[`${board}:${id}`]),
+    (board: string, id: string) => Boolean(state.readIds[makeArticleKey(board, id)]),
     [state.readIds],
   );
+
+  const getLastReadFloor = useCallback(
+    (board: string, id: string) => state.lastReadFloors[makeArticleKey(board, id)] ?? 0,
+    [state.lastReadFloors],
+  );
+
+  const setLastReadFloor = useCallback((board: string, id: string, floor: number) => {
+    if (floor <= 0) return;
+    const key = makeArticleKey(board, id);
+    setState((prev) => {
+      const cur = prev.lastReadFloors[key] ?? 0;
+      if (floor <= cur) return prev;
+      const entries = Object.entries(prev.lastReadFloors);
+      const trimmed =
+        entries.length > 350 ? Object.fromEntries(entries.slice(-240)) : prev.lastReadFloors;
+      return { ...prev, lastReadFloors: { ...trimmed, [key]: floor } };
+    });
+  }, []);
 
   const addBlockedAuthor = useCallback((author: string) => {
     const clean = author.trim();
@@ -233,7 +298,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearReadHistory = useCallback(() => {
-    setState((prev) => ({ ...prev, readIds: {} }));
+    setState((prev) => ({ ...prev, readIds: {}, lastReadFloors: {} }));
   }, []);
 
   return (
@@ -248,6 +313,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         isBookmarked,
         markRead,
         isRead,
+        getLastReadFloor,
+        setLastReadFloor,
         addBlockedAuthor,
         removeBlockedAuthor,
         addBlockedKeyword,

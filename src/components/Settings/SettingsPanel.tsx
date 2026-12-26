@@ -19,9 +19,9 @@ import {
 import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
-import { isNativeApp } from '../../native/pttNative';
+import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.3';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.2.0';
 
 interface SettingsPanelProps {
   open: boolean;
@@ -109,7 +109,7 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
             <div className="flex min-w-0 items-center gap-2.5">
               <div
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  bbs.status === 'logged_in'
+                  bbs.isAuthenticated
                     ? 'bg-emerald-500/15 text-emerald-400'
                     : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
                 }`}
@@ -119,24 +119,26 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-[13.5px] font-bold text-[var(--text-primary)]">
-                    {bbs.status === 'logged_in' && bbs.username ? bbs.username : '尚未登入 PTT'}
+                    {bbs.isAuthenticated && bbs.username ? bbs.username : '尚未登入 PTT'}
                   </span>
-                  {bbs.status === 'logged_in' && (
+                  {bbs.isAuthenticated && (
                     <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
                   )}
                 </div>
                 <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                  {bbs.status === 'logged_in'
-                    ? '已連線 · 可推文、收發信箱與同步最愛'
+                  {bbs.isAuthenticated
+                    ? bbs.hasSavedCredentials
+                      ? '已連線 · 已啟用本機加密自動登入'
+                      : '已連線 · 可推文、收發信箱與同步最愛'
                     : '登入後可使用推文、信箱與同步最愛'}
                 </div>
               </div>
             </div>
 
-            {bbs.status === 'logged_in' ? (
+            {bbs.isAuthenticated ? (
               <button
                 type="button"
-                onClick={() => pttBbsSession.disconnect()}
+                onClick={() => pttBbsSession.disconnect(true)}
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -456,6 +458,10 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               href="https://cmwang.dev"
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl('https://cmwang.dev');
+              }}
               className="font-medium text-[var(--text-secondary)] underline-offset-2 transition hover:text-[var(--accent-strong)] hover:underline"
             >
               cmwang.dev
@@ -465,6 +471,10 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               href="https://github.com/chiehmin/minptt"
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl('https://github.com/chiehmin/minptt');
+              }}
               className="font-medium text-[var(--text-secondary)] underline-offset-2 transition hover:text-[var(--accent-strong)] hover:underline"
             >
               GitHub

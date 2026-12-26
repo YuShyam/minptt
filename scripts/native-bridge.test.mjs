@@ -26,12 +26,45 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(html).toContain('user-scalable=no');
   });
 
-  it('iOS PttNativePlugin conforms to CAPBridgedPlugin with jsName "PttNative"', () => {
+  it('iOS PttNativePlugin conforms to CAPBridgedPlugin with full native method parity', () => {
     const plugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
     expect(plugin).toContain('CAPBridgedPlugin');
     expect(plugin).toContain('jsName = "PttNative"');
-    expect(plugin).toContain('name: "httpGet"');
-    expect(plugin).toContain('name: "wsConnect"');
+    for (const method of [
+      'httpGet',
+      'saveCredentials',
+      'loadCredentials',
+      'clearCredentials',
+      'openBrowser',
+      'share',
+      'wsConnect',
+      'wsSend',
+      'wsClose',
+    ]) {
+      expect(plugin).toContain(`name: "${method}"`);
+    }
+    expect(plugin).toContain('SFSafariViewController');
+    expect(plugin).toContain('kSecClassGenericPassword');
+  });
+
+  it('Android PttNativePlugin implements full native method parity with Keystore & Custom Tabs', () => {
+    const plugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    for (const method of [
+      'public void httpGet',
+      'public void saveCredentials',
+      'public void loadCredentials',
+      'public void clearCredentials',
+      'public void openBrowser',
+      'public void share',
+      'public void wsConnect',
+    ]) {
+      expect(plugin).toContain(method);
+    }
+    expect(plugin).toContain('AndroidKeyStore');
+    expect(plugin).toContain('CustomTabsIntent');
   });
 
   it('Android MainActivity registers PttNativePlugin before super.onCreate', () => {

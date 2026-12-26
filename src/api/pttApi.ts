@@ -14,6 +14,43 @@ import { parseArticleDom, parseBoardPageDom, parseHotBoardsDom } from '../lib/pt
 const PTT_BASE = 'https://www.ptt.cc';
 const NATIVE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MinPtt';
+const SWR_HOT_BOARDS_KEY = 'minptt_swr_hotboards_v1';
+const SWR_HOT_ARTICLES_PREFIX = 'minptt_swr_hotarticles_v1:';
+const SWR_MAX_AGE_MS = 24 * 60 * 60_000;
+
+function swrRead<T>(key: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: T };
+    if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.data) return null;
+    if (Date.now() - parsed.savedAt > SWR_MAX_AGE_MS) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function swrWrite<T>(key: string, data: T): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function getStaleHotBoards(): BoardInfo[] {
+  return swrRead<BoardInfo[]>(SWR_HOT_BOARDS_KEY) ?? [];
+}
+
+export function getStaleHotArticles(
+  mode: HotArticlesMode,
+  over18: boolean,
+): HotArticlesResponse | null {
+  return swrRead<HotArticlesResponse>(
+    `${SWR_HOT_ARTICLES_PREFIX}${mode}:over18=${over18 ? 1 : 0}`,
+  );
+}
 
 interface CacheEntry<T> {
   value: T;
@@ -40,7 +77,11 @@ function cacheSet<T>(key: string, value: T, ttlMs: number): void {
   nativeCache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
-async function nativeFetchHtml(path: string, over18: boolean): Promise<{ status: number; body: string }> {
+async function nativeFetchHtml(
+  path: string,
+  over18: boolean,
+  maxBytes?: number,
+): Promise<{ status: number; body: string }> {
   const headers: Record<string, string> = {
     'User-Agent': NATIVE_UA,
     Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
@@ -53,6 +94,7 @@ async function nativeFetchHtml(path: string, over18: boolean): Promise<{ status:
     url: `${PTT_BASE}${path}`,
     headers,
     timeoutMs: 12_000,
+    ...(maxBytes ? { maxBytes } : {}),
   });
   return { status: res.status, body: res.body };
 }
@@ -81,6 +123,7 @@ export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
       if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
       const boards = parseHotBoardsDom(body);
       cacheSet(key, boards, 30_000);
+      if (boards.length > 0) swrWrite(SWR_HOT_BOARDS_KEY, boards);
       return boards;
     })();
     if (!refresh) {
@@ -94,6 +137,7 @@ export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
 
   const qs = refresh ? '?refresh=1' : '';
   const data = await fetchJson<{ boards: BoardInfo[] }>(`/api/boards/hot${qs}`);
+  if (data.boards.length > 0) swrWrite(SWR_HOT_BOARDS_KEY, data.boards);
   return data.boards;
 }
 
@@ -178,6 +222,33 @@ export async function fetchArticleDetail(params: {
   return fetchJson<ArticleDetail>(
     `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(articleId)}?${qs.toString()}`,
   );
+}
+
+/**
+ * Bandwidth-saving preview fetch for Hot Articles thumbnails:
+ * On native Android/iOS, caps the HTTP response stream to 48 KB (article body always
+ * lives in the leading chunk, skipping hundreds of KB of trailing pushes).
+ */
+export async function fetchArticlePreviewDetail(params: {
+  board: string;
+  articleId: string;
+  over18?: boolean;
+}): Promise<ArticleDetail> {
+  const { board, articleId, over18 = true } = params;
+  if (isNativeApp()) {
+    if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
+    const cleanId = articleId.replace(/\.html$/i, '').trim();
+    if (!isValidArticleId(cleanId)) throw new Error('無效的文章編號');
+
+    const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
+    const fullCached = cacheGet<ArticleDetail>(`native:article:${path}:over18=${over18 ? 1 : 0}`);
+    if (fullCached) return fullCached;
+
+    const { status, body } = await nativeFetchHtml(path, over18, 49_152);
+    if (status >= 400) throw new Error(`HTTP ${status}`);
+    return parseArticleDom(body, board, cleanId, over18);
+  }
+  return fetchArticleDetail({ board, articleId, over18 });
 }
 
 const HOT_ARTICLES_TTL_MS = 180_000;
@@ -292,6 +363,9 @@ export async function fetchHotArticles(params: {
       updatedAt: Date.now(),
     };
     cacheSet(cacheKey, result, HOT_ARTICLES_TTL_MS);
+    if (result.articles.length > 0) {
+      swrWrite(`${SWR_HOT_ARTICLES_PREFIX}${mode}:over18=${over18 ? 1 : 0}`, result);
+    }
     return result;
   }
 
@@ -306,5 +380,8 @@ export async function fetchHotArticles(params: {
 
   const result = await fetchJson<HotArticlesResponse>(`/api/articles/hot?${qs.toString()}`);
   cacheSet(cacheKey, result, HOT_ARTICLES_TTL_MS);
+  if (result.articles.length > 0) {
+    swrWrite(`${SWR_HOT_ARTICLES_PREFIX}${mode}:over18=${over18 ? 1 : 0}`, result);
+  }
   return result;
 }

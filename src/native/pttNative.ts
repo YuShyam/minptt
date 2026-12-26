@@ -4,12 +4,19 @@ export interface PttHttpGetOptions {
   url: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** Optional byte cap (e.g. 49152) to abort reading early for low-data preview fetches */
+  maxBytes?: number;
 }
 
 export interface PttHttpResponse {
   status: number;
   body: string;
   url: string;
+}
+
+export interface PttStoredCredentials {
+  username: string | null;
+  password: string | null;
 }
 
 export interface PttWsConnectOptions {
@@ -32,6 +39,11 @@ export interface PttWsErrorEvent {
 
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
+  saveCredentials(options: { username: string; password: string }): Promise<void>;
+  loadCredentials(): Promise<PttStoredCredentials>;
+  clearCredentials(): Promise<void>;
+  openBrowser(options: { url: string }): Promise<void>;
+  share(options: { title?: string; text?: string; url?: string }): Promise<void>;
   wsConnect(options: PttWsConnectOptions): Promise<void>;
   wsSend(options: { dataBase64: string }): Promise<void>;
   wsClose(): Promise<void>;
@@ -61,6 +73,59 @@ export function getNativePlatform(): 'ios' | 'android' | 'web' {
   const p = Capacitor.getPlatform();
   if (p === 'ios' || p === 'android') return p;
   return 'web';
+}
+
+/**
+ * Open an external link cleanly inside the native in-app browser
+ * (SFSafariViewController on iOS, Chrome Custom Tabs on Android), or new tab on Web.
+ */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (isNativeApp()) {
+    try {
+      await PttNative.openBrowser({ url });
+      return;
+    } catch {
+      // Fall through to window.open if native call fails
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/**
+ * Share an article via the native OS share sheet on iOS/Android, Web Share API on mobile Web,
+ * or clipboard copy as a graceful fallback. Returns 'shared' | 'copied' | 'cancelled'.
+ */
+export async function shareArticleNative(opts: {
+  title: string;
+  url: string;
+  text?: string;
+}): Promise<'shared' | 'copied' | 'cancelled'> {
+  if (isNativeApp()) {
+    try {
+      await PttNative.share({
+        title: opts.title,
+        text: opts.text ?? opts.title,
+        url: opts.url,
+      });
+      return 'shared';
+    } catch {
+      // Fallback to clipboard below
+    }
+  } else if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title: opts.title, text: opts.text, url: opts.url });
+      return 'shared';
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return 'cancelled';
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(`${opts.title}\n${opts.url}`);
+    return 'copied';
+  } catch {
+    return 'cancelled';
+  }
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

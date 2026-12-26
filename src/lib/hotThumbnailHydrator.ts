@@ -1,5 +1,5 @@
 import type { ArticleDetail, ArticleSummary } from '../../shared/types';
-import { fetchArticleDetail } from '../api/pttApi';
+import { fetchArticlePreviewDetail } from '../api/pttApi';
 
 interface ThumbCacheEntry {
   url: string | null;
@@ -70,13 +70,13 @@ export function hydrateHotThumbnails(options: {
   concurrency?: number;
   onThumbnail: (key: string, url: string) => void;
 }): () => void {
-  const {
-    articles,
-    over18,
-    maxArticles = 24,
-    concurrency = 3,
-    onThumbnail,
-  } = options;
+    const {
+      articles,
+      over18,
+      maxArticles = 14,
+      concurrency = 3,
+      onThumbnail,
+    } = options;
 
   let cancelled = false;
   const targets = articles.slice(0, maxArticles).filter((a) => !a.isDeleted);
@@ -105,7 +105,7 @@ export function hydrateHotThumbnails(options: {
     while (!cancelled && cursor < queue.length) {
       const art = queue[cursor++];
       try {
-        const detail = await fetchArticleDetail({
+        const detail = await fetchArticlePreviewDetail({
           board: art.board,
           articleId: art.id,
           over18,

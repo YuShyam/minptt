@@ -1,19 +1,32 @@
 import Foundation
+import UIKit
+import Security
+import SafariServices
 import Capacitor
 
-/// Zero-server native transport plugin for MinPtt on iOS / iPadOS.
-/// Connects directly to https://www.ptt.cc (CORS-free) and wss://ws.ptt.cc/bbs
-/// (with required Origin: https://term.ptt.cc header) via native URLSession.
+/// Zero-server native plugin for MinPtt on iOS / iPadOS:
+/// - Direct CORS-free HTTPS to https://www.ptt.cc (with optional maxBytes cap for low-data thumbnails)
+/// - Direct WebSocket to wss://ws.ptt.cc/bbs (with Origin: https://term.ptt.cc)
+/// - Apple Keychain encrypted credential vault (never stored in WebView localStorage)
+/// - Native SFSafariViewController in-app browser & UIActivityViewController share sheet
 @objc(PttNativePlugin)
 public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDelegate {
     public let identifier = "PttNativePlugin"
     public let jsName = "PttNative"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "httpGet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openBrowser", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "share", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsConnect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsSend", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsClose", returnType: CAPPluginReturnPromise)
     ]
+
+    private let keychainService = "dev.cmwang.minptt.ptt"
+    private let keychainAccount = "default"
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -39,6 +52,13 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         return url.scheme?.lowercased() == "wss" && url.host?.lowercased() == "ws.ptt.cc"
     }
 
+    private func isSafeExternalUrl(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return scheme == "https" || scheme == "http"
+    }
+
     @objc public func httpGet(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url"),
               let url = URL(string: urlStr),
@@ -48,7 +68,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
 
         let timeoutMs = call.getInt("timeoutMs") ?? 12000
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Double(timeoutMs) / 1000.0)
+        let maxBytes = call.getInt("maxBytes")
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: Double(timeoutMs) / 1000.0
+        )
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
 
@@ -58,6 +83,22 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
                     request.setValue(str, forHTTPHeaderField: k)
                 }
             }
+        }
+
+        // Low-data partial fetch path (e.g. 48 KB cap for thumbnail hydration)
+        if let cap = maxBytes, cap > 0 {
+            let limit = max(1024, min(cap, 8 * 1024 * 1024))
+            let delegate = BoundedHttpDelegate(maxBytes: limit, fallbackUrl: urlStr, call: call)
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpShouldSetCookies = false
+            cfg.httpCookieAcceptPolicy = .never
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            cfg.timeoutIntervalForRequest = Double(timeoutMs) / 1000.0
+            let partialSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+            let task = partialSession.dataTask(with: request)
+            task.resume()
+            partialSession.finishTasksAndInvalidate()
+            return
         }
 
         let task = httpSession.dataTask(with: request) { data, response, error in
@@ -82,6 +123,137 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
             ])
         }
         task.resume()
+    }
+
+    @objc public func saveCredentials(_ call: CAPPluginCall) {
+        guard let username = call.getString("username")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !username.isEmpty,
+              let password = call.getString("password"),
+              !password.isEmpty else {
+            call.reject("Missing username or password", "INVALID_ARGUMENT")
+            return
+        }
+
+        let payload: [String: String] = ["username": username, "password": password]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
+            call.reject("無法編碼憑證資料", "ENCODE_ERROR")
+            return
+        }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+        SecItemDelete(query as CFDictionary)
+
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        let status = SecItemAdd(attrs as CFDictionary, nil)
+        if status == errSecSuccess {
+            call.resolve()
+        } else {
+            call.reject("Keychain 儲存失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+        }
+    }
+
+    @objc public func loadCredentials(_ call: CAPPluginCall) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: String],
+              let username = obj["username"],
+              let password = obj["password"] else {
+            call.resolve([
+                "username": NSNull(),
+                "password": NSNull()
+            ])
+            return
+        }
+
+        call.resolve([
+            "username": username,
+            "password": password
+        ])
+    }
+
+    @objc public func clearCredentials(_ call: CAPPluginCall) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+        SecItemDelete(query as CFDictionary)
+        call.resolve()
+    }
+
+    @objc public func openBrowser(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"),
+              let url = URL(string: urlStr),
+              isSafeExternalUrl(url) else {
+            call.reject("Invalid external URL", "INVALID_URL")
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let presenter = self?.bridge?.viewController else {
+                call.reject("No active view controller")
+                return
+            }
+            let safari = SFSafariViewController(url: url)
+            safari.preferredBarTintColor = UIColor(red: 17.0 / 255.0, green: 23.0 / 255.0, blue: 34.0 / 255.0, alpha: 1.0)
+            safari.preferredControlTintColor = UIColor(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
+            safari.dismissButtonStyle = .close
+            presenter.present(safari, animated: true) {
+                call.resolve()
+            }
+        }
+    }
+
+    @objc public func share(_ call: CAPPluginCall) {
+        let title = call.getString("title") ?? ""
+        let text = call.getString("text") ?? ""
+        let urlStr = call.getString("url") ?? ""
+
+        var items: [Any] = []
+        let combined = [title, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if !combined.isEmpty {
+            items.append(combined)
+        }
+        if let url = URL(string: urlStr), !urlStr.isEmpty {
+            items.append(url)
+        }
+        if items.isEmpty {
+            call.reject("Nothing to share")
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let presenter = self?.bridge?.viewController else {
+                call.reject("No active view controller")
+                return
+            }
+            let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: 120, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+            presenter.present(sheet, animated: true) {
+                call.resolve()
+            }
+        }
     }
 
     @objc public func wsConnect(_ call: CAPPluginCall) {
@@ -195,7 +367,6 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
                     self.scheduleReceiveLoop(task: task, token: token)
                 case .failure(let error):
                     let nsErr = error as NSError
-                    // Ignore intentional cancellation errors after close
                     if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
                         return
                     }
@@ -240,6 +411,76 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
     deinit {
         wsQueue.sync {
             teardownSocketLocked()
+        }
+    }
+}
+
+/// Streams only the first `maxBytes` of a PTT page and cancels immediately to save mobile bandwidth.
+private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
+    private let maxBytes: Int
+    private let fallbackUrl: String
+    private let call: CAPPluginCall
+    private var buffer = Data()
+    private var statusCode = 200
+    private var finalUrl: String
+    private var settled = false
+
+    init(maxBytes: Int, fallbackUrl: String, call: CAPPluginCall) {
+        self.maxBytes = maxBytes
+        self.fallbackUrl = fallbackUrl
+        self.finalUrl = fallbackUrl
+        self.call = call
+        super.init()
+    }
+
+    private func finishSuccess() {
+        guard !settled else { return }
+        settled = true
+        let bodyStr = String(decoding: buffer, as: UTF8.self)
+        call.resolve([
+            "status": statusCode,
+            "body": bodyStr,
+            "url": finalUrl
+        ])
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse {
+            statusCode = http.statusCode
+            finalUrl = http.url?.absoluteString ?? fallbackUrl
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !settled else { return }
+        let remaining = maxBytes - buffer.count
+        if remaining > 0 {
+            buffer.append(data.prefix(remaining))
+        }
+        if buffer.count >= maxBytes {
+            finishSuccess()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !settled else { return }
+        if let error = error {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && !buffer.isEmpty {
+                finishSuccess()
+                return
+            }
+            settled = true
+            call.reject("無法連線至 PTT: \(error.localizedDescription)", "HTTP_ERROR", error)
+        } else {
+            finishSuccess()
         }
     }
 }
