@@ -16,7 +16,7 @@ import {
 import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useAppStore';
 import { getNativePlatform, isNativeApp } from '../../native/pttNative';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.0';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.1.1';
 
 interface SettingsPanelProps {
   open: boolean;
