@@ -18,6 +18,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "saveCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearCredentials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listSavedAccounts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openBrowser", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "share", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getDeviceInfo", returnType: CAPPluginReturnPromise),
@@ -28,6 +29,26 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private let keychainService = "dev.cmwang.minptt.ptt"
     private let keychainAccount = "default"
+    private let maxSavedAccounts = 20
+    private let vaultLock = NSLock()
+
+    private struct VaultAccount {
+        let username: String
+        let password: String
+        let updatedAt: Int64
+    }
+
+    private struct CredentialVault {
+        var activeUsername: String?
+        var accounts: [VaultAccount]
+    }
+
+    private enum VaultReadResult {
+        case empty
+        case loaded(CredentialVault)
+        case corrupted
+        case error(OSStatus)
+    }
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -152,6 +173,126 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         task.resume()
     }
 
+    private func keychainBaseQuery() -> [String: Any] {
+        return [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount
+        ]
+    }
+
+    private func deleteKeychainVaultLocked() {
+        SecItemDelete(keychainBaseQuery() as CFDictionary)
+    }
+
+    private func readCredentialVaultLocked() -> VaultReadResult {
+        var query = keychainBaseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return .empty
+        }
+        if status != errSecSuccess {
+            return .error(status)
+        }
+        guard let data = item as? Data,
+              let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+            return .corrupted
+        }
+
+        // v2 multi-account vault format
+        if let rawAccounts = obj["accounts"] as? [[String: Any]] {
+            var parsed: [VaultAccount] = []
+            var seenLower = Set<String>()
+            for entry in rawAccounts {
+                guard let rawUser = entry["username"] as? String,
+                      let password = entry["password"] as? String else {
+                    continue
+                }
+                let username = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !username.isEmpty, !password.isEmpty else {
+                    continue
+                }
+                let lower = username.lowercased()
+                if seenLower.contains(lower) {
+                    continue
+                }
+                seenLower.insert(lower)
+                let updatedAt = (entry["updatedAt"] as? NSNumber)?.int64Value ?? 0
+                parsed.append(VaultAccount(username: username, password: password, updatedAt: updatedAt))
+                if parsed.count >= maxSavedAccounts {
+                    break
+                }
+            }
+            let rawActive = (obj["activeUsername"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeUsername: String?
+            if let rawActive = rawActive, !rawActive.isEmpty {
+                let lowerActive = rawActive.lowercased()
+                activeUsername = parsed.first(where: { $0.username.lowercased() == lowerActive })?.username
+            } else {
+                activeUsername = nil
+            }
+            return .loaded(CredentialVault(activeUsername: activeUsername, accounts: parsed))
+        }
+
+        // Automatic v1 single-account migration
+        if let rawUser = obj["username"] as? String,
+           let password = obj["password"] as? String {
+            let username = rawUser.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !username.isEmpty && !password.isEmpty {
+                let migrated = CredentialVault(
+                    activeUsername: username,
+                    accounts: [VaultAccount(username: username, password: password, updatedAt: 0)]
+                )
+                return .loaded(migrated)
+            }
+        }
+
+        return .corrupted
+    }
+
+    private func writeCredentialVaultLocked(_ vault: CredentialVault) -> OSStatus {
+        if vault.accounts.isEmpty {
+            deleteKeychainVaultLocked()
+            return errSecSuccess
+        }
+        let accountsJson: [[String: Any]] = vault.accounts.prefix(maxSavedAccounts).map { entry in
+            [
+                "username": entry.username,
+                "password": entry.password,
+                "updatedAt": entry.updatedAt
+            ]
+        }
+        let payload: [String: Any] = [
+            "version": 2,
+            "activeUsername": vault.activeUsername ?? NSNull(),
+            "accounts": accountsJson
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
+            return errSecParam
+        }
+
+        let query = keychainBaseQuery()
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return errSecSuccess
+        }
+        if updateStatus != errSecItemNotFound {
+            SecItemDelete(query as CFDictionary)
+        }
+        var addAttrs = query
+        addAttrs[kSecValueData as String] = data
+        addAttrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(addAttrs as CFDictionary, nil)
+    }
+
     @objc public func saveCredentials(_ call: CAPPluginCall) {
         guard let username = call.getString("username")?.trimmingCharacters(in: .whitespacesAndNewlines),
               !username.isEmpty,
@@ -161,63 +302,87 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        let payload: [String: String] = ["username": username, "password": password]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
-            call.reject("無法編碼憑證資料", "ENCODE_ERROR")
+        vaultLock.lock()
+        defer { vaultLock.unlock() }
+
+        var vault: CredentialVault
+        switch readCredentialVaultLocked() {
+        case .empty:
+            vault = CredentialVault(activeUsername: nil, accounts: [])
+        case .loaded(let existing):
+            vault = existing
+        case .corrupted:
+            deleteKeychainVaultLocked()
+            vault = CredentialVault(activeUsername: nil, accounts: [])
+        case .error(let status):
+            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
             return
         }
 
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount
-        ]
-        SecItemDelete(query as CFDictionary)
+        let lower = username.lowercased()
+        vault.accounts.removeAll { $0.username.lowercased() == lower }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        vault.accounts.insert(VaultAccount(username: username, password: password, updatedAt: nowMs), at: 0)
+        if vault.accounts.count > maxSavedAccounts {
+            vault.accounts = Array(vault.accounts.prefix(maxSavedAccounts))
+        }
+        vault.activeUsername = username
 
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-
-        let status = SecItemAdd(attrs as CFDictionary, nil)
+        let status = writeCredentialVaultLocked(vault)
         if status == errSecSuccess {
             call.resolve()
+        } else if status == errSecParam {
+            call.reject("無法編碼憑證資料", "ENCODE_ERROR")
         } else {
             call.reject("Keychain 儲存失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
         }
     }
 
     @objc public func loadCredentials(_ call: CAPPluginCall) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+        let requestedUsername = call.getString("username")?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound {
+        vaultLock.lock()
+        defer { vaultLock.unlock() }
+
+        let vault: CredentialVault
+        switch readCredentialVaultLocked() {
+        case .empty:
+            call.resolve([
+                "username": NSNull(),
+                "password": NSNull()
+            ])
+            return
+        case .corrupted:
+            deleteKeychainVaultLocked()
+            call.resolve([
+                "username": NSNull(),
+                "password": NSNull()
+            ])
+            return
+        case .error(let status):
+            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+            return
+        case .loaded(let loaded):
+            vault = loaded
+        }
+
+        let targetUsername: String?
+        if let requested = requestedUsername, !requested.isEmpty {
+            targetUsername = requested
+        } else {
+            targetUsername = vault.activeUsername
+        }
+
+        guard let target = targetUsername, !target.isEmpty else {
             call.resolve([
                 "username": NSNull(),
                 "password": NSNull()
             ])
             return
         }
-        if status != errSecSuccess {
-            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
-            return
-        }
-        guard let data = item as? Data,
-              let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: String],
-              let username = obj["username"],
-              let password = obj["password"] else {
-            let deleteQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: keychainService,
-                kSecAttrAccount as String: keychainAccount
-            ]
-            SecItemDelete(deleteQuery as CFDictionary)
+
+        let targetLower = target.lowercased()
+        guard let matched = vault.accounts.first(where: { $0.username.lowercased() == targetLower }) else {
             call.resolve([
                 "username": NSNull(),
                 "password": NSNull()
@@ -226,19 +391,89 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         call.resolve([
-            "username": username,
-            "password": password
+            "username": matched.username,
+            "password": matched.password
         ])
     }
 
     @objc public func clearCredentials(_ call: CAPPluginCall) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount
-        ]
-        SecItemDelete(query as CFDictionary)
-        call.resolve()
+        let deactivateOnly = call.getBool("deactivateOnly") ?? false
+        let requestedUsername = call.getString("username")?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        vaultLock.lock()
+        defer { vaultLock.unlock() }
+
+        if !deactivateOnly && (requestedUsername == nil || requestedUsername!.isEmpty) {
+            deleteKeychainVaultLocked()
+            call.resolve()
+            return
+        }
+
+        var vault: CredentialVault
+        switch readCredentialVaultLocked() {
+        case .empty:
+            call.resolve()
+            return
+        case .corrupted:
+            deleteKeychainVaultLocked()
+            call.resolve()
+            return
+        case .error(let status):
+            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+            return
+        case .loaded(let loaded):
+            vault = loaded
+        }
+
+        if deactivateOnly {
+            vault.activeUsername = nil
+        } else if let target = requestedUsername, !target.isEmpty {
+            let targetLower = target.lowercased()
+            vault.accounts.removeAll { $0.username.lowercased() == targetLower }
+            if let active = vault.activeUsername, active.lowercased() == targetLower {
+                vault.activeUsername = nil
+            }
+        }
+
+        let status = writeCredentialVaultLocked(vault)
+        if status == errSecSuccess {
+            call.resolve()
+        } else {
+            call.reject("Keychain 更新失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+        }
+    }
+
+    @objc public func listSavedAccounts(_ call: CAPPluginCall) {
+        vaultLock.lock()
+        defer { vaultLock.unlock() }
+
+        let vault: CredentialVault
+        switch readCredentialVaultLocked() {
+        case .empty:
+            call.resolve([
+                "accounts": [String](),
+                "activeUsername": NSNull()
+            ])
+            return
+        case .corrupted:
+            deleteKeychainVaultLocked()
+            call.resolve([
+                "accounts": [String](),
+                "activeUsername": NSNull()
+            ])
+            return
+        case .error(let status):
+            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+            return
+        case .loaded(let loaded):
+            vault = loaded
+        }
+
+        let usernames = vault.accounts.map { $0.username }
+        call.resolve([
+            "accounts": usernames,
+            "activeUsername": vault.activeUsername ?? NSNull()
+        ])
     }
 
     private func topMostViewController() -> UIViewController? {

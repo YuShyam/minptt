@@ -646,6 +646,7 @@ function MinPttAppShell() {
   );
   const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
   const [mailModalOpen, setMailModalOpen] = useState(false);
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
   const [unreadMailCount, setUnreadMailCount] = useState(0);
@@ -740,6 +741,16 @@ function MinPttAppShell() {
     },
     [showGlobalToast],
   );
+
+  const openLoginModal = useCallback((mode: 'default' | 'add_account' = 'default') => {
+    setLoginModalMode(mode);
+    setLoginOpen(true);
+  }, []);
+
+  const closeLoginModal = useCallback(() => {
+    setLoginOpen(false);
+    setLoginModalMode('default');
+  }, []);
 
   const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
   const selectedArticleKey = selectedArticle
@@ -1915,7 +1926,7 @@ function MinPttAppShell() {
   const handleSendMailToUser = useCallback(
     (userId: string, subjectHint?: string) => {
       if (demoMode) {
-        setLoginOpen(true);
+        openLoginModal('default');
         return;
       }
       setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
@@ -1925,7 +1936,7 @@ function MinPttAppShell() {
         setMailModalOpen(true);
       }
     },
-    [demoMode],
+    [demoMode, openLoginModal],
   );
 
   const handleConsumeMailPrefill = useCallback(() => {
@@ -2074,6 +2085,7 @@ function MinPttAppShell() {
     }
 
     let active = true;
+    void pttBbsSession.refreshSavedAccounts().catch(() => {});
     void pttBbsSession
       .tryAutoLogin(true)
       .then((ok) => {
@@ -2340,7 +2352,7 @@ function MinPttAppShell() {
               accountState={bbs.accountState}
               effectiveUsername={bbs.effectiveUsername}
               unreadMailCount={unreadMailCount}
-              onOpenLogin={() => setLoginOpen(true)}
+              onOpenLogin={() => openLoginModal('default')}
               onOpenMail={() => setMailModalOpen(true)}
               onOpenSettings={() => setSettingsOpen(true)}
             />
@@ -2366,7 +2378,7 @@ function MinPttAppShell() {
                 unreadMailCount={unreadMailCount}
                 onOpenLogin={() => {
                   setTabletDrawerOpen(false);
-                  setLoginOpen(true);
+                  openLoginModal('default');
                 }}
                 onOpenMail={() => {
                   setTabletDrawerOpen(false);
@@ -2401,7 +2413,7 @@ function MinPttAppShell() {
             <ErrorBoundary variant="panel" title="站內信箱載入失敗" resetKey="mobile-mail">
               <Suspense fallback={<LazyPanelFallback />}>
                 <MailPanel
-                  onOpenLogin={() => setLoginOpen(true)}
+                  onOpenLogin={() => openLoginModal('default')}
                   onUnreadCountChange={setUnreadMailCount}
                   composePrefill={mailPrefill}
                   onConsumePrefill={handleConsumeMailPrefill}
@@ -2419,7 +2431,8 @@ function MinPttAppShell() {
                 <SettingsPanel
                   open={true}
                   asModal={false}
-                  onOpenLogin={() => setLoginOpen(true)}
+                  onOpenLogin={() => openLoginModal('default')}
+                  onAddAccount={() => openLoginModal('add_account')}
                   appUpdate={settingsAppUpdate}
                 />
               </Suspense>
@@ -2472,14 +2485,14 @@ function MinPttAppShell() {
             onConfirmOver18={handleConfirmOver18}
             onComposePost={(targetBoard) => {
               if (demoMode) {
-                setLoginOpen(true);
+                openLoginModal('default');
                 return;
               }
               setComposerTarget({ kind: 'post', board: targetBoard });
             }}
             onEditArticle={(art) => {
               if (demoMode) {
-                setLoginOpen(true);
+                openLoginModal('default');
                 return;
               }
               const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
@@ -2539,7 +2552,7 @@ function MinPttAppShell() {
               onSelectBoard={handleSelectBoard}
               onComposeReply={(art) => {
                 if (demoMode) {
-                  setLoginOpen(true);
+                  openLoginModal('default');
                   return;
                 }
                 if (!art.aid) return;
@@ -2552,7 +2565,7 @@ function MinPttAppShell() {
               }}
               onEditArticle={(art) => {
                 if (demoMode) {
-                  setLoginOpen(true);
+                  openLoginModal('default');
                   return;
                 }
                 const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
@@ -2570,7 +2583,7 @@ function MinPttAppShell() {
               onSendMailToUser={handleSendMailToUser}
               onArticleDeleted={handleArticleDeleted}
               onNotify={handleNotify}
-              onOpenLogin={() => setLoginOpen(true)}
+              onOpenLogin={() => openLoginModal('default')}
             />
           </ErrorBoundary>
         </main>
@@ -2686,7 +2699,7 @@ function MinPttAppShell() {
               onClose={() => setMailModalOpen(false)}
               onOpenLogin={() => {
                 setMailModalOpen(false);
-                setLoginOpen(true);
+                openLoginModal('default');
               }}
               onUnreadCountChange={setUnreadMailCount}
               composePrefill={mailPrefill}
@@ -2705,7 +2718,7 @@ function MinPttAppShell() {
             <PostComposerModal
               target={composerTarget}
               onClose={() => setComposerTarget(null)}
-              onOpenLogin={() => setLoginOpen(true)}
+              onOpenLogin={() => openLoginModal('default')}
               onPublished={handleArticlePublished}
               onEdited={handleArticleEdited}
             />
@@ -2722,7 +2735,8 @@ function MinPttAppShell() {
             <SettingsPanel
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
-              onOpenLogin={() => setLoginOpen(true)}
+              onOpenLogin={() => openLoginModal('default')}
+              onAddAccount={() => openLoginModal('add_account')}
               asModal={true}
               appUpdate={settingsAppUpdate}
             />
@@ -2733,10 +2747,14 @@ function MinPttAppShell() {
         <ErrorBoundary
           variant="modal"
           title="登入視窗載入失敗"
-          onClose={() => setLoginOpen(false)}
+          onClose={closeLoginModal}
         >
           <Suspense fallback={<LazyModalFallback />}>
-            <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} />
+            <LoginModal
+              open={loginOpen}
+              initialMode={loginModalMode}
+              onClose={closeLoginModal}
+            />
           </Suspense>
         </ErrorBoundary>
       )}

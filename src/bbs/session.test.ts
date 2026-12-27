@@ -3,9 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const nativeBridge = vi.hoisted(() => ({
   isNative: false,
   storedCreds: { username: null as string | null, password: null as string | null },
-  loadCredentials: vi.fn<() => Promise<{ username: string | null; password: string | null }>>(),
+  vaultAccounts: [] as Array<{ username: string; password: string }>,
+  activeUsername: null as string | null,
+  loadCredentials: vi.fn<
+    (opts?: { username?: string }) => Promise<{ username: string | null; password: string | null }>
+  >(),
   saveCredentials: vi.fn<(opts: { username: string; password: string }) => Promise<void>>(),
-  clearCredentials: vi.fn<() => Promise<void>>(),
+  clearCredentials: vi.fn<
+    (opts?: { username?: string; deactivateOnly?: boolean }) => Promise<void>
+  >(),
+  listSavedAccounts: vi.fn<() => Promise<{ accounts: string[]; activeUsername: string | null }>>(),
   wsConnect: vi.fn<(opts: { url: string; origin: string }) => Promise<void>>(),
   wsSend: vi.fn<(opts: { dataBase64: string }) => Promise<void>>(),
   wsClose: vi.fn<() => Promise<void>>(),
@@ -19,10 +26,12 @@ vi.mock('../native/pttNative', async () => {
     isNativeApp: () => nativeBridge.isNative,
     PttNative: {
       ...actual.PttNative,
-      loadCredentials: () => nativeBridge.loadCredentials(),
+      loadCredentials: (opts?: { username?: string }) => nativeBridge.loadCredentials(opts),
       saveCredentials: (opts: { username: string; password: string }) =>
         nativeBridge.saveCredentials(opts),
-      clearCredentials: () => nativeBridge.clearCredentials(),
+      clearCredentials: (opts?: { username?: string; deactivateOnly?: boolean }) =>
+        nativeBridge.clearCredentials(opts),
+      listSavedAccounts: () => nativeBridge.listSavedAccounts(),
       wsConnect: (opts: { url: string; origin: string }) => nativeBridge.wsConnect(opts),
       wsSend: (opts: { dataBase64: string }) => nativeBridge.wsSend(opts),
       wsClose: () => nativeBridge.wsClose(),
@@ -172,6 +181,8 @@ describe('PttBbsSession protocol state machine', () => {
     cleanup = null;
     nativeBridge.isNative = false;
     nativeBridge.storedCreds = { username: null, password: null };
+    nativeBridge.vaultAccounts = [];
+    nativeBridge.activeUsername = null;
     nativeBridge.listeners.clear();
     vi.restoreAllMocks();
   });
@@ -1781,14 +1792,87 @@ describe('PttBbsSession protocol state machine', () => {
 
       nativeBridge.isNative = true;
       nativeBridge.listeners.clear();
-      nativeBridge.loadCredentials.mockImplementation(async () => ({
-        ...nativeBridge.storedCreds,
-      }));
-      nativeBridge.saveCredentials.mockImplementation(async ({ username, password }) => {
-        nativeBridge.storedCreds = { username, password };
+      nativeBridge.vaultAccounts = [];
+      nativeBridge.activeUsername = null;
+      const getEffectiveVault = () => {
+        if (
+          nativeBridge.vaultAccounts.length === 0 &&
+          nativeBridge.storedCreds.username &&
+          nativeBridge.storedCreds.password
+        ) {
+          return {
+            accounts: [
+              {
+                username: nativeBridge.storedCreds.username,
+                password: nativeBridge.storedCreds.password,
+              },
+            ],
+            activeUsername: nativeBridge.storedCreds.username,
+          };
+        }
+        return {
+          accounts: nativeBridge.vaultAccounts,
+          activeUsername: nativeBridge.activeUsername,
+        };
+      };
+      nativeBridge.loadCredentials.mockImplementation(async (loadOpts?: { username?: string }) => {
+        const vault = getEffectiveVault();
+        const target = loadOpts?.username?.trim() || vault.activeUsername;
+        if (!target) return { username: null, password: null };
+        const lower = target.toLowerCase();
+        const hit = vault.accounts.find((a) => a.username.toLowerCase() === lower);
+        return hit ? { username: hit.username, password: hit.password } : { username: null, password: null };
       });
-      nativeBridge.clearCredentials.mockImplementation(async () => {
-        nativeBridge.storedCreds = { username: null, password: null };
+      nativeBridge.saveCredentials.mockImplementation(async ({ username, password }) => {
+        const trimmed = username.trim();
+        const lower = trimmed.toLowerCase();
+        const current = getEffectiveVault().accounts.filter(
+          (a) => a.username.toLowerCase() !== lower,
+        );
+        nativeBridge.vaultAccounts = [{ username: trimmed, password }, ...current].slice(0, 20);
+        nativeBridge.activeUsername = trimmed;
+        nativeBridge.storedCreds = { username: trimmed, password };
+      });
+      nativeBridge.clearCredentials.mockImplementation(
+        async (clearOpts?: { username?: string; deactivateOnly?: boolean }) => {
+          if (clearOpts?.deactivateOnly) {
+            const current = getEffectiveVault().accounts;
+            nativeBridge.vaultAccounts = [...current];
+            nativeBridge.activeUsername = null;
+            nativeBridge.storedCreds = { username: null, password: null };
+            return;
+          }
+          if (clearOpts?.username?.trim()) {
+            const lower = clearOpts.username.trim().toLowerCase();
+            const current = getEffectiveVault();
+            nativeBridge.vaultAccounts = current.accounts.filter(
+              (a) => a.username.toLowerCase() !== lower,
+            );
+            if (current.activeUsername && current.activeUsername.toLowerCase() === lower) {
+              nativeBridge.activeUsername = null;
+              nativeBridge.storedCreds = { username: null, password: null };
+            } else {
+              nativeBridge.activeUsername = current.activeUsername;
+              const activeEntry = nativeBridge.vaultAccounts.find(
+                (a) => a.username.toLowerCase() === (current.activeUsername?.toLowerCase() ?? ''),
+              );
+              nativeBridge.storedCreds = activeEntry
+                ? { username: activeEntry.username, password: activeEntry.password }
+                : { username: null, password: null };
+            }
+            return;
+          }
+          nativeBridge.vaultAccounts = [];
+          nativeBridge.activeUsername = null;
+          nativeBridge.storedCreds = { username: null, password: null };
+        },
+      );
+      nativeBridge.listSavedAccounts.mockImplementation(async () => {
+        const vault = getEffectiveVault();
+        return {
+          accounts: vault.accounts.map((a) => a.username),
+          activeUsername: vault.activeUsername,
+        };
       });
       nativeBridge.wsClose.mockImplementation(async () => {});
       nativeBridge.wsConnect.mockImplementation(async () => {
@@ -1933,7 +2017,8 @@ describe('PttBbsSession protocol state machine', () => {
       });
 
       // 6. Cold launch hydration: brand-new PttBbsSession immediately knows savedUsername BEFORE Keychain resolves
-      session.disconnect(false);
+      // (simulate OS app termination without explicit user logout)
+      (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
       let resolveCreds!: (v: { username: string | null; password: string | null }) => void;
       nativeBridge.loadCredentials.mockImplementationOnce(
         () =>
@@ -1961,7 +2046,7 @@ describe('PttBbsSession protocol state machine', () => {
       resolveCreds({ username: 'cmturtle', password: 'super-secret-pw' });
       expect(await coldAutoPromise).toBe(true);
       expect(coldSession.getSnapshot().accountState).toBe('connected');
-      coldSession.disconnect(false);
+      (coldSession as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
 
       // 7. Keychain fallback when localStorage missed minptt_bbs_saved_user
       env.storageMap.delete('minptt_bbs_saved_user');
@@ -2666,6 +2751,310 @@ describe('PttBbsSession protocol state machine', () => {
       await session.login('cmturtle', 'secret', { remember: true });
       expect(session.getSnapshot().accountState).toBe('connected');
       session.disconnect(false);
+    });
+
+    it('preserves savedAccounts on logout (disconnect / disconnect(false)), supports 1-tap loginSavedAccount re-login, and suppresses auto-login until re-selected', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' = 'login_user';
+      let connectCount = 0;
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          connectCount++;
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass') {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      await session.login('alphaUser', 'pw-alpha', { remember: true });
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'alphaUser',
+        savedUsername: 'alphaUser',
+        savedAccounts: ['alphaUser'],
+        hasSavedCredentials: true,
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_accounts')).toBe(JSON.stringify(['alphaUser']));
+
+      // 1. Default disconnect() (logout) deactivates active login while preserving savedAccounts
+      session.disconnect();
+      expect(nativeBridge.clearCredentials).toHaveBeenCalledWith({ deactivateOnly: true });
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        isAuthenticated: false,
+        username: null,
+        savedUsername: null,
+        effectiveUsername: null,
+        hasSavedCredentials: false,
+        savedAccounts: ['alphaUser'],
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBeUndefined();
+      expect(env.storageMap.get('minptt_bbs_saved_accounts')).toBe(JSON.stringify(['alphaUser']));
+
+      // Suppressed auto-login must NOT reconnect while logged out
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(connectCount).toBe(1);
+
+      // 2. Cold launch after logout: loadCredentials() returns nulls -> stays logged_out,
+      // while listSavedAccounts() still hydrates savedAccounts even if localStorage was empty!
+      env.storageMap.delete('minptt_bbs_saved_accounts');
+      const coldSession = new PttBbsSession();
+      expect(coldSession.getSnapshot().savedAccounts).toEqual([]);
+      expect(await coldSession.tryAutoLogin(true)).toBe(false);
+      expect(connectCount).toBe(1);
+      expect(coldSession.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        hasSavedCredentials: false,
+        savedUsername: null,
+        savedAccounts: ['alphaUser'],
+      });
+
+      // 3. 1-tap re-login via loginSavedAccount without typing password
+      await coldSession.loginSavedAccount('alphaUser');
+      expect(connectCount).toBe(2);
+      expect(coldSession.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        isAuthenticated: true,
+        username: 'alphaUser',
+        savedUsername: 'alphaUser',
+        hasSavedCredentials: true,
+        savedAccounts: ['alphaUser'],
+      });
+
+      // Missing account throws clear Chinese error
+      await expect(coldSession.loginSavedAccount('ghostUser')).rejects.toThrow(
+        '找不到該帳號的已儲存密碼，請重新輸入密碼登入',
+      );
+
+      // 4. disconnect(true) wipes entire vault & savedAccounts
+      coldSession.disconnect(true);
+      expect(coldSession.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        savedAccounts: [],
+        hasSavedCredentials: false,
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_accounts')).toBeUndefined();
+    });
+
+    it('supports multi-account MRU ordering, switchAccount with cache clearing, removeSavedAccount, targeted wrong-password removal, and per-account DDoS cooldown isolation', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'mail_menu' | 'inbox' = 'login_user';
+      let currentLoginUser = '';
+      let connectCount = 0;
+      const ddosUsers = new Set<string>();
+      const wrongPassUsers = new Set<string>();
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          connectCount++;
+          stage = 'login_user';
+          currentLoginUser = '';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            currentLoginUser = text.replace(/,\r$/, '').trim().toLowerCase();
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass') {
+            if (wrongPassUsers.has(currentLoginUser)) {
+              emitScreen({ 20: '密碼不對或無此帳號。請檢查大小寫及有無輸入錯誤。' });
+              return;
+            }
+            if (ddosUsers.has(currentLoginUser)) {
+              emitScreen({
+                1: `[PTT DDoS/BOT 偵測系統] 帳號 ${currentLoginUser} 有疑似不當連續登入行為所以暫停連線，約 144`,
+                2: '0 小時後恢復。',
+                4: '過度頻繁的自動登入或重新連線會影響系統資源，本系統會自動偵測並暫停這類連線。',
+              });
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'main' && text === 'f\r') {
+            stage = 'fav';
+            emitScreen({
+              0: '【看板列表】                     批踢踢實業坊',
+              1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+              2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+              3: `●    1 ˇ ${currentLoginUser === 'usera' ? 'Gossiping   ' : 'Stock       '} 綜合 ◎說明`,
+              23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+            });
+            return;
+          }
+          if (stage === 'fav' && text.includes('\x1b[D')) {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'main' && text === 'm\r') {
+            stage = 'mail_menu';
+            emitScreen(MAIL_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'mail_menu' && text === 'r\r') {
+            stage = 'inbox';
+            emitScreen({
+              0: '【私人信件區】',
+              2: '  編號    日 期  作 者       信 件 標 題',
+              3: `●   1    12/27 sender       □ Mail for ${currentLoginUser}`,
+              23: ' 閱讀信件',
+            });
+            return;
+          }
+          if (stage === 'inbox') {
+            if (text === '$') {
+              emitScreen({
+                0: '【私人信件區】',
+                2: '  編號    日 期  作 者       信 件 標 題',
+                3: `●   1    12/27 sender       □ Mail for ${currentLoginUser}`,
+                23: ' 閱讀信件',
+              });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              emitScreen(MAIN_MENU_SCREEN);
+            }
+          }
+        },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+
+      // 1. Save userA then userB -> MRU order ['userB', 'userA']
+      await session.login('userA', 'passA', { remember: true });
+      await session.login('userB', 'passB', { remember: true });
+      expect(session.getSnapshot().savedAccounts).toEqual(['userB', 'userA']);
+      expect(session.getSnapshot().username).toBe('userB');
+      expect(connectCount).toBe(2);
+
+      // Verify passwords are NEVER mirrored into localStorage
+      for (const val of env.storageMap.values()) {
+        expect(val).not.toContain('passA');
+        expect(val).not.toContain('passB');
+      }
+
+      // Populate mail & favorites caches for userB
+      expect(await session.fetchFavorites()).toEqual(['Stock']);
+      const mailsB = await session.fetchMailList(1);
+      expect(mailsB[0]?.title).toBe('Mail for userb');
+      expect(session.getCachedFavorites()).toEqual(['Stock']);
+      expect(session.getCachedMailList().mails).toHaveLength(1);
+
+      // 2. switchAccount('USERB') (case-insensitive same active connected user) is a pure no-op
+      await session.switchAccount('USERB');
+      expect(connectCount).toBe(2);
+
+      // 3. switchAccount('userA') switches session, clears userB caches, and moves userA to MRU index 0
+      await session.switchAccount('userA');
+      expect(connectCount).toBe(3);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userA',
+        savedUsername: 'userA',
+        savedAccounts: ['userA', 'userB'],
+      });
+      expect(session.getCachedFavorites()).toBeNull();
+      expect(session.getCachedMailList().mails).toEqual([]);
+      expect(await session.fetchFavorites()).toEqual(['Gossiping']);
+
+      // 4. Per-account PTT DDoS/BOT cooldown isolation:
+      //    userA hits DDoS block -> persisted cooldown stores username: 'usera'.
+      //    Auto-login for userA is blocked, but switchAccount('userB') succeeds immediately!
+      ddosUsers.add('usera');
+      env.controls.emitClose();
+      expect(await session.reconnectNow()).toBe(false);
+      expect(session.getSnapshot().statusMessage).toBe('PTT 暫時限制連線');
+      const rawCooldown = env.storageMap.get('minptt_bbs_login_cooldown');
+      expect(rawCooldown).toBeTruthy();
+      expect(JSON.parse(rawCooldown!).username).toBe('usera');
+
+      // userA auto-login blocked
+      const countBeforeBlocked = connectCount;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(connectCount).toBe(countBeforeBlocked);
+
+      // Switching to DIFFERENT account userB is NEVER blocked by userA's cooldown!
+      await session.switchAccount('userB');
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userB',
+        savedUsername: 'userB',
+        savedAccounts: ['userB', 'userA'],
+      });
+
+      // Cold session with userB active must ALSO ignore userA's persisted cooldown
+      env.storageMap.set(
+        'minptt_bbs_login_cooldown',
+        JSON.stringify({
+          until: Date.now() + 30 * 60_000,
+          hardGuardUntil: Date.now() + 60_000,
+          reason: 'PTT 防護系統暫停連線',
+          kind: 'ddos_bot',
+          username: 'usera',
+        }),
+      );
+      (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
+      const coldSessionB = new PttBbsSession();
+      expect(await coldSessionB.tryAutoLogin(true)).toBe(true);
+      expect(coldSessionB.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userB',
+      });
+
+      // 5. Wrong password removes ONLY the failing account (userA), preserving userB!
+      ddosUsers.delete('usera');
+      wrongPassUsers.add('usera');
+      await expect(coldSessionB.loginSavedAccount('userA')).rejects.toThrow('密碼不對');
+      expect(coldSessionB.getSnapshot().savedAccounts).toEqual(['userB']);
+      expect(nativeBridge.clearCredentials).toHaveBeenCalledWith({ username: 'userA' });
+
+      // Add userC so we have ['userC', 'userB'] and test removeSavedAccount
+      await coldSessionB.login('userC', 'passC', { remember: true });
+      expect(coldSessionB.getSnapshot().savedAccounts).toEqual(['userC', 'userB']);
+
+      // Removing inactive account userB keeps userC connected
+      await coldSessionB.removeSavedAccount('userB');
+      expect(coldSessionB.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userC',
+        savedAccounts: ['userC'],
+      });
+
+      // Re-save userB, then remove active account userB -> disconnects to logged_out while keeping userC!
+      await coldSessionB.login('userB', 'passB', { remember: true });
+      expect(coldSessionB.getSnapshot().savedAccounts).toEqual(['userB', 'userC']);
+      await coldSessionB.removeSavedAccount('userB');
+      expect(coldSessionB.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        isAuthenticated: false,
+        username: null,
+        savedUsername: null,
+        hasSavedCredentials: false,
+        savedAccounts: ['userC'],
+      });
+
+      // refreshSavedAccounts syncs accurately from native vault
+      const refreshed = await coldSessionB.refreshSavedAccounts();
+      expect(refreshed).toEqual(['userC']);
+      coldSessionB.disconnect(true);
     });
   });
 

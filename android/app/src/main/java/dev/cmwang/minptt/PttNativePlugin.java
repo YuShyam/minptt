@@ -15,6 +15,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -27,8 +28,12 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -45,6 +50,7 @@ import okhttp3.ResponseBody;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -60,11 +66,35 @@ public class PttNativePlugin extends Plugin {
 
     private static final int MAX_HTTP_BYTES = 8 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
+    private static final int MAX_SAVED_ACCOUNTS = 20;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "minptt_ptt_cred_v1";
     private static final String PREFS_NAME = "minptt_secure_vault";
     private static final String PREF_IV = "cred_iv";
     private static final String PREF_DATA = "cred_data";
+
+    private static final class VaultAccount {
+        final String username;
+        final String password;
+        final long updatedAt;
+
+        VaultAccount(String username, String password, long updatedAt) {
+            this.username = username;
+            this.password = password;
+            this.updatedAt = updatedAt;
+        }
+    }
+
+    private static final class CredentialVault {
+        @Nullable
+        String activeUsername;
+        final List<VaultAccount> accounts;
+
+        CredentialVault(@Nullable String activeUsername, List<VaultAccount> accounts) {
+            this.activeUsername = activeUsername;
+            this.accounts = accounts;
+        }
+    }
 
     private static boolean isRedirectStatus(int code) {
         return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
@@ -108,6 +138,7 @@ public class PttNativePlugin extends Plugin {
         .build();
 
     private final Object wsLock = new Object();
+    private final Object vaultLock = new Object();
     @Nullable
     private WebSocket activeSocket = null;
     private long connectionToken = 0L;
@@ -308,48 +339,16 @@ public class PttNativePlugin extends Plugin {
         });
     }
 
-    @PluginMethod
-    public void saveCredentials(PluginCall call) {
-        String username = call.getString("username");
-        String password = call.getString("password");
-        if (username == null || username.trim().isEmpty() || password == null || password.isEmpty()) {
-            call.reject("Missing username or password");
-            return;
-        }
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("username", username.trim());
-            payload.put("password", password);
-
-            SecretKey key = getOrCreateSecretKey();
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key);
-            byte[] iv = cipher.getIV();
-            byte[] encrypted = cipher.doFinal(payload.toString().getBytes(StandardCharsets.UTF_8));
-
-            getVaultPrefs()
-                .edit()
-                .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-                .putString(PREF_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                .apply();
-            call.resolve();
-        } catch (Exception ex) {
-            call.reject("無法安全儲存憑證: " + ex.getMessage(), ex);
-        }
+    private void deleteVaultLocked() {
+        getVaultPrefs().edit().remove(PREF_IV).remove(PREF_DATA).apply();
     }
 
-    @PluginMethod
-    public void loadCredentials(PluginCall call) {
-        JSObject empty = new JSObject();
-        empty.put("username", JSONObject.NULL);
-        empty.put("password", JSONObject.NULL);
-
+    private CredentialVault readCredentialVaultLocked() throws Exception {
         SharedPreferences prefs = getVaultPrefs();
         String ivB64 = prefs.getString(PREF_IV, null);
         String dataB64 = prefs.getString(PREF_DATA, null);
         if (ivB64 == null || dataB64 == null) {
-            call.resolve(empty);
-            return;
+            return new CredentialVault(null, new ArrayList<>());
         }
 
         try {
@@ -361,32 +360,231 @@ public class PttNativePlugin extends Plugin {
             String jsonStr = new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
             JSONObject payload = new JSONObject(jsonStr);
 
-            JSObject out = new JSObject();
-            out.put("username", payload.optString("username", ""));
-            out.put("password", payload.optString("password", ""));
-            call.resolve(out);
+            // v2 multi-account vault format
+            JSONArray rawAccounts = payload.optJSONArray("accounts");
+            if (rawAccounts != null) {
+                List<VaultAccount> accounts = new ArrayList<>();
+                Set<String> seenLower = new HashSet<>();
+                for (int i = 0; i < rawAccounts.length(); i++) {
+                    JSONObject item = rawAccounts.optJSONObject(i);
+                    if (item == null) continue;
+                    String user = item.optString("username", "").trim();
+                    String pass = item.optString("password", "");
+                    if (user.isEmpty() || pass.isEmpty()) continue;
+                    String lower = user.toLowerCase(Locale.ROOT);
+                    if (seenLower.contains(lower)) continue;
+                    seenLower.add(lower);
+                    long updatedAt = item.optLong("updatedAt", 0L);
+                    accounts.add(new VaultAccount(user, pass, updatedAt));
+                    if (accounts.size() >= MAX_SAVED_ACCOUNTS) break;
+                }
+                String activeUsername = null;
+                if (!payload.isNull("activeUsername")) {
+                    String rawActive = payload.optString("activeUsername", "").trim();
+                    if (!rawActive.isEmpty()) {
+                        String lowerActive = rawActive.toLowerCase(Locale.ROOT);
+                        for (VaultAccount acc : accounts) {
+                            if (acc.username.toLowerCase(Locale.ROOT).equals(lowerActive)) {
+                                activeUsername = acc.username;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return new CredentialVault(activeUsername, accounts);
+            }
+
+            // Automatic v1 single-account migration
+            String v1User = payload.optString("username", "").trim();
+            String v1Pass = payload.optString("password", "");
+            if (!v1User.isEmpty() && !v1Pass.isEmpty()) {
+                List<VaultAccount> migrated = new ArrayList<>();
+                migrated.add(new VaultAccount(v1User, v1Pass, 0L));
+                return new CredentialVault(v1User, migrated);
+            }
+
+            throw new JSONException("Invalid credential vault format");
         } catch (KeyPermanentlyInvalidatedException ex) {
             // Key permanently invalidated by OS security state change: wipe vault cleanly
             prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
-            call.resolve(empty);
+            return new CredentialVault(null, new ArrayList<>());
         } catch (AEADBadTagException | InvalidKeyException | JSONException | IllegalArgumentException ex) {
             // Ciphertext tampered or key/payload permanently corrupted: wipe vault cleanly
             prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
-            call.resolve(empty);
-        } catch (Exception ex) {
-            // Transient Keystore/binder failure (e.g. shortly after boot): reject so caller preserves vault for retry
-            call.reject(
-                "無法存取憑證保險庫: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()),
-                "KEYSTORE_ERROR",
-                ex
-            );
+            return new CredentialVault(null, new ArrayList<>());
+        }
+    }
+
+    private void writeCredentialVaultLocked(@NonNull CredentialVault vault) throws Exception {
+        if (vault.accounts.isEmpty()) {
+            deleteVaultLocked();
+            return;
+        }
+        JSONArray accountsArr = new JSONArray();
+        int count = Math.min(vault.accounts.size(), MAX_SAVED_ACCOUNTS);
+        for (int i = 0; i < count; i++) {
+            VaultAccount entry = vault.accounts.get(i);
+            JSONObject obj = new JSONObject();
+            obj.put("username", entry.username);
+            obj.put("password", entry.password);
+            obj.put("updatedAt", entry.updatedAt);
+            accountsArr.put(obj);
+        }
+
+        JSONObject payload = new JSONObject();
+        payload.put("version", 2);
+        payload.put("activeUsername", vault.activeUsername != null ? vault.activeUsername : JSONObject.NULL);
+        payload.put("accounts", accountsArr);
+
+        SecretKey key = getOrCreateSecretKey();
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        byte[] iv = cipher.getIV();
+        byte[] encrypted = cipher.doFinal(payload.toString().getBytes(StandardCharsets.UTF_8));
+
+        getVaultPrefs()
+            .edit()
+            .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+            .putString(PREF_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .apply();
+    }
+
+    @PluginMethod
+    public void saveCredentials(PluginCall call) {
+        String rawUsername = call.getString("username");
+        String password = call.getString("password");
+        if (rawUsername == null || rawUsername.trim().isEmpty() || password == null || password.isEmpty()) {
+            call.reject("Missing username or password");
+            return;
+        }
+        String username = rawUsername.trim();
+        synchronized (vaultLock) {
+            try {
+                CredentialVault vault = readCredentialVaultLocked();
+                String lower = username.toLowerCase(Locale.ROOT);
+                for (int i = vault.accounts.size() - 1; i >= 0; i--) {
+                    if (vault.accounts.get(i).username.toLowerCase(Locale.ROOT).equals(lower)) {
+                        vault.accounts.remove(i);
+                    }
+                }
+                vault.accounts.add(0, new VaultAccount(username, password, System.currentTimeMillis()));
+                while (vault.accounts.size() > MAX_SAVED_ACCOUNTS) {
+                    vault.accounts.remove(vault.accounts.size() - 1);
+                }
+                vault.activeUsername = username;
+                writeCredentialVaultLocked(vault);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("無法安全儲存憑證: " + ex.getMessage(), "KEYSTORE_ERROR", ex);
+            }
+        }
+    }
+
+    @PluginMethod
+    public void loadCredentials(PluginCall call) {
+        JSObject empty = new JSObject();
+        empty.put("username", JSONObject.NULL);
+        empty.put("password", JSONObject.NULL);
+
+        String rawRequested = call.getString("username");
+        String requested = rawRequested != null ? rawRequested.trim() : "";
+
+        synchronized (vaultLock) {
+            try {
+                CredentialVault vault = readCredentialVaultLocked();
+                String target = !requested.isEmpty() ? requested : vault.activeUsername;
+                if (target == null || target.isEmpty()) {
+                    call.resolve(empty);
+                    return;
+                }
+                String targetLower = target.toLowerCase(Locale.ROOT);
+                for (VaultAccount acc : vault.accounts) {
+                    if (acc.username.toLowerCase(Locale.ROOT).equals(targetLower)) {
+                        JSObject out = new JSObject();
+                        out.put("username", acc.username);
+                        out.put("password", acc.password);
+                        call.resolve(out);
+                        return;
+                    }
+                }
+                call.resolve(empty);
+            } catch (Exception ex) {
+                // Transient Keystore/binder failure (e.g. shortly after boot): reject so caller preserves vault for retry
+                call.reject(
+                    "無法存取憑證保險庫: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()),
+                    "KEYSTORE_ERROR",
+                    ex
+                );
+            }
         }
     }
 
     @PluginMethod
     public void clearCredentials(PluginCall call) {
-        getVaultPrefs().edit().remove(PREF_IV).remove(PREF_DATA).apply();
-        call.resolve();
+        boolean deactivateOnly = Boolean.TRUE.equals(call.getBoolean("deactivateOnly", false));
+        String rawRequested = call.getString("username");
+        String requested = rawRequested != null ? rawRequested.trim() : "";
+
+        synchronized (vaultLock) {
+            if (!deactivateOnly && requested.isEmpty()) {
+                deleteVaultLocked();
+                call.resolve();
+                return;
+            }
+            try {
+                CredentialVault vault = readCredentialVaultLocked();
+                if (vault.accounts.isEmpty()) {
+                    deleteVaultLocked();
+                    call.resolve();
+                    return;
+                }
+                if (deactivateOnly) {
+                    vault.activeUsername = null;
+                } else {
+                    String targetLower = requested.toLowerCase(Locale.ROOT);
+                    for (int i = vault.accounts.size() - 1; i >= 0; i--) {
+                        if (vault.accounts.get(i).username.toLowerCase(Locale.ROOT).equals(targetLower)) {
+                            vault.accounts.remove(i);
+                        }
+                    }
+                    if (vault.activeUsername != null
+                        && vault.activeUsername.toLowerCase(Locale.ROOT).equals(targetLower)) {
+                        vault.activeUsername = null;
+                    }
+                }
+                writeCredentialVaultLocked(vault);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject(
+                    "無法更新憑證保險庫: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()),
+                    "KEYSTORE_ERROR",
+                    ex
+                );
+            }
+        }
+    }
+
+    @PluginMethod
+    public void listSavedAccounts(PluginCall call) {
+        synchronized (vaultLock) {
+            try {
+                CredentialVault vault = readCredentialVaultLocked();
+                JSArray accountsArr = new JSArray();
+                for (VaultAccount acc : vault.accounts) {
+                    accountsArr.put(acc.username);
+                }
+                JSObject out = new JSObject();
+                out.put("accounts", accountsArr);
+                out.put("activeUsername", vault.activeUsername != null ? vault.activeUsername : JSONObject.NULL);
+                call.resolve(out);
+            } catch (Exception ex) {
+                call.reject(
+                    "無法存取憑證保險庫: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()),
+                    "KEYSTORE_ERROR",
+                    ex
+                );
+            }
+        }
     }
 
     @PluginMethod

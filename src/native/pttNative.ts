@@ -19,6 +19,11 @@ export interface PttStoredCredentials {
   password: string | null;
 }
 
+export interface PttSavedAccountsList {
+  accounts: string[];
+  activeUsername: string | null;
+}
+
 export interface PttWsConnectOptions {
   url: string;
   origin: string;
@@ -47,8 +52,9 @@ export interface NativeDeviceInfo {
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
   saveCredentials(options: { username: string; password: string }): Promise<void>;
-  loadCredentials(): Promise<PttStoredCredentials>;
-  clearCredentials(): Promise<void>;
+  loadCredentials(options?: { username?: string }): Promise<PttStoredCredentials>;
+  clearCredentials(options?: { username?: string; deactivateOnly?: boolean }): Promise<void>;
+  listSavedAccounts(): Promise<PttSavedAccountsList>;
   openBrowser(options: { url: string }): Promise<void>;
   share(options: { title?: string; text?: string; url?: string }): Promise<void>;
   getDeviceInfo(): Promise<NativeDeviceInfo>;

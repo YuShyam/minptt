@@ -1,5 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Eye, EyeOff, KeyRound, Loader2, LogOut, RefreshCw, ShieldCheck, Sparkles, User, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
@@ -15,11 +30,15 @@ import {
 interface LoginModalProps {
   open: boolean;
   onClose: () => void;
+  initialMode?: 'default' | 'add_account';
 }
 
-export function LoginModal({ open, onClose }: LoginModalProps) {
+export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModalProps) {
   const bbs = useBbsSession();
-  const [username, setUsername] = useState(() => pttBbsSession.getLastUsername());
+  const [addAccountMode, setAddAccountMode] = useState(initialMode === 'add_account');
+  const [username, setUsername] = useState(() =>
+    initialMode === 'add_account' ? '' : pttBbsSession.getLastUsername(),
+  );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
@@ -28,7 +47,9 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const [submittingKick, setSubmittingKick] = useState<'kick' | 'keep' | null>(null);
   const [submitting2fa, setSubmitting2fa] = useState(false);
   const [reconnectingManual, setReconnectingManual] = useState(false);
-  const wasAuthWhenOpenedRef = useRef(false);
+  const [quickLoginUser, setQuickLoginUser] = useState<string | null>(null);
+  const [removingUser, setRemovingUser] = useState<string | null>(null);
+  const openedAsUserRef = useRef<string | null>(null);
 
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -39,28 +60,43 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
           : 'offline_ready'
         : 'logged_out'));
 
-  // Track whether modal was opened while already logged in (account view) vs logging in
+  // Track which authenticated user (if any) was active when modal opened, plus initialMode
   useEffect(() => {
     if (open) {
-      wasAuthWhenOpenedRef.current = accountState === 'connected';
+      const authedUser =
+        bbs.isAuthenticated && (bbs.username || bbs.effectiveUsername)
+          ? (bbs.username || bbs.effectiveUsername || '').trim().toLowerCase()
+          : null;
+      openedAsUserRef.current = authedUser;
+      const isAdd = initialMode === 'add_account';
+      setAddAccountMode(isAdd);
       setLocalError(null);
       setSubmittingKick(null);
       setSubmitting2fa(false);
       setReconnectingManual(false);
-      if (!username) {
+      setQuickLoginUser(null);
+      setRemovingUser(null);
+      if (isAdd) {
+        setUsername('');
+        setPassword('');
+      } else if (!username) {
         const last = pttBbsSession.getLastUsername();
         if (last) setUsername(last);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, initialMode]);
 
-  // Auto-close immediately once login succeeds instead of trapping the user on the modal
+  // Auto-close immediately once login succeeds or account switch finishes to a DIFFERENT user
   useEffect(() => {
-    if (open && bbs.isAuthenticated && !wasAuthWhenOpenedRef.current) {
+    if (!open || !bbs.isAuthenticated) return;
+    const currentUser = (bbs.username || bbs.effectiveUsername || '').trim().toLowerCase();
+    if (!openedAsUserRef.current) {
+      onClose();
+    } else if (currentUser && currentUser !== openedAsUserRef.current) {
       onClose();
     }
-  }, [open, bbs.isAuthenticated, onClose]);
+  }, [open, bbs.isAuthenticated, bbs.username, bbs.effectiveUsername, onClose]);
 
   const isBusy =
     !isDemoMode() &&
@@ -69,7 +105,9 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
       bbs.isBusy ||
       submittingKick !== null ||
       submitting2fa ||
-      reconnectingManual);
+      reconnectingManual ||
+      quickLoginUser !== null ||
+      removingUser !== null);
 
   const sheetSwipe = useSheetSwipeDismiss({
     enabled: open && !isBusy,
@@ -236,7 +274,51 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     }
   };
 
+  const handleEnterAddAccountMode = () => {
+    setLocalError(null);
+    setUsername('');
+    setPassword('');
+    setAddAccountMode(true);
+  };
+
+  const handleQuickLogin = async (acc: string, mode: 'login' | 'switch') => {
+    if (quickLoginUser !== null || removingUser !== null || isBusy) return;
+    setLocalError(null);
+    setQuickLoginUser(acc);
+    try {
+      if (mode === 'switch') {
+        await pttBbsSession.switchAccount(acc);
+      } else {
+        await pttBbsSession.loginSavedAccount(acc);
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : mode === 'switch' ? '切換帳號失敗' : '登入失敗',
+      );
+    } finally {
+      setQuickLoginUser(null);
+    }
+  };
+
+  const handleRemoveSavedAccount = async (acc: string) => {
+    if (quickLoginUser !== null || removingUser !== null || isBusy) return;
+    setLocalError(null);
+    setRemovingUser(acc);
+    try {
+      await pttBbsSession.removeSavedAccount(acc);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '移除帳號失敗');
+    } finally {
+      setRemovingUser(null);
+    }
+  };
+
   const displayUser = bbs.effectiveUsername || bbs.username || 'PTT 帳號';
+  const savedAccounts = bbs.savedAccounts ?? [];
+  const activeLower = (bbs.effectiveUsername || bbs.username || '').trim().toLowerCase();
+  const otherSavedAccounts = savedAccounts.filter((u) => u.trim().toLowerCase() !== activeLower);
+  const canReturnFromAddMode =
+    savedAccounts.length > 0 || accountState === 'connected' || accountState === 'offline_ready';
 
   return (
     <div
@@ -279,13 +361,15 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             <div>
               <h2 className="text-sm font-bold text-[var(--text-primary)]">PTT 帳號</h2>
               <p className="text-[0.6875rem] text-[var(--text-muted)]">
-                {accountState === 'connected'
-                  ? '目前連線中'
-                  : accountState === 'reconnecting'
-                    ? '正在自動重連 PTT…'
-                    : accountState === 'offline_ready'
-                      ? '已離線 · 操作時自動重連'
-                      : '登入後即可推文與收發站內信'}
+                {addAccountMode
+                  ? '新增其他 PTT 帳號'
+                  : accountState === 'connected'
+                    ? '目前連線中'
+                    : accountState === 'reconnecting'
+                      ? '正在自動重連 PTT…'
+                      : accountState === 'offline_ready'
+                        ? '已離線 · 操作時自動重連'
+                        : '登入後即可推文與收發站內信'}
               </p>
             </div>
           </div>
@@ -300,32 +384,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
         </div>
 
         <div ref={sheetSwipe.scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5">
-          {accountState === 'connected' ? (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
-                <div className="text-xs text-[var(--text-muted)]">已登入 PTT 帳號</div>
-                <div className="mt-1 text-lg font-bold text-[var(--accent-strong)]">
-                  {displayUser}
-                </div>
-                {bbs.hasSavedCredentials && (
-                  <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                    已連線 · 支援背景自動重連
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  pttBbsSession.disconnect(true);
-                  onClose();
-                }}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 py-2.5 text-sm font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/25"
-              >
-                <LogOut className="h-4 w-4" />
-                登出並清除已儲存密碼
-              </button>
-            </div>
-          ) : bbs.status === 'needs_kick_confirm' ? (
+          {bbs.status === 'needs_kick_confirm' ? (
             <div className="space-y-4">
               <p className="text-sm font-medium text-[var(--text-primary)]">
                 偵測到其他重複登入的連線，要刪除其他連線嗎？
@@ -385,7 +444,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 {submitting2fa ? '驗證中...' : '提交驗證碼'}
               </button>
             </form>
-          ) : accountState === 'reconnecting' ? (
+          ) : accountState === 'reconnecting' && !addAccountMode ? (
             <div
               data-testid="login-reconnecting-state"
               className="flex flex-col items-center justify-center space-y-4 py-6 text-center"
@@ -408,52 +467,12 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               )}
               <button
                 type="button"
-                onClick={() => pttBbsSession.disconnect(true)}
+                onClick={() => pttBbsSession.disconnect(false)}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 登出並切換帳號
               </button>
-            </div>
-          ) : accountState === 'offline_ready' ? (
-            <div data-testid="login-offline-ready-state" className="space-y-4">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
-                <div className="inline-flex items-center gap-1.5 text-xs text-amber-300">
-                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-400" />
-                  <span>已離線 · 操作時自動重連</span>
-                </div>
-                <div className="mt-1.5 text-lg font-bold text-[var(--text-primary)]">
-                  {displayUser}
-                </div>
-                <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                  已保留本機加密登入狀態，點擊下方即可立即重連
-                </div>
-              </div>
-              {(localError || bbs.lastError) && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {localError || bbs.lastError}
-                </div>
-              )}
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleReconnectNow()}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-4 w-4 ${reconnectingManual ? 'animate-spin' : ''}`} />
-                  {reconnectingManual ? '正在重連…' : '立即重連'}
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => pttBbsSession.disconnect(true)}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/12 py-2.5 text-xs font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/20 disabled:opacity-50"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  登出並清除密碼
-                </button>
-              </div>
             </div>
           ) : bbs.status === 'logging_in' ? (
             <div
@@ -477,117 +496,420 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 </div>
               )}
             </div>
-          ) : (
-            <form onSubmit={handleLogin} className="space-y-3.5">
-              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-emerald-300">
-                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {isNativeApp()
-                    ? '直連 PTT 官方伺服器，密碼僅以系統 Keychain / Keystore 加密存於本機。'
-                    : '密碼僅用於即時登入 PTT，不會儲存在伺服器或瀏覽器明文中。'}
-                </span>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  PTT 帳號 (ID)
-                </label>
-                <input
-                  type="text"
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="輸入你的 PTT 帳號"
-                  disabled={isBusy}
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  密碼
-                </label>
-                <div className="relative">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="輸入密碼"
-                    disabled={isBusy}
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2.5 pr-11 pl-9 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? '隱藏密碼' : '顯示密碼'}
-                    className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
+          ) : accountState === 'connected' && !addAccountMode ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
+                <div className="text-xs text-[var(--text-muted)]">已登入 PTT 帳號</div>
+                <div className="mt-1 text-lg font-bold text-[var(--accent-strong)]">
+                  {displayUser}
                 </div>
-              </div>
-
-              {isNativeApp() && (
-                <div
-                  onClick={() => setRemember((v) => !v)}
-                  className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                      記住帳密並自動登入
-                    </div>
-                    <div className="text-[0.65625rem] text-[var(--text-muted)]">
-                      切回背景自動重連，免重複輸入密碼
-                    </div>
+                {bbs.hasSavedCredentials && (
+                  <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    已連線 · 支援背景自動重連
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={remember}
-                    aria-label="記住帳密並自動登入"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRemember((v) => !v);
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      remember ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        remember ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
 
               {(localError || bbs.lastError) && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
                   {localError || bbs.lastError}
                 </div>
               )}
 
-              {isBusy && (
-                <div className="flex items-center gap-2 text-xs text-[var(--accent-strong)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>{bbs.statusMessage}</span>
+              {otherSavedAccounts.length > 0 && (
+                <div
+                  data-testid="login-switch-accounts"
+                  className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                >
+                  <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                    切換其他已儲存帳號
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {otherSavedAccounts.map((acc) => {
+                      const isSwitchingAcc = quickLoginUser === acc;
+                      const isRemovingAcc = removingUser === acc;
+                      return (
+                        <div
+                          key={acc}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
+                              <User className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                              {acc}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleQuickLogin(acc, 'switch')}
+                              className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                            >
+                              {isSwitchingAcc ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  切換中…
+                                </>
+                              ) : (
+                                '切換'
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label={`移除帳號 ${acc}`}
+                              onClick={() => void handleRemoveSavedAccount(acc)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                            >
+                              {isRemovingAcc ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={isBusy || !username.trim() || !password}
-                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-45"
-              >
-                {isBusy ? '連線登入中...' : '登入 PTT'}
-              </button>
-            </form>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleEnterAddAccountMode}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                >
+                  ＋ 新增其他帳號
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    openedAsUserRef.current = null;
+                    pttBbsSession.disconnect(false);
+                    onClose();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 py-2.5 text-sm font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/25 disabled:opacity-50"
+                >
+                  <LogOut className="h-4 w-4" />
+                  登出（保留登入資訊）
+                </button>
+              </div>
+            </div>
+          ) : accountState === 'offline_ready' && !addAccountMode ? (
+            <div data-testid="login-offline-ready-state" className="space-y-4">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
+                <div className="inline-flex items-center gap-1.5 text-xs text-amber-300">
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span>已離線 · 操作時自動重連</span>
+                </div>
+                <div className="mt-1.5 text-lg font-bold text-[var(--text-primary)]">
+                  {displayUser}
+                </div>
+                <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                  已保留本機加密登入狀態，點擊下方即可立即重連
+                </div>
+              </div>
+              {(localError || bbs.lastError) && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
+              {otherSavedAccounts.length > 0 && (
+                <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                  <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                    切換其他已儲存帳號
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {otherSavedAccounts.map((acc) => {
+                      const isSwitchingAcc = quickLoginUser === acc;
+                      const isRemovingAcc = removingUser === acc;
+                      return (
+                        <div
+                          key={acc}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                            {acc}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleQuickLogin(acc, 'switch')}
+                              className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                            >
+                              {isSwitchingAcc ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  切換中…
+                                </>
+                              ) : (
+                                '切換'
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label={`移除帳號 ${acc}`}
+                              onClick={() => void handleRemoveSavedAccount(acc)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                            >
+                              {isRemovingAcc ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleReconnectNow()}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-4 w-4 ${reconnectingManual ? 'animate-spin' : ''}`} />
+                  {reconnectingManual ? '正在重連…' : '立即重連'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleEnterAddAccountMode}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                >
+                  ＋ 新增其他帳號
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => pttBbsSession.disconnect(false)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/12 py-2.5 text-xs font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  登出（保留登入資訊）
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {addAccountMode && canReturnFromAddMode && (
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setLocalError(null);
+                      setAddAccountMode(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    {accountState === 'connected' || accountState === 'offline_ready'
+                      ? '返回目前帳號'
+                      : '返回已儲存帳號'}
+                  </button>
+                </div>
+              )}
+
+              {!addAccountMode && savedAccounts.length > 0 && (
+                <div className="space-y-3">
+                  <div
+                    data-testid="login-saved-accounts"
+                    className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                  >
+                    <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                      已儲存的帳號（一鍵登入）
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {savedAccounts.map((acc) => {
+                        const isLoggingInAcc = quickLoginUser === acc;
+                        const isRemovingAcc = removingUser === acc;
+                        return (
+                          <div
+                            key={acc}
+                            className="flex items-center justify-between gap-2 px-3 py-2"
+                          >
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleQuickLogin(acc, 'login')}
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition active:scale-[0.99] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
+                                  <User className="h-3.5 w-3.5" />
+                                </span>
+                                <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                                  {acc}
+                                </span>
+                              </div>
+                              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)]">
+                                {isLoggingInAcc ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    登入中…
+                                  </>
+                                ) : (
+                                  <>
+                                    <LogIn className="h-3 w-3" />
+                                    登入
+                                  </>
+                                )}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label={`移除帳號 ${acc}`}
+                              onClick={() => void handleRemoveSavedAccount(acc)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                            >
+                              {isRemovingAcc ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="flex-1 border-t border-[var(--border-subtle)]" />
+                    <span className="text-[0.6875rem] text-[var(--text-muted)]">
+                      或使用其他帳號登入
+                    </span>
+                    <div className="flex-1 border-t border-[var(--border-subtle)]" />
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleLogin} className="space-y-3.5">
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-emerald-300">
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {isNativeApp()
+                      ? '直連 PTT 官方伺服器，密碼僅以系統 Keychain / Keystore 加密存於本機。'
+                      : '密碼僅用於即時登入 PTT，不會儲存在伺服器或瀏覽器明文中。'}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    PTT 帳號 (ID)
+                  </label>
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="輸入你的 PTT 帳號"
+                    disabled={isBusy}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    密碼
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="輸入密碼"
+                      disabled={isBusy}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2.5 pr-11 pl-9 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? '隱藏密碼' : '顯示密碼'}
+                      className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {isNativeApp() && (
+                  <div
+                    onClick={() => setRemember((v) => !v)}
+                    className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">
+                        記住帳密並自動登入
+                      </div>
+                      <div className="text-[0.65625rem] text-[var(--text-muted)]">
+                        切回背景自動重連，免重複輸入密碼
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={remember}
+                      aria-label="記住帳密並自動登入"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRemember((v) => !v);
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        remember ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                          remember ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+
+                {(localError || bbs.lastError) && (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
+                    {localError || bbs.lastError}
+                  </div>
+                )}
+
+                {isBusy && (
+                  <div className="flex items-center gap-2 text-xs text-[var(--accent-strong)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{bbs.statusMessage}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isBusy || !username.trim() || !password}
+                  className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-45"
+                >
+                  {isBusy ? '連線登入中...' : '登入 PTT'}
+                </button>
+              </form>
+            </div>
           )}
         </div>
       </div>

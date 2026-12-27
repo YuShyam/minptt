@@ -46,7 +46,7 @@ import {
   resolveDeviceSignatureLine,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.13';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.14';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -67,6 +67,7 @@ interface SettingsPanelProps {
   open: boolean;
   onClose?: () => void;
   onOpenLogin?: () => void;
+  onAddAccount?: () => void;
   asModal?: boolean;
   appUpdate?: SettingsAppUpdateOption;
 }
@@ -75,6 +76,7 @@ export function SettingsPanel({
   open,
   onClose,
   onOpenLogin,
+  onAddAccount,
   asModal = true,
   appUpdate,
 }: SettingsPanelProps) {
@@ -112,6 +114,9 @@ export function SettingsPanel({
   const [deviceSignatureLine, setDeviceSignatureLine] = useState(() =>
     getCachedDeviceSignatureLine(),
   );
+  const [accountActionUser, setAccountActionUser] = useState<string | null>(null);
+  const [removingAccountUser, setRemovingAccountUser] = useState<string | null>(null);
+  const [accountActionError, setAccountActionError] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -124,6 +129,18 @@ export function SettingsPanel({
     if (!open) return;
     setAnalyticsEnabled(!analyticsDisabledByBuild && !isAnalyticsOptedOut());
   }, [open, analyticsDisabledByBuild]);
+
+  useEffect(() => {
+    setAccountActionError(null);
+  }, [open, bbs.isAuthenticated, bbs.username]);
+
+  useEffect(() => {
+    if (!open || !accountActionUser) return;
+    if (bbs.status === 'needs_2fa' || bbs.status === 'needs_kick_confirm') {
+      onClose?.();
+      onOpenLogin?.();
+    }
+  }, [open, accountActionUser, bbs.status, onClose, onOpenLogin]);
 
   useEffect(() => {
     if (!open) return;
@@ -184,6 +201,60 @@ export function SettingsPanel({
     }, 2000);
   };
 
+  const handleOpenAddAccount = () => {
+    onClose?.();
+    (onAddAccount ?? onOpenLogin)?.();
+  };
+
+  const handleLoginSavedAccount = async (acc: string) => {
+    if (accountActionUser || removingAccountUser) return;
+    setAccountActionError(null);
+    setAccountActionUser(acc);
+    try {
+      await pttBbsSession.loginSavedAccount(acc);
+      const snap = pttBbsSession.getSnapshot();
+      if (snap.status === 'needs_2fa' || snap.status === 'needs_kick_confirm') {
+        onClose?.();
+        onOpenLogin?.();
+      }
+    } catch (err) {
+      setAccountActionError(err instanceof Error ? err.message : '登入失敗');
+    } finally {
+      setAccountActionUser(null);
+    }
+  };
+
+  const handleSwitchAccount = async (acc: string) => {
+    if (accountActionUser || removingAccountUser) return;
+    setAccountActionError(null);
+    setAccountActionUser(acc);
+    try {
+      await pttBbsSession.switchAccount(acc);
+      const snap = pttBbsSession.getSnapshot();
+      if (snap.status === 'needs_2fa' || snap.status === 'needs_kick_confirm') {
+        onClose?.();
+        onOpenLogin?.();
+      }
+    } catch (err) {
+      setAccountActionError(err instanceof Error ? err.message : '切換帳號失敗');
+    } finally {
+      setAccountActionUser(null);
+    }
+  };
+
+  const handleRemoveSavedAccount = async (acc: string) => {
+    if (accountActionUser || removingAccountUser) return;
+    setAccountActionError(null);
+    setRemovingAccountUser(acc);
+    try {
+      await pttBbsSession.removeSavedAccount(acc);
+    } catch (err) {
+      setAccountActionError(err instanceof Error ? err.message : '移除帳號失敗');
+    } finally {
+      setRemovingAccountUser(null);
+    }
+  };
+
   const content = (
     <div className="flex h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]">
       <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
@@ -224,145 +295,330 @@ export function SettingsPanel({
             const isConnected = !demoMode && accountState === 'connected';
             const isReconnecting = !demoMode && accountState === 'reconnecting';
             const isOfflineReady = !demoMode && accountState === 'offline_ready';
+            const isSignedIn = isConnected || isReconnecting || isOfflineReady;
+            const savedAccounts = bbs.savedAccounts ?? [];
+            const activeLower = (bbs.effectiveUsername || bbs.username || '').trim().toLowerCase();
+            const otherSavedAccounts = savedAccounts.filter(
+              (u) => u.trim().toLowerCase() !== activeLower,
+            );
+            const accountOpBusy = accountActionUser !== null || removingAccountUser !== null;
 
             return (
-              <div
-                data-testid="settings-ptt-account-card"
-                data-account-state={demoMode ? 'demo' : accountState}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-3"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                      isConnected
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : isReconnecting
-                          ? 'animate-pulse bg-[var(--accent-soft)] text-[var(--accent-strong)]'
-                          : isOfflineReady
-                            ? 'bg-amber-500/15 text-amber-400'
-                            : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    <User className="h-4.5 w-4.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
-                        {demoMode
-                          ? getDemoChannel() === 'nightly'
-                            ? 'Nightly 試用版（純瀏覽）'
-                            : '網頁試用版（純瀏覽）'
-                          : isConnected || isReconnecting || isOfflineReady
-                            ? displayUser
-                            : '尚未登入 PTT'}
-                      </span>
-                      {isConnected && (
-                        <span
-                          aria-hidden="true"
-                          className="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
-                        />
-                      )}
-                      {isOfflineReady && (
-                        <span
-                          aria-hidden="true"
-                          className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
-                        />
-                      )}
-                    </div>
+              <div className="space-y-2.5">
+                <div
+                  data-testid="settings-ptt-account-card"
+                  data-account-state={demoMode ? 'demo' : accountState}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-3"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <div
-                      title={isOfflineReady && bbs.lastError ? bbs.lastError : undefined}
-                      className={`mt-0.5 flex items-center gap-1.5 text-[0.6875rem] leading-snug ${
-                        isReconnecting
-                          ? 'font-medium text-[var(--accent-strong)]'
-                          : isOfflineReady && bbs.lastError
-                            ? 'text-amber-300'
-                            : 'text-[var(--text-muted)]'
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        isConnected
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : isReconnecting
+                            ? 'animate-pulse bg-[var(--accent-soft)] text-[var(--accent-strong)]'
+                            : isOfflineReady
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
                       }`}
                     >
-                      {demoMode ? (
-                        <span className="truncate">{DEMO_READONLY_NOTICE}</span>
-                      ) : isConnected ? (
-                        <span className="truncate">
-                          {bbs.hasSavedCredentials
-                            ? '已連線 · 支援背景自動重連'
-                            : '已連線 · 可推文、收發信箱與同步最愛'}
+                      <User className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
+                          {demoMode
+                            ? getDemoChannel() === 'nightly'
+                              ? 'Nightly 試用版（純瀏覽）'
+                              : '網頁試用版（純瀏覽）'
+                            : isSignedIn
+                              ? displayUser
+                              : '尚未登入 PTT'}
                         </span>
-                      ) : isReconnecting ? (
-                        <>
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                          <span className="truncate">正在自動重連 PTT…</span>
-                        </>
-                      ) : isOfflineReady ? (
-                        <span className="line-clamp-2">
-                          {bbs.lastError
-                            ? `已離線 · ${bbs.lastError}`
-                            : '已離線 · 操作時自動重連'}
-                        </span>
-                      ) : (
-                        <span className="truncate">登入後可使用推文、信箱與同步最愛</span>
-                      )}
+                        {isConnected && (
+                          <span
+                            aria-hidden="true"
+                            className="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                          />
+                        )}
+                        {isOfflineReady && (
+                          <span
+                            aria-hidden="true"
+                            className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
+                          />
+                        )}
+                      </div>
+                      <div
+                        title={isOfflineReady && bbs.lastError ? bbs.lastError : undefined}
+                        className={`mt-0.5 flex gap-1.5 text-[0.6875rem] leading-snug ${
+                          isOfflineReady ? 'items-start' : 'items-center'
+                        } ${
+                          isReconnecting
+                            ? 'font-medium text-[var(--accent-strong)]'
+                            : isOfflineReady && bbs.lastError
+                              ? 'text-amber-300'
+                              : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {demoMode ? (
+                          <span className="truncate">{DEMO_READONLY_NOTICE}</span>
+                        ) : isConnected ? (
+                          <span className="truncate">
+                            {bbs.hasSavedCredentials
+                              ? '已連線 · 支援背景自動重連'
+                              : '已連線 · 可推文、收發信箱與同步最愛'}
+                          </span>
+                        ) : isReconnecting ? (
+                          <>
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                            <span className="truncate">正在自動重連 PTT…</span>
+                          </>
+                        ) : isOfflineReady ? (
+                          <span className="line-clamp-3 break-words">
+                            {bbs.lastError
+                              ? `已離線 · ${bbs.lastError}`
+                              : '已離線 · 操作時自動重連'}
+                          </span>
+                        ) : savedAccounts.length > 0 ? (
+                          <span className="truncate">點擊下方已儲存帳號即可一鍵登入</span>
+                        ) : (
+                          <span className="truncate">登入後可使用推文、信箱與同步最愛</span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {demoMode ? (
-                  <a
-                    href={DEMO_APP_DOWNLOAD_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    下載 App
-                  </a>
-                ) : isConnected ? (
-                  <button
-                    type="button"
-                    onClick={() => pttBbsSession.disconnect(true)}
-                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    登出
-                  </button>
-                ) : isReconnecting ? (
-                  <button
-                    type="button"
-                    onClick={() => pttBbsSession.disconnect(true)}
-                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    登出
-                  </button>
-                ) : isOfflineReady ? (
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  {demoMode ? (
+                    <a
+                      href={DEMO_APP_DOWNLOAD_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      下載 App
+                    </a>
+                  ) : isConnected ? (
                     <button
                       type="button"
-                      onClick={() => void pttBbsSession.reconnectNow()}
-                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                      disabled={accountOpBusy}
+                      onClick={() => pttBbsSession.disconnect(false)}
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20 disabled:opacity-50"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      立即重連
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => pttBbsSession.disconnect(true)}
-                      className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400"
-                    >
+                      <LogOut className="h-3.5 w-3.5" />
                       登出
                     </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose?.();
-                      onOpenLogin?.();
-                    }}
-                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                  ) : isReconnecting ? (
+                    <button
+                      type="button"
+                      disabled={accountOpBusy}
+                      onClick={() => pttBbsSession.disconnect(false)}
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      登出
+                    </button>
+                  ) : isOfflineReady ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={accountOpBusy}
+                        onClick={() => void pttBbsSession.reconnectNow()}
+                        className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        立即重連
+                      </button>
+                      <button
+                        type="button"
+                        disabled={accountOpBusy}
+                        onClick={() => pttBbsSession.disconnect(false)}
+                        className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-50"
+                      >
+                        登出
+                      </button>
+                    </div>
+                  ) : savedAccounts.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose?.();
+                        onOpenLogin?.();
+                      }}
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      登入
+                    </button>
+                  ) : null}
+                </div>
+
+                {!demoMode && accountActionError && (
+                  <div
+                    role="alert"
+                    data-testid="settings-account-action-error"
+                    className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300"
                   >
-                    <LogIn className="h-3.5 w-3.5" />
-                    登入
-                  </button>
+                    {accountActionError}
+                  </div>
+                )}
+
+                {!demoMode && !isSignedIn && savedAccounts.length > 0 && (
+                  <div
+                    data-testid="settings-saved-accounts"
+                    className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                  >
+                    <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                      已儲存的帳號
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {savedAccounts.map((acc) => {
+                        const isLoggingInAcc = accountActionUser === acc;
+                        const isRemovingAcc = removingAccountUser === acc;
+                        return (
+                          <div
+                            key={acc}
+                            className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
+                                <User className="h-3.5 w-3.5" />
+                              </span>
+                              <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                                {acc}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={accountOpBusy}
+                                onClick={() => void handleLoginSavedAccount(acc)}
+                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                              >
+                                {isLoggingInAcc ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    登入中…
+                                  </>
+                                ) : (
+                                  <>
+                                    <LogIn className="h-3 w-3" />
+                                    登入
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={accountOpBusy}
+                                aria-label={`移除帳號 ${acc}`}
+                                onClick={() => void handleRemoveSavedAccount(acc)}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                              >
+                                {isRemovingAcc ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="border-t border-[var(--border-subtle)] p-2">
+                      <button
+                        type="button"
+                        disabled={accountOpBusy}
+                        onClick={handleOpenAddAccount}
+                        className="flex min-h-[2.25rem] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        使用其他帳號登入
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!demoMode && isSignedIn && (
+                  <div
+                    data-testid="settings-switch-accounts"
+                    className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                  >
+                    {otherSavedAccounts.length > 0 && (
+                      <>
+                        <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                          切換帳號
+                        </div>
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                          {otherSavedAccounts.map((acc) => {
+                            const isSwitchingAcc = accountActionUser === acc;
+                            const isRemovingAcc = removingAccountUser === acc;
+                            return (
+                              <div
+                                key={acc}
+                                className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
+                                    <User className="h-3.5 w-3.5" />
+                                  </span>
+                                  <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                                    {acc}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={accountOpBusy}
+                                    onClick={() => void handleSwitchAccount(acc)}
+                                    className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                                  >
+                                    {isSwitchingAcc ? (
+                                      <>
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                        切換中…
+                                      </>
+                                    ) : (
+                                      '切換'
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={accountOpBusy}
+                                    aria-label={`移除帳號 ${acc}`}
+                                    onClick={() => void handleRemoveSavedAccount(acc)}
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                                  >
+                                    {isRemovingAcc ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                    <div
+                      className={
+                        otherSavedAccounts.length > 0
+                          ? 'border-t border-[var(--border-subtle)] p-2'
+                          : 'p-1.5'
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={accountOpBusy}
+                        onClick={handleOpenAddAccount}
+                        className="flex min-h-[2.25rem] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        ＋ 新增其他帳號
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             );

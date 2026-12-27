@@ -239,7 +239,7 @@ export function buildJsonLdObject({ lang = 'zh-TW', version, pageUrl, faqItems =
   const cleanVersion =
     version === '__LATEST_VERSION__'
       ? '__LATEST_VERSION__'
-      : String(version || '0.3.13').replace(/^v/i, '');
+      : String(version || '0.3.14').replace(/^v/i, '');
 
   const graph = [
     {

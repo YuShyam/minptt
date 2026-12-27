@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     isReconnecting: false,
     accountState: 'connected' as 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected',
     hasSavedCredentials: true,
+    savedAccounts: [] as string[],
     isBusy: false,
     lastError: null as string | null,
   },
@@ -48,6 +49,10 @@ const mocks = vi.hoisted(() => ({
   respondKickDuplicate: vi.fn<(kick: boolean) => Promise<void>>(async () => {}),
   submit2faCode: vi.fn<(code: string) => Promise<void>>(async () => {}),
   disconnect: vi.fn<(...args: unknown[]) => void>(),
+  refreshSavedAccounts: vi.fn<() => Promise<string[]>>(async () => []),
+  loginSavedAccount: vi.fn<(username: string) => Promise<void>>(async () => {}),
+  switchAccount: vi.fn<(username: string) => Promise<void>>(async () => {}),
+  removeSavedAccount: vi.fn<(username: string) => Promise<void>>(async () => {}),
   deleteArticle: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   pushArticle: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
   postArticle: vi.fn<(opts: { board: string; category?: string; title: string; body: string }) => Promise<{ aid: string; articleId: string }>>(
@@ -101,6 +106,10 @@ vi.mock('../bbs/session', () => ({
     respondKickDuplicate: (kick: boolean) => mocks.respondKickDuplicate(kick),
     submit2faCode: (code: string) => mocks.submit2faCode(code),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
+    refreshSavedAccounts: () => mocks.refreshSavedAccounts(),
+    loginSavedAccount: (username: string) => mocks.loginSavedAccount(username),
+    switchAccount: (username: string) => mocks.switchAccount(username),
+    removeSavedAccount: (username: string) => mocks.removeSavedAccount(username),
     deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
     postArticle: (opts: { board: string; category?: string; title: string; body: string }) =>
       mocks.postArticle(opts),
@@ -324,6 +333,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'connected',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -359,6 +369,14 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     mocks.reconnectNow.mockReset();
     mocks.reconnectNow.mockResolvedValue(true);
     mocks.disconnect.mockReset();
+    mocks.refreshSavedAccounts.mockReset();
+    mocks.refreshSavedAccounts.mockResolvedValue([]);
+    mocks.loginSavedAccount.mockReset();
+    mocks.loginSavedAccount.mockResolvedValue(undefined);
+    mocks.switchAccount.mockReset();
+    mocks.switchAccount.mockResolvedValue(undefined);
+    mocks.removeSavedAccount.mockReset();
+    mocks.removeSavedAccount.mockResolvedValue(undefined);
     mocks.deleteArticle.mockReset();
     mocks.deleteArticle.mockResolvedValue(undefined);
     mocks.pushArticle.mockReset();
@@ -1279,6 +1297,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'logged_out',
       hasSavedCredentials: false,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1305,6 +1324,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: true,
       accountState: 'reconnecting',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1326,6 +1346,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'offline_ready',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1352,6 +1373,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'connected',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1483,6 +1505,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: true,
       accountState: 'reconnecting',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1587,6 +1610,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'offline_ready',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: '網路中斷',
     };
@@ -1641,7 +1665,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     cachedView.unmount();
   });
 
-  it('LoginModal renders dedicated reconnecting & offline_ready views without empty credential form', () => {
+  it('LoginModal renders dedicated reconnecting & offline_ready views without empty credential form', async () => {
     mocks.bbsSnapshot = {
       status: 'connecting',
       statusMessage: '正在自動重連 PTT…',
@@ -1652,6 +1676,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: true,
       accountState: 'reconnecting',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1674,14 +1699,24 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(container.querySelector('[data-testid="login-offline-ready-state"]')).not.toBeNull();
     expect(container.textContent).toContain('cmturtle');
     expect(container.textContent).toContain('立即重連');
-    expect(container.textContent).toContain('登出並清除密碼');
+    expect(container.textContent).toContain('登出（保留登入資訊）');
     expect(container.querySelector('input[placeholder="輸入密碼"]')).toBeNull();
 
     const reconnectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('立即重連'),
     ) as HTMLButtonElement;
-    act(() => reconnectBtn.click());
+    await act(async () => {
+      reconnectBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
+
+    const logoutOfflineBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('登出（保留登入資訊）'),
+    ) as HTMLButtonElement;
+    act(() => logoutOfflineBtn.click());
+    expect(mocks.disconnect).toHaveBeenCalledWith(false);
 
     unmount();
   });
@@ -1697,6 +1732,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: true,
       accountState: 'reconnecting',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -1829,6 +1865,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isReconnecting: false,
       accountState: 'offline_ready',
       hasSavedCredentials: true,
+      savedAccounts: [],
       isBusy: false,
       lastError: null,
     };
@@ -2815,5 +2852,376 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
         { segments: [{ type: 'text', text: '※ 編輯: myuser (1.2.3.4)' }], isMeta: true },
       ]),
     ).toBe('正文\n--\nSent from MinPtt');
+  });
+
+  it('SettingsPanel supports non-destructive logout, 1-tap saved account re-login, account switching, remove, and add account', async () => {
+    const onOpenLogin = vi.fn();
+    const onAddAccount = vi.fn();
+
+    // 1. Connected view with multiple saved accounts: logout calls disconnect(false), shows other accounts to switch + 新增其他帳號
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['alice', 'bob', 'charlie'],
+      isBusy: false,
+      lastError: null,
+    };
+
+    const { container, rerender, unmount } = renderWithStore(
+      <SettingsPanel
+        open
+        asModal={false}
+        onOpenLogin={onOpenLogin}
+        onAddAccount={onAddAccount}
+      />,
+    );
+
+    const card = container.querySelector('[data-testid="settings-ptt-account-card"]') as HTMLElement;
+    const logoutBtn = Array.from(card.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '登出',
+    ) as HTMLButtonElement;
+    expect(logoutBtn).toBeTruthy();
+    act(() => logoutBtn.click());
+    expect(mocks.disconnect).toHaveBeenCalledTimes(1);
+    expect(mocks.disconnect).toHaveBeenCalledWith(false);
+
+    const switchCard = container.querySelector(
+      '[data-testid="settings-switch-accounts"]',
+    ) as HTMLElement;
+    expect(switchCard).not.toBeNull();
+    expect(switchCard.textContent).toContain('切換帳號');
+    expect(switchCard.textContent).toContain('bob');
+    expect(switchCard.textContent).toContain('charlie');
+    expect(switchCard.textContent).not.toContain('alice');
+
+    // 1-tap 切換 calls switchAccount('bob'), shows 切換中… spinner, and opens LoginModal if PTT asks for 2FA
+    let resolveSwitch!: () => void;
+    mocks.switchAccount.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const switchButtons = Array.from(switchCard.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === '切換',
+    ) as HTMLButtonElement[];
+    expect(switchButtons.length).toBe(2);
+    act(() => switchButtons[0].click());
+    expect(mocks.switchAccount).toHaveBeenCalledWith('bob');
+    expect(switchCard.textContent).toContain('切換中…');
+
+    mocks.bbsSnapshot = { ...mocks.bbsSnapshot, status: 'needs_2fa', isAuthenticated: false };
+    await act(async () => {
+      resolveSwitch();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onOpenLogin).toHaveBeenCalledTimes(1);
+
+    // Switch failure shows inline error banner
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      isAuthenticated: true,
+      accountState: 'connected',
+    };
+    rerender(
+      <SettingsPanel
+        open
+        asModal={false}
+        onOpenLogin={onOpenLogin}
+        onAddAccount={onAddAccount}
+      />,
+    );
+    mocks.switchAccount.mockRejectedValueOnce(new Error('帳號暫時冷卻中'));
+    const switchBtnAgain = Array.from(
+      container.querySelectorAll('[data-testid="settings-switch-accounts"] button'),
+    ).find((b) => b.textContent?.trim() === '切換') as HTMLButtonElement;
+    await act(async () => {
+      switchBtnAgain.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="settings-account-action-error"]')?.textContent,
+    ).toContain('帳號暫時冷卻中');
+
+    // Trash icon calls removeSavedAccount('charlie')
+    const removeCharlieBtn = container.querySelector(
+      'button[aria-label="移除帳號 charlie"]',
+    ) as HTMLButtonElement;
+    expect(removeCharlieBtn).not.toBeNull();
+    await act(async () => {
+      removeCharlieBtn.click();
+      await Promise.resolve();
+    });
+    expect(mocks.removeSavedAccount).toHaveBeenCalledWith('charlie');
+
+    // ＋ 新增其他帳號 calls onAddAccount
+    const addAccBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('新增其他帳號'),
+    ) as HTMLButtonElement;
+    expect(addAccBtn).toBeTruthy();
+    act(() => addAccBtn.click());
+    expect(onAddAccount).toHaveBeenCalledTimes(1);
+
+    // 2. Logged-out view with savedAccounts renders 已儲存的帳號 with 1-tap loginSavedAccount & remove
+    onOpenLogin.mockClear();
+    onAddAccount.mockClear();
+    mocks.removeSavedAccount.mockClear();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+      savedAccounts: ['alice', 'bob'],
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(
+      <SettingsPanel
+        open
+        asModal={false}
+        onOpenLogin={onOpenLogin}
+        onAddAccount={onAddAccount}
+      />,
+    );
+
+    const savedCard = container.querySelector(
+      '[data-testid="settings-saved-accounts"]',
+    ) as HTMLElement;
+    expect(savedCard).not.toBeNull();
+    expect(savedCard.textContent).toContain('已儲存的帳號');
+    expect(savedCard.textContent).toContain('alice');
+    expect(savedCard.textContent).toContain('bob');
+
+    let resolveSavedLogin!: () => void;
+    mocks.loginSavedAccount.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSavedLogin = resolve;
+        }),
+    );
+    const savedLoginBtns = Array.from(savedCard.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === '登入',
+    ) as HTMLButtonElement[];
+    expect(savedLoginBtns.length).toBe(2);
+    act(() => savedLoginBtns[0].click());
+    expect(mocks.loginSavedAccount).toHaveBeenCalledWith('alice');
+    expect(savedCard.textContent).toContain('登入中…');
+    await act(async () => {
+      resolveSavedLogin();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const removeBobBtn = savedCard.querySelector(
+      'button[aria-label="移除帳號 bob"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      removeBobBtn.click();
+      await Promise.resolve();
+    });
+    expect(mocks.removeSavedAccount).toHaveBeenCalledWith('bob');
+
+    const otherAccBtn = Array.from(savedCard.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('使用其他帳號登入'),
+    ) as HTMLButtonElement;
+    act(() => otherAccBtn.click());
+    expect(onAddAccount).toHaveBeenCalledTimes(1);
+
+    // 3. Offline cooldown status uses line-clamp-3 break-words and logout calls disconnect(false)
+    mocks.disconnect.mockClear();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      savedAccounts: ['alice'],
+      lastError: 'PTT 暫時限制連線，約 1440 小時後再試',
+    };
+    rerender(
+      <SettingsPanel
+        open
+        asModal={false}
+        onOpenLogin={onOpenLogin}
+        onAddAccount={onAddAccount}
+      />,
+    );
+    const offlineSpan = container.querySelector(
+      '[data-testid="settings-ptt-account-card"] span.line-clamp-3',
+    ) as HTMLElement;
+    expect(offlineSpan).not.toBeNull();
+    expect(offlineSpan.className).toContain('break-words');
+    expect(offlineSpan.textContent).toContain('約 1440 小時後再試');
+
+    const offlineLogout = Array.from(
+      container.querySelectorAll('[data-testid="settings-ptt-account-card"] button'),
+    ).find((b) => b.textContent?.trim() === '登出') as HTMLButtonElement;
+    act(() => offlineLogout.click());
+    expect(mocks.disconnect).toHaveBeenCalledWith(false);
+
+    unmount();
+  });
+
+  it('LoginModal supports 1-tap saved account quick-login, remove, connected account switching, and initialMode="add_account" auto-close on new user', async () => {
+    const onClose = vi.fn();
+
+    // 1. Logged out with savedAccounts: renders quick-login list at top, 0-password 1-tap login, remove, divider
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+      savedAccounts: ['alice', 'bob'],
+      isBusy: false,
+      lastError: null,
+    };
+
+    const view1 = renderWithStore(<LoginModal open onClose={onClose} />);
+    const savedList = view1.container.querySelector(
+      '[data-testid="login-saved-accounts"]',
+    ) as HTMLElement;
+    expect(savedList).not.toBeNull();
+    expect(savedList.textContent).toContain('已儲存的帳號（一鍵登入）');
+    expect(view1.container.textContent).toContain('或使用其他帳號登入');
+
+    // Click alice quick-login row -> calls loginSavedAccount('alice') without typing any password
+    const aliceBtn = Array.from(savedList.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('alice'),
+    ) as HTMLButtonElement;
+    expect(aliceBtn).toBeTruthy();
+    await act(async () => {
+      aliceBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.loginSavedAccount).toHaveBeenCalledWith('alice');
+    expect(mocks.login).not.toHaveBeenCalled();
+
+    // Remove button calls removeSavedAccount('bob')
+    const removeBobBtn = savedList.querySelector(
+      'button[aria-label="移除帳號 bob"]',
+    ) as HTMLButtonElement;
+    expect(removeBobBtn).not.toBeNull();
+    await act(async () => {
+      removeBobBtn.click();
+      await Promise.resolve();
+    });
+    expect(mocks.removeSavedAccount).toHaveBeenCalledWith('bob');
+    view1.unmount();
+
+    // 2. initialMode="add_account" while connected as alice -> shows empty form, does NOT auto-close while still alice, auto-closes when authenticated as bob!
+    onClose.mockClear();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['alice', 'bob'],
+      isBusy: false,
+      lastError: null,
+    };
+
+    const view2 = renderWithStore(
+      <LoginModal open initialMode="add_account" onClose={onClose} />,
+    );
+    const idInput = view2.container.querySelector(
+      'input[placeholder="輸入你的 PTT 帳號"]',
+    ) as HTMLInputElement;
+    const pwdInput = view2.container.querySelector(
+      'input[placeholder="輸入密碼"]',
+    ) as HTMLInputElement;
+    expect(idInput).not.toBeNull();
+    expect(pwdInput).not.toBeNull();
+    expect(idInput.value).toBe('');
+    expect(pwdInput.value).toBe('');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Transition to bob authenticated -> auto-closes cleanly!
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'bob',
+      savedUsername: 'bob',
+      effectiveUsername: 'bob',
+      isAuthenticated: true,
+      accountState: 'connected',
+    };
+    view2.rerender(<LoginModal open initialMode="add_account" onClose={onClose} />);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view2.unmount();
+
+    // 3. Connected view (default mode): shows current user, other accounts switch list, ＋ 新增其他帳號, and 登出（保留登入資訊）
+    onClose.mockClear();
+    mocks.disconnect.mockClear();
+    mocks.switchAccount.mockClear();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['alice', 'bob'],
+      isBusy: false,
+      lastError: null,
+    };
+
+    const view3 = renderWithStore(<LoginModal open onClose={onClose} />);
+    expect(view3.container.textContent).toContain('alice');
+    const switchList = view3.container.querySelector(
+      '[data-testid="login-switch-accounts"]',
+    ) as HTMLElement;
+    expect(switchList).not.toBeNull();
+    expect(switchList.textContent).toContain('bob');
+
+    const switchBtn = Array.from(switchList.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '切換',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      switchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.switchAccount).toHaveBeenCalledWith('bob');
+
+    const logoutBtn = Array.from(view3.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('登出（保留登入資訊）'),
+    ) as HTMLButtonElement;
+    expect(logoutBtn).toBeTruthy();
+    act(() => logoutBtn.click());
+    expect(mocks.disconnect).toHaveBeenCalledWith(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    view3.unmount();
   });
 });

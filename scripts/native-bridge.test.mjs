@@ -89,6 +89,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'saveCredentials',
       'loadCredentials',
       'clearCredentials',
+      'listSavedAccounts',
       'openBrowser',
       'share',
       'getDeviceInfo',
@@ -98,6 +99,10 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     ]) {
       expect(plugin).toContain(`name: "${method}"`);
     }
+    expect(plugin).toContain('@objc public func listSavedAccounts(');
+    expect(plugin).toContain('"version": 2');
+    expect(plugin).toContain('"activeUsername"');
+    expect(plugin).toContain('call.getBool("deactivateOnly")');
     expect(plugin).toContain('SFSafariViewController');
     expect(plugin).toContain('kSecClassGenericPassword');
     expect(plugin).toContain('uname(&systemInfo)');
@@ -118,6 +123,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'public void saveCredentials',
       'public void loadCredentials',
       'public void clearCredentials',
+      'public void listSavedAccounts',
       'public void openBrowser',
       'public void share',
       'public void getDeviceInfo',
@@ -125,6 +131,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     ]) {
       expect(plugin).toContain(method);
     }
+    expect(plugin).toContain('payload.put("version", 2)');
+    expect(plugin).toContain('"activeUsername"');
+    expect(plugin).toContain('call.getBoolean("deactivateOnly", false)');
     expect(plugin).toContain('AndroidKeyStore');
     expect(plugin).toContain('CustomTabsIntent');
     expect(plugin).toContain('Build.MANUFACTURER');
