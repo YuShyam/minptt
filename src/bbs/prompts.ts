@@ -620,6 +620,62 @@ export function isPushTextInputPrompt(lines: string[]): boolean {
   );
 }
 
+const MIN_COOLDOWN_SECONDS = 1;
+const MAX_COOLDOWN_SECONDS = 600;
+
+const COOLDOWN_SECONDS_PATTERNS: readonly RegExp[] = [
+  /請再等\s*(\d+)\s*秒/,
+  /再等\s*(\d+)\s*秒/,
+  /冷卻[^\n]{0,16}?(\d+)\s*秒/,
+  /間隔\s*(\d+)\s*秒/,
+  /請(?:稍候|等待?)\s*(\d+)\s*秒/,
+  /每\s*(\d+)\s*秒(?:只能|僅能|可)(?:推文|留言)/,
+];
+
+function matchCooldownSecondsInText(text: string): number | null {
+  if (!text) return null;
+  for (const re of COOLDOWN_SECONDS_PATTERNS) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const raw = parseInt(m[1], 10);
+    if (Number.isFinite(raw)) {
+      return Math.max(MIN_COOLDOWN_SECONDS, Math.min(MAX_COOLDOWN_SECONDS, raw));
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts PTT rate-limit cooldown countdown seconds from bottom prompt lines (rows 20..23)
+ * or full-screen notice banners (ignoring article titles when board-list chrome is present).
+ * Returns positive integer seconds clamped to `1..600`, or `null` if not specified.
+ */
+export function extractBbsCooldownSeconds(lines: string[]): number | null {
+  if (!lines || lines.length === 0) return null;
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
+
+  const row23 = lines[23] ?? '';
+  const row23Match = matchCooldownSecondsInText(row23);
+  if (row23Match !== null) return row23Match;
+
+  if (hasBoardListChrome(lines)) {
+    // On board-list screens, rows 3..22 hold article titles (including pinned row 22);
+    // only check row 22 when it is clearly not an article list row.
+    const row22 = lines[22] ?? '';
+    const looksLikeBoardArticleRow = /^\s*[●>]?\s*(?:\d+|★)/.test(row22);
+    if (!looksLikeBoardArticleRow) {
+      return matchCooldownSecondsInText(row22);
+    }
+    return null;
+  }
+
+  const bottomArea = lines.slice(20, 24).join('\n');
+  const bottomMatch = matchCooldownSecondsInText(bottomArea);
+  if (bottomMatch !== null) return bottomMatch;
+
+  return matchCooldownSecondsInText(lines.join('\n'));
+}
+
 /**
  * Detects real PTT posting/pushing/comment/rating restrictions without false-matching article titles.
  * Returns `'RATE_LIMIT'` for fast-push/comment cooldowns, a user-facing Traditional Chinese message
@@ -648,7 +704,10 @@ export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | n
     bottom.includes('系統禁止短時間內大量留言') ||
     bottom.includes('本文已過長, 禁止快速連續留言') ||
     bottom.includes('禁止快速連續留言') ||
-    bottom.includes('太快了')
+    bottom.includes('太快了') ||
+    (!PUSH_OR_COMMENT_INPUT_ROW_RE.test(bottom) &&
+      !isPushConfirmPrompt(lines) &&
+      matchCooldownSecondsInText(bottom) !== null)
   ) {
     return 'RATE_LIMIT';
   }

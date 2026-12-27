@@ -98,6 +98,16 @@ function tryVibrate(ms: number): void {
   }
 }
 
+function clearWindowSelection(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.getSelection()?.removeAllRanges();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function getTouchPoint(
   e: TouchEvent,
   expectedId: number | null,
@@ -575,6 +585,7 @@ export function BoardsPanel({
 
       if (!commit) return;
 
+      clearWindowSelection();
       armGhostClickGuard(500);
 
       if (session.maxAbsDragDy >= FAV_DRAG_COMMIT_THRESHOLD_PX) {
@@ -814,6 +825,7 @@ export function BoardsPanel({
       };
 
       activeDragRef.current = session;
+      clearWindowSelection();
       tryVibrate(12);
       setDragState({
         board: session.board,
@@ -919,6 +931,13 @@ export function BoardsPanel({
       cancelAllDrag();
     }
   }, [isVisible, cancelAllDrag]);
+
+  // Defense-in-depth: clear accidental WKWebView/browser text selection during drag or action sheet open
+  useEffect(() => {
+    if (actionSheetBoard !== null || isDragging) {
+      clearWindowSelection();
+    }
+  }, [actionSheetBoard, isDragging]);
 
   const closeActionSheet = useCallback(() => {
     setActionSheetBoard(null);
@@ -1438,11 +1457,11 @@ export function BoardsPanel({
             {canDirectJump && (
               <div className="px-0.5">
                 {liveProbe?.status === 'found' ? (
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 py-2 transition">
+                  <div className="no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 py-2 transition">
                     <button
                       type="button"
                       onClick={() => onSelectBoard(liveProbe.board)}
-                      className="min-w-0 flex-1 text-left"
+                      className="no-touch-callout min-w-0 flex-1 select-none text-left"
                     >
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-sm font-semibold text-[var(--accent-strong)]">
@@ -1486,7 +1505,7 @@ export function BoardsPanel({
                   <button
                     type="button"
                     onClick={() => onSelectBoard(trimmed)}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2.5 text-left text-xs font-medium text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+                    className="no-touch-callout flex w-full select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2.5 text-left text-xs font-medium text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate">
                       <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
@@ -1521,7 +1540,7 @@ export function BoardsPanel({
                     return (
                       <div
                         key={`fav-${board.name}`}
-                        className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                        className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1530,7 +1549,7 @@ export function BoardsPanel({
                         <button
                           type="button"
                           onClick={() => onSelectBoard(board.name)}
-                          className="min-w-0 flex-1 text-left"
+                          className="no-touch-callout min-w-0 flex-1 select-none text-left"
                         >
                           <div className="flex items-center gap-1.5">
                             <span
@@ -1597,7 +1616,7 @@ export function BoardsPanel({
                     return (
                       <div
                         key={`site-${board.name}`}
-                        className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                        className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1606,7 +1625,7 @@ export function BoardsPanel({
                         <button
                           type="button"
                           onClick={() => onSelectBoard(board.name)}
-                          className="min-w-0 flex-1 text-left"
+                          className="no-touch-callout min-w-0 flex-1 select-none text-left"
                         >
                           <div className="flex items-center gap-1.5">
                             <span
@@ -1676,7 +1695,7 @@ export function BoardsPanel({
         )}
 
         {tab === 'favorites' && !isBoardSearchMode && (
-          <div ref={favListRef} className="relative space-y-0.5">
+          <div ref={favListRef} className="no-touch-callout relative select-none space-y-0.5">
             {batchReorderMode && favorites.length > 0 && (
               <div className="px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
                 拖曳左側把手調整順序，或點右側 × 移出最愛
@@ -1834,6 +1853,7 @@ export function BoardsPanel({
                         ) {
                           return;
                         }
+                        clearWindowSelection();
                         setActionSheetBoard(name);
                       },
                     };
@@ -1910,7 +1930,7 @@ export function BoardsPanel({
                     data-dragging={isDraggedRow ? 'true' : undefined}
                     style={rowTransformStyle}
                     {...rowPressHandlers}
-                    className={`group flex select-none items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 motion-reduce:transition-none ${
+                    className={`group no-touch-callout flex select-none items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 motion-reduce:transition-none ${
                       isDraggedRow
                         ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
                         : active && !batchReorderMode
@@ -1928,14 +1948,14 @@ export function BoardsPanel({
                         title="拖曳調整順序"
                         aria-label={`拖曳排序 ${displayName}`}
                         {...handleDragStartProps}
-                        className="-ml-1 flex h-9 w-8 shrink-0 cursor-grab items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] active:cursor-grabbing active:text-[var(--accent-strong)]"
+                        className="no-touch-callout -ml-1 flex h-9 w-8 shrink-0 cursor-grab select-none items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] active:cursor-grabbing active:text-[var(--accent-strong)]"
                       >
                         <GripVertical className="h-4 w-4" />
                       </button>
                     )}
 
                     {batchReorderMode ? (
-                      <div className="min-w-0 flex-1 text-left">
+                      <div className="no-touch-callout min-w-0 flex-1 select-none text-left">
                         <div className="flex items-center gap-2">
                           <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
                             {displayName}
@@ -1964,7 +1984,7 @@ export function BoardsPanel({
                           }
                           onSelectBoard(displayName);
                         }}
-                        className="min-w-0 flex-1 text-left"
+                        className="no-touch-callout min-w-0 flex-1 select-none text-left"
                       >
                         <div className="flex items-center gap-2">
                           <span
@@ -2040,7 +2060,7 @@ export function BoardsPanel({
                 return (
                   <div
                     key={board.name}
-                    className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                    className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
                       active
                         ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                         : 'hover:bg-[var(--bg-hover)]'
@@ -2049,7 +2069,7 @@ export function BoardsPanel({
                     <button
                       type="button"
                       onClick={() => onSelectBoard(board.name)}
-                      className="min-w-0 flex-1 text-left"
+                      className="no-touch-callout min-w-0 flex-1 select-none text-left"
                     >
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono-num w-5 shrink-0 text-[0.625rem] text-[var(--text-muted)]">
@@ -2119,12 +2139,12 @@ export function BoardsPanel({
               filteredBookmarks.map((bm) => (
                 <div
                   key={`${bm.board}:${bm.id}`}
-                  className="flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
+                  className="no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
                 >
                   <button
                     type="button"
                     onClick={() => onSelectBookmark(bm.board, bm.id)}
-                    className="min-w-0 flex-1 text-left"
+                    className="no-touch-callout min-w-0 flex-1 select-none text-left"
                   >
                     <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
                       <span className="font-semibold">{bm.board}</span>
@@ -2202,12 +2222,12 @@ export function BoardsPanel({
               filteredHistory.map((item) => (
                 <div
                   key={`${item.board}:${item.id}`}
-                  className="flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
+                  className="no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
                 >
                   <button
                     type="button"
                     onClick={() => onSelectBookmark(item.board, item.id)}
-                    className="min-w-0 flex-1 text-left"
+                    className="no-touch-callout min-w-0 flex-1 select-none text-left"
                   >
                     <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
                       <span className="font-semibold">{item.board}</span>
@@ -2256,8 +2276,9 @@ export function BoardsPanel({
             role="dialog"
             aria-modal="true"
             aria-label="看板快捷選單"
-            className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+            className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
             onClick={closeActionSheet}
+            onContextMenu={(e) => e.preventDefault()}
           >
             <div
               aria-hidden="true"
@@ -2268,12 +2289,12 @@ export function BoardsPanel({
               ref={boardActionSwipe.sheetRef}
               style={boardActionSwipe.sheetStyle}
               onClick={(e) => e.stopPropagation()}
-              className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+              className="minptt-sheet-up pb-sheet-safe no-touch-callout relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
             >
               <div
                 {...boardActionSwipe.handleProps}
                 data-sheet-grabber="true"
-                className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+                className="no-touch-callout -mx-4 flex shrink-0 cursor-grab select-none items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
               >
                 <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
               </div>
@@ -2281,11 +2302,11 @@ export function BoardsPanel({
               {/* Header */}
               <div
                 {...boardActionSwipe.handleProps}
-                className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+                className="no-touch-callout flex shrink-0 cursor-grab select-none items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 active:cursor-grabbing"
               >
-                <div className="min-w-0 flex-1">
+                <div className="no-touch-callout min-w-0 flex-1 select-none">
                   <div className="flex items-center gap-2">
-                    <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
+                    <h2 className="no-touch-callout truncate select-none text-sm font-bold text-[var(--text-primary)]">
                       {displayName}
                     </h2>
                     {info?.className && (
@@ -2294,7 +2315,7 @@ export function BoardsPanel({
                       </span>
                     )}
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                  <p className="no-touch-callout mt-0.5 truncate select-none text-xs text-[var(--text-secondary)]">
                     {subtitle}
                   </p>
                 </div>
@@ -2302,7 +2323,7 @@ export function BoardsPanel({
                   type="button"
                   onClick={closeActionSheet}
                   aria-label="關閉看板選單"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="no-touch-callout flex h-10 w-10 shrink-0 select-none items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -2311,7 +2332,7 @@ export function BoardsPanel({
               {/* Actions */}
               <div
                 ref={boardActionSwipe.scrollRef}
-                className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+                className="no-touch-callout mt-2.5 flex-1 select-none space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
               >
                 {showMoveToTop && (
                   <button
@@ -2320,7 +2341,7 @@ export function BoardsPanel({
                       moveFavoriteToTop(boardName);
                       closeActionSheet();
                     }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                    className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
                   >
                     <ArrowUpToLine className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                     移至最愛頂端
@@ -2334,7 +2355,7 @@ export function BoardsPanel({
                       closeActionSheet();
                       setBatchReorderMode(true);
                     }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                    className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
                   >
                     <GripVertical className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                     批次拖曳排序
@@ -2354,7 +2375,7 @@ export function BoardsPanel({
                       toggleFavorite(boardName);
                       closeActionSheet();
                     }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                    className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
                   >
                     <Trash2 className="h-4 w-4 shrink-0" />
                     移出我的最愛

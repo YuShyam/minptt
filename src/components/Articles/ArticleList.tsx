@@ -132,6 +132,16 @@ function getPushBadgeStyle(pushRaw: string, score: number): string {
   return 'text-[var(--text-muted)]';
 }
 
+function clearWindowSelection(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.getSelection()?.removeAllRanges();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function useRowLongPress(
   article: ArticleSummary,
   onSelect: (article: ArticleSummary) => void,
@@ -234,6 +244,9 @@ function useRowLongPress(
       e.preventDefault();
       clearTimer();
       startPosRef.current = null;
+      if (longPressFiredRef.current || Date.now() < suppressClickUntilRef.current) {
+        return;
+      }
       onOpenActions(article, 'contextmenu');
     },
     [article, clearTimer, onOpenActions],
@@ -312,7 +325,7 @@ const ArticleRow = React.memo(function ArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`group flex w-full select-none items-start gap-2.5 px-3 text-left transition ${
+      className={`group no-touch-callout flex w-full select-none items-start gap-2.5 px-3 text-left transition ${
         isHotFeed ? 'min-h-[4.875rem] py-2' : compactList ? 'py-2' : 'py-3'
       } ${
         art.isDeleted
@@ -415,11 +428,12 @@ const ArticleRow = React.memo(function ArticleRow({
             ref={thumbImgRef}
             src={thumbUrl}
             alt=""
+            draggable={false}
             decoding="async"
             referrerPolicy="no-referrer"
             onLoad={() => setThumbLoaded(true)}
             onError={() => onThumbError(thumbKey)}
-            className="h-full w-full object-cover"
+            className="no-touch-callout h-full w-full select-none object-cover"
           />
         </div>
       )}
@@ -452,7 +466,7 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`flex w-full select-none items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
+      className={`no-touch-callout flex w-full select-none items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
         selected ? 'bg-[var(--bg-active)]' : ''
       }`}
     >
@@ -596,8 +610,9 @@ function ArticleActionSheet({
       role="dialog"
       aria-modal="true"
       aria-label="文章快捷選單"
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
       onClick={safeClose}
+      onContextMenu={(e) => e.preventDefault()}
     >
       <div
         aria-hidden="true"
@@ -608,25 +623,25 @@ function ArticleActionSheet({
         ref={articleActionSwipe.sheetRef}
         style={articleActionSwipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+        className="minptt-sheet-up pb-sheet-safe no-touch-callout relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
       >
         <div
           {...articleActionSwipe.handleProps}
           data-sheet-grabber="true"
-          className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+          className="no-touch-callout -mx-4 flex shrink-0 cursor-grab select-none items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
         >
           <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
         </div>
 
         <div
           {...articleActionSwipe.handleProps}
-          className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+          className="no-touch-callout flex shrink-0 cursor-grab select-none items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 active:cursor-grabbing"
         >
-          <div className="min-w-0 flex-1">
-            <h2 className="line-clamp-2 text-sm font-bold leading-snug text-[var(--text-primary)]">
+          <div className="no-touch-callout min-w-0 flex-1 select-none">
+            <h2 className="no-touch-callout line-clamp-2 select-none text-sm font-bold leading-snug text-[var(--text-primary)]">
               {art.title}
             </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
+            <div className="no-touch-callout mt-1 flex select-none flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
               <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
                 {art.board}
               </span>
@@ -646,7 +661,7 @@ function ArticleActionSheet({
             disabled={deletingArticle}
             onClick={safeClose}
             aria-label="關閉文章選單"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="no-touch-callout flex h-10 w-10 shrink-0 select-none items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
@@ -654,7 +669,7 @@ function ArticleActionSheet({
 
         <div
           ref={articleActionSwipe.scrollRef}
-          className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+          className="no-touch-callout mt-2.5 flex-1 select-none space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
         >
           {!art.id.startsWith('optimistic-') && (
             <button
@@ -671,7 +686,7 @@ function ArticleActionSheet({
                 safeClose();
                 onNotify('ok', bookmarked ? '已取消收藏' : '已收藏文章');
               }}
-              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <Bookmark
                 className={`h-4 w-4 shrink-0 ${
@@ -690,7 +705,7 @@ function ArticleActionSheet({
                 safeClose();
                 onSearch(`thread:${art.cleanTitle}`, isHotFeed ? art.board : undefined);
               }}
-              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
               {isHotFeed ? `在 ${art.board} 搜尋同標題討論串` : '搜尋同標題討論串'}
@@ -705,7 +720,7 @@ function ArticleActionSheet({
                 safeClose();
                 onSearch(`author:${authorClean}`, isHotFeed ? art.board : undefined);
               }}
-              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <User className="h-4 w-4 shrink-0 text-sky-400" />
               {isHotFeed
@@ -729,7 +744,7 @@ function ArticleActionSheet({
                   onNotify('ok', '已複製文章連結');
                 }
               }}
-              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
               分享／複製文章網址
@@ -750,7 +765,7 @@ function ArticleActionSheet({
                 }
                 safeClose();
               }}
-              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
             >
               <Ban className="h-4 w-4 shrink-0" />
               {authorBlocked
@@ -769,7 +784,7 @@ function ArticleActionSheet({
                     safeClose();
                     onEditArticle?.(art);
                   }}
-                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                 >
                   <Pencil className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                   編輯文章
@@ -782,13 +797,13 @@ function ArticleActionSheet({
                     setConfirmDelete(true);
                     setDeleteError(null);
                   }}
-                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                  className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
                 >
                   <Trash2 className="h-4 w-4 shrink-0" />
                   刪除文章
                 </button>
               ) : (
-                <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3">
+                <div className="no-touch-callout select-none rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3">
                   <p className="text-sm font-semibold text-rose-300">
                     確定要永久刪除這篇文章？
                   </p>
@@ -808,7 +823,7 @@ function ArticleActionSheet({
                         setConfirmDelete(false);
                         setDeleteError(null);
                       }}
-                      className="flex h-10 flex-1 items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-3 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                      className="no-touch-callout flex h-10 flex-1 select-none items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-3 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                     >
                       取消
                     </button>
@@ -816,7 +831,7 @@ function ArticleActionSheet({
                       type="button"
                       disabled={deletingArticle}
                       onClick={() => void handleConfirmDelete()}
-                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
+                      className="no-touch-callout inline-flex h-10 flex-1 select-none items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
                     >
                       {deletingArticle ? (
                         <>
@@ -1011,6 +1026,7 @@ export function ArticleList({
   const handleOpenActions = useCallback(
     (art: ArticleSummary, source: 'touch' | 'contextmenu') => {
       if (art.isDeleted) return;
+      clearWindowSelection();
       if (source === 'touch') {
         armGhostClickGuard(2_000);
       }
@@ -1022,8 +1038,16 @@ export function ArticleList({
   );
 
   const handleLongPressTouchEnd = useCallback(() => {
+    clearWindowSelection();
     armGhostClickGuard(500);
   }, [armGhostClickGuard]);
+
+  // Defense-in-depth: clear any accidental WKWebView/browser text selection whenever the sheet opens
+  useEffect(() => {
+    if (actionSheetArticle !== null) {
+      clearWindowSelection();
+    }
+  }, [actionSheetArticle]);
 
   const closeActionSheet = useCallback(() => {
     setActionSheetArticle(null);
@@ -1992,7 +2016,7 @@ export function ArticleList({
         {/* Article Rows (Mixed Flat List or Grouped-by-Board Sections) */}
         {!requiresOver18 && visibleArticles.length > 0 && (
           isGroupedHotView ? (
-            <div className="space-y-3.5 px-3 py-3">
+            <div className="no-touch-callout select-none space-y-3.5 px-3 py-3">
               {hotBoardGroups.map((group) => {
                 const isExpanded = Boolean(expandedHotGroups[group.key]);
                 const shownArticles = isExpanded
@@ -2004,7 +2028,7 @@ export function ArticleList({
                   <section
                     key={group.key}
                     data-testid={`hot-board-section-${group.board}`}
-                    className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
+                    className="no-touch-callout select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
                   >
                     <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 px-3.5 py-2">
                       <div className="flex min-w-0 flex-1 items-baseline gap-2">
@@ -2088,7 +2112,7 @@ export function ArticleList({
               })}
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)]">
+            <div className="no-touch-callout select-none divide-y divide-[var(--border-subtle)]">
               {visibleArticles.map((art) => {
                 const rowKey = `${art.board}:${art.id}`;
                 const selected = selectedArticleKey === rowKey;

@@ -610,6 +610,112 @@ describe('ArticleList long-press & right-click action sheet + delete', () => {
 
     unmount();
   });
+
+  it('applies no-touch-callout & select-none to ArticleRow, PinnedArticleRow, and ArticleActionSheet, and clears text selection on long-press open', () => {
+    const removeAllRanges = vi.fn();
+    const getSelectionSpy = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue({ removeAllRanges } as unknown as Selection);
+
+    const art = makeSummary({
+      id: 'M.1419434423.A.DF0',
+      author: 'myuser',
+      title: '[測試] iOS 長按防選取測試',
+    });
+    const pinned = makeSummary({
+      id: 'M.1419430000.A.AAA',
+      author: 'mod',
+      title: '[公告] 置底版規測試',
+      isPinned: true,
+    });
+
+    const { container, unmount } = renderWithStore(
+      <ArticleList
+        board="Test"
+        articles={[art]}
+        pinnedArticles={[pinned]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+      />,
+    );
+
+    // Regular ArticleRow carries both no-touch-callout and select-none
+    const row = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('iOS 長按防選取測試'),
+    )!;
+    expect(row).toBeTruthy();
+    expect(row.className).toContain('no-touch-callout');
+    expect(row.className).toContain('select-none');
+
+    // Expand pinned announcements and verify PinnedArticleRow also carries no-touch-callout & select-none
+    const pinnedToggle = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('置底公告'),
+    )!;
+    act(() => {
+      pinnedToggle.click();
+    });
+    const pinnedRow = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('置底版規測試'),
+    )!;
+    expect(pinnedRow).toBeTruthy();
+    expect(pinnedRow.className).toContain('no-touch-callout');
+    expect(pinnedRow.className).toContain('select-none');
+
+    // Long-press opens action sheet and clears any accidental browser/WKWebView text selection
+    removeAllRanges.mockClear();
+    act(() => {
+      row.dispatchEvent(createTouchEvent('touchstart', 100, 100));
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+    });
+    expect(removeAllRanges).toHaveBeenCalled();
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="文章快捷選單"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.className).toContain('no-touch-callout');
+    expect(dialog.className).toContain('select-none');
+
+    // Title heading and every button inside ArticleActionSheet carry no-touch-callout & select-none
+    const sheetHeading = dialog.querySelector('h2')!;
+    expect(sheetHeading.className).toContain('no-touch-callout');
+    expect(sheetHeading.className).toContain('select-none');
+    const sheetButtons = Array.from(dialog.querySelectorAll('button'));
+    expect(sheetButtons.length).toBeGreaterThan(0);
+    for (const btn of sheetButtons) {
+      expect(btn.className).toContain('no-touch-callout');
+      expect(btn.className).toContain('select-none');
+    }
+
+    // Delayed touch contextmenu on row or sheet is prevented and does not break the open sheet
+    const rowCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    const sheetCtxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      row.dispatchEvent(rowCtxEvt);
+      dialog.dispatchEvent(sheetCtxEvt);
+    });
+    expect(rowCtxEvt.defaultPrevented).toBe(true);
+    expect(sheetCtxEvt.defaultPrevented).toBe(true);
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // touchend also clears any lingering selection
+    const callsBeforeEnd = removeAllRanges.mock.calls.length;
+    act(() => {
+      row.dispatchEvent(createTouchEvent('touchend', 100, 100));
+    });
+    expect(removeAllRanges.mock.calls.length).toBeGreaterThan(callsBeforeEnd);
+
+    getSelectionSpy.mockRestore();
+    unmount();
+  });
 });
 
 describe('ArticleReader More menu delete article', () => {

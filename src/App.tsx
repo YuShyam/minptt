@@ -112,14 +112,78 @@ export interface OptimisticPublishedArticle {
 }
 
 const OPTIMISTIC_ARTICLE_TTL_MS = 120_000;
-const RECENTLY_DELETED_TTL_MS = 20_000;
+export const RECENTLY_DELETED_TTL_MS = 15 * 60_000;
 export const RECENTLY_EDITED_TTL_MS = 900_000;
 export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
+
+export interface RecentlyDeletedEntry {
+  deletedAt: number;
+  author: string;
+}
 
 export interface RecentlyEditedArticleEntry {
   title?: string;
   body?: string;
   editedAt: number;
+}
+
+export function applyRecentlyDeletedSummaries(
+  list: ArticleSummary[],
+  deletedMap: ReadonlyMap<string, RecentlyDeletedEntry>,
+  options: { isHotFeed: boolean; now?: number; ttlMs?: number },
+): ArticleSummary[] {
+  if (deletedMap.size === 0 || list.length === 0) return list;
+  const now = options.now ?? Date.now();
+  const ttlMs = options.ttlMs ?? RECENTLY_DELETED_TTL_MS;
+
+  if (options.isHotFeed) {
+    let changed = false;
+    const filtered: ArticleSummary[] = [];
+    for (const a of list) {
+      const entry = deletedMap.get(`${a.board.toLowerCase()}:${a.id}`);
+      if (entry && now - entry.deletedAt <= ttlMs) {
+        changed = true;
+        continue;
+      }
+      filtered.push(a);
+    }
+    return changed ? filtered : list;
+  }
+
+  let changed = false;
+  const next = list.map((a) => {
+    const entry = deletedMap.get(`${a.board.toLowerCase()}:${a.id}`);
+    if (!entry || now - entry.deletedAt > ttlMs) {
+      return a;
+    }
+    if (a.isDeleted) {
+      return a;
+    }
+    changed = true;
+    const entryAuthor = entry.author.trim();
+    const itemAuthor = a.author.trim();
+    const authorTag =
+      entryAuthor && entryAuthor !== '-'
+        ? entryAuthor
+        : itemAuthor && itemAuthor !== '-'
+          ? itemAuthor
+          : '';
+    const tombstoneTitle = authorTag ? `(本文已被刪除) [${authorTag}]` : '(本文已被刪除)';
+    return {
+      ...a,
+      aid: null,
+      title: tombstoneTitle,
+      cleanTitle: tombstoneTitle,
+      category: null,
+      isReply: false,
+      author: '-',
+      pushRaw: '',
+      pushScore: 0,
+      isDeleted: true,
+      url: '',
+    };
+  });
+  return changed ? next : list;
 }
 
 export function shouldDeferHotFeedUpdate(
@@ -666,7 +730,7 @@ function MinPttAppShell() {
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
-  const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
+  const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(new Map());
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
@@ -968,22 +1032,22 @@ function MinPttAppShell() {
     [],
   );
 
-  const filterRecentlyDeleted = useCallback((items: ArticleSummary[]): ArticleSummary[] => {
-    const map = recentlyDeletedRef.current;
-    let next = items;
-    if (map.size > 0) {
-      const now = Date.now();
-      for (const [k, deletedAt] of map.entries()) {
-        if (now - deletedAt > RECENTLY_DELETED_TTL_MS) {
-          map.delete(k);
+  const applyRecentArticleOverrides = useCallback(
+    (items: ArticleSummary[], isHotFeedList: boolean): ArticleSummary[] => {
+      const map = recentlyDeletedRef.current;
+      if (map.size > 0) {
+        const now = Date.now();
+        for (const [k, entry] of map.entries()) {
+          if (now - entry.deletedAt > RECENTLY_DELETED_TTL_MS) {
+            map.delete(k);
+          }
         }
       }
-      if (map.size > 0) {
-        next = items.filter((a) => !map.has(`${a.board.toLowerCase()}:${a.id}`));
-      }
-    }
-    return applyRecentlyEditedSummaries(next, recentlyEditedRef.current);
-  }, []);
+      const edited = applyRecentlyEditedSummaries(items, recentlyEditedRef.current);
+      return applyRecentlyDeletedSummaries(edited, map, { isHotFeed: isHotFeedList });
+    },
+    [],
+  );
 
   const clearArticleSelection = useCallback(() => {
     articleAbortRef.current?.abort();
@@ -1009,7 +1073,7 @@ function MinPttAppShell() {
       feedScrollTopRef.current = 0;
       if (nextBoard === HOT_ARTICLES_BOARD) {
         const staleHot = getStaleHotArticles('all', settings.over18Confirmed);
-        setArticles(staleHot ? filterRecentlyDeleted(staleHot.articles) : []);
+        setArticles(staleHot ? applyRecentArticleOverrides(staleHot.articles, true) : []);
         setHotMeta(
           staleHot
             ? {
@@ -1029,7 +1093,7 @@ function MinPttAppShell() {
       setRequiresOver18(false);
       setBoardError(null);
     },
-    [settings.over18Confirmed, filterRecentlyDeleted],
+    [settings.over18Confirmed, applyRecentArticleOverrides],
   );
 
   // React to browser Back/Forward or manual hash edits
@@ -1128,7 +1192,7 @@ function MinPttAppShell() {
               // Only progressively populate rows & metadata on a true empty cold start so existing
               // Hot Articles never reshuffle or drift out of sync with deferred pendingHotUpdate.
               if (!hadExistingHot) {
-                setArticles(filterRecentlyDeleted(partial.articles));
+                setArticles(applyRecentArticleOverrides(partial.articles, true));
                 setPinnedArticles([]);
                 setPrevPage(null);
                 setHotMeta({
@@ -1141,7 +1205,7 @@ function MinPttAppShell() {
             },
           });
           if (seq !== boardReqSeqRef.current || controller.signal.aborted) return;
-          const nextArticles = filterRecentlyDeleted(res.articles);
+          const nextArticles = applyRecentArticleOverrides(res.articles, true);
           const nextMeta: HotFeedMeta = {
             scannedCount: res.scannedBoards.length,
             scannedBoards: res.scannedBoards,
@@ -1192,20 +1256,20 @@ function MinPttAppShell() {
           setPrevPage(null);
           return;
         }
-        const filteredArticles = filterRecentlyDeleted(res.articles);
-        const filteredPinned = filterRecentlyDeleted(res.pinnedArticles);
+        const nextArticles = applyRecentArticleOverrides(res.articles, false);
+        const nextPinned = applyRecentArticleOverrides(res.pinnedArticles, false);
         if (!query) {
           const { mergedArticles, remainingOptimistic } = reconcileOptimisticArticles(
-            filteredArticles,
+            nextArticles,
             optimisticArticlesRef.current,
             board,
           );
           optimisticArticlesRef.current = remainingOptimistic;
           setArticles(mergedArticles);
         } else {
-          setArticles(filteredArticles);
+          setArticles(nextArticles);
         }
-        setPinnedArticles(filteredPinned);
+        setPinnedArticles(nextPinned);
         setPrevPage(res.prevPage);
       } catch (err) {
         if (seq !== boardReqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
@@ -1225,7 +1289,7 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed, filterRecentlyDeleted],
+    [settings.over18Confirmed, applyRecentArticleOverrides],
   );
 
   useEffect(() => {
@@ -1298,7 +1362,7 @@ function MinPttAppShell() {
         ) {
           return;
         }
-        const nextArticles = filterRecentlyDeleted(merged.articles);
+        const nextArticles = applyRecentArticleOverrides(merged.articles, true);
         const nextMeta: HotFeedMeta = {
           scannedCount: merged.scannedBoards.length,
           scannedBoards: merged.scannedBoards,
@@ -1337,7 +1401,7 @@ function MinPttAppShell() {
     selectedBoard,
     loadingBoard,
     settings.over18Confirmed,
-    filterRecentlyDeleted,
+    applyRecentArticleOverrides,
   ]);
 
   const loadMoreArticles = useCallback(async () => {
@@ -1359,9 +1423,10 @@ function MinPttAppShell() {
       if (seq !== boardReqSeqRef.current || controller.signal.aborted) return;
       setArticles((prev) => {
         const seen = new Set(prev.map((a) => `${a.board.toLowerCase()}:${a.id}`));
-        const next = filterRecentlyDeleted(res.articles).filter(
-          (a) => !seen.has(`${a.board.toLowerCase()}:${a.id}`),
-        );
+        const next = applyRecentArticleOverrides(
+          res.articles,
+          selectedBoardRef.current === HOT_ARTICLES_BOARD,
+        ).filter((a) => !seen.has(`${a.board.toLowerCase()}:${a.id}`));
         return [...prev, ...next];
       });
       setPrevPage(res.prevPage);
@@ -1377,7 +1442,7 @@ function MinPttAppShell() {
         setLoadingMore(false);
       }
     }
-  }, [prevPage, selectedBoard, activeQuery, settings.over18Confirmed, filterRecentlyDeleted]);
+  }, [prevPage, selectedBoard, activeQuery, settings.over18Confirmed, applyRecentArticleOverrides]);
 
   const applyPolledPushDelta = useCallback(
     (board: string, articleId: string, result: PollArticlePushesResult) => {
@@ -1745,11 +1810,11 @@ function MinPttAppShell() {
   const handleApplyPendingHotUpdate = useCallback(() => {
     const pending = pendingHotUpdateRef.current;
     if (!pending) return;
-    setArticles(filterRecentlyDeleted(pending.articles));
+    setArticles(applyRecentArticleOverrides(pending.articles, true));
     setHotMeta(pending.meta);
     setPendingHotUpdate(null);
     setListScrollTopTick((n) => n + 1);
-  }, [filterRecentlyDeleted]);
+  }, [applyRecentArticleOverrides]);
 
   const handleSelectArticle = useCallback(
     (article: ArticleSummary) => {
@@ -1790,24 +1855,63 @@ function MinPttAppShell() {
   const handleArticleDeleted = useCallback(
     (board: string, articleId: string) => {
       const boardLower = board.toLowerCase();
-      recentlyDeletedRef.current.set(`${boardLower}:${articleId}`, Date.now());
-      recentlyEditedRef.current.delete(`${boardLower}:${articleId}`);
+      const deleteKey = `${boardLower}:${articleId}`;
+      const matchingSummary =
+        articlesRef.current.find(
+          (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+        ) ??
+        pinnedArticlesRef.current.find(
+          (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+        );
+      const matchingDetail =
+        articleDetailRef.current &&
+        articleDetailRef.current.board.toLowerCase() === boardLower &&
+        articleDetailRef.current.id === articleId
+          ? articleDetailRef.current
+          : null;
+      const rememberedMeta = articleMetaMapRef.current.get(deleteKey);
+      const pickAuthor = (...vals: Array<string | null | undefined>): string => {
+        for (const v of vals) {
+          const trimmed = v?.trim();
+          if (trimmed && trimmed !== '-') return trimmed;
+        }
+        return '';
+      };
+      const author = pickAuthor(
+        matchingSummary?.author,
+        matchingDetail?.authorId,
+        rememberedMeta?.author,
+        bbs.username,
+      );
+
+      recentlyDeletedRef.current.set(deleteKey, {
+        deletedAt: Date.now(),
+        author,
+      });
+      recentlyEditedRef.current.delete(deleteKey);
       optimisticArticlesRef.current = optimisticArticlesRef.current.filter(
         (entry) =>
           !(entry.summary.board.toLowerCase() === boardLower && entry.summary.id === articleId),
       );
+      const isViewingHotFeed = selectedBoardRef.current === HOT_ARTICLES_BOARD;
       setArticles((prev) =>
-        prev.filter((a) => !(a.board.toLowerCase() === boardLower && a.id === articleId)),
+        applyRecentlyDeletedSummaries(prev, recentlyDeletedRef.current, {
+          isHotFeed: isViewingHotFeed,
+        }),
       );
       setPinnedArticles((prev) =>
-        prev.filter((a) => !(a.board.toLowerCase() === boardLower && a.id === articleId)),
+        applyRecentlyDeletedSummaries(prev, recentlyDeletedRef.current, {
+          isHotFeed: isViewingHotFeed,
+        }),
       );
       setPendingHotUpdate((prev) =>
         prev
           ? {
               ...prev,
-              articles: prev.articles.filter(
-                (a) => !(a.board.toLowerCase() === boardLower && a.id === articleId),
+              articles: applyRecentlyDeletedSummaries(
+                prev.articles,
+                recentlyDeletedRef.current,
+                { isHotFeed: true },
               ),
             }
           : null,
@@ -1827,7 +1931,7 @@ function MinPttAppShell() {
 
       showGlobalToast('已刪除文章', 'ok');
     },
-    [clearArticleSelection, showGlobalToast],
+    [bbs.username, clearArticleSelection, showGlobalToast],
   );
 
   const handleArticlePublished = useCallback(

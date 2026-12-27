@@ -427,7 +427,9 @@ describe('ArticleReader Nest Comments, Floor Refs & Decoupled Rating', () => {
     // Tap floor badge (2F) -> inserts ">>2 " into legacy input and focuses it
     const badge2 = view.container.querySelector<HTMLButtonElement>('[data-testid="floor-badge-2"]');
     expect(badge2?.getAttribute('title')).toBe('點擊引用樓層');
-    const legacyInput = view.container.querySelector<HTMLInputElement>('input[type="text"]')!;
+    const legacyInput = view.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="quick-push-input"]',
+    )!;
     const focusSpy = vi.spyOn(legacyInput, 'focus');
 
     act(() => {

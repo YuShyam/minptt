@@ -61,6 +61,8 @@ import {
   AUTO_LOGIN_WINDOW_MS,
   evaluateAutoLoginGuard,
   PttBbsSession,
+  PushPartialError,
+  type PushProgressInfo,
 } from './session';
 import { base64ToBytes, bytesToBase64 } from '../native/pttNative';
 
@@ -5681,6 +5683,322 @@ describe('PttBbsSession protocol state machine', () => {
       expect(session.getSnapshot().status).toBe('logged_in');
 
       session.disconnect(false);
+    });
+  });
+
+  describe('classic multi-line push cooldown, cancellation & cap guard', () => {
+    function createClassicPushServer(opts: {
+      onPushOpen: (
+        xCount: number,
+        committedCount: number,
+        ws: FakePttWebSocket,
+      ) => 'allow' | { rateLimitBanner: string };
+    }) {
+      let stage:
+        | 'login_user'
+        | 'login_pass'
+        | 'main'
+        | 'select_board'
+        | 'board'
+        | 'push_type'
+        | 'push_input'
+        | 'push_confirm'
+        | 'rate_limit_vmsg' = 'login_user';
+      let xCount = 0;
+      let currentChoice = '1';
+      let currentDraft = '';
+      const committed: Array<{ choice: string; text: string }> = [];
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 10);
+          } else if (text === 'X') {
+            xCount++;
+            const decision = opts.onPushOpen(xCount, committed.length, ws);
+            if (decision === 'allow') {
+              stage = 'push_type';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                23: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只加→註解 [1]? ',
+              });
+            } else {
+              stage = 'rate_limit_vmsg';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                23: decision.rateLimitBanner,
+              });
+            }
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'rate_limit_vmsg' && text === ' ') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'push_type') {
+          if (text === '\x03') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+            return;
+          }
+          currentChoice = text;
+          stage = 'push_input';
+          const tag = text === '1' ? '推' : text === '2' ? '噓' : '→';
+          ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: `${tag} demo: ` });
+          return;
+        }
+        if (stage === 'push_input') {
+          if (text === '\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+            return;
+          }
+          currentDraft = text.replace(/\r$/, '');
+          stage = 'push_confirm';
+          ws.emitScreen({
+            ...BOARD_LIST_SCREEN,
+            23: `推 demo: ${currentDraft}  確定[y/N]?`,
+          });
+          return;
+        }
+        if (stage === 'push_confirm' && text === 'y\r') {
+          committed.push({ choice: currentChoice, text: currentDraft });
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        }
+      });
+
+      return { env, committed, getStage: () => stage };
+    }
+
+    it('counts down exact cooldown seconds on line 2 (請再等 2 秒), retries cleanly, and completes all 3 lines', async () => {
+      let hitRateLimitOnce = false;
+      const { env, committed, getStage } = createClassicPushServer({
+        onPushOpen: (_xCount, committedCount) => {
+          if (committedCount === 1 && !hitRateLimitOnce) {
+            hitRateLimitOnce = true;
+            return { rateLimitBanner: '◆ 禁止快速連續推文，請再等 2 秒 [按任意鍵繼續]' };
+          }
+          return 'allow';
+        },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const progressEvents: Array<{ sent: number; total: number; info?: PushProgressInfo }> = [];
+      vi.useFakeTimers();
+      try {
+        const pushPromise = session.pushArticle(
+          'Test',
+          '#1Kd-77xF',
+          'push',
+          '第一行\n第二行\n第三行',
+          (sent, total, info) => {
+            progressEvents.push({ sent, total, info });
+          },
+        );
+
+        // Advance timers smoothly through AID settle, 350ms pacing, 2s cooldown + 400ms margin, and final pacing
+        await vi.advanceTimersByTimeAsync(4_500);
+        const sentCount = await pushPromise;
+
+        expect(sentCount).toBe(3);
+        expect(committed).toEqual([
+          { choice: '1', text: '第一行' },
+          { choice: '3', text: '第二行' },
+          { choice: '3', text: '第三行' },
+        ]);
+
+        const cooldownEvents = progressEvents.filter((e) => e.info?.phase === 'cooldown');
+        expect(cooldownEvents.map((e) => [e.sent, e.total, e.info?.cooldownRemainingSec])).toEqual([
+          [1, 3, 2],
+          [1, 3, 1],
+        ]);
+        expect(getStage()).toBe('main');
+      } finally {
+        vi.useRealTimers();
+        session.disconnect(false);
+      }
+    });
+
+    it('throws PushPartialError immediately on long cooldown (請再等 60 秒 > 30s cap) preserving exact remainingText', async () => {
+      const { env, committed, getStage } = createClassicPushServer({
+        onPushOpen: (_xCount, committedCount) => {
+          if (committedCount === 1) {
+            return { rateLimitBanner: '◆ 禁止快速連續推文，請再等 60 秒 [按任意鍵繼續]' };
+          }
+          return 'allow';
+        },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      vi.useFakeTimers();
+      try {
+        const pushPromise = session
+          .pushArticle('Test', '#1Kd-77xF', 'push', '第一行\n第二行\n第三行')
+          .catch((e) => e);
+
+        // Only 1200ms needed (AID settle + 350ms pacing + ensureMainMenu) — must NOT block for 60s!
+        await vi.advanceTimersByTimeAsync(1_200);
+        const err = await pushPromise;
+
+        expect(err).toBeInstanceOf(PushPartialError);
+        const partial = err as PushPartialError;
+        expect(partial.sentCount).toBe(1);
+        expect(partial.totalCount).toBe(3);
+        expect(partial.remainingText).toBe('第二行\n第三行');
+        expect(partial.cooldownSeconds).toBe(60);
+        expect(partial.cancelled).toBeUndefined();
+        expect(partial.message).toContain('已送出前 1/3 行');
+        expect(partial.message).toContain('60 秒');
+        expect(committed).toEqual([{ choice: '1', text: '第一行' }]);
+        expect(getStage()).toBe('main');
+      } finally {
+        vi.useRealTimers();
+        session.disconnect(false);
+      }
+    });
+
+    it('aborts immediately via AbortController during cooldown and returns PushPartialError with cancelled=true and remainingText', async () => {
+      const { env, committed, getStage } = createClassicPushServer({
+        onPushOpen: (_xCount, committedCount) => {
+          if (committedCount === 1) {
+            return { rateLimitBanner: '◆ 禁止快速連續推文，請再等 10 秒 [按任意鍵繼續]' };
+          }
+          return 'allow';
+        },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const controller = new AbortController();
+      const cooldownTicks: number[] = [];
+      vi.useFakeTimers();
+      try {
+        const pushPromise = session
+          .pushArticle(
+            'Test',
+            '#1Kd-77xF',
+            'push',
+            '第一行\n第二行\n第三行',
+            (_sent, _total, info) => {
+              if (info?.phase === 'cooldown' && info.cooldownRemainingSec !== undefined) {
+                cooldownTicks.push(info.cooldownRemainingSec);
+                if (info.cooldownRemainingSec === 9) {
+                  controller.abort();
+                }
+              }
+            },
+            { signal: controller.signal },
+          )
+          .catch((e) => e);
+
+        // Advance past AID settle + 350ms pacing + 1s first countdown tick (10 -> 9 -> abort!)
+        await vi.advanceTimersByTimeAsync(2_000);
+        const err = await pushPromise;
+
+        expect(cooldownTicks).toEqual([10, 9]);
+        expect(err).toBeInstanceOf(PushPartialError);
+        const partial = err as PushPartialError;
+        expect(partial.cancelled).toBe(true);
+        expect(partial.sentCount).toBe(1);
+        expect(partial.totalCount).toBe(3);
+        expect(partial.remainingText).toBe('第二行\n第三行');
+        expect(partial.message).toContain('已取消剩餘推文');
+        expect(committed).toEqual([{ choice: '1', text: '第一行' }]);
+        expect(getStage()).toBe('main');
+      } finally {
+        vi.useRealTimers();
+        session.disconnect(false);
+      }
+    });
+
+    it('enforces the 10-line cap guard on classic boards without sending any lines and shows exact first-line cooldown error', async () => {
+      let rateLimitFirstLine = false;
+      const { env, committed, getStage } = createClassicPushServer({
+        onPushOpen: () =>
+          rateLimitFirstLine
+            ? { rateLimitBanner: '◆ 禁止快速連續推文，請再等 12 秒 [按任意鍵繼續]' }
+            : 'allow',
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      vi.useFakeTimers();
+      try {
+        // 11-line classic push must fail cleanly without committing a single line
+        const elevenLines = Array.from({ length: 11 }, (_, i) => `第 ${i + 1} 行`).join('\n');
+        const capPromise = session
+          .pushArticle('Test', '#1Kd-77xF', 'push', elevenLines)
+          .catch((e) => e);
+        await vi.advanceTimersByTimeAsync(1_000);
+        const capErr = await capPromise;
+        expect(capErr).toBeInstanceOf(Error);
+        expect((capErr as Error).message).toBe('單次推文最多自動分段 10 行，請精簡內容或改用回文');
+        expect(committed).toHaveLength(0);
+        expect(getStage()).toBe('main');
+
+        // First-line RATE_LIMIT reports exact remaining seconds
+        rateLimitFirstLine = true;
+        const firstLineErrPromise = session
+          .pushArticle('Test', '#1Kd-77xF', 'push', '單行推文')
+          .catch((e) => e);
+        await vi.advanceTimersByTimeAsync(1_000);
+        const firstLineErr = await firstLineErrPromise;
+        expect(firstLineErr).toBeInstanceOf(Error);
+        expect((firstLineErr as Error).message).toBe('推文冷卻中，請再等 12 秒後再試');
+        expect(getStage()).toBe('main');
+      } finally {
+        vi.useRealTimers();
+        session.disconnect(false);
+      }
     });
   });
 });

@@ -52,6 +52,43 @@ describe('Big5 push byte calculation and splitting', () => {
     }
     expect(chunks.join('')).toBe('這是一段很長很長很長很長很長很長很長的測試推文內容喔喔喔');
   });
+
+  it('keeps image URLs intact on their own line instead of chopping mid-URL at 34B', () => {
+    const chunks = splitPushText('看看這張圖 https://iili.io/pUrR9R34.jpg', 34);
+    expect(chunks).toEqual(['看看這張圖', 'https://iili.io/pUrR9R34.jpg']);
+    for (const c of chunks) {
+      expect(getBig5ByteLength(c)).toBeLessThanOrEqual(34);
+    }
+  });
+
+  it('splits text before and after an intact URL into 3 clean lines when overflowing 34B', () => {
+    const chunks = splitPushText('這畫面超讚 https://iili.io/pUrR9R34.jpg 大家覺得呢', 34);
+    expect(chunks).toEqual(['這畫面超讚', 'https://iili.io/pUrR9R34.jpg', '大家覺得呢']);
+    for (const c of chunks) {
+      expect(getBig5ByteLength(c)).toBeLessThanOrEqual(34);
+    }
+  });
+
+  it('preserves explicit newlines as clean push lines and skips blank lines', () => {
+    expect(splitPushText('第一行\nhttps://iili.io/pUrR9R34.jpg', 34)).toEqual([
+      '第一行',
+      'https://iili.io/pUrR9R34.jpg',
+    ]);
+    expect(splitPushText('第一行\r\n\r\n第二行\n  \n', 34)).toEqual(['第一行', '第二行']);
+  });
+
+  it('keeps a short URL on the same line when total bytes fit within maxBytes', () => {
+    expect(getBig5ByteLength('推 https://is.gd/abc123')).toBe(23);
+    expect(splitPushText('推 https://is.gd/abc123', 34)).toEqual(['推 https://is.gd/abc123']);
+  });
+
+  it('keeps multiple URLs intact across lines when each URL fits within maxBytes', () => {
+    const chunks = splitPushText(
+      'https://iili.io/pUrR9R34.jpg https://iili.io/abcd1234.jpg',
+      34,
+    );
+    expect(chunks).toEqual(['https://iili.io/pUrR9R34.jpg', 'https://iili.io/abcd1234.jpg']);
+  });
 });
 
 describe('Title extraction & validators', () => {

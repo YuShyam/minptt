@@ -6,6 +6,27 @@ import type { ArticleDetail } from '../../../shared/types';
 
 const mocks = vi.hoisted(() => ({
   demoMode: false,
+  pushArticle: vi.fn<
+    (
+      board: string,
+      aid: string,
+      type: string,
+      text: string,
+      onProgress?: (
+        sent: number,
+        total: number,
+        info?: {
+          sent: number;
+          total: number;
+          currentLine: number;
+          cooldownRemainingSec?: number;
+          cooldownSeconds?: number;
+          phase?: 'sending' | 'cooldown';
+        },
+      ) => void,
+      options?: { signal?: AbortSignal; maxAutoCooldownSec?: number; maxLines?: number },
+    ) => Promise<number>
+  >(async () => 1),
   uploadImageFile: vi.fn<(file: File) => Promise<{ url: string; provider: string }>>(
     async () => ({
       url: 'https://iili.io/abc1234.jpg',
@@ -64,22 +85,26 @@ vi.mock('../../hooks/useBbsSession', () => ({
   useBbsSession: () => mocks.bbsSnapshot,
 }));
 
-vi.mock('../../bbs/session', () => ({
-  pttBbsSession: {
-    getSnapshot: () => mocks.bbsSnapshot,
-    pushArticle: vi.fn(async () => 1),
-    deleteArticle: vi.fn(async () => {}),
-    rateArticle: vi.fn(async (_b: string, _a: string, vote: 1 | -1 | 0) => ({
-      message: '',
-      vote,
-    })),
-    fetchArticleRatingDetails: vi.fn(async () => ({ summary: null, items: [] })),
-    editMyComment: vi.fn(async () => {}),
-    deleteMyComment: vi.fn(async () => {}),
-    tryAutoLogin: vi.fn(async () => {}),
-    handleAppResume: vi.fn(async () => {}),
-  },
-}));
+vi.mock('../../bbs/session', async () => {
+  const actual = await vi.importActual<typeof import('../../bbs/session')>('../../bbs/session');
+  return {
+    PushPartialError: actual.PushPartialError,
+    pttBbsSession: {
+      getSnapshot: () => mocks.bbsSnapshot,
+      pushArticle: (...args: Parameters<typeof mocks.pushArticle>) => mocks.pushArticle(...args),
+      deleteArticle: vi.fn(async () => {}),
+      rateArticle: vi.fn(async (_b: string, _a: string, vote: 1 | -1 | 0) => ({
+        message: '',
+        vote,
+      })),
+      fetchArticleRatingDetails: vi.fn(async () => ({ summary: null, items: [] })),
+      editMyComment: vi.fn(async () => {}),
+      deleteMyComment: vi.fn(async () => {}),
+      tryAutoLogin: vi.fn(async () => {}),
+      handleAppResume: vi.fn(async () => {}),
+    },
+  };
+});
 
 vi.mock('../../lib/demoMode', () => ({
   isDemoMode: () => mocks.demoMode,
@@ -98,6 +123,7 @@ vi.mock('../../native/pttNative', async () => {
   };
 });
 
+import { PushPartialError } from '../../bbs/session';
 import { AppStoreProvider } from '../../store/useAppStore';
 import { ArticleReader } from './ArticleReader';
 
@@ -239,15 +265,16 @@ function createNestArticle(overrides?: Partial<ArticleDetail>): ArticleDetail {
   };
 }
 
-function getLegacyPushInput(container: HTMLElement): HTMLInputElement {
-  const el = container.querySelector<HTMLInputElement>('input[type="text"]');
-  if (!el) throw new Error('Expected legacy push text input');
+function getLegacyPushInput(container: HTMLElement): HTMLTextAreaElement {
+  const el = container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]');
+  if (!el) throw new Error('Expected legacy push textarea input');
   return el;
 }
 
 describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', () => {
   beforeEach(() => {
     mocks.demoMode = false;
+    mocks.pushArticle.mockReset().mockResolvedValue(1);
     mocks.uploadImageFile.mockReset().mockResolvedValue({
       url: 'https://iili.io/abc1234.jpg',
       provider: 'freeimage',
@@ -496,6 +523,350 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
       expect(fileInput?.disabled).toBe(true);
       expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
       expect(view.container.querySelector('[data-testid="quick-push-shorten-pill"]')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('expands QuickPushBar into a full-width 2-row textarea composer when active and displays URL-aware multi-line counts', async () => {
+    const view = renderArticle(createLegacyArticle());
+    try {
+      const form = view.container.querySelector<HTMLFormElement>('[data-testid="quick-push-form"]');
+      const textarea = getLegacyPushInput(view.container);
+      expect(form?.getAttribute('data-expanded')).toBe('false');
+      expect(view.container.querySelector('[data-testid="quick-push-counter"]')).toBeNull();
+
+      // Focusing expands to full-width 2-row composer
+      act(() => {
+        textarea.focus();
+      });
+      expect(form?.getAttribute('data-expanded')).toBe('true');
+      expect(textarea.parentElement?.className).toContain('w-full');
+      expect(view.container.querySelector('[data-testid="quick-push-counter"]')?.textContent).toBe(
+        '0/34B',
+      );
+
+      // Typing text + 28-char image URL shows crisp URL-preserving multi-line counter
+      act(() => {
+        setNativeControlValue(textarea, '看看這張圖 https://iili.io/pUrR9R34.jpg');
+      });
+      expect(view.container.querySelector('[data-testid="quick-push-counter"]')?.textContent).toBe(
+        '共 2 則 · 末行 28/34B',
+      );
+
+      // Adding text after URL splits into 3 clean lines with 10B on last line
+      act(() => {
+        setNativeControlValue(textarea, '這畫面超讚 https://iili.io/pUrR9R34.jpg 大家覺得呢');
+      });
+      expect(view.container.querySelector('[data-testid="quick-push-counter"]')?.textContent).toBe(
+        '共 3 則 · 末行 10/34B',
+      );
+
+      // Exceeding 10 lines turns the counter amber so users see the 10-line cap before hitting Send
+      const elevenLines = Array.from({ length: 11 }, (_, i) => `第${i + 1}行`).join('\n');
+      act(() => {
+        setNativeControlValue(textarea, elevenLines);
+      });
+      const overCapCounter = view.container.querySelector<HTMLElement>(
+        '[data-testid="quick-push-counter"]',
+      );
+      expect(overCapCounter?.textContent).toBe('共 11 則 · 末行 6/34B');
+      expect(overCapCounter?.className).toContain('text-amber-400');
+
+      // Clearing text and blurring collapses back to compact 1-row idle bar
+      act(() => {
+        setNativeControlValue(textarea, '');
+        textarea.blur();
+      });
+      expect(form?.getAttribute('data-expanded')).toBe('false');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('positions caret exactly after inserted URL on both empty-string and mid-string image uploads', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+
+    const flushRaf = () => {
+      while (rafCallbacks.length > 0) {
+        const cb = rafCallbacks.shift()!;
+        cb(performance.now());
+      }
+    };
+
+    const view = renderArticle(createLegacyArticle());
+    try {
+      const textarea = getLegacyPushInput(view.container);
+      const fileInput = view.container.querySelector<HTMLInputElement>(
+        '[data-testid="quick-push-image-input"]',
+      )!;
+      const form = view.container.querySelector<HTMLFormElement>('[data-testid="quick-push-form"]');
+
+      // 1) Empty-string image upload -> expands composer and places caret at exact end of URL (27)
+      const url = 'https://iili.io/abc1234.jpg';
+      const file1 = new File(['img-1'], 'one.jpg', { type: 'image/jpeg' });
+      await act(async () => {
+        dispatchFileSelection(fileInput, file1);
+      });
+      act(() => {
+        flushRaf();
+      });
+
+      expect(form?.getAttribute('data-expanded')).toBe('true');
+      expect(textarea.value).toBe(url);
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(url.length);
+      expect(textarea.selectionEnd).toBe(url.length);
+
+      // 2) Mid-string image upload -> inserts cleanly with spaces and places caret right after URL + trailing space
+      const prefix = '看看這張圖';
+      const suffix = '大家覺得呢';
+      act(() => {
+        setNativeControlValue(textarea, `${prefix}${suffix}`);
+        textarea.focus();
+        textarea.setSelectionRange(prefix.length, prefix.length);
+      });
+
+      const file2 = new File(['img-2'], 'two.jpg', { type: 'image/jpeg' });
+      await act(async () => {
+        dispatchFileSelection(fileInput, file2);
+      });
+      act(() => {
+        flushRaf();
+      });
+
+      const expectedText = `${prefix} ${url} ${suffix}`;
+      const expectedCaret = `${prefix} ${url} `.length;
+      expect(textarea.value).toBe(expectedText);
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(expectedCaret);
+      expect(textarea.selectionEnd).toBe(expectedCaret);
+    } finally {
+      rafSpy.mockRestore();
+      view.unmount();
+    }
+  });
+
+  it('applies no-touch-callout and select-none on live-bottom-footer and clears text selection on 500ms long-press', async () => {
+    vi.useFakeTimers();
+    const removeAllRanges = vi.fn();
+    const getSelectionSpy = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue({ removeAllRanges } as unknown as Selection);
+    const onBbsTailSync = vi.fn(async () => ({ addedCount: 0, updatedInlineReplies: 0 }));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    act(() => {
+      root.render(
+        <AppStoreProvider>
+          <ArticleReader
+            article={createLegacyArticle()}
+            loading={false}
+            error={null}
+            onRefresh={() => {}}
+            onBbsTailSync={onBbsTailSync}
+            onSearchInBoard={() => {}}
+            onOpenLogin={() => {}}
+          />
+        </AppStoreProvider>,
+      );
+    });
+    try {
+      const footer = container.querySelector<HTMLElement>('[data-testid="live-bottom-footer"]');
+      expect(footer).not.toBeNull();
+      expect(footer?.className).toContain('no-touch-callout');
+      expect(footer?.className).toContain('select-none');
+      const refreshBtn = footer?.querySelector<HTMLButtonElement>('button[aria-label="更新最新推文"]')!;
+      expect(refreshBtn.className).toContain('no-touch-callout');
+      expect(refreshBtn.className).toContain('select-none');
+
+      // 500ms long-press triggers BBS tail sync and clears any accidental WKWebView selection
+      act(() => {
+        refreshBtn.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            pointerId: 1,
+            button: 0,
+            clientX: 100,
+            clientY: 100,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(520);
+        await Promise.resolve();
+      });
+      expect(removeAllRanges).toHaveBeenCalledTimes(1);
+      expect(onBbsTailSync).toHaveBeenCalledTimes(1);
+    } finally {
+      getSelectionSpy.mockRestore();
+      vi.useRealTimers();
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it('displays discoverable quick-push-shorten-btn next to quick-push-upload-btn in expanded toolbar, gives hint when no long URL, and shortens URLs on click', async () => {
+    const longUrl = 'https://example.com/very/long/article/path?foo=bar12345';
+    const shortUrl = 'https://is.gd/short1';
+    mocks.shortenUrlsInText.mockResolvedValue({
+      text: `分享 ${shortUrl}`,
+      shortenedCount: 1,
+      failedCount: 0,
+    });
+
+    const view = renderArticle(createLegacyArticle());
+    try {
+      const textarea = getLegacyPushInput(view.container);
+      // Collapsed idle bar hides quick-push-shorten-btn to keep 1-row bar compact
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
+
+      // Focusing expands the 2-row toolbar and reveals quick-push-shorten-btn right next to quick-push-upload-btn
+      act(() => {
+        textarea.focus();
+      });
+      const uploadBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="quick-push-upload-btn"]',
+      );
+      const shortenBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="quick-push-shorten-btn"]',
+      );
+      expect(uploadBtn).not.toBeNull();
+      expect(shortenBtn).not.toBeNull();
+      expect(uploadBtn?.nextElementSibling).toBe(shortenBtn);
+      expect(shortenBtn?.getAttribute('aria-label')).toBe('縮網址');
+      expect(shortenBtn?.getAttribute('title')).toBe('縮短輸入框中的長網址');
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-badge"]')).toBeNull();
+
+      // Clicking with 0 long URLs displays helpful hint instead of doing nothing
+      await act(async () => {
+        shortenBtn?.click();
+      });
+      expect(mocks.shortenUrlsInText).not.toHaveBeenCalled();
+      expect(
+        view.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
+      ).toContain('輸入框內沒有需要縮短的長網址');
+
+      // Typing a long URL displays emerald badge count and clicking shortens inline
+      act(() => {
+        setNativeControlValue(textarea, `分享 ${longUrl}`);
+      });
+      expect(
+        view.container.querySelector('[data-testid="quick-push-shorten-badge"]')?.textContent,
+      ).toBe('1');
+
+      await act(async () => {
+        shortenBtn?.click();
+      });
+      expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
+      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`分享 ${longUrl}`, 28);
+      expect(textarea.value).toBe(`分享 ${shortUrl}`);
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-badge"]')).toBeNull();
+      expect(
+        view.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
+      ).toContain('已縮短網址');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('shows live multi-line cooldown countdown with 取消剩餘 button, preserves unsent remainingText in textarea, and keeps already-sent line optimistically', async () => {
+    let capturedOnProgress: Parameters<typeof mocks.pushArticle>[4];
+    let capturedSignal: AbortSignal | undefined;
+    let rejectPush!: (err: unknown) => void;
+
+    mocks.pushArticle.mockImplementationOnce(
+      (_board, _aid, _type, _text, onProgress, options) => {
+        capturedOnProgress = onProgress;
+        capturedSignal = options?.signal;
+        return new Promise<number>((_resolve, reject) => {
+          rejectPush = reject;
+          options?.signal?.addEventListener('abort', () => {
+            reject(
+              new PushPartialError(
+                '已送出前 1/3 行，已取消剩餘推文並保留內容',
+                {
+                  sentCount: 1,
+                  totalCount: 3,
+                  remainingText: '第二行保留\n第三行保留',
+                  cancelled: true,
+                },
+              ),
+            );
+          });
+        });
+      },
+    );
+
+    const view = renderArticle(createLegacyArticle());
+    try {
+      const textarea = getLegacyPushInput(view.container);
+      const submitBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="quick-push-submit"]',
+      )!;
+
+      act(() => {
+        setNativeControlValue(textarea, '第一行已送出\n第二行保留\n第三行保留');
+      });
+
+      act(() => {
+        submitBtn.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+
+      // Normal multi-line sending status strip
+      expect(
+        view.container.querySelector('[data-testid="quick-push-progress"]')?.textContent,
+      ).toContain('正在送出第 1/3 則推文…');
+      expect(
+        view.container.querySelector('[data-testid="quick-push-cancel-remaining-btn"]'),
+      ).toBeNull();
+
+      // Transition into cooldown wait on line 2
+      act(() => {
+        capturedOnProgress?.(1, 3, {
+          sent: 1,
+          total: 3,
+          currentLine: 2,
+          cooldownRemainingSec: 5,
+          cooldownSeconds: 5,
+          phase: 'cooldown',
+        });
+      });
+
+      const progressBar = view.container.querySelector<HTMLElement>(
+        '[data-testid="quick-push-progress"]',
+      );
+      expect(progressBar?.textContent).toContain('等待看板冷卻 5 秒後繼續（第 2/3 則）');
+      const cancelBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="quick-push-cancel-remaining-btn"]',
+      );
+      expect(cancelBtn).not.toBeNull();
+      expect(cancelBtn?.textContent).toBe('取消剩餘');
+
+      // Clicking 取消剩餘 aborts the signal, keeps line 1 optimistically, restores remainingText into textarea, and shows feedback
+      await act(async () => {
+        cancelBtn?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(rejectPush).toBeDefined();
+      expect(textarea.value).toBe('第二行保留\n第三行保留');
+      expect(view.container.textContent).toContain('第一行已送出');
+      expect(
+        view.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
+      ).toContain('已送出前 1/3 行，已取消剩餘推文並保留內容');
     } finally {
       view.unmount();
     }

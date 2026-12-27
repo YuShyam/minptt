@@ -70,29 +70,116 @@ export function getBig5ByteLength(text: string): number {
   return bytes;
 }
 
+const PUSH_URL_TOKEN_RE =
+  /https?:\/\/[^\s<>"'\u3000-\u303f\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]+/gi;
+
 /**
  * Split a long comment cleanly into PTT-safe push lines within maxBytes per line.
+ * - Preserves explicit newlines (`\r?\n`) as clean push line boundaries (skipping blank lines).
+ * - Keeps `http(s)://` URLs intact on their own line whenever `getBig5ByteLength(url) <= maxBytes`
+ *   instead of chopping URLs mid-path.
+ * - Wraps plain text without URLs cleanly at `maxBytes` without splitting multi-byte characters.
  */
 export function splitPushText(text: string, maxBytes = 46): string[] {
-  const cleaned = text.replace(/\r?\n/g, ' ').trim();
-  if (!cleaned) return [];
-
+  if (!text) return [];
   const lines: string[] = [];
-  let current = '';
-  let currentBytes = 0;
 
-  for (const ch of cleaned) {
-    const w = (ch.codePointAt(0) ?? 0) <= 0x7f ? 1 : 2;
-    if (currentBytes + w > maxBytes && current.length > 0) {
-      lines.push(current);
-      current = ch;
-      currentBytes = w;
-    } else {
-      current += ch;
-      currentBytes += w;
+  for (const rawParagraph of text.split(/\r?\n/)) {
+    const paragraph = rawParagraph.trim();
+    if (!paragraph) continue;
+
+    if (getBig5ByteLength(paragraph) <= maxBytes) {
+      lines.push(paragraph);
+      continue;
     }
+
+    const tokens: Array<{ kind: 'text' | 'url'; value: string }> = [];
+    PUSH_URL_TOKEN_RE.lastIndex = 0;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = PUSH_URL_TOKEN_RE.exec(paragraph)) !== null) {
+      if (match.index > lastIndex) {
+        tokens.push({ kind: 'text', value: paragraph.slice(lastIndex, match.index) });
+      }
+      tokens.push({ kind: 'url', value: match[0] });
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < paragraph.length) {
+      tokens.push({ kind: 'text', value: paragraph.slice(lastIndex) });
+    }
+
+    let current = '';
+    let currentBytes = 0;
+    let currentEndsWithUrl = false;
+
+    const flushCurrent = () => {
+      const trimmed = current.trimEnd();
+      if (trimmed) {
+        lines.push(trimmed);
+      }
+      current = '';
+      currentBytes = 0;
+      currentEndsWithUrl = false;
+    };
+
+    const appendChars = (segment: string) => {
+      for (const ch of segment) {
+        const w = (ch.codePointAt(0) ?? 0) <= 0x7f ? 1 : 2;
+        if (currentBytes + w > maxBytes && current.length > 0) {
+          lines.push(current);
+          current = ch;
+          currentBytes = w;
+        } else {
+          current += ch;
+          currentBytes += w;
+        }
+      }
+      if (segment.length > 0) {
+        currentEndsWithUrl = false;
+      }
+    };
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.kind === 'url') {
+        const url = token.value;
+        const urlBytes = getBig5ByteLength(url);
+        if (urlBytes <= maxBytes) {
+          if (current.length > 0 && currentBytes + urlBytes > maxBytes) {
+            flushCurrent();
+          }
+          current += url;
+          currentBytes += urlBytes;
+          currentEndsWithUrl = true;
+        } else {
+          if (current.trimEnd().length > 0) {
+            flushCurrent();
+          } else {
+            current = '';
+            currentBytes = 0;
+            currentEndsWithUrl = false;
+          }
+          appendChars(url);
+        }
+      } else {
+        let segment = token.value;
+        if (currentEndsWithUrl) {
+          const isLastToken = i === tokens.length - 1;
+          const checkSegment = isLastToken ? segment.trimEnd() : segment;
+          if (currentBytes + getBig5ByteLength(checkSegment) > maxBytes) {
+            flushCurrent();
+            segment = segment.trimStart();
+          }
+        }
+        if (segment) {
+          appendChars(segment);
+        }
+      }
+    }
+
+    flushCurrent();
   }
-  if (current) lines.push(current);
+
   return lines;
 }
 

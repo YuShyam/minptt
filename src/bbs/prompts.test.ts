@@ -6,6 +6,7 @@ import {
   detectEditRejection,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
+  extractBbsCooldownSeconds,
   findLatestRegularBoardArticle,
   isAddFavoritePrompt,
   isArticleReaderScreen,
@@ -1143,5 +1144,109 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     });
     expect(isArticleReaderScreen(helpOverlay)).toBe(false);
     expect(parseArticleViewerPageInfo(helpOverlay)).toBeNull();
+  });
+
+  it('extracts exact PTT cooldown seconds from bottom lines or full-screen notices without false-matching article titles', () => {
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          23: '◆ 禁止快速連續推文，請再等 5 秒 [按任意鍵繼續]',
+        }),
+      ),
+    ).toBe(5);
+
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          23: '◆ 推文間隔 15 秒，請再等 4 秒後再試',
+        }),
+      ),
+    ).toBe(4);
+
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          23: '◆ 本板推文間隔 60 秒 [按任意鍵繼續]',
+        }),
+      ),
+    ).toBe(60);
+
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          22: '推文冷卻時間剩餘 12 秒',
+        }),
+      ),
+    ).toBe(12);
+
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          21: '請稍候，再等 3 秒即可繼續推文',
+        }),
+      ),
+    ).toBe(3);
+
+    // Full-screen notice (no board chrome)
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          10: '推文冷卻中，請再等 25 秒後再試',
+          23: '請按任意鍵繼續',
+        }),
+      ),
+    ).toBe(25);
+
+    // Clamping 1..600
+    expect(extractBbsCooldownSeconds(makeScreen({ 23: '請再等 0 秒' }))).toBe(1);
+    expect(extractBbsCooldownSeconds(makeScreen({ 23: '請再等 999 秒' }))).toBe(600);
+
+    // No numeric countdown -> null
+    expect(
+      extractBbsCooldownSeconds(
+        makeScreen({
+          23: '◆ 禁止快速連續推文，請稍候再試',
+        }),
+      ),
+    ).toBeNull();
+
+    // Board list article titles must NEVER spoof cooldown seconds
+    const trickyBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      1: '[→]閱讀 [z]精華區 [s]選擇看板 [b]進板 [i]看板設定',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      5: '   701    12/27 alice        □ [問卦] 為什麼推文要再等 45 秒？',
+      22: '    ★  !   1/19 mod          □ [公告] 本板推文間隔 30 秒，請再等 30 秒',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(extractBbsCooldownSeconds(trickyBoard)).toBeNull();
+
+    // Board chrome + transient non-cooldown row 23 (e.g. AID search) must STILL ignore row 5/22 titles
+    const transientBoard = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '搜尋文章代碼(AID): #1Kd-77xF',
+    });
+    expect(extractBbsCooldownSeconds(transientBoard)).toBeNull();
+
+    // Board chrome + genuine row 23 cooldown banner extracts exact seconds & triggers RATE_LIMIT
+    const boardWithCooldown = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '◆ 請再等 2 秒後再推文 [按任意鍵繼續]',
+    });
+    expect(extractBbsCooldownSeconds(boardWithCooldown)).toBe(2);
+    expect(detectBbsRestriction(boardWithCooldown)).toBe('RATE_LIMIT');
+
+    // User typing "請再等 5 秒" in their own push input or confirm prompt must NEVER trigger RATE_LIMIT
+    const userPushEcho = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '推 demo: 請再等 5 秒',
+    });
+    expect(detectBbsRestriction(userPushEcho)).toBeNull();
+
+    const userPushConfirm = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '推 demo: 請再等 5 秒                                          確定[y/N]?',
+    });
+    expect(detectBbsRestriction(userPushConfirm)).toBeNull();
   });
 });

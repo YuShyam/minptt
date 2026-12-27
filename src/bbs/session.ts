@@ -31,6 +31,7 @@ import {
   detectEditRejection,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
+  extractBbsCooldownSeconds,
   findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
   getBottomPromptText,
@@ -150,6 +151,53 @@ export interface BbsEndpointConfig {
 export interface PttBbsSessionOptions {
   endpoint?: Partial<BbsEndpointConfig>;
 }
+
+export interface PushProgressInfo {
+  sent: number;
+  total: number;
+  currentLine: number;
+  cooldownSeconds?: number;
+  cooldownRemainingSec?: number;
+  phase?: 'sending' | 'cooldown';
+}
+
+export interface PushArticleOptions {
+  signal?: AbortSignal;
+  maxAutoCooldownSec?: number;
+  maxLines?: number;
+}
+
+export interface PushPartialErrorDetails {
+  sentCount: number;
+  totalCount: number;
+  remainingText: string;
+  cooldownSeconds?: number;
+  cancelled?: boolean;
+}
+
+export class PushPartialError extends Error {
+  readonly sentCount: number;
+  readonly totalCount: number;
+  readonly remainingText: string;
+  readonly cooldownSeconds?: number;
+  readonly cancelled?: boolean;
+
+  constructor(message: string, details: PushPartialErrorDetails) {
+    super(message);
+    this.name = 'PushPartialError';
+    this.sentCount = details.sentCount;
+    this.totalCount = details.totalCount;
+    this.remainingText = details.remainingText;
+    this.cooldownSeconds = details.cooldownSeconds;
+    this.cancelled = details.cancelled;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+const DEFAULT_CLASSIC_PUSH_MAX_LINES = 10;
+const DEFAULT_MAX_AUTO_COOLDOWN_SEC = 30;
+const CLASSIC_PUSH_INTER_LINE_PACING_MS = 350;
+const CLASSIC_PUSH_COOLDOWN_MARGIN_MS = 400;
 
 type Listener = (snapshot: BbsSnapshot) => void;
 
@@ -2005,6 +2053,22 @@ export class PttBbsSession {
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  private delayAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
+    if (ms <= 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(true);
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   private async finalizeSavedCredentials(epoch: number): Promise<void> {
     const pending = this.pendingRememberCreds;
     this.pendingRememberCreds = null;
@@ -2649,9 +2713,10 @@ export class PttBbsSession {
         isNewCommentMultilinePrompt(lines) ||
         isNewCommentSingleLinePrompt(lines) ||
         isLegacyCompatVotePrompt(lines) ||
+        isLegacyPushTypePrompt(lines) ||
         isIndependentRatingPrompt(lines)
       ) {
-        // Ctrl-C aborts Nest comment/rating prompts cleanly without submitting
+        // Ctrl-C aborts Nest comment/rating/legacy-vote prompts cleanly without submitting
         this.sendRaw(KEY_CTRL_C);
       } else if (isEditChoicePrompt(lines)) {
         // edit_post() disambiguation uses vans() -> vgets(buf, 3): clear partial input + 'q\r'
@@ -4707,7 +4772,8 @@ export class PttBbsSession {
     aid: string,
     type: PushType,
     text: string,
-    onProgress?: (sent: number, total: number) => void,
+    onProgress?: (sent: number, total: number, info?: PushProgressInfo) => void,
+    options?: PushArticleOptions,
   ): Promise<number> {
     const normalizedText = text
       .replace(/\r\n?/g, '\n')
@@ -4716,9 +4782,31 @@ export class PttBbsSession {
     if (!rawTrimmed) {
       throw new Error('推文內容不可為空');
     }
-    const legacyCleanText = rawTrimmed.replace(/\n+/g, ' ').trim();
-    // 34 Big5 bytes stays safe on IP-recording aligned boards (avoiding vkey_purge truncation)
-    const classicChunks = splitPushText(legacyCleanText, 34);
+    // 34 Big5 bytes stays safe on IP-recording aligned boards (avoiding vkey_purge truncation);
+    // preserve explicit newlines & intact URLs via splitPushText.
+    const classicChunks = splitPushText(rawTrimmed, 34);
+    const signal = options?.signal;
+    const maxAutoCooldownSec = Math.max(
+      0,
+      Math.floor(options?.maxAutoCooldownSec ?? DEFAULT_MAX_AUTO_COOLDOWN_SEC),
+    );
+    const maxLines = Math.max(
+      1,
+      Math.floor(options?.maxLines ?? DEFAULT_CLASSIC_PUSH_MAX_LINES),
+    );
+
+    const makeCancelledPartialError = (sentCount: number): PushPartialError =>
+      new PushPartialError(
+        sentCount > 0
+          ? `已送出前 ${sentCount}/${classicChunks.length} 行，已取消剩餘推文並保留內容`
+          : '已取消推文並保留內容',
+        {
+          sentCount,
+          totalCount: classicChunks.length,
+          remainingText: classicChunks.slice(sentCount).join('\n'),
+          cancelled: true,
+        },
+      );
 
     return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
       try {
@@ -4728,9 +4816,29 @@ export class PttBbsSession {
         let sentLinesTotal = 0;
 
         for (let idx = 0; idx < classicChunks.length; idx++) {
+          if (idx > 0) {
+            if (signal?.aborted) {
+              throw makeCancelledPartialError(idx);
+            }
+            const pacingDone = await this.delayAbortable(
+              CLASSIC_PUSH_INTER_LINE_PACING_MS,
+              signal,
+            );
+            if (!pacingDone || signal?.aborted) {
+              throw makeCancelledPartialError(idx);
+            }
+          } else if (signal?.aborted) {
+            throw makeCancelledPartialError(0);
+          }
+
           const chunk = classicChunks[idx];
           const lineType: PushType = idx === 0 ? type : 'arrow';
-          onProgress?.(idx + 1, classicChunks.length);
+          onProgress?.(idx + 1, classicChunks.length, {
+            sent: idx,
+            total: classicChunks.length,
+            currentLine: idx + 1,
+            phase: 'sending',
+          });
           if (classicChunks.length > 1) {
             this.setStatus('busy', `正在送出第 ${idx + 1}/${classicChunks.length} 行推文...`);
           }
@@ -4738,7 +4846,7 @@ export class PttBbsSession {
           let sent = false;
           let handledAsNest = false;
 
-          for (let attempt = 0; attempt < 2 && !sent; attempt++) {
+          for (let attempt = 0; attempt <= 2 && !sent; attempt++) {
             this.sendRaw('X');
             const promptLines = await this.waitForLines(
               (l) =>
@@ -4755,18 +4863,86 @@ export class PttBbsSession {
             const restriction = detectBbsRestriction(promptLines);
             if (restriction === 'RATE_LIMIT') {
               this.sendRaw(' ');
-              if (idx > 0 && attempt === 0) {
-                await this.delay(5_200);
+              const extractedSec = extractBbsCooldownSeconds(promptLines);
+              if (idx === 0) {
+                throw new Error(
+                  extractedSec !== null
+                    ? `推文冷卻中，請再等 ${extractedSec} 秒後再試`
+                    : '推文冷卻時間尚未結束，請稍候幾秒再試',
+                );
+              }
+              const parsedSec = extractedSec ?? 5;
+              if (parsedSec > maxAutoCooldownSec) {
+                throw new PushPartialError(
+                  `已送出前 ${idx}/${classicChunks.length} 行，此板推文冷卻需 ${parsedSec} 秒，剩餘內容已保留`,
+                  {
+                    sentCount: idx,
+                    totalCount: classicChunks.length,
+                    remainingText: classicChunks.slice(idx).join('\n'),
+                    cooldownSeconds: parsedSec,
+                  },
+                );
+              }
+              if (attempt < 2) {
+                for (let remaining = parsedSec; remaining >= 1; remaining--) {
+                  if (signal?.aborted) {
+                    throw makeCancelledPartialError(idx);
+                  }
+                  this.setStatus(
+                    'busy',
+                    `等待看板冷卻 ${remaining} 秒後繼續（第 ${idx + 1}/${classicChunks.length} 行）...`,
+                  );
+                  onProgress?.(idx, classicChunks.length, {
+                    sent: idx,
+                    total: classicChunks.length,
+                    currentLine: idx + 1,
+                    cooldownRemainingSec: remaining,
+                    cooldownSeconds: parsedSec,
+                    phase: 'cooldown',
+                  });
+                  const ticked = await this.delayAbortable(1_000, signal);
+                  if (!ticked || signal?.aborted) {
+                    throw makeCancelledPartialError(idx);
+                  }
+                }
+                const marginDone = await this.delayAbortable(
+                  CLASSIC_PUSH_COOLDOWN_MARGIN_MS,
+                  signal,
+                );
+                if (!marginDone || signal?.aborted) {
+                  throw makeCancelledPartialError(idx);
+                }
+                this.setStatus('busy', `正在送出第 ${idx + 1}/${classicChunks.length} 行推文...`);
+                onProgress?.(idx + 1, classicChunks.length, {
+                  sent: idx,
+                  total: classicChunks.length,
+                  currentLine: idx + 1,
+                  phase: 'sending',
+                });
                 continue;
               }
-              throw new Error(
-                idx > 0
-                  ? `已送出前 ${idx} 行，後續推文觸發看板冷卻限制`
-                  : '推文冷卻時間尚未結束，請稍候幾秒再試',
+              throw new PushPartialError(
+                `已送出前 ${idx}/${classicChunks.length} 行，後續推文觸發看板冷卻限制，剩餘內容已保留`,
+                {
+                  sentCount: idx,
+                  totalCount: classicChunks.length,
+                  remainingText: classicChunks.slice(idx).join('\n'),
+                  cooldownSeconds: parsedSec,
+                },
               );
             }
             if (restriction) {
               this.sendRaw(' ');
+              if (idx > 0) {
+                throw new PushPartialError(
+                  `已送出前 ${idx}/${classicChunks.length} 行，後續推文失敗（${restriction}），剩餘內容已保留`,
+                  {
+                    sentCount: idx,
+                    totalCount: classicChunks.length,
+                    remainingText: classicChunks.slice(idx).join('\n'),
+                  },
+                );
+              }
               throw new Error(restriction);
             }
 
@@ -4791,7 +4967,12 @@ export class PttBbsSession {
                 const postChoiceRestriction = detectBbsRestriction(commentLines);
                 if (postChoiceRestriction === 'RATE_LIMIT') {
                   this.sendRaw(' ');
-                  throw new Error('推文冷卻時間尚未結束，請稍候幾秒再試');
+                  const sec = extractBbsCooldownSeconds(commentLines);
+                  throw new Error(
+                    sec !== null
+                      ? `推文冷卻中，請再等 ${sec} 秒後再試`
+                      : '推文冷卻時間尚未結束，請稍候幾秒再試',
+                  );
                 }
                 if (postChoiceRestriction) {
                   this.sendRaw(' ');
@@ -4919,6 +5100,13 @@ export class PttBbsSession {
             }
 
             // Path B: Classic PTT1 single-line push (bottom line 23 prompt strictly matched).
+            // Cap classic multi-line pushes cleanly so accidental paste bombs never flood a board,
+            // while keeping CONFIG_NEST 15-row single-shot comments above completely unaffected.
+            if (idx === 0 && classicChunks.length > maxLines) {
+              this.sendRaw(isPushTextInputPrompt(promptLines) ? '\r' : KEY_CTRL_C);
+              throw new Error(`單次推文最多自動分段 ${maxLines} 行，請精簡內容或改用回文`);
+            }
+
             // Note: only send 1/2/3 when PTT explicitly asks `您覺得這篇`; when PTT auto-forces
             // `作者本人/時間太近, 使用 → 加註方式`, it jumps straight to the text input prompt.
             const bottomLine = getBottomPromptText(promptLines);
@@ -4948,10 +5136,6 @@ export class PttBbsSession {
           }
 
           if (handledAsNest) break;
-
-          if (idx + 1 < classicChunks.length) {
-            await this.delay(950);
-          }
         }
 
         await this.ensureMainMenu().catch(() => {});

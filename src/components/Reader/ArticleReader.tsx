@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -52,7 +60,11 @@ import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestC
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
-import { pttBbsSession } from '../../bbs/session';
+import {
+  pttBbsSession,
+  type PushPartialError,
+  type PushProgressInfo,
+} from '../../bbs/session';
 import {
   DEMO_APP_DOWNLOAD_URL,
   isDemoMode,
@@ -92,6 +104,26 @@ const BBS_SYNC_LONG_PRESS_MS = 500;
 const BBS_SYNC_LONG_PRESS_MOVE_PX = 10;
 const BBS_SYNC_ERROR_DURATION_MS = 3500;
 const MAX_LINK_PREVIEWS_PER_ARTICLE = 10;
+const CLASSIC_PUSH_MAX_LINES = 10;
+
+interface QuickPushProgressState {
+  sent: number;
+  current: number;
+  total: number;
+  phase: 'sending' | 'cooldown';
+  cooldownRemainingSec?: number;
+}
+
+function isPushPartialError(err: unknown): err is PushPartialError {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as Partial<PushPartialError>;
+  return (
+    candidate.name === 'PushPartialError' &&
+    typeof candidate.sentCount === 'number' &&
+    typeof candidate.totalCount === 'number' &&
+    typeof candidate.remainingText === 'string'
+  );
+}
 
 export function collectArticleLinkPreviews(
   lines: ArticleLine[],
@@ -1156,22 +1188,59 @@ const QuickPushBar = React.memo(
     const bbs = useBbsSession();
     const [pushType, setPushType] = useState<PushType>('push');
     const [pushText, setPushText] = useState('');
+    const [isComposerFocused, setIsComposerFocused] = useState(false);
     const [pushing, setPushing] = useState(false);
-    const [pushProgress, setPushProgress] = useState<string | null>(null);
+    const [pushProgress, setPushProgress] = useState<QuickPushProgressState | null>(null);
     const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
       null,
     );
     const [uploadingImage, setUploadingImage] = useState(false);
     const [shorteningUrls, setShorteningUrls] = useState(false);
-    const pushInputRef = useRef<HTMLInputElement | null>(null);
-    const nestTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const pushInputRef = useRef<HTMLTextAreaElement | null>(null);
+    const pushTextRef = useRef(pushText);
+    pushTextRef.current = pushText;
+    const lastSelectionRef = useRef<{ start: number; end: number } | null>(null);
+    const pendingCaretRef = useRef<number | null>(null);
     const imageInputRef = useRef<HTMLInputElement | null>(null);
+    const pushAbortRef = useRef<AbortController | null>(null);
     const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const activeArticleKeyRef = useRef(articleKey);
     activeArticleKeyRef.current = articleKey;
     const mountedRef = useRef(true);
     const isNestMode = commentMode === 'nest';
     const demoMode = isDemoMode();
+    const expanded =
+      isNestMode ||
+      isComposerFocused ||
+      pushText.length > 0 ||
+      uploadingImage ||
+      shorteningUrls;
+
+    const updatePushText = useCallback((next: string) => {
+      pushTextRef.current = next;
+      setPushText(next);
+    }, []);
+
+    const syncTextareaHeight = useCallback((el: HTMLTextAreaElement | null) => {
+      if (!el) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+      }
+    }, []);
+
+    const captureSelection = useCallback((el: HTMLTextAreaElement) => {
+      if (
+        document.activeElement === el &&
+        typeof el.selectionStart === 'number' &&
+        typeof el.selectionEnd === 'number'
+      ) {
+        lastSelectionRef.current = {
+          start: el.selectionStart,
+          end: el.selectionEnd,
+        };
+      }
+    }, []);
 
     const clearFeedbackTimer = useCallback(() => {
       if (pushFeedbackTimerRef.current) {
@@ -1199,56 +1268,84 @@ const QuickPushBar = React.memo(
       () => ({
         insertFloorQuote(floor: number) {
           const token = `>>${floor} `;
-          setPushText((prev) => {
-            if (!prev) return token;
-            const needsSpace = !/\s$/.test(prev);
-            return `${prev}${needsSpace ? ' ' : ''}${token}`;
+          const prev = pushTextRef.current;
+          const next = !prev ? token : `${prev}${!/\s$/.test(prev) ? ' ' : ''}${token}`;
+          const nextPos = next.length;
+          pendingCaretRef.current = nextPos;
+          lastSelectionRef.current = { start: nextPos, end: nextPos };
+          updatePushText(next);
+          setIsComposerFocused(true);
+          pushInputRef.current?.focus();
+          requestAnimationFrame(() => {
+            if (!mountedRef.current) return;
+            const targetEl = pushInputRef.current;
+            if (!targetEl) return;
+            targetEl.focus();
+            try {
+              targetEl.setSelectionRange(nextPos, nextPos);
+            } catch {
+              // ignore selection errors on detached or non-selectable inputs
+            }
+            syncTextareaHeight(targetEl);
+            targetEl.scrollTop = targetEl.scrollHeight;
           });
-          if (isNestMode) {
-            nestTextareaRef.current?.focus();
-          } else {
-            pushInputRef.current?.focus();
-          }
         },
       }),
-      [isNestMode],
+      [syncTextareaHeight, updatePushText],
     );
 
     useEffect(() => {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        pushAbortRef.current?.abort();
+        pushAbortRef.current = null;
         clearFeedbackTimer();
       };
     }, [clearFeedbackTimer]);
 
     useEffect(() => {
+      pushAbortRef.current?.abort();
+      pushAbortRef.current = null;
       clearFeedbackTimer();
-      setPushText('');
+      updatePushText('');
+      lastSelectionRef.current = null;
+      pendingCaretRef.current = null;
+      setIsComposerFocused(false);
       setPushFeedback(null);
       setPushProgress(null);
       setPushing(false);
       setUploadingImage(false);
       setShorteningUrls(false);
       pushInputRef.current?.blur();
-      nestTextareaRef.current?.blur();
-    }, [articleKey, clearFeedbackTimer]);
+    }, [articleKey, clearFeedbackTimer, updatePushText]);
 
     useEffect(() => {
       if (!isVisible) {
+        setIsComposerFocused(false);
         pushInputRef.current?.blur();
-        nestTextareaRef.current?.blur();
       }
     }, [isVisible]);
 
-    useEffect(() => {
-      const el = nestTextareaRef.current;
-      if (!el || !isNestMode) return;
-      el.style.height = 'auto';
-      if (el.scrollHeight > 0) {
-        el.style.height = `${Math.min(el.scrollHeight, 104)}px`;
+    useLayoutEffect(() => {
+      const el = pushInputRef.current;
+      if (!el) return;
+      if (expanded) {
+        syncTextareaHeight(el);
+      } else {
+        el.style.height = '';
       }
-    }, [pushText, isNestMode]);
+      if (pendingCaretRef.current !== null) {
+        const pos = Math.max(0, Math.min(pendingCaretRef.current, el.value.length));
+        pendingCaretRef.current = null;
+        try {
+          el.setSelectionRange(pos, pos);
+        } catch {
+          // ignore selection errors on detached or non-selectable inputs
+        }
+        el.scrollTop = el.scrollHeight;
+      }
+    }, [pushText, expanded, isNestMode, syncTextareaHeight]);
 
     const accountState = bbs.isAuthenticated
       ? 'connected'
@@ -1261,9 +1358,24 @@ const QuickPushBar = React.memo(
     const isSignedIn = accountState !== 'logged_out';
     const displayUser = bbs.effectiveUsername || bbs.username;
     const byteLimit = 34;
-    const pushBytes = isNestMode ? 0 : getBig5ByteLength(pushText);
-    const splitLineCount =
-      !isNestMode && pushText.trim() ? splitPushText(pushText, byteLimit).length : 1;
+    const splitLines = useMemo(
+      () => (!isNestMode && pushText.trim() ? splitPushText(pushText, byteLimit) : []),
+      [isNestMode, pushText, byteLimit],
+    );
+    const splitLineCount = Math.max(1, splitLines.length);
+    const pushBytes = isNestMode
+      ? 0
+      : /\n$/.test(pushText)
+        ? 0
+        : getBig5ByteLength(pushText.replace(/\r?\n/g, ''));
+    const lastLineBytes = useMemo(() => {
+      if (isNestMode || !pushText) return 0;
+      if (/\n$/.test(pushText)) return 0;
+      if (splitLines.length > 0) {
+        return getBig5ByteLength(splitLines[splitLines.length - 1]);
+      }
+      return getBig5ByteLength(pushText);
+    }, [isNestMode, pushText, splitLines]);
     const nestWrap = useMemo(
       () => (isNestMode ? wrapCommentForNest(pushText) : null),
       [isNestMode, pushText],
@@ -1277,56 +1389,63 @@ const QuickPushBar = React.memo(
       (url: string) => {
         const cleanUrl = url.trim();
         if (!cleanUrl) return;
-        const el = isNestMode ? nestTextareaRef.current : pushInputRef.current;
-        let nextCaretPos: number | null = null;
-        setPushText((prev) => {
-          const hasSelection =
-            el != null &&
-            typeof el.selectionStart === 'number' &&
-            typeof el.selectionEnd === 'number' &&
-            el.selectionStart >= 0 &&
-            el.selectionEnd >= el.selectionStart &&
-            el.selectionEnd <= prev.length &&
-            (document.activeElement === el || el.selectionStart > 0 || prev.length === 0);
+        const el = pushInputRef.current;
+        const current = pushTextRef.current;
+        const hasLiveSelection =
+          el != null &&
+          typeof el.selectionStart === 'number' &&
+          typeof el.selectionEnd === 'number' &&
+          (document.activeElement === el ||
+            el.selectionStart !== el.selectionEnd ||
+            el.selectionStart > 0);
+        const savedSel = lastSelectionRef.current;
 
-          if (hasSelection && el) {
-            const start = el.selectionStart!;
-            const end = el.selectionEnd!;
-            const before = prev.slice(0, start);
-            const after = prev.slice(end);
-            const needSpaceBefore = before.length > 0 && !/\s$/.test(before);
-            const needSpaceAfter = after.length > 0 && !/^\s/.test(after);
-            const inserted = `${needSpaceBefore ? ' ' : ''}${cleanUrl}${needSpaceAfter ? ' ' : ''}`;
-            nextCaretPos = before.length + inserted.length;
-            return `${before}${inserted}${after}`;
-          }
+        let rawStart: number;
+        let rawEnd: number;
+        if (hasLiveSelection && el) {
+          rawStart = el.selectionStart!;
+          rawEnd = el.selectionEnd!;
+        } else if (savedSel) {
+          rawStart = savedSel.start;
+          rawEnd = savedSel.end;
+        } else {
+          rawStart = current.length;
+          rawEnd = current.length;
+        }
 
-          if (!prev) {
-            nextCaretPos = cleanUrl.length;
-            return cleanUrl;
-          }
-          const needSpace = !/\s$/.test(prev);
-          const result = `${prev}${needSpace ? ' ' : ''}${cleanUrl}`;
-          nextCaretPos = result.length;
-          return result;
-        });
+        const start = Math.max(0, Math.min(rawStart, current.length));
+        const end = Math.max(start, Math.min(rawEnd, current.length));
+        const before = current.slice(0, start);
+        const after = current.slice(end);
+        const needSpaceBefore = before.length > 0 && !/\s$/.test(before);
+        const needSpaceAfter = after.length > 0 && !/^\s/.test(after);
+        const inserted = `${needSpaceBefore ? ' ' : ''}${cleanUrl}${needSpaceAfter ? ' ' : ''}`;
+        const nextText = `${before}${inserted}${after}`;
+        const nextCaretPos = before.length + inserted.length;
+
+        pendingCaretRef.current = nextCaretPos;
+        lastSelectionRef.current = { start: nextCaretPos, end: nextCaretPos };
+        updatePushText(nextText);
+        setIsComposerFocused(true);
 
         if (el) {
           el.focus();
-          if (nextCaretPos !== null) {
-            const pos = nextCaretPos;
-            requestAnimationFrame(() => {
-              if (!mountedRef.current) return;
-              try {
-                el.setSelectionRange(pos, pos);
-              } catch {
-                // ignore selection errors on detached or non-selectable inputs
-              }
-            });
-          }
         }
+        requestAnimationFrame(() => {
+          if (!mountedRef.current) return;
+          const targetEl = pushInputRef.current;
+          if (!targetEl) return;
+          targetEl.focus();
+          try {
+            targetEl.setSelectionRange(nextCaretPos, nextCaretPos);
+          } catch {
+            // ignore selection errors on detached or non-selectable inputs
+          }
+          syncTextareaHeight(targetEl);
+          targetEl.scrollTop = targetEl.scrollHeight;
+        });
       },
-      [isNestMode],
+      [syncTextareaHeight, updatePushText],
     );
 
     const handleUploadImage = useCallback(
@@ -1387,17 +1506,22 @@ const QuickPushBar = React.memo(
       [demoMode, handleUploadImage, pushing, uploadingImage],
     );
 
-    const handleShortenUrls = useCallback(async () => {
+    const handleShortenPushUrls = useCallback(async () => {
       if (pushing || shorteningUrls || demoMode) return;
-      const sourceText = pushText;
-      if (extractShortenableUrls(sourceText, 28).length === 0) return;
+      const sourceText = pushTextRef.current;
+      if (extractShortenableUrls(sourceText, 28).length === 0) {
+        showPushFeedback('ok', '輸入框內沒有需要縮短的長網址', 2500);
+        return;
+      }
       const targetArticleKey = articleKey;
       setShorteningUrls(true);
       try {
         const result = await shortenUrlsInText(sourceText, 28);
         if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
         if (result.shortenedCount > 0) {
-          setPushText((curr) => (curr === sourceText ? result.text : curr));
+          if (pushTextRef.current === sourceText) {
+            updatePushText(result.text);
+          }
           if (result.failedCount > 0) {
             showPushFeedback(
               'ok',
@@ -1410,7 +1534,7 @@ const QuickPushBar = React.memo(
         } else if (result.failedCount > 0) {
           showPushFeedback('err', '縮短網址失敗，請稍後重試', 5000);
         } else {
-          showPushFeedback('ok', '目前沒有需要縮短的長網址', 2500);
+          showPushFeedback('ok', '輸入框內沒有需要縮短的長網址', 2500);
         }
       } catch (err) {
         if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
@@ -1424,7 +1548,11 @@ const QuickPushBar = React.memo(
           setShorteningUrls(false);
         }
       }
-    }, [articleKey, demoMode, pushText, pushing, shorteningUrls, showPushFeedback]);
+    }, [articleKey, demoMode, pushing, shorteningUrls, showPushFeedback, updatePushText]);
+
+    const handleCancelRemainingPush = useCallback(() => {
+      pushAbortRef.current?.abort();
+    }, []);
 
     const submitComment = async () => {
       if (pushing) return;
@@ -1436,30 +1564,17 @@ const QuickPushBar = React.memo(
         showPushFeedback('err', '此文章無法換算文章代碼，暫不支援快速推文', 4500);
         return;
       }
-      const content = pushText.trim();
+      const content = pushTextRef.current.trim();
       if (!content) return;
 
       const classicChunks = isNestMode ? [content] : splitPushText(content, byteLimit);
       const submitArticleKey = articleKey;
       const chosenType: PushType = isNestMode ? 'arrow' : pushType;
-      setPushing(true);
-      setPushFeedback(null);
-      setPushProgress(!isNestMode && classicChunks.length > 1 ? `1/${classicChunks.length}` : null);
-      try {
-        const sentLines = await pttBbsSession.pushArticle(
-          board,
-          aid,
-          chosenType,
-          content,
-          (cur, total) => {
-            if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-            if (!isNestMode && total > 1) setPushProgress(`${cur}/${total}`);
-          },
-        );
-        if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-        setPushText('');
-        pushInputRef.current?.blur();
-        nestTextareaRef.current?.blur();
+      const controller = new AbortController();
+      pushAbortRef.current?.abort();
+      pushAbortRef.current = controller;
+
+      const resolveCommitMeta = () => {
         const snap = pttBbsSession.getSnapshot();
         const resolvedUser =
           snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
@@ -1475,6 +1590,49 @@ const QuickPushBar = React.memo(
               : chosenType === 'boo'
                 ? '噓'
                 : '→';
+        return { resolvedUser, primaryTag };
+      };
+
+      setPushing(true);
+      setPushFeedback(null);
+      setPushProgress(
+        !isNestMode && classicChunks.length > 1
+          ? { sent: 0, current: 1, total: classicChunks.length, phase: 'sending' }
+          : null,
+      );
+      try {
+        const onProgress = (curOrSent: number, total: number, info?: PushProgressInfo) => {
+          if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+          if (isNestMode) return;
+          if (info?.phase === 'cooldown') {
+            setPushProgress({
+              sent: info.sent,
+              current: info.currentLine,
+              total: info.total,
+              phase: 'cooldown',
+              cooldownRemainingSec: info.cooldownRemainingSec,
+            });
+          } else if (total > 1) {
+            setPushProgress({
+              sent: info?.sent ?? Math.max(0, curOrSent - 1),
+              current: info?.currentLine ?? curOrSent,
+              total,
+              phase: 'sending',
+            });
+          }
+        };
+        const sentLines = isNestMode
+          ? await pttBbsSession.pushArticle(board, aid, chosenType, content, onProgress)
+          : await pttBbsSession.pushArticle(board, aid, chosenType, content, onProgress, {
+              signal: controller.signal,
+            });
+        if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+        updatePushText('');
+        lastSelectionRef.current = null;
+        pendingCaretRef.current = null;
+        setIsComposerFocused(false);
+        pushInputRef.current?.blur();
+        const { resolvedUser, primaryTag } = resolveCommitMeta();
         const actualChunks = isNestMode
           ? [content]
           : sentLines === classicChunks.length
@@ -1500,16 +1658,41 @@ const QuickPushBar = React.memo(
         );
       } catch (err) {
         if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-        showPushFeedback(
-          'err',
-          err instanceof Error
-            ? err.message
-            : isNestMode
-              ? '留言失敗，請稍後重試'
-              : '推文失敗，請稍後重試',
-          6000,
-        );
+        if (isPushPartialError(err)) {
+          if (err.sentCount > 0) {
+            const { resolvedUser, primaryTag } = resolveCommitMeta();
+            const sentChunks = classicChunks.slice(0, err.sentCount);
+            if (sentChunks.length > 0) {
+              onPushCommitted({
+                articleKey: submitArticleKey,
+                chunks: sentChunks,
+                primaryTag,
+                userId: resolvedUser,
+                isNest: false,
+              });
+            }
+          }
+          updatePushText(err.remainingText);
+          const nextCaret = err.remainingText.length;
+          pendingCaretRef.current = nextCaret;
+          lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+          setIsComposerFocused(true);
+          showPushFeedback(err.cancelled ? 'ok' : 'err', err.message, 8000);
+        } else {
+          showPushFeedback(
+            'err',
+            err instanceof Error
+              ? err.message
+              : isNestMode
+                ? '留言失敗，請稍後重試'
+                : '推文失敗，請稍後重試',
+            6000,
+          );
+        }
       } finally {
+        if (pushAbortRef.current === controller) {
+          pushAbortRef.current = null;
+        }
         if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
           setPushing(false);
           setPushProgress(null);
@@ -1539,21 +1722,34 @@ const QuickPushBar = React.memo(
             role="status"
             data-testid="quick-push-progress"
             className={`mb-2 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-              !bbs.isAuthenticated
+              !bbs.isAuthenticated || pushProgress?.phase === 'cooldown'
                 ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
                 : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
             }`}
           >
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-            <span>
+            <span className="min-w-0 flex-1">
               {!bbs.isAuthenticated
                 ? '等待自動重連 PTT…'
                 : isNestMode
                   ? '送出留言中…'
-                  : pushProgress
-                    ? `送出推文中（${pushProgress}）…`
-                    : '送出推文中…'}
+                  : pushProgress?.phase === 'cooldown'
+                    ? `等待看板冷卻 ${pushProgress.cooldownRemainingSec ?? 0} 秒後繼續（第 ${pushProgress.sent + 1}/${pushProgress.total} 則）`
+                    : pushProgress && pushProgress.total > 1
+                      ? `正在送出第 ${pushProgress.current}/${pushProgress.total} 則推文…`
+                      : '送出推文中…'}
             </span>
+            {bbs.isAuthenticated && !isNestMode && pushProgress?.phase === 'cooldown' && (
+              <button
+                type="button"
+                data-testid="quick-push-cancel-remaining-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleCancelRemainingPush}
+                className="ml-auto inline-flex min-h-[1.75rem] shrink-0 items-center rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 active:scale-95"
+              >
+                取消剩餘
+              </button>
+            )}
           </div>
         )}
 
@@ -1588,7 +1784,8 @@ const QuickPushBar = React.memo(
               type="button"
               data-testid="quick-push-shorten-pill"
               disabled={pushing || shorteningUrls}
-              onClick={() => void handleShortenUrls()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void handleShortenPushUrls()}
               className="inline-flex min-h-[2rem] items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent-strong)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
             >
               {shorteningUrls ? (
@@ -1608,7 +1805,7 @@ const QuickPushBar = React.memo(
         )}
 
         <div
-          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${isNestMode ? 'items-end' : 'items-center'}`}
+          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${expanded ? 'items-end' : 'items-center'}`}
         >
           {/* Desktop Quick Jump Utilities */}
           <div className="hidden shrink-0 items-center gap-1 sm:flex">
@@ -1652,125 +1849,75 @@ const QuickPushBar = React.memo(
                 下載 App
               </a>
             </div>
-          ) : isNestMode ? (
-            /* Nest Multi-line Comment Composer */
+          ) : (
+            /* Unified 1-row idle -> 2-row spacious expanding composer (never unmounts textarea on expand) */
             <form
               onSubmit={handlePushSubmit}
-              data-testid="nest-comment-form"
-              className="flex min-w-0 flex-1 items-end gap-1.5"
+              onFocusCapture={() => setIsComposerFocused(true)}
+              onBlurCapture={(e) => {
+                const nextTarget = e.relatedTarget as Node | null;
+                if (!nextTarget || !e.currentTarget.contains(nextTarget)) {
+                  setIsComposerFocused(false);
+                }
+              }}
+              data-testid={isNestMode ? 'nest-comment-form' : 'quick-push-form'}
+              data-expanded={expanded ? 'true' : 'false'}
+              className={
+                expanded
+                  ? 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5'
+                  : 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5'
+              }
             >
-              <button
-                type="button"
-                data-testid="quick-push-upload-btn"
-                aria-label="上傳圖片"
-                title="上傳圖片"
-                disabled={pushing || uploadingImage || demoMode}
-                onClick={() => imageInputRef.current?.click()}
-                className="mb-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
-              >
-                {uploadingImage ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
-                ) : (
-                  <ImagePlus className="h-4 w-4" />
-                )}
-              </button>
-              <div className="relative min-w-0 flex-1">
-                <textarea
-                  ref={nestTextareaRef}
-                  data-testid="nest-comment-input"
-                  rows={1}
-                  value={pushText}
-                  onChange={(e) => setPushText(e.target.value)}
-                  onPaste={handleInputPaste}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault();
-                      if (!pushing && (!isSignedIn || pushText.trim())) {
-                        void submitComment();
-                      }
-                    }
-                  }}
-                  placeholder={
-                    accountState === 'connected' && displayUser
-                      ? `以 ${displayUser} 留言（Enter 換行，Cmd/Ctrl+Enter 送出）...`
-                      : accountState === 'reconnecting'
-                        ? '自動重連中，可先輸入留言…'
-                        : accountState === 'offline_ready'
-                          ? displayUser
-                            ? `以 ${displayUser} 留言...`
-                            : '輸入留言...'
-                          : '輸入留言...'
-                  }
-                  className="max-h-28 w-full resize-none overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-16 pl-3 text-sm leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
-                />
-                <span
-                  data-testid="nest-row-counter"
-                  className={`font-mono-num pointer-events-none absolute right-2.5 bottom-2 text-[0.625rem] ${
-                    nestWrap?.truncated
-                      ? 'font-bold text-rose-400'
-                      : (nestWrap?.rowCount ?? 0) >= NEST_COMMENT_MAX_ROWS - 2
-                        ? 'font-semibold text-amber-400'
-                        : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  {nestWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
-                </span>
-              </div>
-              <button
-                type="submit"
-                data-testid="nest-comment-submit"
-                aria-label="送出留言"
-                disabled={pushing || (isSignedIn && !pushText.trim())}
-                className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-              >
-                {pushing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-                <span className="hidden lg:inline">
-                  {pushing ? (!bbs.isAuthenticated ? '重連中' : '送出中') : '送出'}
-                </span>
-              </button>
-            </form>
-          ) : (
-            <>
-              {/* Push Type Selector */}
+              {/* Toolbar Left: [推|噓|→] (legacy) + Upload Image */}
               <div
-                data-testid="legacy-push-type-selector"
-                className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold"
+                className={
+                  expanded
+                    ? 'order-2 flex shrink-0 items-center gap-1.5'
+                    : 'order-1 flex shrink-0 items-center gap-1.5'
+                }
               >
-                {(
-                  [
-                    { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
-                    { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
-                    { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setPushType(opt.id)}
-                    className={`min-h-[2.25rem] min-w-[2.125rem] rounded-lg px-2 py-1.5 transition ${
-                      pushType === opt.id
-                        ? opt.activeCls
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
+                {!isNestMode && (
+                  <div
+                    data-testid="legacy-push-type-selector"
+                    className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold"
                   >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+                    {(
+                      [
+                        { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
+                        { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
+                        { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setPushType(opt.id)}
+                        className={`min-h-[2rem] min-w-[2rem] rounded-lg px-2 py-1 transition ${
+                          pushType === opt.id
+                            ? opt.activeCls
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-              {/* Comment Input (with auto multi-line badge!) */}
-              <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="quick-push-upload-btn"
                   aria-label="上傳圖片"
                   title="上傳圖片"
                   disabled={pushing || uploadingImage || demoMode}
-                  onClick={() => imageInputRef.current?.click()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (pushInputRef.current) {
+                      captureSelection(pushInputRef.current);
+                    }
+                    imageInputRef.current?.click();
+                  }}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
                 >
                   {uploadingImage ? (
@@ -1779,15 +1926,97 @@ const QuickPushBar = React.memo(
                     <ImagePlus className="h-4 w-4" />
                   )}
                 </button>
-                <div className="relative min-w-0 flex-1">
-                  <input
-                    ref={pushInputRef}
-                    type="text"
-                    value={pushText}
-                    onChange={(e) => setPushText(e.target.value)}
-                    onPaste={handleInputPaste}
-                    placeholder={
-                      accountState === 'connected' && displayUser
+
+                {expanded && (
+                  <button
+                    type="button"
+                    data-testid="quick-push-shorten-btn"
+                    aria-label="縮網址"
+                    title="縮短輸入框中的長網址"
+                    disabled={pushing || shorteningUrls || demoMode}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleShortenPushUrls()}
+                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border bg-[var(--bg-app)] transition active:scale-95 disabled:opacity-45 ${
+                      shortenableUrls.length > 0
+                        ? 'border-emerald-500/50 text-emerald-400 hover:border-emerald-400'
+                        : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {shorteningUrls ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                    ) : (
+                      <Link2 className="h-4 w-4" />
+                    )}
+                    {!shorteningUrls && shortenableUrls.length > 0 && (
+                      <span
+                        data-testid="quick-push-shorten-badge"
+                        aria-hidden="true"
+                        className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-emerald-500 px-1 font-mono-num text-[0.625rem] font-bold leading-none text-slate-950"
+                      >
+                        {shortenableUrls.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {/* Stable Full-Width Auto-Expanding Textarea */}
+              <div className={expanded ? 'order-1 w-full' : 'order-2 min-w-0 flex-1'}>
+                <textarea
+                  ref={pushInputRef}
+                  data-testid={isNestMode ? 'nest-comment-input' : 'quick-push-input'}
+                  rows={1}
+                  value={pushText}
+                  onChange={(e) => {
+                    updatePushText(e.target.value);
+                    captureSelection(e.target);
+                  }}
+                  onSelect={(e) => captureSelection(e.currentTarget)}
+                  onKeyUp={(e) => captureSelection(e.currentTarget)}
+                  onClick={(e) => captureSelection(e.currentTarget)}
+                  onPaste={handleInputPaste}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (isNestMode) {
+                      if (e.metaKey || e.ctrlKey) {
+                        e.preventDefault();
+                        if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                          void submitComment();
+                        }
+                      }
+                      return;
+                    }
+                    if (e.metaKey || e.ctrlKey) {
+                      e.preventDefault();
+                      if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                        void submitComment();
+                      }
+                      return;
+                    }
+                    const isTouchPrimary =
+                      typeof window !== 'undefined' &&
+                      typeof window.matchMedia === 'function' &&
+                      window.matchMedia('(pointer: coarse)').matches;
+                    if (!e.shiftKey && !isTouchPrimary) {
+                      e.preventDefault();
+                      if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                        void submitComment();
+                      }
+                    }
+                  }}
+                  placeholder={
+                    isNestMode
+                      ? accountState === 'connected' && displayUser
+                        ? `以 ${displayUser} 留言（Enter 換行，Cmd/Ctrl+Enter 送出）...`
+                        : accountState === 'reconnecting'
+                          ? '自動重連中，可先輸入留言…'
+                          : accountState === 'offline_ready'
+                            ? displayUser
+                              ? `以 ${displayUser} 留言...`
+                              : '輸入留言...'
+                            : '輸入留言...'
+                      : accountState === 'connected' && displayUser
                         ? `以 ${displayUser} 推文...`
                         : accountState === 'reconnecting'
                           ? '自動重連中，可先輸入推文…'
@@ -1796,40 +2025,75 @@ const QuickPushBar = React.memo(
                               ? `以 ${displayUser} 推文...`
                               : '輸入推文...'
                             : '輸入推文...'
-                    }
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
-                  />
+                  }
+                  className={`block w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
+                    expanded
+                      ? 'max-h-28 overflow-y-auto text-[0.9375rem] leading-snug sm:text-sm'
+                      : 'h-9 overflow-hidden text-sm leading-snug sm:text-xs'
+                  }`}
+                />
+              </div>
+
+              {/* Toolbar Right: Crisp Counter + Send */}
+              <div
+                className={
+                  expanded
+                    ? 'order-3 ml-auto flex shrink-0 items-center gap-2'
+                    : 'order-3 flex shrink-0 items-center gap-1.5'
+                }
+              >
+                {isNestMode ? (
                   <span
-                    className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
-                      splitLineCount > 1
-                        ? 'font-bold text-[var(--accent-strong)]'
-                        : 'text-[var(--text-muted)]'
+                    data-testid="nest-row-counter"
+                    className={`font-mono-num text-[0.6875rem] ${
+                      nestWrap?.truncated
+                        ? 'font-bold text-rose-400'
+                        : (nestWrap?.rowCount ?? 0) >= NEST_COMMENT_MAX_ROWS - 2
+                          ? 'font-semibold text-amber-400'
+                          : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {nestWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
+                  </span>
+                ) : expanded ? (
+                  <span
+                    data-testid="quick-push-counter"
+                    className={`font-mono-num text-[0.6875rem] ${
+                      splitLineCount > CLASSIC_PUSH_MAX_LINES
+                        ? 'font-semibold text-amber-400'
+                        : splitLineCount > 1
+                          ? 'font-semibold text-[var(--accent-strong)]'
+                          : 'text-[var(--text-muted)]'
                     }`}
                   >
                     {pushProgress
-                      ? pushProgress
+                      ? pushProgress.phase === 'cooldown'
+                        ? `冷卻 ${pushProgress.cooldownRemainingSec ?? 0}s`
+                        : `${pushProgress.current}/${pushProgress.total}`
                       : splitLineCount > 1
-                        ? `分 ${splitLineCount} 行`
+                        ? `共 ${splitLineCount} 則 · 末行 ${lastLineBytes}/${byteLimit}B`
                         : `${pushBytes}/${byteLimit}B`}
                   </span>
-                </div>
+                ) : null}
+
                 <button
                   type="submit"
-                  aria-label="送出推文"
+                  data-testid={isNestMode ? 'nest-comment-submit' : 'quick-push-submit'}
+                  aria-label={isNestMode ? '送出留言' : '送出推文'}
                   disabled={pushing || (isSignedIn && !pushText.trim())}
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45 sm:px-3"
+                  className="flex h-8 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
                 >
                   {pushing ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  <span className="hidden lg:inline">
+                  <span className={expanded ? 'inline' : 'hidden lg:inline'}>
                     {pushing ? (!bbs.isAuthenticated ? '重連中' : '送出中') : '送出'}
                   </span>
                 </button>
-              </form>
-            </>
+              </div>
+            </form>
           )}
         </div>
       </div>
@@ -2331,6 +2595,11 @@ export function ArticleReader({
           return;
         }
         longPressTriggeredRef.current = true;
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          // ignore selection clearing errors
+        }
         void handleBbsTailSync();
       }, BBS_SYNC_LONG_PRESS_MS);
     },
@@ -4015,7 +4284,7 @@ export function ArticleReader({
                           ? 'pulling'
                           : 'idle'
                   }
-                  className={`mt-3 flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs transition-colors duration-150 ${
+                  className={`no-touch-callout mt-3 flex select-none items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs transition-colors duration-150 ${
                     isPullUpReady
                       ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-400'
                       : isPullUpPulling
@@ -4038,7 +4307,7 @@ export function ArticleReader({
                     }}
                     disabled={isBottomRefreshing}
                     aria-label="更新最新推文"
-                    className="flex min-h-[2.125rem] min-w-0 flex-1 select-none items-center gap-2 text-left transition active:scale-[0.99] disabled:opacity-75"
+                    className="no-touch-callout flex min-h-[2.125rem] min-w-0 flex-1 select-none items-center gap-2 text-left transition active:scale-[0.99] disabled:opacity-75"
                   >
                     {bbsTailSyncing ? (
                       <>

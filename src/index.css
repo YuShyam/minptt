@@ -242,6 +242,13 @@
   [data-theme="light"] :where(.segment-active) {
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.05);
   }
+
+  /* Prevent iOS WKWebView long-press Copy/Look Up/Translate callout & accidental text selection on touch UI */
+  .no-touch-callout {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 @layer base {

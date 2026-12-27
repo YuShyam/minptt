@@ -1753,7 +1753,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       />,
     );
 
-    const pushInput = reader.container.querySelector('input[placeholder="自動重連中，可先輸入推文…"]') as HTMLInputElement;
+    const pushInput = reader.container.querySelector(
+      'textarea[placeholder="自動重連中，可先輸入推文…"]',
+    ) as HTMLTextAreaElement;
     expect(pushInput).not.toBeNull();
     act(() => setNativeInputValue(pushInput, '加油！'));
     act(() => {
@@ -2184,7 +2186,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
           resolvePush = resolve;
         }),
     );
-    const pushInputA = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const pushInputA = view.container.querySelector(
+      '[data-testid="quick-push-input"]',
+    ) as HTMLTextAreaElement;
     const pushFormA = pushInputA.closest('form') as HTMLFormElement;
     act(() => setNativeInputValue(pushInputA, '文章 A 的推文'));
     act(() => {
@@ -2204,7 +2208,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
         onOpenLogin={() => {}}
       />,
     );
-    const pushInputB = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const pushInputB = view.container.querySelector(
+      '[data-testid="quick-push-input"]',
+    ) as HTMLTextAreaElement;
     expect(pushInputB.value).toBe('');
     act(() => setNativeInputValue(pushInputB, '文章 B 的草稿'));
     await act(async () => {
@@ -2212,7 +2218,10 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect((view.container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe(
+    expect(
+      (view.container.querySelector('[data-testid="quick-push-input"]') as HTMLTextAreaElement)
+        .value,
+    ).toBe(
       '文章 B 的草稿',
     );
 
