@@ -9,9 +9,9 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 - **Zero-Server Native Mobile Mode (`VITE_MOBILE_BUILD=1` / Capacitor 8)**:
   - Runs 100% on-device with no developer relay server.
   - Native plugin **`PttNative`** (`src/native/pttNative.ts`):
-    - **Android**: `android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java` (`OkHttp` TLS HTTP + WebSocket with `Origin: https://term.ptt.cc`, `AndroidKeyStore` AES-256-GCM credential vault, Chrome Custom Tabs, Android Share sheet).
-    - **iOS**: `ios/App/App/PttNativePlugin.swift` (`URLSession` + `URLSessionWebSocketTask` with `Origin: https://term.ptt.cc`, Apple Keychain `kSecClassGenericPassword`, `SFSafariViewController`, `UIActivityViewController`).
-  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`, incl. full ANSI `f0..f7`/`b0..b7`/`hl` tokens, 80-col `hasAnsiArt` detection, and metaline-stripped fallback recovery), real-time push hydration via `www.ptt.cc`'s `#article-polling` `/v1/longpoll` + `/poll` delta endpoints (`src/api/pttApi.ts`, `server/pttClient.ts`), Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap), full-site board search (`src/data/pttBoardDirectory.ts`), and opt-out cookieless Umami telemetry with `mp-edge` failover (`src/lib/analytics/`).
+    - **Android**: `android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java` (`OkHttp` TLS HTTP + WebSocket with `Origin: https://term.ptt.cc`, `AndroidKeyStore` AES-256-GCM encrypted v2 multi-account credential vault with `deactivateOnly` logout retention & `listSavedAccounts`, Chrome Custom Tabs, Android Share sheet).
+    - **iOS**: `ios/App/App/PttNativePlugin.swift` (`URLSession` + `URLSessionWebSocketTask` with `Origin: https://term.ptt.cc`, Apple Keychain `kSecClassGenericPassword` encrypted v2 multi-account vault, `SFSafariViewController`, `UIActivityViewController`).
+  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`, incl. full ANSI `f0..f7`/`b0..b7`/`hl` tokens, 80-col `hasAnsiArt` detection with `2ch` SVG box-drawing cells in `src/components/Reader/boardModeCells.tsx`, and metaline-stripped fallback recovery), real-time push hydration via `www.ptt.cc`'s `#article-polling` `/v1/longpoll` + `/poll` delta endpoints (`src/api/pttApi.ts`, `server/pttClient.ts`), Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap), full-site board search (`src/data/pttBoardDirectory.ts`), and opt-out cookieless Umami telemetry with `mp-edge` failover (`src/lib/analytics/`).
 - **Optional Web PWA / Self-Host Mode (`server/`)**:
   - Lightweight Hono + `ws` server (`server/index.ts`, `server/pttClient.ts`, `server/pttParser.ts`, `server/wsRelay.ts`) serving `dist/` and proxying `www.ptt.cc` / `wss://ws.ptt.cc/bbs` for desktop/NAS browsers.
 - **Headless PTT BBS Engine (`src/bbs/`)**:
@@ -67,7 +67,7 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
 4. **App-side anti-storm invariants (do not weaken in `src/bbs/` or `src/api/`)**:
    - **Stateless HTTPS reading**: Browsing boards, reading articles, hot feeds, and live push polling always run over `www.ptt.cc` HTTPS — never require a BBS WebSocket just to read.
    - **Fast block detection (`detectPttLoginBlock` in `src/bbs/prompts.ts`)**: Detect `[PTT DDoS/BOT 偵測系統]` / `暫停連線` / `登入太頻繁` immediately on the initial screen, after username, and post-login (before waiting for 9s timeouts), parse PTT's recovery duration (clamped 5m–60m, default 15m), and tear down transport cleanly.
-   - **Persisted cooldown (`minptt_bbs_login_cooldown` in `localStorage`)**: Persist `ddos_bot` cooldowns across app reloads/restarts so restarting the app cannot bypass lockout protection.
+   - **Persisted per-account cooldown (`minptt_bbs_login_cooldown_v2` in `localStorage`)**: Persist `ddos_bot` cooldowns per account across app reloads/restarts so restarting the app cannot bypass lockout protection while keeping cooldowns and login errors isolated across saved accounts.
    - **Hard guard & silent backoff (`src/bbs/session.ts`)**: Preserve the **60s hard guard** (`DDOS_HARD_GUARD_MS = 60_000`) preventing immediate manual retry storms after a DDoS/BOT block, and the **15s silent auto-login backoff** (`SILENT_AUTOLOGIN_BACKOFF_MS = 15_000`) preventing foreground/network flaps from hammering login.
    - **Keepalive (`TELNET_NOP`)**: Keep the 120s `IAC NOP` (`0xFF 0xF1`) heartbeat intact so idle authenticated sockets stay alive instead of dropping and re-logging in.
 
@@ -78,7 +78,10 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
 ### Native Bridge & Platform Contracts (`scripts/native-bridge.test.mjs`)
 1. **iOS `SceneDelegate.swift` trap**: Capacitor 8's iOS template instantiates a view controller directly in `SceneDelegate.swift`, bypassing `Main.storyboard`. `SceneDelegate.swift` **MUST** mount `AppBridgeViewController()` (never bare `CAPBridgeViewController()`), otherwise `PttNative` is never registered on iOS.
 2. **Android `MainActivity.java`**: `registerPlugin(PttNativePlugin.class)` **MUST** be called before `super.onCreate(savedInstanceState)`.
-3. **iOS Zoom Lock & Shake-to-Undo Suppression**: Both `index.html` (`maximum-scale=1.0, user-scalable=no`) and `AppBridgeViewController.swift` (`bouncesZoom = false`, `maximumZoomScale = 1.0`, pinch disabled) must remain intact so focusing inputs never leaves the app zoomed in; `AppDelegate.swift` sets `application.applicationSupportsShakeToEdit = false` so reading on iPhone never triggers native "Undo Typing" alerts.
+3. **iOS Zoom Lock, Native Keyboard Viewport Lock & Shake-to-Undo Suppression**:
+   - Both `index.html` (`maximum-scale=1.0, user-scalable=no`) and `AppBridgeViewController.swift` (`bouncesZoom = false`, `maximumZoomScale = 1.0`, pinch disabled) must remain intact so focusing inputs never leaves the app zoomed in.
+   - `AppBridgeViewController.swift` also locks the outer `WKWebView` scroll view (`scrollView.isScrollEnabled = false`, `scrollView.bounces = false`, `scrollView.contentInsetAdjustmentBehavior = .never`, KVO `scrollOffsetObservation` snapping `contentOffset` to `.zero`) and observes `keyboardWillChangeFrameNotification` / `keyboardWillHideNotification` to sync `--keyboard-height`, `data-keyboard-open`, and `data-native-keyboard="ios"` directly on `document.documentElement` (while `src/lib/keyboardInset.ts` provides the `visualViewport` fallback for Web/PWA).
+   - `AppDelegate.swift` sets `application.applicationSupportsShakeToEdit = false` so reading on iPhone never triggers native "Undo Typing" alerts.
 4. **Android Non-Exit Back Navigation**: `src/App.tsx` registers `@capacitor/app`'s `backButton` listener **once on mount (`[]`)** through a ref and dispatches through the LIFO overlay stack in `src/lib/backButton.ts`. **Never call `CapApp.exitApp()`**; pressing Back at the root Hot Articles screen scrolls to top and stays in the app.
 
 ### PTT BBS 24×80 Protocol Invariants (`src/bbs/prompts.ts`, `src/bbs/session.ts`)
@@ -95,12 +98,13 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
 ### Typography, Theming & UI Rules
 1. **Use `rem` (never hardcoded `text-[Npx]`)**: Android WebView applies OS font scaling automatically while iOS `WKWebView` does not. Keep `html { font-size: 16px }` for Android/Web and `html[data-platform="ios"] { font-size: var(--ios-root-font-size, 18.5px) }` (synced live with `UIFont.preferredFont(forTextStyle: .body)` in `AppBridgeViewController.swift`).
 2. **WCAG AA/AAA Light Theme**: Always use `text-[var(--accent-fg)]` on solid `bg-[var(--accent)]` buttons (white in Light Mode, dark ink in Dark/OLED). Mark intentionally dark full-screen overlays (e.g., `ImageLightbox`) with `data-surface="dark"` so the `[data-theme="light"]` contrast remap in `src/index.css` does not alter them.
-3. **Keep Mobile Chrome Clean**:
-   - Fixed 4-tab mobile bottom nav (never morphing): `熱門` | `看板` | `信箱` | `設定`. `熱門` is a dedicated top-level tab (`HOT_ARTICLES_BOARD`); `看板` remains active across the boards list and drilled-in boards; only `信箱` shows an unread badge dot (never add a permanent dot to `設定`).
-   - Top-left icon in `ArticleList`: **no left icon** on mobile `熱門` feed, **`←` Back arrow** (`md:hidden`) when drilled into a specific board on mobile, and **`☰` drawer menu** (`hidden md:flex xl:hidden`) on tablet only.
+3. **Unified 4-Tab Responsive Shell & Clean Chrome**:
+   - One shared 4-tab navigation model (`熱門` | `看板` | `信箱` | `設定`) drives both the fixed Mobile Bottom Bar (`< md`, never morphing) and the 72px Tablet & Desktop Left Navigation Rail (`>= md`, with brand home button & live account status indicator). `熱門` is a dedicated top-level tab (`HOT_ARTICLES_BOARD`); `看板` remains active across the boards list and drilled-in boards; only `信箱` shows an unread badge dot (never add a permanent dot to `設定`).
+   - `MailPanel` and `SettingsPanel` render as single inline workspaces (`asModal={false}`) shared across phone, tablet, and desktop (no duplicate modal vs. tab instances).
+   - Top-left icon in `ArticleList`: **no left icon** on the `熱門` feed or desktop `xl+` (where `BoardsPanel` is persistently docked as a 252px sidebar), and a **`←` Back arrow** (`showBackButton={!isXlViewport && !isHotFeed}`) when drilled into a specific board on phone or tablet (`< xl`).
    - Keep Article Reader top-right bar minimal (3 icons: Bookmark, Share, `⋯` More menu).
    - Do **not** re-introduce a raw BBS Terminal UI or a `跳樓層` input box.
-   - Mobile segmented tabs support horizontal touch swipe (`src/hooks/useHorizontalSwipe.ts`, excluding left-edge `startX <= 28px`, scrollable children, and vertical scroll/PTR) on Hot Articles (`全站熱門 ⇄ 最愛熱門`) and Boards (`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`); PTT favorites auto-sync seamlessly on login and pull-to-refresh (with two-way star sync, no manual sync buttons).
+   - Mobile segmented tabs support horizontal touch swipe (`src/hooks/useHorizontalSwipe.ts`, excluding left-edge `startX <= 28px`, scrollable children, and vertical scroll/PTR) on Hot Articles (`全站熱門 ⇄ 最愛熱門`) and Boards (`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`); PTT favorites auto-sync seamlessly on login and pull-to-refresh (with two-way star add/remove and drag-reorder sync via `M`, no manual sync buttons).
    - Master brand icon (`public/favicon.svg`, synced to `site/favicon.svg`) is a flat 2D dark-canvas (`#090E1A`) folded-ribbon mark regenerated across Web/PWA, opaque 1024px iOS AppIcon, and Android adaptive + monochrome mipmaps via `npm run icons`.
    - Settings footer stays clean and minimal (`© 2026 cmwang.dev · GitHub` / `MinPtt · vX.Y.Z`) without internal architecture jargon.
 
@@ -123,5 +127,9 @@ Before tagging a release (`vX.Y.Z`):
    ```bash
    npm run version:check && npm run typecheck && npm run test && npm run build:mobile && npm run build
    ```
-3. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes.
-4. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.
+3. **Wiki & Docs Release Check**:
+   - Before tagging, review whether the release changed user-facing features, installation/sideload steps, or core architecture/protocol flows.
+   - Update `docs/wiki/*.md` (and publish via `npm run wiki:push`), `README*.md`, or `site/index.html` **only when substantive behavior changed** — **skip when no docs need updating** (do NOT force-edit docs on pure bugfix/patch releases).
+   - **Never hardcode `vX.Y.Z` version stamps inside `docs/wiki/*.md` prose** (link to GitHub Releases instead) so wiki pages never drift out of sync across patch releases.
+4. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes.
+5. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.

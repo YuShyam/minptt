@@ -1,45 +1,76 @@
 # 系統架構與自架部署指南
 
-MinPtt 採用 **「同源程式碼、雙傳輸層自動切換」** 設計：同一套 React + TypeScript 介面與 BBS 狀態機，在手機原生 App 環境下**完全零伺服器直連 PTT**；在桌面瀏覽器或 NAS 自架環境下則自動啟用極輕量中繼層解決瀏覽器 CORS 與 WebSocket `Origin` 限制。
+MinPtt 採用 **「同源程式碼、雙傳輸層自動切換」** 設計：同一套 React + TypeScript 介面與無頭 BBS 引擎，在 Android / iOS 原生 App 下直接以 TLS 與 PTT 官方端點通訊；在桌面瀏覽器或 NAS 自架 Web PWA 環境下，則可透過選配輕量 Hono + WebSocket 服務處理瀏覽器 CORS 與 WebSocket `Origin` 限制。
 
 ---
 
-## 1. 零伺服器原生直連架構（Android & iOS）
+## 1. 不斷線雙層連線架構（Stateless HTTPS + On-Demand BBS）
 
-透過 Capacitor 8 封裝自研原生橋接外掛 `PttNativePlugin`：
+傳統 PTT 客戶端將瀏覽看板、閱讀文章與推文全都綁在單一 BBS 長連線（Telnet / WebSocket）上，因此進電梯、切換 Wi-Fi / 5G 或鎖屏切 App 時容易彈出「已斷線」視窗。MinPtt 將讀取與互動徹底分層：
+
+| 層級 | 傳輸協定 | 負責功能 | 網路切換表現 |
+| --- | --- | --- | --- |
+| **閱讀與即時推文層** | **無狀態 HTTPS**（`https://www.ptt.cc`） | 熱門文章聚合、看板列表、文章內文、48 KB 縮圖預載、`/v1/longpoll` + `/poll` 即時推文與底部單卡片上拉追文 | 每次請求獨立完成並搭配 SWR 快取；進電梯、切換 Wi-Fi / 5G 或鎖屏回來完全無感，不彈斷線視窗 |
+| **互動與帳號層** | **按需 BBS WebSocket**（`wss://ws.ptt.cc/bbs`） | 推文、發文、回文、修改標題（`T`）與內文（`E`）、刪文（`d`）、站內信收發與刪信、我的最愛同步與拖曳排序（`M`） | 僅於互動時啟用，搭配 4 態帳號模型（`connected \| reconnecting \| offline_ready \| logged_out`）、120 秒心跳保活、OS 金鑰庫加密自動登入與回前景靜默補連，且**自動保留其他登入（不踢電腦版下線）** |
+
+---
+
+## 2. 統一四分頁響應式介面與跨平台原生橋接
+
+### 2.1 統一四分頁響應式外殼（Phone / Tablet / Desktop）
+MinPtt 以單一共享的四分頁導覽模型（`熱門` · `看板` · `信箱` · `設定`）驅動所有螢幕尺寸：
+- **手機（`< md`）**：固定四分頁底部導覽列，搭配全螢幕列表與閱讀頁切換；`熱門` 為獨立首頁分頁，`看板` 支援鑽入看板與左滑／返回鍵回到看板列表。
+- **平板與桌面（`>= md`）**：自動切換為 72px **左側導覽列（Left Nav Rail）**，頂部附品牌首頁鍵、底部附即時帳號連線狀態鈕；平板展開雙欄閱讀，桌面大螢幕（`xl+`）自動展開三欄（固定 252px 看板欄 + 360px 文章列表 + 彈性閱讀器）。
+- **共用內嵌工作區**：`MailPanel` 與 `SettingsPanel` 皆以單一內嵌視圖（`asModal={false}`）跨手機、平板與桌面共用，避免跨尺寸重複狀態與捲動衝突。
+
+### 2.2 Capacitor 8 原生橋接（`PttNative`）
+
+行動版透過 Capacitor 8 封裝自研原生橋接外掛 **`PttNative`**（`src/native/pttNative.ts`）：
 
 ```text
-[MinPtt React UI + BBS 狀態機]
+[MinPtt React UI + 無頭 24×80 BBS 引擎]
          │
          ▼  Capacitor.isNativePlatform() === true
 [PttNativePlugin]
-  ├─ Android: OkHttp 4.12 (PttNativePlugin.java)
-  └─ iOS:     URLSession + URLSessionWebSocketTask (PttNativePlugin.swift)
+  ├─ Android (PttNativePlugin.java): OkHttp TLS / WS, AndroidKeyStore AES-256-GCM (v2 多帳號), Chrome Custom Tabs
+  └─ iOS     (PttNativePlugin.swift): URLSession / URLSessionWebSocketTask, Apple Keychain (v2 多帳號), SFSafariViewController
          │
-         ├─ Direct HTTPS GET ──▶ https://www.ptt.cc/bbs/* (端內 DOMParser 解析)
-         └─ Direct WSS TLS   ──▶ wss://ws.ptt.cc/bbs (原生注入 Origin: https://term.ptt.cc)
+         ├─ Stateless HTTPS ──▶ https://www.ptt.cc/bbs/* (端內 DOMParser 解析)
+         └─ On-Demand WSS   ──▶ wss://ws.ptt.cc/bbs (注入 Origin: https://term.ptt.cc)
 ```
 
-### 安全邊界
-- **網域白名單鎖死**：原生外掛僅允許存取 `https://www.ptt.cc` 與 `wss://ws.ptt.cc`，拒絕任何其他網域或內網位址。
-- **不存憑證於伺服器**：根本沒有伺服器；登入帳號密碼僅直接透過 TLS 傳送給 PTT 官方主機。
-- **結構化安全渲染**：網頁版 HTML 經 `DOMParser` 解析為純資料節點（`text`、`link`、`image`、`youtube`），絕不使用 `dangerouslySetInnerHTML`，杜絕 XSS 風險。
+### 2.3 原生平台細節
+- **iOS 原生鍵盤視窗鎖定與動態字級（`AppBridgeViewController.swift`）**：
+  - 鎖定外層 `WKWebView` 的縮放與捲動（`bouncesZoom = false`、`maximumZoomScale = 1.0`、`isScrollEnabled = false`、`bounces = false`、`contentInsetAdjustmentBehavior = .never`），並以 KVO 監看 `scrollView.contentOffset` 即時歸零，徹底防止 iOS 鍵盤彈出時整個頁面被推偏。
+  - 直接監聽 UIKit `keyboardWillChangeFrameNotification` / `keyboardWillHideNotification`，將精準鍵盤高度寫入 `--keyboard-height` 與 `data-keyboard-open`（並標記 `data-native-keyboard="ios"`；Web / Safari PWA 則由 `src/lib/keyboardInset.ts` 以 `visualViewport` 補位）。
+  - 即時同步系統 Dynamic Type 字級（`--ios-root-font-size`，全站採 `rem` 比例縮放），並於 `AppDelegate.swift` 停用搖晃復原（`applicationSupportsShakeToEdit = false`）。
+- **Android 返回鍵防誤退**：使用 LIFO 覆蓋層堆疊（`src/lib/backButton.ts`）管理燈箱、表單與文章頁返回，在首頁按返回僅捲回頂部而不意外退出 App。
+- **行動手勢**：支援左右滑動切換分頁（`全站熱門 ⇄ 最愛熱門`、`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`，避開 iOS 左緣 28px 返回手勢與橫向捲動區塊）、下拉同步最愛與右滑返回。
+
+更多多帳號硬體加密、網域白名單與隱私細節請見 **[隱私與安全性](Privacy-and-Security)**。
 
 ---
 
-## 2. 本機資料儲存
+## 3. 靜態每日 Web Demo 與可插拔自我更新
 
-所有個人化資料皆儲存於裝置本機（`localStorage`），包含：
-- 自訂「我的最愛看板」與排序（登入後可一鍵由 PTT 帳號同步）
-- 收藏文章（書籤）與已讀文章紀錄
-- 黑名單（封鎖指定作者 ID 與標題關鍵字）
-- 外觀主題（深邃暗黑 / 純黑 OLED / 清爽淺色）、4 段字體、精簡列表、省流量開圖與 18 禁分級確認狀態
+- **靜態每日 Web Demo（`https://cmwang.dev/minptt/demo/`）**：由 GitHub Actions 定期從 PTT 公開網頁擷取最新快照建置為純靜態站點並部署至 GitHub Pages（含備援快照機制），無需後端中繼即可於瀏覽器體驗熱門文章、主題切換與 80 欄看板模式。
+- **可插拔、商店合規的自我更新模組（`src/lib/update/`）**：
+  - 透過編譯期環境變數 `VITE_DISTRIBUTION_CHANNEL=sideload|playstore|appstore|web`（或 `VITE_ENABLE_SELF_UPDATE=false`）決定更新提供者。
+  - 側載版透過 `sideload` 通道檢查新版；`playstore`、`appstore` 與停用旗標皆強制切換至零網路請求的 `noopUpdateProvider` 並隱藏更新橫幅與檢查按鈕，確保上架審查合規。
 
 ---
 
-## 3. 選配：自架 Web PWA（Docker / Node.js）
+## 4. 本機資料儲存與雙向同步
 
-手機與平板使用者建議直接安裝上方獨立 APK / IPA。若你想在電腦瀏覽器使用，或在自家 NAS（如 Synology / TrueNAS / 樹莓派）自架成不受 iOS 7 天續簽限制的 Web PWA，可用單一容器部署：
+- **本機偏好與紀錄（`localStorage`）**：收藏書籤、最近 100 篇閱讀紀錄、黑名單（作者 ID 與標題關鍵字）、外觀主題（深邃暗黑 / 純黑 OLED / WCAG 高對比淺色）、字級與開圖設定、發文簽名檔（支援 iOS / Android 硬體機型偵測與開關）、發文草稿、依帳號隔離的冷卻紀錄（`minptt_bbs_login_cooldown_v2`）與 SWR 冷啟動快取。
+- **我的最愛多頁同步與拖曳排序**：登入 PTT 或於看板頁下拉更新時自動同步多頁 PTT 我的最愛；支援雙向星號新增／移除看板，並可透過拖曳重新排序後即時透過 BBS `M` 指令雙向寫回 PTT。
+- **v2 多帳號加密憑證**：絕不寫入 `localStorage`，僅加密存放於 Apple Keychain（iOS）或 AndroidKeyStore（Android），支援登出保留與一鍵切換。
+
+---
+
+## 5. 選配：自架 Web PWA（Docker / Node.js）
+
+手機與平板使用者建議直接安裝 Android APK 或 iOS IPA（見 [Android & iOS 安裝指南](Android-and-iOS-Install)）。若希望在電腦瀏覽器或自家 NAS（如 Synology / TrueNAS / 樹莓派）執行 Web PWA，可使用內建輕量 Hono + `ws` 單一容器部署：
 
 ### Docker Compose
 
@@ -54,21 +85,31 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      # 選配：跨網域存取時指定允許的 Origin（逗號分隔）
+      # - CORS_ORIGIN=https://ptt.example.com
 ```
 
-### Node.js 直接啟動
+### Node.js 本機開發與正式啟動
 
 ```bash
 git clone https://github.com/chiehmin/minptt.git
 cd minptt
 npm ci
+
+# 本機開發（Hono 中繼 + Vite）
+npm run dev
+
+# 正式建置與單一 Port 啟動（預設監聽 0.0.0.0:3000）
 npm run build
 npm start
-# 預設監聽 http://0.0.0.0:3000（同時提供 PWA 靜態檔、/api/* 與 /api/ws/bbs）
 ```
 
-### 啟用 HTTPS 以解鎖 iOS / Android PWA「加入主畫面」
-瀏覽器規定 Service Worker 與獨立全螢幕 PWA 必須運行於 `localhost` 或 **HTTPS** 網域下。若要將自架版本加入手機主畫面，建議在前方搭配任一反向代理加上 TLS 憑證：
-- **Tailscale Serve / Funnel**：一條指令即可取得私人 HTTPS 網址（`tailscale serve --bg 3000`）
-- **Cloudflare Tunnel**：免開防火牆埠口即可綁定個人網域與自動 HTTPS
-- **Caddy / Nginx Proxy Manager**：注意為 `/api/ws/bbs` 開啟 WebSocket Upgrade 標頭（`Upgrade` 與 `Connection`）
+啟動後單一 Port 同時提供 Web PWA 靜態檔、健康檢查 `/api/health`、閱讀 API `/api/*` 以及 WebSocket 通道 `/api/ws/bbs`。
+
+### 啟用 HTTPS 以解鎖手機「加入主畫面」PWA
+
+瀏覽器規定 Service Worker 與獨立全螢幕 PWA 必須運行於 `localhost` 或 **HTTPS** 網域。建議在前方搭配任一反向代理加上 TLS 憑證：
+
+- **Tailscale Serve**：一條指令即可在私人網路取得自動 HTTPS（`tailscale serve --bg 3000`）
+- **Cloudflare Tunnel**：免開防火牆埠口即可綁定網域與 HTTPS
+- **Caddy / Nginx Proxy Manager**：請務必為 `/api/ws/bbs` 開啟 WebSocket Upgrade 標頭（`Upgrade` 與 `Connection`）

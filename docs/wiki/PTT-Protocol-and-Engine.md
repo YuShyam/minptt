@@ -1,15 +1,30 @@
 # PTT 協議與核心引擎技術參考
 
-本頁記錄 MinPtt 在解析 `www.ptt.cc` 與操作原生 `wss://ws.ptt.cc/bbs` 時的完整技術實作細節，所有核心模組皆具備 Vitest 單元測試保護。
+本頁說明 MinPtt 在解析 `www.ptt.cc`、即時推文輪詢、自動 80 欄 `2ch` SVG 看板模式、Anti-DDoS 防護以及驅動原生 `wss://ws.ptt.cc/bbs` 無頭終端機時的技術設計，核心邏輯皆受離線 Vitest 單元／契約測試保護。最新版本發佈紀錄請見 **[GitHub Releases](https://github.com/chiehmin/minptt/releases/latest)**。
 
 ---
 
-## 1. 網頁閱讀引擎與 18 禁分級偵測
+## 1. 網頁閱讀解析、80 欄 SVG 看板模式與即時推文
 
-- 實作檔案：`src/lib/pttHtmlParser.ts`（原生 App 使用瀏覽器內建 `DOMParser`，0 KB 額外套件負擔）與 `server/pttParser.ts`（Node.js 中繼使用 `cheerio`）。
-- **PTT 新版 18 禁機制**：近年 `www.ptt.cc` 針對 `Gossiping`、`C_Chat`、`Sex` 等看板已改由 `<head>` 注入前端 `<script>` 檢查 `document.cookie.indexOf('over18=1')` 並跳轉 `/ask/over18`，而非舊版 HTTP 302 轉址。MinPtt 會同時檢查傳統 `over18-notice` 與 `/ask/over18` 腳本，僅在使用者尚未確認 18+ 時顯示友善確認卡，確認後即帶入 `Cookie: over18=1`。
-- **置底公告分離**：依序走訪 `.r-list-container` 子節點，以 `.r-list-sep` 為界線將一般文章與置底公告分開，一般文章倒序排列讓最新文置頂，置底公告則預設折疊。
-- **媒體安全萃取**：先掃描正文再掃描推文，確保相冊順序為「正文圖片 → 推文圖片」；單圖 Imgur 連結（`imgur.com/<id>`）自動轉換為 `https://i.imgur.com/<id>.jpg`，渲染時一律加上 `referrerPolicy="no-referrer"` 避免破圖，載入失敗自動降級為可點擊連結卡片。
+實作檔案：`src/lib/pttHtmlParser.ts`（App 端內使用原生 `DOMParser`）、`server/pttParser.ts`（Node.js 選配中繼使用 `cheerio`）、`src/components/Reader/boardModeCells.tsx`、`src/api/pttApi.ts`
+
+### 1.1 新版 18 禁偵測與文章列表解析
+- **雙重 18+ 偵測**：近年 `www.ptt.cc` 對 `Gossiping`、`C_Chat`、`Sex` 等看板除了傳統 `over18-notice` 頁面，也會在 `<head>` 注入前端 `<script>` 檢查 `over18=1` Cookie 並導向 `/ask/over18`。解析器同時偵測兩種模式，確認後帶入 `Cookie: over18=1`。
+- **置底公告分離**：走訪 `.r-list-container` 子節點並以 `.r-list-sep` 切分一般文章與置底公告，一般文章倒序排列使最新文置頂，置底公告預設折疊。
+- **結構化媒體萃取**：先掃描正文再掃描推文，確保相冊燈箱呈現「正文圖片 → 推文圖片」順序；支援單圖 Imgur 自動轉換（`imgur.com/<id>` → `i.imgur.com/<id>.jpg`）與 YouTube 辨識，圖片渲染一律加上 `referrerPolicy="no-referrer"` 避免破圖。
+
+### 1.2 自動偵測 80 欄原色 ANSI 看板模式與 `2ch` SVG 製表框線
+- 解析器完整保留 PTT HTML 中的 ANSI 色彩類別（前景色 `f0..f7`、背景色 `b0..b7` 與高亮 `hl`）及巢狀繼承合併，並具備 `metaline` 遭去除時的 fallback 標題與時間復原機制。
+- 透過 `hasAnsiArt` 自動偵測包含框線字元、方塊繪圖、彩色背景區塊或寬版多欄數據表的文章（同時避開簽名檔誤判），點開 NBA Boxscore 計分板、賽程表或 ANSI 畫時自動切換至 **80 欄原色看板模式**，並可隨時一鍵切回純淨閱讀。
+- **`2ch` 無縫 SVG 框線繪製（`boardModeCells.tsx`）**：為了克服各作業系統字體對 Unicode 製表符與方塊字元寬度不一致造成的斷線錯位，MinPtt 將框線與方塊繪圖字元轉為標準化 `0..20 × 0..20` SVG 儲存格（`width: 2ch; height: 1.25em; preserveAspectRatio="none"`），使相鄰欄位與上下列邊線精準銜接、在手機上零折行且無縫對齊。
+
+### 1.3 即時推文輪詢、底部上拉追文與樂觀顯示
+- 讀取文章時擷取 `#article-polling` 的 `data-pollurl`、`data-longpollurl` 與 `data-offset`，透過 `www.ptt.cc` 的 `/v1/longpoll` 與 `/poll` 增量端點即時取得新推文。
+- 閱讀器底部整合單一即時狀態卡，支援**底部上拉即時更新推文**與 **15 秒 Live 自動追文**模式；使用者送出推文後，UI 立即樂觀顯示該筆推文並同步最新狀態。
+
+### 1.4 熱門文章聚合與全站看板搜尋
+- **熱門文章聚合（`shared/hotRank.ts`）**：支援全站熱門與最愛熱門，以時間衰減搭配跨板多樣性演算法排序，並提供 `6h / 24h / 3天` 零延遲篩選、SWR 冷啟動秒開快取與 `48 KB` `maxBytes` 省流量縮圖預載（`src/lib/hotThumbnailHydrator.ts`）。
+- **全站看板搜尋（`src/data/pttBoardDirectory.ts`）**：內建 280+ 精選全站看板索引，結合最愛、即時熱門與 `www.ptt.cc` 即時存在性驗證，於任何看板分頁皆可直接搜尋並一鍵加入最愛。
 
 ---
 
@@ -17,32 +32,37 @@
 
 實作檔案：`src/bbs/protocol.ts`（`PttStreamDecoder`）
 
-1. **必要握手標頭**：連線 `wss://ws.ptt.cc/bbs` 必須夾帶 `Origin: https://term.ptt.cc`，否則伺服器將直接拒絕（`1002` / `403`）。
-2. **HTTP 前導碼剝離**：連線建立後的第一個 WebSocket binary frame 前緣會帶有一段 `HTTP/1.1 200 OK\r\n\r\n` 文字前導，解碼器以逐位元組前綴比對安全濾除。
-3. **Telnet IAC 與 NAWS 協商**：濾除所有 `0xFF` 開頭的 Telnet 控制序列與 `SB...SE` 子協商；收到 `IAC DO NAWS (0xFF 0xFD 0x1F)` 時自動回覆 `WILL NAWS` 並宣告 `80×24` 視窗尺寸，確保畫面排版不跑位。
+1. **握手標頭**：連線 `wss://ws.ptt.cc/bbs` 必須夾帶 `Origin: https://term.ptt.cc`，否則伺服器會拒絕握手（`1002` / `403`）。
+2. **HTTP 前導碼剝離**：第一個 WebSocket binary frame 前緣會夾帶 `HTTP/1.1 200 OK\r\n\r\n` 文字前導，解碼器以逐位元組前綴比對濾除。
+3. **Telnet IAC 與 NAWS 協商**：濾除所有 `0xFF` 開頭的 Telnet 控制序列與 `SB...SE` 子協商；收到 `IAC DO NAWS (0xFF 0xFD 0x1F)` 時自動回覆 `WILL NAWS` 並宣告 `80×24` 視窗尺寸。
 4. **無縫 Big5 → UTF-8 切換**：
-   - 進站歡迎畫面與帳號提示一律為 **Big5** 編碼。
-   - 登入時於帳號尾端自動附加逗號（`<username>,\r`）要求 PTT 切換為 **UTF-8** 輸出。
-   - 由於 PTT 新舊路徑切換時機略有差異（可能在密碼提示或進主選單後），解碼器在送出帳號後會啟動 **自動偵測模式**：只要收到包含高位元組（`>= 0x80`）的區塊且能通過嚴格 `TextDecoder('utf-8', { fatal: true })` 驗證，即自動鎖定為 UTF-8 串流解碼。
+   - 進站歡迎畫面與帳號提示為 Big5 編碼。
+   - 登入時於帳號尾端自動附加逗號（`<username>,\r`）請求 PTT 切換 UTF-8 輸出。
+   - 送出帳號後進入自動偵測模式：收到含高位元組（`>= 0x80`）的區塊且通過嚴格 `TextDecoder('utf-8', { fatal: true })` 驗證即鎖定 UTF-8 解碼。
 
 ---
 
-## 3. 無頭 24×80 雙寬字元 ANSI 畫面引擎
+## 3. 無頭 24×80 ANSI 畫面引擎、操作佇列與 Anti-DDoS 防護
 
-實作檔案：`src/bbs/screen.ts`（`AnsiScreen`）與 `src/bbs/prompts.ts`
+實作檔案：`src/bbs/screen.ts`（`AnsiScreen`）、`src/bbs/prompts.ts`、`src/bbs/session.ts`（`PttBbsSession`）
 
-- 在背景維護 24 行 × 80 欄字元格陣列（含前景色 `0..7`、背景色 `0..7`、亮色 `bold`、反白 `reverse`、以及寬度標記 `width: 0 | 1 | 2`）。
-- 針對傳統 Big5 BBS 慣例，將 CJK 漢字、全形符號以及框線／方塊繪圖字元精準映射為 **2 欄寬**，供狀態機精確解析我的最愛、站內信列表、信件內文與發文／推文底部提示列。
-- 底部提示列隔離（`src/bbs/prompts.ts`）：所有權限錯誤與 `確定[y/N]` 確認皆嚴格比對第 23–24 列提示行（或官方非看板全畫面標記），徹底避免板內文章標題（如「水桶」「確定」）造成誤判。
-- 所有 BBS 操作透過 FIFO 排程佇列（`runQueuedOp`）依序執行，並對並發信箱同步自動去重。
+- **24×80 雙寬字元模擬**：維護 24 行 × 80 欄字元格陣列（含前景色、背景色、亮色、反白與字元寬度 `0 | 1 | 2`），將 CJK 漢字、全形符號與框線字元準確對齊為 2 欄寬。
+- **底部提示列嚴格隔離（`prompts.ts`）**：看板文章列表（第 4–22 列）常包含「水桶」「確定」「分類」「禁止推薦」等標題文字；所有權限錯誤與確認提示皆嚴格比對底部第 23–24 列提示行（或官方非看板全畫面標記），杜絕誤判。
+- **序列化 FIFO 佇列與去重**：所有互動操作（最愛同步與排序、推文、發文、回文、修改文章、刪文、站內信讀寫刪）皆經由 `runQueuedOp` 依序排隊執行而非直接報忙碌錯誤，並對並發的信箱與最愛讀取自動去重（`inFlightMailList`、`inFlightFavorites`）。
+- **4 態連線保活與不踢電腦版**：透過統一的 `accountState`（`connected | reconnecting | offline_ready | logged_out`）避免已存憑證使用者在待機或重連時閃現未登入介面；維持 120 秒 `TELNET_NOP`（`0xFF 0xF1`）心跳保活，遇重複登入提示時預設自動保留其他登入，不把電腦版踢下線。
+- **PTT Anti-DDoS 與依帳號獨立冷卻防護**：
+  - `detectPttLoginBlock` 於進站初始畫面、輸入帳號後與登入後即時偵測 `[PTT DDoS/BOT 偵測系統]`、`暫停連線`、`PTT 防護系統` 與 `登入太頻繁`，剖析 PTT 回傳的恢復時間（區間 5–60 分鐘，預設 15 分鐘）並立即釋放連線。
+  - 冷卻狀態以 `minptt_bbs_login_cooldown_v2` 依帳號獨立持久化於本機，跨 App 重啟仍有效，且**不影響切換至其他未受限帳號**。
+  - 內建 **60 秒強制防護（`DDOS_HARD_GUARD_MS`）** 阻擋觸發封鎖後的立即連按重試，以及 **15 秒背景靜默自動登入退避（`SILENT_AUTOLOGIN_BACKOFF_MS`）** 防止網路抖動造成登入風暴。
 
 ---
 
-## 4. 48-bit `#AID` 雙向換算與推文狀態機
+## 4. 48-bit `#AID` 演算法與完整互動狀態機
 
-實作檔案：`shared/aid.ts` 與 `src/bbs/session.ts`
+實作檔案：`shared/aid.ts`、`src/bbs/session.ts`、`src/bbs/mailParser.ts`
 
-PTT 文章檔名（如 `M.1419434423.A.DF0`）與站內文章代碼 `#AID`（`#1Kcjcttm`）遵循 `pttbbs/mbbsd/aids.c` 的 48-bit 位元封裝規則：
+### 4.1 48-bit `#AID` 雙向換算
+PTT 文章檔名（如 `M.1419434423.A.DF0`）與站內文章代碼 `#AID`（`#1Kcjcttm`）遵循 `pttbbs/mbbsd/aids.c` 的 48-bit 位元封裝：
 
 ```text
 bits 47..44 (4 bits)  : 類型前綴（M. = 0, G. = 1）
@@ -50,11 +70,14 @@ bits 43..12 (32 bits) : Unix Timestamp
 bits 11..0  (12 bits) : 16 進位亂數後綴 (0x000..0xFFF)
 ```
 
-以自訂 64 進位碼表 `0-9A-Za-z-_` 每 6 bits 取一字元，即可確定性地在文章檔名與 `#AID` 間雙向換算。
+以 64 進位碼表 `0-9A-Za-z-_` 每 6 bits 映射一字元，即可確定性雙向換算，並透過 `parseArticleJumpTarget` 支援貼上 `#1xxxxx (看板)`、板內 `#AID` 或完整 `ptt.cc` 網址一鍵直達。
 
-### 快速推文狀態機流程
-1. 確保無頭 BBS 引擎位於 `【主功能表】`
-2. 送出 `s` → `<board>\r`，自動通過 18+ 提示與進板畫面，並確認已進入看板列表
-3. 送出 `#<AID>\r` 精準跳轉至該篇文章（不受新文章推擠位移影響）
-4. 送出 `X`，嚴格依底部第 24 列提示相容傳統推文（安全分段 34 Big5 bytes，待出現 `推/噓/→ ID:` 再輸入並驗證 `確定[y/N]`）與 PTT 新版多行留言系統（`請輸入留言 (可多行`）
-5. 確認返回看板列表後退回主功能表，通知閱讀器重整最新推文並自動捲動至底部
+### 4.2 主要 BBS 操作規格與位元組限制
+- **推文（`X`）**：以 `#<AID>\r` 精準跳至目標文章（不受新文章推移影響），自動相容傳統單行推文（安全分段上限 **34 Big5 bytes**，對齊含 IP 紀錄的看板）與 2026 新版多行留言模式（每行 62 bytes、最多 15 行）。
+- **發文 / 回文（`Ctrl-P` / `y`）**：標題嚴格限制 **44 Big5 bytes**（保留 `DISP_TTLEN=46` 安全餘量避免 `vkey_purge`），使用 one-shot 存檔提示旗標避免回顯誤觸，支援選配裝置型號簽名檔，發佈完成後自動擷取新文章 `{ aid, articleId }` 並即時樂觀呈現於文章列表。
+- **修改文章標題（`T`）與保留推文安全修內文（`E`）**：
+  - `editArticleTitle`（`T`）：支援修改本人文章標題，上限 **64 Big5 bytes**（`MAX_EDIT_TITLE_BYTES`）。
+  - `editArticleBody`（`E`）與整合流程 `editArticle`：採用**推文安全編輯策略**，完整保留文章檔頭、`※ 發信站:` 標記與其下所有推文（由 PTT 自動附加 `※ 編輯:` 紀錄），修改後即時同步更新閱讀器與列表顯示。
+- **刪除本人文章（`d`）**：於列表長按選單或閱讀器內提供二段確認刪除，並檢查 PTT 退回提示（非本人文章、權限限制等）。
+- **我的最愛多頁同步、雙向增刪與拖曳排序（`M`）**：完整翻頁讀取多頁 PTT 我的最愛，支援雙向星號新增／移除看板（`addFavoriteBoard` / `removeFavoriteBoard`），並可透過拖曳重新排列最愛順序後由 `moveFavoriteBoard`（BBS `M` 指令）雙向寫回 PTT。
+- **站內信箱（`mailParser.ts`）**：支援信箱列表快取、分頁載入舊信、信件內文多頁合併解析、回信、撰寫新信與刪信。
