@@ -8,7 +8,7 @@
 
 [繁體中文](README.md) · [English](README.en.md)
 
-**[Website](https://cmwang.dev/minptt/?lang=en)** · **[Live Web Demo](https://cmwang.dev/minptt/demo/)** · **[Nightly Demo](https://cmwang.dev/minptt/demo/nightly/)** · **[Download APK / IPA](https://github.com/chiehmin/minptt/releases/latest)** · **[Documentation Wiki](https://github.com/chiehmin/minptt/wiki)** · **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)**
+**[Website](https://cmwang.dev/minptt/?lang=en)** · **[Live Demo](https://cmwang.dev/minptt/demo/)** · **[Download APK / IPA](https://github.com/chiehmin/minptt/releases/latest)** · **[Wiki](https://github.com/chiehmin/minptt/wiki)**
 
 [![Latest Release](https://img.shields.io/github/v/release/chiehmin/minptt?style=flat&label=Release&color=10b981)](https://github.com/chiehmin/minptt/releases/latest)
 [![Mobile CI](https://img.shields.io/github/actions/workflow/status/chiehmin/minptt/mobile.yml?style=flat&label=APK%20%26%20IPA)](https://github.com/chiehmin/minptt/actions/workflows/mobile.yml)
