@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Share2,
+  ShieldAlert,
   Trash2,
   User,
   X,
@@ -46,7 +47,7 @@ import {
 } from '../../lib/demoMode';
 import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
-import { AutoImage, ImageLightbox, YouTubeCard } from './MediaWidgets';
+import { AutoImage, ImageLightbox, safeHttpUrl, YouTubeCard } from './MediaWidgets';
 import { renderBoardModeText } from './boardModeCells';
 import {
   isScrolledNearBottom,
@@ -157,6 +158,8 @@ interface ArticleReaderProps {
   article: ArticleDetail | null;
   loading: boolean;
   error: string | null;
+  requiresOver18?: boolean;
+  onConfirmOver18?: () => void;
   showBackButton?: boolean;
   isVisible?: boolean;
   onBack?: () => void;
@@ -224,15 +227,19 @@ function renderRichSegments(
       );
     }
     if (seg.type === 'link') {
+      const safeUrl = safeHttpUrl(seg.url);
+      if (!safeUrl) {
+        return <span key={idx}>{seg.label}</span>;
+      }
       return (
         <a
           key={idx}
-          href={seg.url}
+          href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => {
             e.preventDefault();
-            void openExternalUrl(seg.url);
+            void openExternalUrl(safeUrl);
           }}
           className="break-all text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:text-sky-300"
         >
@@ -276,13 +283,23 @@ function renderBoardModeSegments(
       );
     }
     if (seg.type === 'image') {
+      const safeOrig = safeHttpUrl(seg.originalUrl);
+      const safeImg = safeHttpUrl(seg.url);
+      if (!safeOrig && !safeImg) {
+        return (
+          <span key={idx} className="ptt-board-seg">
+            {renderBoardModeText(seg.originalUrl)}
+          </span>
+        );
+      }
       return (
         <a
           key={idx}
-          href={seg.originalUrl}
+          href={safeOrig || safeImg}
           onClick={(e) => {
             e.preventDefault();
-            onOpenLightbox(seg.url);
+            if (safeImg) onOpenLightbox(seg.url);
+            else if (safeOrig) void openExternalUrl(safeOrig);
           }}
         >
           {seg.originalUrl}
@@ -290,15 +307,23 @@ function renderBoardModeSegments(
       );
     }
     if (seg.type === 'youtube') {
+      const safeUrl = safeHttpUrl(seg.url);
+      if (!safeUrl) {
+        return (
+          <span key={idx} className="ptt-board-seg">
+            {renderBoardModeText(seg.url)}
+          </span>
+        );
+      }
       return (
         <a
           key={idx}
-          href={seg.url}
+          href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => {
             e.preventDefault();
-            void openExternalUrl(seg.url);
+            void openExternalUrl(safeUrl);
           }}
         >
           {seg.url}
@@ -306,15 +331,23 @@ function renderBoardModeSegments(
       );
     }
     if (seg.type === 'link') {
+      const safeUrl = safeHttpUrl(seg.url);
+      if (!safeUrl) {
+        return (
+          <span key={idx} className="ptt-board-seg">
+            {renderBoardModeText(seg.label)}
+          </span>
+        );
+      }
       return (
         <a
           key={idx}
-          href={seg.url}
+          href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => {
             e.preventDefault();
-            void openExternalUrl(seg.url);
+            void openExternalUrl(safeUrl);
           }}
         >
           {renderBoardModeText(seg.label)}
@@ -350,6 +383,19 @@ const ArticleBody = React.memo(function ArticleBody({
   onToggleBoardZoom,
   onOpenLightbox,
 }: ArticleBodyProps) {
+  // Memoize 80-col Board Mode line rendering independently of `boardModeZoomed` so
+  // toggling 1x zoom never re-runs `renderBoardModeText` across thousands of cells.
+  const boardModeLines = useMemo(() => {
+    if (!boardMode) return null;
+    return lines.map((line, idx) => (
+      <div key={idx} className="ptt-board-mode-line">
+        {line.segments.length > 0
+          ? renderBoardModeSegments(line.segments, onOpenLightbox)
+          : '\u00A0'}
+      </div>
+    ));
+  }, [boardMode, lines, onOpenLightbox]);
+
   if (boardMode) {
     return (
       <>
@@ -395,13 +441,7 @@ const ArticleBody = React.memo(function ArticleBody({
             <div
               className={`ptt-board-mode-content${boardModeZoomed ? ' ptt-board-mode-zoomed' : ''}`}
             >
-              {lines.map((line, idx) => (
-                <div key={idx} className="ptt-board-mode-line">
-                  {line.segments.length > 0
-                    ? renderBoardModeSegments(line.segments, onOpenLightbox)
-                    : '\u00A0'}
-                </div>
-              ))}
+              {boardModeLines}
             </div>
           </div>
         </div>
@@ -648,6 +688,9 @@ const QuickPushBar = React.memo(function QuickPushBar({
   );
   const pushInputRef = useRef<HTMLInputElement | null>(null);
   const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeArticleKeyRef = useRef(articleKey);
+  activeArticleKeyRef.current = articleKey;
+  const mountedRef = useRef(true);
 
   const clearFeedbackTimer = useCallback(() => {
     if (pushFeedbackTimerRef.current) {
@@ -671,8 +714,19 @@ const QuickPushBar = React.memo(function QuickPushBar({
   );
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearFeedbackTimer();
+    };
+  }, [clearFeedbackTimer]);
+
+  useEffect(() => {
     clearFeedbackTimer();
+    setPushText('');
     setPushFeedback(null);
+    setPushProgress(null);
+    setPushing(false);
     pushInputRef.current?.blur();
   }, [articleKey, clearFeedbackTimer]);
 
@@ -681,8 +735,6 @@ const QuickPushBar = React.memo(function QuickPushBar({
       pushInputRef.current?.blur();
     }
   }, [isVisible]);
-
-  useEffect(() => clearFeedbackTimer, [clearFeedbackTimer]);
 
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -724,9 +776,11 @@ const QuickPushBar = React.memo(function QuickPushBar({
         chosenType,
         content,
         (cur, total) => {
+          if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
           if (total > 1) setPushProgress(`${cur}/${total}`);
         },
       );
+      if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
       setPushText('');
       pushInputRef.current?.blur();
       const snap = pttBbsSession.getSnapshot();
@@ -760,14 +814,17 @@ const QuickPushBar = React.memo(function QuickPushBar({
         3000,
       );
     } catch (err) {
+      if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
       showPushFeedback(
         'err',
         err instanceof Error ? err.message : '推文失敗，請稍後重試',
         6000,
       );
     } finally {
-      setPushing(false);
-      setPushProgress(null);
+      if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
+        setPushing(false);
+        setPushProgress(null);
+      }
     }
   };
 
@@ -948,6 +1005,8 @@ export function ArticleReader({
   article,
   loading,
   error,
+  requiresOver18 = false,
+  onConfirmOver18,
   showBackButton,
   isVisible = true,
   onBack,
@@ -997,7 +1056,14 @@ export function ArticleReader({
   const [baselineFloor, setBaselineFloor] = useState(0);
   const [optimisticPushes, setOptimisticPushes] = useState<OptimisticPushEntry[]>([]);
   const trackedArticleKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const scrollRafIdsRef = useRef<number[]>([]);
+  const copiedAidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpToNewPushesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshPendingRef = useRef<{
@@ -1015,10 +1081,29 @@ export function ArticleReader({
   articlePushCountRef.current = article?.pushes.length ?? 0;
 
   const clearPostPushTimers = useCallback(() => {
+    for (const rafId of scrollRafIdsRef.current) {
+      cancelAnimationFrame(rafId);
+    }
+    scrollRafIdsRef.current = [];
     for (const timer of postPushTimersRef.current) {
       clearTimeout(timer);
     }
     postPushTimersRef.current = [];
+  }, []);
+
+  const clearToastTimers = useCallback(() => {
+    if (copiedAidTimerRef.current) {
+      clearTimeout(copiedAidTimerRef.current);
+      copiedAidTimerRef.current = null;
+    }
+    if (sharedToastTimerRef.current) {
+      clearTimeout(sharedToastTimerRef.current);
+      sharedToastTimerRef.current = null;
+    }
+    if (jumpToNewPushesTimerRef.current) {
+      clearTimeout(jumpToNewPushesTimerRef.current);
+      jumpToNewPushesTimerRef.current = null;
+    }
   }, []);
 
   const clearBottomTimers = useCallback(() => {
@@ -1033,11 +1118,14 @@ export function ArticleReader({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       clearPostPushTimers();
       clearBottomTimers();
+      clearToastTimers();
     };
-  }, [clearPostPushTimers, clearBottomTimers]);
+  }, [clearPostPushTimers, clearBottomTimers, clearToastTimers]);
 
   const showBottomFeedback = useCallback(
     (kind: 'new' | 'latest' | 'demo', text: string) => {
@@ -1053,16 +1141,28 @@ export function ArticleReader({
     [],
   );
 
+  const scheduleScrollToBottom = useCallback(
+    (expectedKey: string | null) => {
+      const rafId = requestAnimationFrame(() => {
+        scrollRafIdsRef.current = scrollRafIdsRef.current.filter((id) => id !== rafId);
+        if (expectedKey !== null && trackedArticleKeyRef.current !== expectedKey) return;
+        const t = setTimeout(() => {
+          postPushTimersRef.current = postPushTimersRef.current.filter((id) => id !== t);
+          if (expectedKey !== null && trackedArticleKeyRef.current !== expectedKey) return;
+          if (scrollEl) {
+            scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+          }
+        }, 40);
+        postPushTimersRef.current.push(t);
+      });
+      scrollRafIdsRef.current.push(rafId);
+    },
+    [scrollEl],
+  );
+
   const scrollToBottomSmooth = useCallback(() => {
-    requestAnimationFrame(() => {
-      const t = setTimeout(() => {
-        if (scrollEl) {
-          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
-        }
-      }, 40);
-      postPushTimersRef.current.push(t);
-    });
-  }, [scrollEl]);
+    scheduleScrollToBottom(trackedArticleKeyRef.current);
+  }, [scheduleScrollToBottom]);
 
   const {
     settings,
@@ -1285,15 +1385,50 @@ export function ArticleReader({
 
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
-    if (!article) return;
+    if (!article) {
+      trackedArticleKeyRef.current = null;
+      clearPostPushTimers();
+      clearBottomTimers();
+      clearToastTimers();
+      bottomRefreshPendingRef.current = null;
+      prevLivePushCountRef.current = { articleKey: '', count: 0 };
+      setLightboxIdx(null);
+      setCopiedAid(false);
+      setSharedToast(false);
+      setBaselineFloor(0);
+      setOptimisticPushes([]);
+      setPushFilter('all');
+      setFilterUserId(null);
+      setPushUserSheet(null);
+      setShowAuthorMenu(false);
+      setShowMoreMenu(false);
+      setConfirmDeleteArticle(false);
+      setDeletingArticle(false);
+      setDeleteArticleError(null);
+      setLiveMode(false);
+      setInPushZone(false);
+      isAtBottomRef.current = false;
+      setIsAtBottom(false);
+      setIsLongArticle(false);
+      setBottomRefreshing(false);
+      setBottomFeedback(null);
+      setBoardMode(false);
+      setBoardModeZoomed(false);
+      setVisiblePushLimit(INITIAL_PUSH_BATCH);
+      return;
+    }
     const key = `${article.board.toLowerCase()}:${article.id}`;
     if (trackedArticleKeyRef.current !== key) {
       trackedArticleKeyRef.current = key;
       clearPostPushTimers();
       clearBottomTimers();
+      clearToastTimers();
       bottomRefreshPendingRef.current = null;
       prevLivePushCountRef.current = { articleKey: key, count: article.pushes.length };
       const prevSeen = getLastReadFloor(article.board, article.id);
+      setLightboxIdx(null);
+      setCopiedAid(false);
+      setSharedToast(false);
       setBaselineFloor(prevSeen);
       setOptimisticPushes([]);
       setPushFilter('all');
@@ -1323,7 +1458,15 @@ export function ArticleReader({
     if (article.pushes.length > 0) {
       setLastReadFloor(article.board, article.id, article.pushes.length);
     }
-  }, [article, scrollEl, getLastReadFloor, setLastReadFloor, clearPostPushTimers, clearBottomTimers]);
+  }, [
+    article,
+    scrollEl,
+    getLastReadFloor,
+    setLastReadFloor,
+    clearPostPushTimers,
+    clearBottomTimers,
+    clearToastTimers,
+  ]);
 
   // Prune optimistic pushes cleanly once the refreshed article includes them
   useEffect(() => {
@@ -1338,14 +1481,45 @@ export function ArticleReader({
     }
   }, [article, optimisticPushes]);
 
-  // Live 15s auto-refresh mode for NBA / Baseball / Stock live threads
+  // Live 15s auto-refresh mode for NBA / Baseball / Stock live threads:
+  // ref-wrapped callback avoids resetting on parent renders; gated on visibility & document focus.
   useEffect(() => {
-    if (!liveMode || !article || isDemoMode()) return;
-    const timer = setInterval(() => {
-      onRefresh();
-    }, LIVE_REFRESH_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [liveMode, article?.id, article?.board, onRefresh]);
+    if (!liveMode || !article || !isVisible || isDemoMode()) return;
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const startPolling = () => {
+      if (timer !== null) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        onRefreshRef.current();
+      }, LIVE_REFRESH_INTERVAL_MS);
+    };
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    startPolling();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      stopPolling();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [liveMode, article?.id, article?.board, isVisible]);
 
   // When Live mode is active and user is at the bottom, gently follow newly arriving pushes
   useEffect(() => {
@@ -1500,10 +1674,16 @@ export function ArticleReader({
 
   const handleCopyAid = async () => {
     if (!article?.aid) return;
+    const key = articleKey;
     try {
       await navigator.clipboard.writeText(`${article.aid} (${article.board})`);
+      if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
       setCopiedAid(true);
-      setTimeout(() => setCopiedAid(false), 1800);
+      if (copiedAidTimerRef.current) clearTimeout(copiedAidTimerRef.current);
+      copiedAidTimerRef.current = setTimeout(() => {
+        copiedAidTimerRef.current = null;
+        if (mountedRef.current) setCopiedAid(false);
+      }, 1800);
     } catch {
       // ignore
     }
@@ -1511,23 +1691,33 @@ export function ArticleReader({
 
   const handleShareArticle = async () => {
     if (!article) return;
+    const key = articleKey;
     const res = await shareArticleNative({
       title: `${article.title} - ${article.board} | PTT`,
       text: `[${article.board}] ${article.title}${article.aid ? ` (${article.aid})` : ''}`,
       url: article.url,
     });
+    if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
     if (res === 'copied') {
       setSharedToast(true);
-      setTimeout(() => setSharedToast(false), 1800);
+      if (sharedToastTimerRef.current) clearTimeout(sharedToastTimerRef.current);
+      sharedToastTimerRef.current = setTimeout(() => {
+        sharedToastTimerRef.current = null;
+        if (mountedRef.current) setSharedToast(false);
+      }, 1800);
     }
   };
 
   const handleJumpToNewPushes = () => {
     if (!article) return;
+    const key = articleKey;
     setPushFilter('all');
     setFilterUserId(null);
     setVisiblePushLimit((cur) => Math.max(cur, baselineFloor + 100));
-    setTimeout(() => {
+    if (jumpToNewPushesTimerRef.current) clearTimeout(jumpToNewPushesTimerRef.current);
+    jumpToNewPushesTimerRef.current = setTimeout(() => {
+      jumpToNewPushesTimerRef.current = null;
+      if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
       document.getElementById('minptt-new-pushes-divider')?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
@@ -1603,15 +1793,8 @@ export function ArticleReader({
   const handleScrollToLatestPushes = useCallback(() => {
     if (!article) return;
     setVisiblePushLimit((cur) => Math.max(cur, mergedPushes.length + 10));
-    requestAnimationFrame(() => {
-      const t = setTimeout(() => {
-        if (scrollEl) {
-          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
-        }
-      }, 40);
-      postPushTimersRef.current.push(t);
-    });
-  }, [article, mergedPushes.length, scrollEl]);
+    scheduleScrollToBottom(articleKey);
+  }, [article, articleKey, mergedPushes.length, scheduleScrollToBottom]);
 
   const handlePushCommitted = useCallback(
     (payload: {
@@ -1638,34 +1821,26 @@ export function ArticleReader({
       setOptimisticPushes((prev) => [...prev, ...entries]);
       setVisiblePushLimit((cur) => Math.max(cur, baseCount + entries.length + 40));
 
-      // Scroll immediately to the newly appended optimistic push
-      requestAnimationFrame(() => {
-        const scrollTimer = setTimeout(() => {
-          if (scrollEl) {
-            scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
-          }
-        }, 40);
-        postPushTimersRef.current.push(scrollTimer);
-      });
-
       // Reconcile with real PTT pushes (now live-hydrated via /v1/longpoll + /poll)
       clearPostPushTimers();
+      // Scroll immediately to the newly appended optimistic push
+      scheduleScrollToBottom(payload.articleKey);
       const t1 = setTimeout(() => {
         if (trackedArticleKeyRef.current === payload.articleKey) {
-          onRefresh();
+          onRefreshRef.current();
         }
       }, 650);
       const t2 = setTimeout(() => {
         if (trackedArticleKeyRef.current === payload.articleKey) {
-          onRefresh();
+          onRefreshRef.current();
         }
       }, 2400);
       postPushTimersRef.current.push(t1, t2);
     },
-    [scrollEl, onRefresh, clearPostPushTimers],
+    [scheduleScrollToBottom, clearPostPushTimers],
   );
 
-  if (!article && !loading && !error) {
+  if (!article && !loading && !error && !requiresOver18) {
     return (
       <div className="flex h-full flex-col items-center justify-center bg-[var(--bg-app)] p-8 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
@@ -1917,7 +2092,44 @@ export function ArticleReader({
             isDragging={ptr.isDragging}
           />
 
-          {loading && !article && (
+          {requiresOver18 && (
+            <div
+              data-testid="reader-over18-gate"
+              className="flex h-full items-center justify-center p-6"
+            >
+              <div className="max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-xl">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+                  <ShieldAlert className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">
+                  此文章包含十八歲以上內容
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  依 PTT 看板分級規定，閱讀本篇文章需確認您已年滿十八歲。確認後 MinPtt 會儲存在本機設定中，下次不再重複詢問。
+                </p>
+                <div className="mt-5 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={onConfirmOver18}
+                    className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                  >
+                    我已年滿 18 歲，繼續閱讀
+                  </button>
+                  {showBackButton && onBack && (
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      className="w-full rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      返回列表
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!requiresOver18 && loading && !article && (
             <div className="mx-auto max-w-3xl space-y-4 p-5">
               <div className="h-7 w-4/5 animate-pulse rounded-lg bg-[var(--bg-elevated)]" />
               <div className="h-4 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
@@ -1929,7 +2141,7 @@ export function ArticleReader({
             </div>
           )}
 
-          {error && !article && (
+          {!requiresOver18 && error && !article && (
             <div className="mx-auto max-w-md p-6 text-center">
               <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-5 text-xs text-rose-300">
                 <p className="font-medium">{error}</p>
@@ -1944,7 +2156,7 @@ export function ArticleReader({
             </div>
           )}
 
-          {article && (
+          {!requiresOver18 && article && (
             <article
               ref={setArticleContentEl}
               className="mx-auto max-w-3xl px-4 pt-5 pb-6 sm:px-6 sm:pb-10"
@@ -2351,8 +2563,9 @@ export function ArticleReader({
         </div>
 
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
-        {article && (
+        {!requiresOver18 && article && (
           <QuickPushBar
+            key={articleKey}
             board={article.board}
             aid={article.aid}
             articleKey={articleKey}
@@ -2847,8 +3060,9 @@ export function ArticleReader({
       )}
 
       {/* Full-Screen Media Album Lightbox */}
-      {article && lightboxIdx !== null && article.media.length > 0 && (
+      {!requiresOver18 && article && lightboxIdx !== null && article.media.length > 0 && (
         <ImageLightbox
+          key={articleKey}
           media={article.media}
           initialIndex={lightboxIdx}
           onClose={() => setLightboxIdx(null)}

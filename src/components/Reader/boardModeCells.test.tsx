@@ -10,6 +10,7 @@ import {
   isBoardWideCodePoint,
   measureBoardModeColumns,
   renderBoardModeText,
+  segmentBoardGraphemes,
 } from './boardModeCells';
 
 const mocks = vi.hoisted(() => ({
@@ -319,6 +320,28 @@ describe('boardModeCells character classification & 80-col Big5 math', () => {
     expect(measureBoardModeColumns('Jokić')).toBe(5);
     expect(classifyBoardChar('\uFE0F')).toBe('zero');
     expect(measureBoardModeColumns('★\uFE0F')).toBe(2);
+  });
+
+  it('keeps multi-codepoint graphemes (ZWJ emoji, flags, skin-tone, VS16, combining marks) intact without splitting across spans', () => {
+    const sample = 'A👨‍💻B👍🏽C🇹🇼D★\uFE0FEe\u0301F';
+    const graphemes = segmentBoardGraphemes(sample);
+    expect(graphemes).toEqual(['A', '👨‍💻', 'B', '👍🏽', 'C', '🇹🇼', 'D', '★\uFE0F', 'E', 'e\u0301', 'F']);
+
+    expect(measureBoardModeColumns('👨‍💻')).toBe(2);
+    expect(measureBoardModeColumns('👍🏽')).toBe(2);
+    expect(measureBoardModeColumns('🇹🇼')).toBe(2);
+    expect(measureBoardModeColumns('★\uFE0F')).toBe(2);
+    expect(measureBoardModeColumns('e\u0301')).toBe(1);
+
+    const { container, unmount } = renderNode(
+      <span className="ptt-board-seg">{renderBoardModeText(sample)}</span>,
+    );
+    const wides = Array.from(container.querySelectorAll('span.ptt-board-wide')).map(
+      (el) => el.textContent,
+    );
+    expect(wides).toEqual(['👨‍💻', '👍🏽', '🇹🇼', '★\uFE0F']);
+    expect(container.textContent).toBe(sample);
+    unmount();
   });
 
   it('matches exact Big5 column widths on real Raptors vs Magic NBA Boxscore tables', () => {

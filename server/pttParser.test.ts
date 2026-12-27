@@ -300,4 +300,23 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     const proseArt = parseArticle(proseWithDividerHtml, 'Gossiping', 'M.1798289718.A.B98', true);
     expect(proseArt.hasAnsiArt).toBe(false);
   });
+
+  it('treats invalid href URLs as text and prevents duplicate push image id collisions', () => {
+    const html = `
+      <div id="main-content">
+        <a href="https://[::invalid">無效連結</a>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">a</span><span class="push-content">: https://i.imgur.com/same01.png</span><span class="push-ipdatetime"> 12/27 11:00</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">b</span><span class="push-content">: https://i.imgur.com/same01.png</span><span class="push-ipdatetime"> 12/27 11:01</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">c</span><span class="push-content">: https://i.imgur.com/next02.png</span><span class="push-ipdatetime"> 12/27 11:02</span></div>
+      </div>
+    `;
+    const parsed = parseArticle(html, 'Test', 'M.1798289718.A.B98', true);
+    const nonBlankSegs = parsed.lines
+      .flatMap((l) => l.segments)
+      .filter((s) => !(s.type === 'text' && !s.text.trim()));
+    expect(nonBlankSegs).toEqual([{ type: 'text', text: '無效連結' }]);
+    expect(parsed.media.map((m) => m.id)).toEqual(['push-0', 'push-1']);
+    expect(parsed.pushes[1].media[0].id).toBe('push-0');
+    expect(parsed.pushes[2].media[0].id).toBe('push-1');
+  });
 });

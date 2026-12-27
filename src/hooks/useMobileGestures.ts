@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  isInsideHorizontallyScrollableChild,
+  isInteractiveControl,
+} from './gestureTargets';
 
 export const PTR_THRESHOLD = 56;
 export const PTR_MAX_PULL = 88;
@@ -42,31 +46,11 @@ export function shouldTriggerSwipeBack(dx: number, durationMs: number): boolean 
   return false;
 }
 
-function isInteractiveControl(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return Boolean(target.closest('input, textarea, select, [data-no-gesture="true"]'));
-}
-
 function isInsideInteractiveHorizontal(
   target: EventTarget | null,
   boundary?: HTMLElement | null,
 ): boolean {
-  if (!(target instanceof Element)) return false;
-  if (isInteractiveControl(target)) return true;
-  // Avoid hijacking horizontal chip scrollers or wide scrollable blocks.
-  // Short-circuit via scrollWidth > clientWidth before calling getComputedStyle
-  // so non-overflowing ancestors never force style/layout recalculation.
-  let cur: Element | null = target;
-  while (cur && cur !== boundary && cur !== document.body && cur !== document.documentElement) {
-    if (cur.scrollWidth > cur.clientWidth + 4) {
-      const overflowX = window.getComputedStyle(cur).overflowX;
-      if (overflowX === 'auto' || overflowX === 'scroll') {
-        return true;
-      }
-    }
-    cur = cur.parentElement;
-  }
-  return false;
+  return isInteractiveControl(target) || isInsideHorizontallyScrollableChild(target, boundary);
 }
 
 export type PullRefreshState = 'idle' | 'pulling' | 'ready' | 'refreshing';
@@ -116,7 +100,11 @@ export function usePullToRefresh(options: {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (refreshingRef.current || e.touches.length !== 1) return;
+      if (e.touches.length !== 1) {
+        if (active || locked) reset();
+        return;
+      }
+      if (refreshingRef.current) return;
       if (el.scrollTop > 1) return;
       if (isInteractiveControl(e.target)) return;
       active = true;
@@ -128,11 +116,20 @@ export function usePullToRefresh(options: {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!active || e.touches.length !== 1) return;
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        reset();
+        return;
+      }
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
 
       if (!locked) {
+        if (e.defaultPrevented) {
+          active = false;
+          startTarget = null;
+          return;
+        }
         if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         // Abort if scrolling upward, moved off top, horizontal swipe dominates, or inside horizontal scroller
         if (
@@ -142,6 +139,7 @@ export function usePullToRefresh(options: {
           isInsideInteractiveHorizontal(startTarget, el)
         ) {
           active = false;
+          startTarget = null;
           return;
         }
         locked = true;
@@ -154,13 +152,19 @@ export function usePullToRefresh(options: {
         return;
       }
 
-      e.preventDefault();
+      if (e.cancelable) {
+        e.preventDefault();
+      }
       currentPull = computeDampedPull(dy);
       setPullDistance(currentPull);
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       if (!active) return;
+      if (e.touches.length !== 0) {
+        reset();
+        return;
+      }
       const triggered = locked && currentPull >= PTR_THRESHOLD && !refreshingRef.current;
       reset();
       if (triggered) {
@@ -246,7 +250,11 @@ export function usePullUpToRefresh(options: {
       isScrolledNearBottom(el.scrollTop, el.clientHeight, el.scrollHeight, bottomTolerance);
 
     const onTouchStart = (e: TouchEvent) => {
-      if (refreshingRef.current || e.touches.length !== 1) return;
+      if (e.touches.length !== 1) {
+        if (active || locked) reset();
+        return;
+      }
+      if (refreshingRef.current) return;
       if (!nearBottom()) return;
       if (isInteractiveControl(e.target)) return;
       active = true;
@@ -258,11 +266,20 @@ export function usePullUpToRefresh(options: {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!active || e.touches.length !== 1) return;
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        reset();
+        return;
+      }
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
 
       if (!locked) {
+        if (e.defaultPrevented) {
+          active = false;
+          startTarget = null;
+          return;
+        }
         if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         // Abort if dragging downward, moved away from bottom, horizontal swipe dominates, or inside horizontal scroller
         if (
@@ -272,6 +289,7 @@ export function usePullUpToRefresh(options: {
           isInsideInteractiveHorizontal(startTarget, el)
         ) {
           active = false;
+          startTarget = null;
           return;
         }
         locked = true;
@@ -284,13 +302,19 @@ export function usePullUpToRefresh(options: {
         return;
       }
 
-      e.preventDefault();
+      if (e.cancelable) {
+        e.preventDefault();
+      }
       currentPull = computeDampedPull(-dy);
       setPullDistance(currentPull);
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       if (!active) return;
+      if (e.touches.length !== 0) {
+        reset();
+        return;
+      }
       const triggered = locked && currentPull >= PTR_THRESHOLD && !refreshingRef.current;
       reset();
       if (triggered) {
@@ -372,7 +396,10 @@ export function useSwipeBack(options: {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1) {
+        if (active || locked) reset();
+        return;
+      }
       if (window.innerWidth >= 768) return;
       const touch = e.touches[0];
       if (edgeOnly && touch.clientX > 44) return;
@@ -387,14 +414,24 @@ export function useSwipeBack(options: {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!active || e.touches.length !== 1) return;
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        reset();
+        return;
+      }
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
 
       if (!locked) {
+        if (e.defaultPrevented) {
+          active = false;
+          startTarget = null;
+          return;
+        }
         if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
         if (dx <= 0 || dx < Math.abs(dy) * 1.4 || isInsideInteractiveHorizontal(startTarget, el)) {
           active = false;
+          startTarget = null;
           return;
         }
         locked = true;
@@ -407,13 +444,19 @@ export function useSwipeBack(options: {
         return;
       }
 
-      e.preventDefault();
+      if (e.cancelable) {
+        e.preventDefault();
+      }
       lastDx = Math.min(220, dx);
       setOffsetX(lastDx);
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       if (!active) return;
+      if (e.touches.length !== 0) {
+        reset();
+        return;
+      }
       const durationMs = Math.max(1, Date.now() - startTime);
       const triggered = locked && shouldTriggerSwipeBack(lastDx, durationMs);
       reset();

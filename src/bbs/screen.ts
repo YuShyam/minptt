@@ -130,13 +130,33 @@ export class AnsiScreen {
           this.parserState = 'normal';
         }
       } else if (this.parserState === 'csi') {
-        const code = ch.charCodeAt(0);
-        if (code >= 0x40 && code <= 0x7e) {
-          this.handleCsi(ch, this.csiBuf);
-          this.parserState = 'normal';
+        if (ch === '\x1b') {
+          this.parserState = 'esc';
           this.csiBuf = '';
         } else {
-          this.csiBuf += ch;
+          const code = ch.charCodeAt(0);
+          if (code >= 0x40 && code <= 0x7e) {
+            this.handleCsi(ch, this.csiBuf);
+            this.parserState = 'normal';
+            this.csiBuf = '';
+          } else if (code >= 0x20 && code <= 0x3f) {
+            if (this.csiBuf.length >= 64) {
+              this.parserState = 'normal';
+              this.csiBuf = '';
+            } else {
+              this.csiBuf += ch;
+            }
+          } else {
+            this.parserState = 'normal';
+            this.csiBuf = '';
+            if (ch === '\r') {
+              this.col = 0;
+            } else if (ch === '\n') {
+              this.lineFeed();
+            } else if (code > 0x7e) {
+              this.putChar(ch);
+            }
+          }
         }
       }
     }
@@ -336,7 +356,9 @@ export class AnsiScreen {
         this.col = this.savedCol;
         break;
       case 'L': {
-        const count = params[0] || 1;
+        if (this.row < this.scrollTop || this.row > this.scrollBottom) break;
+        const maxCount = this.scrollBottom - this.row + 1;
+        const count = Math.min(Math.max(1, params[0] || 1), maxCount);
         for (let i = 0; i < count; i++) {
           this.grid.splice(this.scrollBottom, 1);
           this.grid.splice(
@@ -348,7 +370,9 @@ export class AnsiScreen {
         break;
       }
       case 'M': {
-        const count = params[0] || 1;
+        if (this.row < this.scrollTop || this.row > this.scrollBottom) break;
+        const maxCount = this.scrollBottom - this.row + 1;
+        const count = Math.min(Math.max(1, params[0] || 1), maxCount);
         for (let i = 0; i < count; i++) {
           this.grid.splice(this.row, 1);
           this.grid.splice(

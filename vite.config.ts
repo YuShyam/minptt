@@ -24,7 +24,7 @@ function resolveAppVersion(): string {
   if (process.env.VITE_APP_VERSION) {
     return process.env.VITE_APP_VERSION.replace(/^v/i, '');
   }
-  const base = String(pkgVersion || '0.3.5').replace(/^v/i, '');
+  const base = String(pkgVersion || '0.3.11').replace(/^v/i, '');
   const isNightly =
     process.env.VITE_DEMO_CHANNEL === 'nightly' ||
     process.env.VITE_NIGHTLY_BUILD === 'true';
@@ -60,13 +60,7 @@ export default defineConfig({
       ? [
           VitePWA({
             registerType: 'autoUpdate',
-            includeAssets: [
-              'favicon.svg',
-              'icons/icon-192.png',
-              'icons/icon-512.png',
-              'icons/icon-maskable-512.png',
-              'icons/apple-touch-icon.png',
-            ],
+            includeManifestIcons: false,
             manifest: {
               name: 'MinPtt — 純淨無廣告 PTT',
               short_name: 'MinPtt',
@@ -111,7 +105,7 @@ export default defineConfig({
               ],
               runtimeCaching: [
                 {
-                  urlPattern: /^\/api\/boards\//,
+                  urlPattern: ({ url }) => url.pathname.startsWith('/api/boards/'),
                   handler: 'NetworkFirst',
                   options: {
                     cacheName: 'minptt-api-cache',
@@ -134,6 +128,32 @@ export default defineConfig({
   build: {
     outDir: process.env.VITE_OUT_DIR || 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'vendor-icons';
+          }
+          if (id.includes('/node_modules/@capacitor/')) {
+            return 'vendor-capacitor';
+          }
+          if (
+            id.includes('/src/bbs/') ||
+            id.includes('/src/data/pttBoardDirectory') ||
+            id.includes('/shared/big5')
+          ) {
+            return 'bbs-core';
+          }
+        },
+      },
+    },
   },
   resolve: {
     alias: {

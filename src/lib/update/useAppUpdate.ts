@@ -28,7 +28,7 @@ import type {
 
 interface InFlightEntry {
   key: string;
-  promise: Promise<UpdateInfo | null>;
+  promise: Promise<{ ok: boolean; update: UpdateInfo | null }>;
 }
 
 let inFlightAutoCheck: InFlightEntry | null = null;
@@ -113,7 +113,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
   );
 
   const mountedRef = useRef(true);
-  const activeAbortRef = useRef<AbortController | null>(null);
+  const manualAbortRef = useRef<AbortController | null>(null);
   const nowFnRef = useRef(nowFn);
   nowFnRef.current = nowFn;
   const fetchImplRef = useRef(fetchImpl);
@@ -123,8 +123,8 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      activeAbortRef.current?.abort();
-      activeAbortRef.current = null;
+      manualAbortRef.current?.abort();
+      manualAbortRef.current = null;
     };
   }, []);
 
@@ -145,35 +145,34 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
 
       const dedupeKey = `${provider.id}:${baseConfig.channel}:${baseConfig.platform}:${baseConfig.currentVersion}`;
       if (mode === 'auto' && inFlightAutoCheck && inFlightAutoCheck.key === dedupeKey) {
-        const sharedResult = await inFlightAutoCheck.promise;
-        if (mountedRef.current) {
+        const shared = await inFlightAutoCheck.promise;
+        if (mountedRef.current && shared.ok) {
           const refreshedAt = getLastCheckedAt();
           if (refreshedAt !== null) {
             setLastCheckedAtState(refreshedAt);
           }
-          if (sharedResult) {
-            setUpdate(sharedResult);
+          if (shared.update) {
+            setUpdate(shared.update);
             setStatus('available');
-            setDismissed(isVersionDismissed(sharedResult.latestVersion));
-          } else if (refreshedAt !== null) {
+            setDismissed(isVersionDismissed(shared.update.latestVersion));
+          } else {
             setUpdate(null);
             setDismissed(false);
             setStatus('up-to-date');
           }
         }
-        return sharedResult;
+        return shared.update;
       }
 
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       if (mode === 'manual') {
-        activeAbortRef.current?.abort();
+        manualAbortRef.current?.abort();
+        manualAbortRef.current = controller;
         setStatus('checking');
         setError(null);
       }
 
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      activeAbortRef.current = controller;
-
-      const run = (async (): Promise<UpdateInfo | null> => {
+      const run = (async (): Promise<{ ok: boolean; update: UpdateInfo | null }> => {
         try {
           const result = await provider.checkForUpdate({
             currentVersion: baseConfig.currentVersion,
@@ -200,7 +199,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
           });
 
           if (!mountedRef.current || controller?.signal.aborted) {
-            return validUpdate;
+            return { ok: true, update: validUpdate };
           }
 
           setLastCheckedAtState(checkedAt);
@@ -221,10 +220,10 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
             setStatus('up-to-date');
           }
 
-          return validUpdate;
+          return { ok: true, update: validUpdate };
         } catch (err) {
           if (controller?.signal.aborted || isAbortError(err)) {
-            return null;
+            return { ok: false, update: null };
           }
 
           const failTime = nowFnRef.current();
@@ -234,10 +233,10 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
             setStatus('error');
             setError(err instanceof Error ? err.message : '檢查更新失敗，請稍後重試');
           }
-          return null;
+          return { ok: false, update: null };
         } finally {
-          if (activeAbortRef.current === controller) {
-            activeAbortRef.current = null;
+          if (mode === 'manual' && manualAbortRef.current === controller) {
+            manualAbortRef.current = null;
           }
         }
       })();
@@ -252,10 +251,12 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
           }),
         };
         inFlightAutoCheck = tracked;
-        return tracked.promise;
+        const outcome = await tracked.promise;
+        return outcome.update;
       }
 
-      return run;
+      const outcome = await run;
+      return outcome.update;
     },
     [
       enabled,

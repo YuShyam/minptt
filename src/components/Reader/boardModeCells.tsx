@@ -323,11 +323,107 @@ export function isBoardWideCodePoint(cp: number): boolean {
   return false;
 }
 
+function isRegionalIndicatorCodePoint(cp: number): boolean {
+  return cp >= 0x1f1e6 && cp <= 0x1f1ff;
+}
+
+function isSkinToneModifierCodePoint(cp: number): boolean {
+  return cp >= 0x1f3fb && cp <= 0x1f3ff;
+}
+
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function segmentGraphemesFallback(text: string): string[] {
+  const clusters: string[] = [];
+  let prevRegionalRun = 0;
+
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (clusters.length === 0) {
+      clusters.push(ch);
+      prevRegionalRun = isRegionalIndicatorCodePoint(cp) ? 1 : 0;
+      continue;
+    }
+
+    const prev = clusters[clusters.length - 1];
+    if (
+      prev.endsWith('\u200d') ||
+      cp === 0x200d ||
+      cp === 0x20e3 ||
+      isZeroWidthCodePoint(cp) ||
+      isSkinToneModifierCodePoint(cp)
+    ) {
+      clusters[clusters.length - 1] = prev + ch;
+      continue;
+    }
+
+    if (isRegionalIndicatorCodePoint(cp)) {
+      if (prevRegionalRun % 2 === 1) {
+        clusters[clusters.length - 1] = prev + ch;
+        prevRegionalRun += 1;
+      } else {
+        clusters.push(ch);
+        prevRegionalRun = 1;
+      }
+      continue;
+    }
+
+    clusters.push(ch);
+    prevRegionalRun = 0;
+  }
+
+  return clusters;
+}
+
 /**
- * Classify a single Unicode character for PTT 80-column Board Mode rendering.
+ * Segment text into user-perceived grapheme clusters using `Intl.Segmenter`
+ * with a safe combining/VS/ZWJ/skin-tone/flag fallback so emoji and combining
+ * marks are never detached across Board Mode cell spans.
+ */
+export function segmentBoardGraphemes(text: string): string[] {
+  if (!text) return [];
+  if (graphemeSegmenter) {
+    const out: string[] = [];
+    for (const seg of graphemeSegmenter.segment(text)) {
+      out.push(seg.segment);
+    }
+    return out;
+  }
+  return segmentGraphemesFallback(text);
+}
+
+/**
+ * Classify a single Unicode character or grapheme cluster for PTT 80-column Board Mode rendering.
  */
 export function classifyBoardChar(ch: string): BoardCharKind {
   const cp = ch.codePointAt(0) ?? 0;
+  const firstLen = cp > 0xffff ? 2 : 1;
+  if (ch.length === firstLen) {
+    if (isZeroWidthCodePoint(cp)) return 'zero';
+    if (isBoardSvgCodePoint(cp)) return 'svg';
+    if (isBoardWideCodePoint(cp)) return 'wide';
+    return 'ascii';
+  }
+
+  // Multi-codepoint grapheme cluster (ZWJ emoji, flags, skin-tone modifiers, VS16/keycap, or combining marks)
+  let hasEmojiClusterSignal = false;
+  for (const part of ch) {
+    const pcp = part.codePointAt(0) ?? 0;
+    if (
+      pcp === 0x200d ||
+      pcp === 0xfe0f ||
+      pcp === 0x20e3 ||
+      isSkinToneModifierCodePoint(pcp) ||
+      isRegionalIndicatorCodePoint(pcp)
+    ) {
+      hasEmojiClusterSignal = true;
+      break;
+    }
+  }
+  if (hasEmojiClusterSignal) return 'wide';
   if (isZeroWidthCodePoint(cp)) return 'zero';
   if (isBoardSvgCodePoint(cp)) return 'svg';
   if (isBoardWideCodePoint(cp)) return 'wide';
@@ -339,8 +435,8 @@ export function classifyBoardChar(ch: string): BoardCharKind {
  */
 export function measureBoardModeColumns(text: string): number {
   let cols = 0;
-  for (const ch of text) {
-    const kind = classifyBoardChar(ch);
+  for (const grapheme of segmentBoardGraphemes(text)) {
+    const kind = classifyBoardChar(grapheme);
     if (kind === 'svg' || kind === 'wide') cols += 2;
     else if (kind === 'ascii') cols += 1;
   }
@@ -665,6 +761,17 @@ function renderSvgGlyphBody(cp: number, ch: string): React.ReactNode {
   return null;
 }
 
+const svgGlyphBodyCache = new Map<number, React.ReactNode>();
+
+function getCachedSvgGlyphBody(cp: number, ch: string): React.ReactNode {
+  if (svgGlyphBodyCache.has(cp)) {
+    return svgGlyphBodyCache.get(cp)!;
+  }
+  const body = renderSvgGlyphBody(cp, ch);
+  svgGlyphBodyCache.set(cp, body);
+  return body;
+}
+
 const BoardSvgCell = React.memo(function BoardSvgCell({ ch }: { ch: string }) {
   const cp = ch.codePointAt(0) ?? 0;
   return (
@@ -675,7 +782,7 @@ const BoardSvgCell = React.memo(function BoardSvgCell({ ch }: { ch: string }) {
       aria-hidden="true"
       data-char={ch}
     >
-      {renderSvgGlyphBody(cp, ch)}
+      {getCachedSvgGlyphBody(cp, ch)}
     </svg>
   );
 });
@@ -685,8 +792,9 @@ const BoardSvgCell = React.memo(function BoardSvgCell({ ch }: { ch: string }) {
  * - Plain ASCII runs stay untouched raw text strings (`1ch` per char, fast & selectable).
  * - Box-drawing (`U+2500..U+257F`), block elements (`U+2580..U+259F`), and ANSI
  *   corner triangles (`◢◣◤◥`) render as exact `2ch × 1.25em` seamless vector `<svg>` cells.
- * - CJK & Big5 double-width symbols render inside `<span className="ptt-board-wide">`
- *   locked to exact `2ch × 1.25em` regardless of OS CJK/Latin font metric mismatch.
+ * - CJK & Big5 double-width symbols (and multi-codepoint emoji graphemes) render inside
+ *   `<span className="ptt-board-wide">` locked to exact `2ch × 1.25em` regardless of OS
+ *   CJK/Latin font metric mismatch.
  */
 export function renderBoardModeText(text: string): React.ReactNode {
   if (!text) return null;
@@ -712,18 +820,18 @@ export function renderBoardModeText(text: string): React.ReactNode {
     }
   };
 
-  for (const ch of text) {
-    const kind = classifyBoardChar(ch);
+  for (const grapheme of segmentBoardGraphemes(text)) {
+    const kind = classifyBoardChar(grapheme);
     if (kind === 'ascii' || kind === 'zero') {
-      asciiBuf += ch;
+      asciiBuf += grapheme;
     } else if (kind === 'svg') {
       flushAscii();
-      nodes.push(<BoardSvgCell key={`s${keyIdx++}`} ch={ch} />);
+      nodes.push(<BoardSvgCell key={`s${keyIdx++}`} ch={grapheme} />);
     } else {
       flushAscii();
       nodes.push(
         <span key={`w${keyIdx++}`} className="ptt-board-wide">
-          {ch}
+          {grapheme}
         </span>,
       );
     }

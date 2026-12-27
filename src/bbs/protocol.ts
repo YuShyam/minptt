@@ -15,6 +15,25 @@ export interface ProtocolOptions {
   onSendRaw?: (bytes: Uint8Array) => void;
 }
 
+function trimIncompleteUtf8Tail(bytes: Uint8Array): Uint8Array {
+  const len = bytes.length;
+  if (len === 0) return bytes;
+  let i = len - 1;
+  let contCount = 0;
+  while (i >= 0 && contCount < 3 && (bytes[i] & 0xc0) === 0x80) {
+    i--;
+    contCount++;
+  }
+  if (i < 0) return bytes;
+  const lead = bytes[i];
+  let expectedLen = 0;
+  if (lead >= 0xc2 && lead <= 0xdf) expectedLen = 2;
+  else if (lead >= 0xe0 && lead <= 0xef) expectedLen = 3;
+  else if (lead >= 0xf0 && lead <= 0xf4) expectedLen = 4;
+  else return bytes;
+  return len - i < expectedLen ? bytes.subarray(0, i) : bytes;
+}
+
 /**
  * Decodes raw binary frames from wss://ws.ptt.cc/bbs:
  * 1. Strips optional initial "HTTP/1.1 200 OK\r\n...\r\n\r\n" preamble
@@ -73,14 +92,16 @@ export class PttStreamDecoder {
     if (cleanBytes.length === 0) return '';
 
     if (this.autoSwitchUtf8 && this.encoding === 'big5') {
-      const hasHighBytes = cleanBytes.some((b) => b >= 0x80);
+      const probeBytes = trimIncompleteUtf8Tail(cleanBytes);
+      const hasHighBytes = probeBytes.some((b) => b >= 0x80);
       if (hasHighBytes) {
         try {
-          const decoded = this.utf8Strict.decode(cleanBytes);
+          this.utf8Strict.decode(probeBytes);
           // Valid non-ASCII UTF-8 confirmed -> permanently switch session to UTF-8
           this.encoding = 'utf-8';
           this.autoSwitchUtf8 = false;
-          return decoded;
+          this.utf8Decoder = new TextDecoder('utf-8');
+          return this.utf8Decoder.decode(cleanBytes, { stream: true });
         } catch {
           // Still Big5 bytes, fall through to Big5 stream decoder
         }

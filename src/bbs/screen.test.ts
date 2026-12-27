@@ -29,4 +29,46 @@ describe('AnsiScreen 24x80 emulator', () => {
     expect(screen.getLineText(0)).toBe('Line 3');
     expect(screen.getLineText(23)).toBe('Line 26');
   });
+
+  it('clamps CSI L/M to scroll region bounds and ignores them outside scroll region', () => {
+    const screen = new AnsiScreen();
+    screen.feed('\x1b[2;5r'); // scroll region rows 1..4 (0-indexed)
+    screen.feed('\x1b[1;1HHeader');
+    screen.feed('\x1b[2;1HRow2\x1b[3;1HRow3\x1b[4;1HRow4\x1b[5;1HRow5');
+    screen.feed('\x1b[6;1HFooter');
+
+    // Cursor outside scroll region (row 0): CSI L/M must be a no-op
+    screen.feed('\x1b[1;1H\x1b[5L\x1b[5M');
+    expect(screen.getLineText(0)).toBe('Header');
+    expect(screen.getLineText(1)).toBe('Row2');
+    expect(screen.getLineText(5)).toBe('Footer');
+
+    // Huge count inside scroll region must clamp cleanly without freezing or shifting footer
+    screen.feed('\x1b[3;1H\x1b[999999L');
+    expect(screen.getLineText(0)).toBe('Header');
+    expect(screen.getLineText(1)).toBe('Row2');
+    expect(screen.getLineText(2)).toBe('');
+    expect(screen.getLineText(5)).toBe('Footer');
+
+    screen.feed('\x1b[2;1H\x1b[999999M');
+    expect(screen.getLineText(0)).toBe('Header');
+    expect(screen.getLineText(5)).toBe('Footer');
+  });
+
+  it('restarts ESC on \\x1b inside CSI and aborts malformed or runaway CSI sequences', () => {
+    const screen = new AnsiScreen();
+    // Interrupted CSI immediately followed by a valid ESC sequence
+    screen.feed('\x1b[12\x1b[2;3HHello');
+    expect(screen.getLineText(1)).toBe('  Hello');
+
+    // Malformed CSI with non-ASCII byte aborts CSI instead of swallowing text
+    screen.reset();
+    screen.feed('\x1b[12中文OK');
+    expect(screen.getLineText(0)).toBe('中文OK');
+
+    // Runaway CSI (> 64 parameter bytes) aborts cleanly and resumes normal output
+    screen.reset();
+    screen.feed(`\x1b[${'1'.repeat(80)}After`);
+    expect(screen.getLineText(0)).toContain('After');
+  });
 });

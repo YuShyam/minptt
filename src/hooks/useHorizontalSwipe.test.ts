@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act, createElement, useState } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArticleSummary, HotArticlesMode } from '../../shared/types';
@@ -195,11 +195,26 @@ describe('horizontal swipe pure helpers', () => {
     Object.defineProperty(truncatedTitle, 'scrollWidth', { value: 500, configurable: true });
     Object.defineProperty(truncatedTitle, 'clientWidth', { value: 200, configurable: true });
 
+    // WebKit Text node inside [data-no-gesture="true"] and overflow-x: overlay scroller
+    const noGestureWrap = document.createElement('div');
+    noGestureWrap.setAttribute('data-no-gesture', 'true');
+    const noGestureText = document.createTextNode('Opt-out text');
+    noGestureWrap.appendChild(noGestureText);
+
+    const overlayScroller = document.createElement('div');
+    overlayScroller.style.overflowX = 'overlay';
+    Object.defineProperty(overlayScroller, 'scrollWidth', { value: 640, configurable: true });
+    Object.defineProperty(overlayScroller, 'clientWidth', { value: 320, configurable: true });
+    const overlayText = document.createTextNode('Wide table');
+    overlayScroller.appendChild(overlayText);
+
     container.append(
       input,
       textarea,
       select,
       noSwipeWrap,
+      noGestureWrap,
+      overlayScroller,
       chipStrip,
       shortStrip,
       ansiBox,
@@ -210,6 +225,8 @@ describe('horizontal swipe pure helpers', () => {
     expect(shouldIgnoreHorizontalSwipeTarget(textarea, container)).toBe(true);
     expect(shouldIgnoreHorizontalSwipeTarget(select, container)).toBe(true);
     expect(shouldIgnoreHorizontalSwipeTarget(noSwipeChild, container)).toBe(true);
+    expect(shouldIgnoreHorizontalSwipeTarget(noGestureText, container)).toBe(true);
+    expect(shouldIgnoreHorizontalSwipeTarget(overlayText, container)).toBe(true);
     expect(shouldIgnoreHorizontalSwipeTarget(chipBtn, container)).toBe(true);
     expect(shouldIgnoreHorizontalSwipeTarget(ansiLine, container)).toBe(true);
 

@@ -4,7 +4,6 @@ import {
   extractArticleTimestamp,
   formatRelativeAge,
   getBoardHotSearchQuery,
-  getHotSearchQuery,
   prioritizeFavoriteBoards,
   rankHotArticles,
   selectHotScanBoards,
@@ -44,11 +43,6 @@ describe('hotRank helpers', () => {
     expect(formatRelativeAge(now - 900, now)).toBe('15 分鐘前');
     expect(formatRelativeAge(now - 7200, now)).toBe('2 小時前');
     expect(formatRelativeAge(now - 86400 * 3, now)).toBe('3 天前');
-  });
-
-  it('maps modes to expected native PTT recommend queries', () => {
-    expect(getHotSearchQuery('all')).toBe('recommend:30');
-    expect(getHotSearchQuery('favorites')).toBe('recommend:10');
   });
 
   it('selects deduplicated boards per mode', () => {

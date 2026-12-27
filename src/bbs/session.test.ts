@@ -2133,5 +2133,264 @@ describe('PttBbsSession protocol state machine', () => {
 
       session.disconnect(false);
     });
+
+    it('prevents finalizeSavedCredentials() from resurrecting credentials after concurrent disconnect(true) and preserves savedUsername on transient Keystore read error', async () => {
+      let resolveSave!: () => void;
+      let markSaveStarted!: () => void;
+      const saveStarted = new Promise<void>((resolve) => {
+        markSaveStarted = resolve;
+      });
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (text.includes(',')) {
+            emitScreen({ 20: '請輸入您的密碼：' });
+          } else {
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+
+      nativeBridge.saveCredentials.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSave = resolve;
+            markSaveStarted();
+          }),
+      );
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('cmturtle', 'secret', { remember: true });
+
+      // Wait deterministically until saveCredentials is in flight
+      await saveStarted;
+      expect(nativeBridge.saveCredentials).toHaveBeenCalledTimes(1);
+
+      // User logs out while saveCredentials is still pending
+      session.disconnect(true);
+      resolveSave();
+      await loginPromise;
+
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        hasSavedCredentials: false,
+        savedUsername: null,
+      });
+
+      // Transient Keystore/Keychain error during tryAutoLogin must preserve savedUsername
+      env.storageMap.set('minptt_bbs_saved_user', 'cmturtle');
+      const retrySession = new PttBbsSession();
+      expect(retrySession.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        savedUsername: 'cmturtle',
+        hasSavedCredentials: true,
+      });
+
+      nativeBridge.loadCredentials.mockRejectedValueOnce(new Error('Keystore temporarily unavailable'));
+      const ok = await retrySession.tryAutoLogin(true);
+      expect(ok).toBe(false);
+      expect(retrySession.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        savedUsername: 'cmturtle',
+        hasSavedCredentials: true,
+        statusMessage: '已離線，操作時將自動重連',
+      });
+      retrySession.disconnect(false);
+    });
+
+    it('cleans up native listeners when disconnect() runs while connectNative() awaits addListener', async () => {
+      const env = installNativeEnv({
+        onConnect: () => {},
+        onSend: () => {},
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('cmturtle', 'secret', { remember: false });
+      session.disconnect(false);
+
+      await expect(loginPromise).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      let remaining = 0;
+      for (const set of nativeBridge.listeners.values()) {
+        remaining += set.size;
+      }
+      expect(remaining).toBe(0);
+    });
+  });
+
+  describe('P0/P1 concurrency, authEpoch, pre-open WS close, snapshot memoization & push resilience', () => {
+    it('rejects Web connect() when ws.onclose fires before onopen and ignores stale socket callbacks', async () => {
+      let currentWs: FakePttWebSocket | null = null;
+      const OrigWs = globalThis.WebSocket;
+      class EarlyCloseWebSocket {
+        static readonly CONNECTING = 0;
+        static readonly OPEN = 1;
+        static readonly CLOSING = 2;
+        static readonly CLOSED = 3;
+        readyState = 0;
+        binaryType = 'arraybuffer';
+        onopen: ((ev?: unknown) => void) | null = null;
+        onmessage: ((ev: { data: ArrayBuffer | string }) => void) | null = null;
+        onerror: ((ev?: unknown) => void) | null = null;
+        onclose: ((ev?: unknown) => void) | null = null;
+        constructor() {
+          currentWs = this as unknown as FakePttWebSocket;
+          queueMicrotask(() => {
+            this.readyState = 3;
+            this.onclose?.({});
+          });
+        }
+        send() {}
+        close() {
+          this.readyState = 3;
+        }
+      }
+      globalThis.WebSocket = EarlyCloseWebSocket as unknown as typeof WebSocket;
+      const origWindow = (globalThis as Record<string, unknown>).window;
+      (globalThis as Record<string, unknown>).window = {
+        location: { protocol: 'http:', host: 'localhost:5173' },
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {},
+          removeItem: () => {},
+        },
+      };
+      try {
+        const session = new PttBbsSession();
+        await expect(session.connect()).rejects.toThrow('連線已關閉');
+        expect(currentWs).not.toBeNull();
+        // Subsequent stale onopen must not corrupt session state
+        currentWs!.onopen?.({});
+        expect(session.getSnapshot().status).toBe('error');
+      } finally {
+        globalThis.WebSocket = OrigWs;
+        if (origWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window;
+        } else {
+          (globalThis as Record<string, unknown>).window = origWindow;
+        }
+      }
+    });
+
+    it('tears down a dirty open socket stuck at needs_2fa when a fresh manual login() starts', async () => {
+      let createdSockets = 0;
+      const sockets: FakePttWebSocket[] = [];
+      const handler = (text: string, ws: FakePttWebSocket) => {
+        if (text === 'userA,\r') {
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (text === 'passA\r') {
+          ws.emitScreen({ 20: '請輸入兩步驟驗證碼：' });
+        } else if (text === 'userB,\r') {
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (text === 'passB\r') {
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      };
+      const env = installMockWs(handler);
+      const OriginalWrappedWs = globalThis.WebSocket as unknown as new () => FakePttWebSocket;
+      globalThis.WebSocket = class extends OriginalWrappedWs {
+        constructor() {
+          super();
+          createdSockets++;
+          sockets.push(this);
+          queueMicrotask(() => {
+            this.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+          });
+        }
+      } as unknown as typeof WebSocket;
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      await session.login('userA', 'passA', { remember: false });
+      expect(session.getSnapshot().status).toBe('needs_2fa');
+      expect(createdSockets).toBe(1);
+
+      // Fresh login(userB) must open a brand-new socket rather than reusing the dirty needs_2fa socket
+      await session.login('userB', 'passB', { remember: false });
+      expect(createdSockets).toBe(2);
+      expect(sockets[0].readyState).toBe(FakePttWebSocket.CLOSED);
+      expect(session.getSnapshot().isAuthenticated).toBe(true);
+      expect(session.getSnapshot().username).toBe('userB');
+      // Memoized snapshot returns identical object reference while version is unchanged
+      expect(session.getSnapshot()).toBe(session.getSnapshot());
+    });
+
+    it('uses getBottomPromptText in pushArticle and aborts 2026 multiline comment screen in ensureMainMenu', async () => {
+      let stage:
+        | 'login_user'
+        | 'login_pass'
+        | 'main'
+        | 'board'
+        | 'push_rate'
+        | 'push_input'
+        | 'push_confirm'
+        | 'multiline' = 'login_user';
+      const sentAll: string[] = [];
+      const env = installMockWs((text, ws) => {
+        sentAll.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else if (stage === 'main' && text === 's') {
+          ws.emitScreen({ 1: '請輸入看板名稱(按空白鍵自動搜尋): ' });
+        } else if (stage === 'main' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen({
+            0: '【板主:test】看板《Test》',
+            3: '●  100     12/27 alice □ [測試] 推文測試',
+            23: '文章選讀 (y)回應(X)推文(^X)轉錄',
+          });
+        } else if (stage === 'board' && text === '#1hBraqnY\r') {
+          ws.emitScreen({
+            0: '【板主:test】看板《Test》',
+            3: '●  100     12/27 alice □ [測試] 推文測試',
+            23: '文章選讀 (y)回應(X)推文(^X)轉錄',
+          });
+        } else if (stage === 'board' && text === 'X') {
+          // Put rating prompt on row 22 while row 23 has non-empty status text!
+          stage = 'push_rate';
+          ws.emitScreen({
+            22: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只加→註解 [1]?',
+            23: ' 瀏覽狀態列',
+          });
+        } else if (stage === 'push_rate' && text === '1') {
+          stage = 'push_input';
+          ws.emitScreen({ 23: '推 demo: ' });
+        } else if (stage === 'push_input' && text.endsWith('\r')) {
+          stage = 'push_confirm';
+          ws.emitScreen({ 23: '確定[y/N]: ' });
+        } else if (stage === 'push_confirm' && text === 'y\r') {
+          // Transition to 2026 multiline comment screen to test ensureMainMenu Ctrl-C recovery
+          stage = 'multiline';
+          ws.emitScreen({
+            21: '請輸入留言 (可多行，Tab 換行，Enter 送出):',
+            23: ' 留言輸入中',
+          });
+        } else if (stage === 'multiline' && text === '\x03') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      const sentCount = await session.pushArticle('Test', '#1hBraqnY', 'push', 'row22 test');
+      expect(sentCount).toBe(1);
+      expect(sentAll).toContain('1');
+      expect(sentAll).toContain('\x03');
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import {
   pttBbsSession,
   type BbsAccountState,
@@ -8,14 +8,9 @@ import {
 
 export type { BbsAccountState, BbsSessionSnapshot, BbsSnapshot };
 
+const subscribe = (onStoreChange: () => void) => pttBbsSession.subscribe(() => onStoreChange());
+const getSnapshot = () => pttBbsSession.getSnapshot();
+
 export function useBbsSession(): BbsSnapshot {
-  const [snap, setSnap] = useState<BbsSnapshot>(() => pttBbsSession.getSnapshot());
-
-  useEffect(() => {
-    const latest = pttBbsSession.getSnapshot();
-    setSnap((prev) => (prev.version === latest.version ? prev : latest));
-    return pttBbsSession.subscribe(setSnap);
-  }, []);
-
-  return snap;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

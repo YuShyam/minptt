@@ -4,6 +4,7 @@ import { SplashScreen } from '@capacitor/splash-screen';
 import { isNativeApp } from './native/pttNative';
 import { isDemoMode } from './lib/demoMode';
 import App from './App';
+import { ErrorBoundary } from './components/Layout/ErrorBoundary';
 import './index.css';
 
 // Register PWA Service Worker only on Web (not inside Capacitor native WebView or Demo builds)
@@ -19,6 +20,8 @@ if (isNativeApp()) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary variant="app">
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>,
 );

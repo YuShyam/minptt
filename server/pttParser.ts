@@ -526,14 +526,18 @@ export function parseArticle(
   let authorId = author.split(/\s+/)[0] || '';
 
   const media: MediaItem[] = [];
-  const seenMediaUrls = new Set<string>();
+  const mediaByUrl = new Map<string, MediaItem>();
   const addMedia = (
     itemUrl: string,
     originalUrl: string,
     source: 'body' | 'push',
     floor?: number,
     itemAuthor?: string,
-  ): MediaItem | null => {
+  ): MediaItem => {
+    const existing = mediaByUrl.get(itemUrl);
+    if (existing) {
+      return existing;
+    }
     const item: MediaItem = {
       id: `${source}-${media.length}`,
       url: itemUrl,
@@ -542,10 +546,8 @@ export function parseArticle(
       ...(floor !== undefined ? { floor } : {}),
       ...(itemAuthor ? { author: itemAuthor } : {}),
     };
-    if (!seenMediaUrls.has(itemUrl)) {
-      seenMediaUrls.add(itemUrl);
-      media.push(item);
-    }
+    mediaByUrl.set(itemUrl, item);
+    media.push(item);
     return item;
   };
 
@@ -603,8 +605,14 @@ export function parseArticle(
             lines[lines.length - 1].segments.push(seg);
           } else if (seg.type === 'youtube') {
             lines[lines.length - 1].segments.push(seg);
+          } else if (seg.type === 'link') {
+            lines[lines.length - 1].segments.push({ type: 'link', url: seg.url, label });
           } else {
-            lines[lines.length - 1].segments.push({ type: 'link', url: href, label });
+            lines[lines.length - 1].segments.push({
+              type: 'text',
+              text: label,
+              ...(inheritedColor ? { colorClass: inheritedColor } : {}),
+            });
           }
           return;
         }

@@ -41,4 +41,19 @@ describe('PttStreamDecoder', () => {
     expect(decoder.feed(utf8Chunk)).toBe('【主功能表】');
     expect(decoder.getEncoding()).toBe('utf-8');
   });
+
+  it('auto-switches to UTF-8 cleanly even when a trailing multi-byte char is split across frames', () => {
+    const decoder = new PttStreamDecoder();
+    decoder.armAutoUtf8Switch();
+
+    const full = new TextEncoder().encode('請輸入您的密碼：');
+    // Split mid-character inside the final 3-byte UTF-8 char ("：")
+    const part1 = full.subarray(0, full.length - 1);
+    const part2 = full.subarray(full.length - 1);
+
+    const out1 = decoder.feed(part1);
+    expect(decoder.getEncoding()).toBe('utf-8');
+    const out2 = decoder.feed(part2);
+    expect(out1 + out2).toBe('請輸入您的密碼：');
+  });
 });

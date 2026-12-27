@@ -21,9 +21,12 @@ export function registerBackHandler(handler: BackHandler): () => void {
  * Returns `true` if a handler consumed the press.
  */
 export function dispatchBackButton(): boolean {
-  for (let i = handlers.length - 1; i >= 0; i--) {
+  const snapshot = [...handlers];
+  for (let i = snapshot.length - 1; i >= 0; i--) {
+    const handler = snapshot[i];
+    if (!handlers.includes(handler)) continue;
     try {
-      if (handlers[i]()) return true;
+      if (handler()) return true;
     } catch {
       // Ignore faulty handler and continue down the stack
     }

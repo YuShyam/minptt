@@ -5,6 +5,7 @@ import {
   UPDATE_LAST_CHECKED_AT_KEY,
 } from './config';
 import { hasNewerUpdate } from './semver';
+import { isTrustedUpdateUrl } from './providers/staticFeedProvider';
 import type { DistributionChannel, UpdateInfo, UpdatePlatform } from './types';
 
 export interface CachedUpdateEntry {
@@ -119,8 +120,8 @@ function isValidCachedUpdateInfo(value: unknown): value is UpdateInfo {
     typeof obj.downloadUrl === 'string' &&
     typeof obj.downloadLabel === 'string' &&
     typeof obj.providerId === 'string' &&
-    /^https:\/\//i.test(obj.releaseUrl) &&
-    /^https:\/\//i.test(obj.downloadUrl)
+    isTrustedUpdateUrl(obj.releaseUrl) &&
+    isTrustedUpdateUrl(obj.downloadUrl)
   );
 }
 

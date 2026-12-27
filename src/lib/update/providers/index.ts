@@ -31,8 +31,6 @@ export {
 } from './githubReleaseProvider';
 
 export {
-  getRegisteredUpdateProviders,
-  getUpdateProvider,
   registerUpdateProvider,
   resetUpdateProvidersForTests,
   resolveUpdateProvider,

@@ -6,6 +6,12 @@ import {
   selectHotScanBoards,
   type HotScanMode,
 } from '../shared/hotRank.js';
+import {
+  appendCacheBuster,
+  buildPollingDeltaPath,
+  extractArticlePollingMeta,
+  splicePollingContentHtml,
+} from '../shared/polling.js';
 import type {
   ArticleDetail,
   ArticleSummary,
@@ -18,8 +24,28 @@ import { parseArticle, parseBoardPage, parseHotBoards } from './pttParser.js';
 
 const PTT_BASE = 'https://www.ptt.cc';
 const MAX_HTTP_BYTES = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+export function isAllowedPttUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'www.ptt.cc' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port
+    );
+  } catch {
+    return false;
+  }
+}
 
 interface CacheEntry<T> {
   value: T;
@@ -95,11 +121,6 @@ async function readBoundedResponseText(
   return new TextDecoder('utf-8').decode(merged);
 }
 
-function appendCacheBuster(path: string): string {
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}_t=${Date.now()}`;
-}
-
 async function fetchPttHtml(
   path: string,
   over18: boolean,
@@ -120,57 +141,51 @@ async function fetchPttHtml(
   }
 
   const targetPath = noCache ? appendCacheBuster(path) : path;
+  let currentUrl = `${PTT_BASE}${targetPath}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${PTT_BASE}${targetPath}`, {
+    let res = await fetch(currentUrl, {
       headers,
-      redirect: 'follow',
+      redirect: 'manual',
       signal: controller.signal,
       ...(noCache ? { cache: 'no-store' as const } : {}),
     });
+
+    let redirects = 0;
+    while (isRedirectStatus(res.status)) {
+      const location = res.headers.get('location');
+      if (!location) break;
+      if (++redirects > MAX_REDIRECTS) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error('PTT 重新導向次數過多');
+      }
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch {
+        await res.body?.cancel().catch(() => {});
+        throw new Error('PTT 重新導向網址無效');
+      }
+      if (!isAllowedPttUrl(nextUrl)) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error('已封鎖導向至非 PTT 網域的重新導向');
+      }
+      await res.body?.cancel().catch(() => {});
+      currentUrl = nextUrl;
+      res = await fetch(currentUrl, {
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+        ...(noCache ? { cache: 'no-store' as const } : {}),
+      });
+    }
+
     const html = await readBoundedResponseText(res, controller);
     return { status: res.status, html };
   } finally {
     clearTimeout(timer);
   }
-}
-
-interface ArticlePollingMeta {
-  pollUrl: string;
-  longPollUrl: string;
-  offset: number;
-  tagStart: number;
-}
-
-function extractArticlePollingMeta(html: string): ArticlePollingMeta | null {
-  const tagMatch = /<div\b[^>]*\bid=["']article-polling["'][^>]*>/i.exec(html);
-  if (!tagMatch || tagMatch.index === undefined) return null;
-  const tag = tagMatch[0];
-  const pollMatch = /\bdata-pollurl=["']([^"']+)["']/i.exec(tag);
-  const longPollMatch = /\bdata-longpollurl=["']([^"']+)["']/i.exec(tag);
-  const offsetMatch = /\bdata-offset=["'](\d+)["']/i.exec(tag);
-  if (!pollMatch || !longPollMatch || !offsetMatch) return null;
-  const pollUrl = pollMatch[1].replace(/&amp;/g, '&');
-  const longPollUrl = longPollMatch[1].replace(/&amp;/g, '&');
-  const offset = parseInt(offsetMatch[1], 10);
-  if (
-    !pollUrl.startsWith('/') ||
-    pollUrl.startsWith('//') ||
-    !longPollUrl.startsWith('/') ||
-    longPollUrl.startsWith('//') ||
-    !Number.isFinite(offset)
-  ) {
-    return null;
-  }
-  return { pollUrl, longPollUrl, offset, tagStart: tagMatch.index };
-}
-
-function splicePollingContentHtml(html: string, tagStart: number, contentHtml: string): string {
-  if (!contentHtml.trim()) return html;
-  const closeMainIdx = html.lastIndexOf('</div>', tagStart);
-  if (closeMainIdx < 0) return html;
-  return `${html.slice(0, closeMainIdx)}${contentHtml}${html.slice(closeMainIdx)}`;
 }
 
 /**
@@ -193,9 +208,7 @@ async function hydrateLiveArticlePushes(html: string, over18: boolean): Promise<
       return html;
     }
 
-    const deltaPath =
-      `${meta.pollUrl}&size=${encodeURIComponent(String(lp.size))}` +
-      `&size-sig=${encodeURIComponent(lp.sig)}`;
+    const deltaPath = buildPollingDeltaPath(meta.pollUrl, lp.size, lp.sig);
     const pollRes = await fetchPttHtml(deltaPath, over18, {
       noCache: false,
       timeoutMs: 4_000,

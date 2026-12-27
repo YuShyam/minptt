@@ -23,7 +23,7 @@ import {
   trackBbsAction,
   trackHeartbeat,
 } from './index';
-import { setBuildDisabledOverrideForTests } from './config';
+import { getRawAppVersion, setBuildDisabledOverrideForTests } from './config';
 
 interface CapturedRequest {
   url: string;
@@ -461,8 +461,13 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
     expect(classifyBbsError(new Error('此文章已被標記保留（m），無法刪除'))).toBe('board_restricted');
     expect(classifyBbsError(new Error('無權刪除此文章（僅能刪除本人發表的文章）'))).toBe('permission_denied');
     expect(classifyBbsError(new Error('推文速度過快，請稍後再試'))).toBe('rate_limited');
+    expect(classifyBbsError(new Error('推文冷卻時間尚未結束，請稍候幾秒再試'))).toBe('rate_limited');
+    expect(classifyBbsError(new Error('登入太頻繁，請稍後再試'))).toBe('rate_limited');
+    expect(classifyBbsError(new Error('操作失敗，請稍後重試'))).toBe('protocol_error');
+    expect(classifyBbsError(new Error('請先完成 PTT 兩步驟驗證'))).toBe('needs_2fa');
     expect(classifyBbsError(new Error('操作逾時'))).toBe('timeout');
     expect(classifyBbsError(new Error('密碼不對或無此帳號'))).toBe('auth_failed');
+    expect(getRawAppVersion()).toBeTruthy();
 
     const delOk = await trackBbsAction('delete_post', 'ok', undefined, {
       platform: 'ios',

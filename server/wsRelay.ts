@@ -1,6 +1,6 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
 
 const PTT_WSS_ENDPOINT = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
@@ -59,6 +59,23 @@ export function isAllowedWsOrigin(request: IncomingMessage): boolean {
   }
 
   return false;
+}
+
+export function normalizeClientPayload(data: RawData): Buffer {
+  if (Array.isArray(data)) {
+    return Buffer.concat(data);
+  }
+  if (Buffer.isBuffer(data)) {
+    return data;
+  }
+  return Buffer.from(data);
+}
+
+export function sanitizeUpstreamCloseCode(code: number): number {
+  if (code === 1000 || (code >= 3000 && code <= 4999)) {
+    return code;
+  }
+  return 1000;
 }
 
 function rejectUpgrade(socket: Duplex, statusCode: number, statusText: string): void {
@@ -171,7 +188,7 @@ export function attachPttWsRelay(server: HttpServer): void {
     });
 
     upstream.on('close', (code) => {
-      cleanup(code === 1005 ? 1000 : code, 'PTT upstream closed');
+      cleanup(sanitizeUpstreamCloseCode(code), 'PTT upstream closed');
     });
 
     upstream.on('error', () => {
@@ -179,7 +196,7 @@ export function attachPttWsRelay(server: HttpServer): void {
     });
 
     clientWs.on('message', (data, isBinary) => {
-      const payload = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const payload = normalizeClientPayload(data);
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(payload, { binary: isBinary });
       } else if (upstream.readyState === WebSocket.CONNECTING && pendingFromClient.length < 32) {

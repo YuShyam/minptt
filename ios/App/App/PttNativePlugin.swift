@@ -10,7 +10,7 @@ import Capacitor
 /// - Apple Keychain encrypted credential vault (never stored in WebView localStorage)
 /// - Native SFSafariViewController in-app browser & UIActivityViewController share sheet
 @objc(PttNativePlugin)
-public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDelegate {
+public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "PttNativePlugin"
     public let jsName = "PttNative"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -64,6 +64,25 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         return scheme == "https" || scheme == "http"
     }
 
+    private func parseSafeExternalUrl(_ rawUrl: String) -> URL? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+            return nil
+        }
+        if let url = URL(string: trimmed), isSafeExternalUrl(url) {
+            return url
+        }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.insert(charactersIn: "#:/?&=%+@!$'()*,;-._~")
+        if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed),
+           let url = URL(string: encoded),
+           isSafeExternalUrl(url) {
+            return url
+        }
+        return nil
+    }
+
     @objc public func httpGet(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url"),
               let url = URL(string: urlStr),
@@ -72,12 +91,14 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
             return
         }
 
-        let timeoutMs = call.getInt("timeoutMs") ?? 12000
+        let rawTimeoutMs = call.getInt("timeoutMs") ?? 12000
+        let timeoutMs = max(1000, min(rawTimeoutMs, 60000))
+        let timeoutSeconds = Double(timeoutMs) / 1000.0
         let maxBytes = call.getInt("maxBytes")
         var request = URLRequest(
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
-            timeoutInterval: Double(timeoutMs) / 1000.0
+            timeoutInterval: timeoutSeconds
         )
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
@@ -98,7 +119,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
             cfg.httpShouldSetCookies = false
             cfg.httpCookieAcceptPolicy = .never
             cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            cfg.timeoutIntervalForRequest = Double(timeoutMs) / 1000.0
+            cfg.timeoutIntervalForRequest = timeoutSeconds
+            cfg.timeoutIntervalForResource = timeoutSeconds + 5.0
             let partialSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
             let task = partialSession.dataTask(with: request)
             task.resume()
@@ -175,11 +197,27 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
+        if status == errSecItemNotFound {
+            call.resolve([
+                "username": NSNull(),
+                "password": NSNull()
+            ])
+            return
+        }
+        if status != errSecSuccess {
+            call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
+            return
+        }
+        guard let data = item as? Data,
               let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: String],
               let username = obj["username"],
               let password = obj["password"] else {
+            let deleteQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: keychainAccount
+            ]
+            SecItemDelete(deleteQuery as CFDictionary)
             call.resolve([
                 "username": NSNull(),
                 "password": NSNull()
@@ -225,6 +263,10 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
                 call.reject("No active view controller")
                 return
             }
+            if presenter.presentedViewController != nil {
+                call.reject("Another view controller is already being presented", "PRESENTATION_BUSY")
+                return
+            }
             configurePopover?(presenter)
             presenter.present(controller, animated: true) {
                 call.resolve()
@@ -241,8 +283,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
 
     @objc public func openBrowser(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url"),
-              let url = URL(string: urlStr),
-              isSafeExternalUrl(url) else {
+              let url = parseSafeExternalUrl(urlStr) else {
             call.reject("Invalid external URL", "INVALID_URL")
             return
         }
@@ -261,16 +302,23 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
     }
 
     @objc public func share(_ call: CAPPluginCall) {
-        let title = call.getString("title") ?? ""
-        let text = call.getString("text") ?? ""
+        let trimmedTitle = (call.getString("title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedText = (call.getString("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let urlStr = call.getString("url") ?? ""
 
         var items: [Any] = []
-        let combined = [title, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
-        if !combined.isEmpty {
-            items.append(combined)
+        let shareText: String
+        if trimmedText.isEmpty {
+            shareText = trimmedTitle
+        } else if trimmedTitle.isEmpty || trimmedText == trimmedTitle {
+            shareText = trimmedText
+        } else {
+            shareText = "\(trimmedTitle)\n\(trimmedText)"
         }
-        if let url = URL(string: urlStr), !urlStr.isEmpty {
+        if !shareText.isEmpty {
+            items.append(shareText)
+        }
+        if !urlStr.isEmpty, let url = parseSafeExternalUrl(urlStr) {
             items.append(url)
         }
         if items.isEmpty {
@@ -465,7 +513,10 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
 
         wsQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self else {
+                call.reject("Plugin deallocated")
+                return
+            }
             self.teardownSocketLocked()
             self.connectionToken += 1
             let token = self.connectionToken
@@ -477,7 +528,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
             let cfg = URLSessionConfiguration.ephemeral
             let opQueue = OperationQueue()
             opQueue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
+            let proxy = PttWebSocketDelegateProxy(owner: self)
+            let session = URLSession(configuration: cfg, delegate: proxy, delegateQueue: opQueue)
             let task = session.webSocketTask(with: request)
 
             self.wsSession = session
@@ -591,11 +643,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
     }
 
-    public func urlSession(
-        _ session: URLSession,
-        webSocketTask: URLSessionWebSocketTask,
-        didOpenWithProtocol protocol: String?
-    ) {
+    fileprivate func handleWsDidOpen(webSocketTask: URLSessionWebSocketTask) {
         wsQueue.async { [weak self] in
             guard let self = self, self.wsTask === webSocketTask else { return }
             self.startPingTimerLocked(task: webSocketTask, token: self.connectionToken)
@@ -603,10 +651,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
         }
     }
 
-    public func urlSession(
-        _ session: URLSession,
+    fileprivate func handleWsDidClose(
         webSocketTask: URLSessionWebSocketTask,
-        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        closeCode: URLSessionWebSocketTask.CloseCode,
         reason: Data?
     ) {
         wsQueue.async { [weak self] in
@@ -622,9 +669,39 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin, URLSessionWebSocketDe
 
     deinit {
         httpSession.invalidateAndCancel()
-        wsQueue.sync {
-            teardownSocketLocked()
-        }
+        pingTimer?.cancel()
+        pingTimer = nil
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        wsSession?.invalidateAndCancel()
+        wsSession = nil
+    }
+}
+
+/// Weak delegate proxy breaking the URLSession -> delegate strong retain cycle on PttNativePlugin.
+private final class PttWebSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate {
+    private weak var owner: PttNativePlugin?
+
+    init(owner: PttNativePlugin) {
+        self.owner = owner
+        super.init()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        owner?.handleWsDidOpen(webSocketTask: webSocketTask)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        owner?.handleWsDidClose(webSocketTask: webSocketTask, closeCode: closeCode, reason: reason)
     }
 }
 

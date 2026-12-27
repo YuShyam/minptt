@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearAllBackHandlers,
   dispatchBackButton,
@@ -61,5 +61,53 @@ describe('Android backButton LIFO handler stack', () => {
 
     unsubA();
     expect(dispatchBackButton()).toBe(false);
+  });
+
+  it('iterates over a snapshot so self-unregistering handlers do not skip lower entries', () => {
+    const called: string[] = [];
+    registerBackHandler(() => {
+      called.push('bottom');
+      return true;
+    });
+    registerBackHandler(() => {
+      called.push('middle');
+      return false;
+    });
+    let unregTop: (() => void) | null = null;
+    unregTop = registerBackHandler(() => {
+      called.push('top');
+      unregTop?.();
+      return false;
+    });
+
+    expect(dispatchBackButton()).toBe(true);
+    expect(called).toEqual(['top', 'middle', 'bottom']);
+  });
+
+  it('skips handlers explicitly unregistered by a higher handler during dispatch', () => {
+    const called: string[] = [];
+    const unregLower = registerBackHandler(() => {
+      called.push('lower');
+      return true;
+    });
+    registerBackHandler(() => {
+      called.push('upper');
+      unregLower();
+      return false;
+    });
+
+    expect(dispatchBackButton()).toBe(false);
+    expect(called).toEqual(['upper']);
+  });
+
+  it('continues dispatching when a handler throws an error', () => {
+    const bottom = vi.fn(() => true);
+    registerBackHandler(bottom);
+    registerBackHandler(() => {
+      throw new Error('boom');
+    });
+
+    expect(dispatchBackButton()).toBe(true);
+    expect(bottom).toHaveBeenCalledTimes(1);
   });
 });

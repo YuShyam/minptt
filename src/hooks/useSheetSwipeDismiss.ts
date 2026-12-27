@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { isInteractiveControl, resolveTargetElement } from './gestureTargets';
 
 export const SHEET_DISMISS_THRESHOLD_PX = 84;
 export const SHEET_DISMISS_FLICK_MIN_PX = 32;
@@ -85,12 +86,6 @@ export function computeRecentVelocity(
   return (latest.y - anchor.y) / dt;
 }
 
-function resolveTargetElement(target: EventTarget | null): Element | null {
-  if (target instanceof Element) return target;
-  if (target instanceof Node) return target.parentElement;
-  return null;
-}
-
 function isSheetHandleTarget(target: EventTarget | null, boundary: HTMLElement | null): boolean {
   const el = resolveTargetElement(target);
   if (!el || !boundary) return false;
@@ -99,13 +94,7 @@ function isSheetHandleTarget(target: EventTarget | null, boundary: HTMLElement |
 }
 
 function isEditableInputTarget(target: EventTarget | null): boolean {
-  const el = resolveTargetElement(target);
-  if (!el) return false;
-  return Boolean(
-    el.closest(
-      'input, textarea, select, [contenteditable="true"], [data-no-sheet-swipe="true"]',
-    ),
-  );
+  return isInteractiveControl(target, '[data-no-sheet-swipe="true"]');
 }
 
 function isMouseInteractiveTarget(target: EventTarget | null): boolean {
@@ -113,7 +102,9 @@ function isMouseInteractiveTarget(target: EventTarget | null): boolean {
   if (!el) return false;
   if (el.closest('[data-sheet-grabber="true"]')) return false;
   return Boolean(
-    el.closest('button, a, input, textarea, select, [role="button"], [data-no-sheet-swipe="true"]'),
+    el.closest(
+      'button, a, input, textarea, select, [role="button"], [data-no-sheet-swipe="true"], [data-no-gesture="true"]',
+    ),
   );
 }
 
@@ -409,6 +400,9 @@ export function useSheetSwipeDismiss(
         clearDismissTimer();
         dismissTimer = setTimeout(() => {
           dismissTimer = null;
+          dismissing = false;
+          setIsDismissing(false);
+          setDragY(0);
           onCloseRef.current();
         }, dur);
         return;
@@ -481,6 +475,10 @@ export function useSheetSwipeDismiss(
       const dy = touch.clientY - startY;
 
       if (!locked) {
+        if (e.defaultPrevented) {
+          resetSession();
+          return;
+        }
         if (Math.abs(dx) < SHEET_SWIPE_LOCK_DY && Math.abs(dy) < SHEET_SWIPE_LOCK_DY) {
           return;
         }
@@ -520,9 +518,14 @@ export function useSheetSwipeDismiss(
       }
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       lastTouchTime = Date.now();
       if (mode !== 'touch') return;
+      if (e.touches.length > 0) {
+        if (locked) finishGesture(true);
+        else resetSession();
+        return;
+      }
       finishGesture(false);
     };
 

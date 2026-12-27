@@ -1,4 +1,3 @@
-import React from 'react';
 import { Download, X } from 'lucide-react';
 import { openUpdateUrl, type UpdateInfo } from '../../lib/update';
 

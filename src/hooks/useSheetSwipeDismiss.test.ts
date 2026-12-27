@@ -511,4 +511,68 @@ describe('useSheetSwipeDismiss hook', () => {
 
     h.unmount();
   });
+
+  it('resets isDismissing & dragY when dismiss timer fires even if onClose does not unmount, and honors [data-no-gesture="true"] and defaultPrevented', () => {
+    const onClose = vi.fn(); // deliberately does NOT unmount or disable the sheet
+    const h = mountSheetHarness({ onClose });
+
+    // 1. First dismiss swipe -> onClose called, AND isDismissing resets to false so sheet is NOT latched off-screen!
+    act(() => {
+      h.handle.dispatchEvent(makeTouchEvent('touchstart', 180, 100));
+      vi.advanceTimersByTime(60);
+      h.handle.dispatchEvent(makeTouchEvent('touchmove', 180, 220));
+      h.handle.dispatchEvent(makeTouchEvent('touchend', 180, 220));
+    });
+    expect(h.state.isDismissing).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.state.isDismissing).toBe(false);
+    expect(h.state.dragY).toBe(0);
+    expect(h.state.sheetStyle.pointerEvents).toBeUndefined();
+
+    // Subsequent swipe-down dismiss still works because dismissing latch was cleared!
+    act(() => {
+      h.handle.dispatchEvent(makeTouchEvent('touchstart', 180, 100));
+      vi.advanceTimersByTime(60);
+      h.handle.dispatchEvent(makeTouchEvent('touchmove', 180, 230));
+      h.handle.dispatchEvent(makeTouchEvent('touchend', 180, 230));
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS);
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(h.state.isDismissing).toBe(false);
+
+    // 2. WebKit Text node inside [data-no-gesture="true"] is ignored
+    const noGesture = document.createElement('div');
+    noGesture.setAttribute('data-no-gesture', 'true');
+    const textNode = document.createTextNode('Opt out');
+    noGesture.appendChild(textNode);
+    h.body.appendChild(noGesture);
+
+    act(() => {
+      textNode.dispatchEvent(makeTouchEvent('touchstart', 180, 200));
+      vi.advanceTimersByTime(40);
+      textNode.dispatchEvent(makeTouchEvent('touchmove', 180, 340));
+      textNode.dispatchEvent(makeTouchEvent('touchend', 180, 340));
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS);
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // 3. defaultPrevented on touchmove while undecided aborts sheet lock cleanly
+    const preventFirst = (ev: Event) => ev.preventDefault();
+    h.body.addEventListener('touchmove', preventFirst, { capture: true });
+    act(() => {
+      h.body.dispatchEvent(makeTouchEvent('touchstart', 180, 200));
+      vi.advanceTimersByTime(40);
+      h.body.dispatchEvent(makeTouchEvent('touchmove', 180, 340));
+      h.body.dispatchEvent(makeTouchEvent('touchend', 180, 340));
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS);
+    });
+    h.body.removeEventListener('touchmove', preventFirst, { capture: true });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    h.unmount();
+  });
 });

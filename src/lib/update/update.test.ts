@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { StrictMode, act, createElement } from 'react';
+import { StrictMode, act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,7 @@ import {
   ALTSTORE_SOURCE_FEED_URL,
   GITHUB_LATEST_RELEASE_API,
   LATEST_RELEASE_FEED_URL,
+  UPDATE_CACHE_KEY,
   UPDATE_DISMISSED_VERSION_KEY,
   UPDATE_LAST_CHECKED_AT_KEY,
   clearUpdateStorage,
@@ -29,12 +30,15 @@ import {
   isGitHubApiRateLimited,
   isNightlyVersion,
   isSelfUpdateEnabled,
+  isTrustedGitHubUrl,
+  isTrustedUpdateUrl,
   isValidSemver,
   noopUpdateProvider,
   parseAltStoreSourceFeed,
   parseGitHubReleasePayload,
   parseLatestReleaseFeed,
   parseSemver,
+  readCachedUpdate,
   registerUpdateProvider,
   resetAppUpdateStateForTests,
   resetGitHubProviderStateForTests,
@@ -1086,5 +1090,137 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
 
     pendingRef.resolve?.(null);
     await pendingPromise;
+  });
+
+  it('rejects path traversal, userinfo, custom ports, and untrusted cached update URLs', () => {
+    expect(
+      isTrustedGitHubUrl(
+        'https://github.com/chiehmin/minptt/releases/download/v0.4.0/minptt-0.4.0.apk',
+      ),
+    ).toBe(true);
+    expect(
+      isTrustedGitHubUrl(
+        'https://github.com/chiehmin/minptt/../../attacker/repo/releases/download/v9/evil.apk',
+      ),
+    ).toBe(false);
+    expect(
+      isTrustedGitHubUrl(
+        'https://github.com/chiehmin/minptt/%2e%2e/%2e%2e/attacker/repo/evil.apk',
+      ),
+    ).toBe(false);
+    expect(isTrustedGitHubUrl('https://user@github.com/chiehmin/minptt/releases')).toBe(false);
+    expect(isTrustedGitHubUrl('https://github.com:8443/chiehmin/minptt/releases')).toBe(false);
+    expect(isTrustedGitHubUrl('https://github.com/chiehmin/minptt-evil/releases')).toBe(false);
+
+    expect(isTrustedUpdateUrl('https://cmwang.dev/minptt/latest-release.json')).toBe(true);
+    expect(isTrustedUpdateUrl('https://cmwang.dev/minptt/../other/evil.json')).toBe(false);
+    expect(isTrustedUpdateUrl('https://evil.example.com/minptt/evil.apk')).toBe(false);
+
+    // Cache must reject poisoned external or traversal URLs
+    window.localStorage.setItem(
+      UPDATE_CACHE_KEY,
+      JSON.stringify({
+        checkedAt: Date.now(),
+        platform: 'android',
+        channel: 'sideload',
+        update: {
+          currentVersion: '0.3.5',
+          latestVersion: '0.4.0',
+          releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.4.0',
+          downloadUrl: 'https://github.com/chiehmin/minptt/../../attacker/repo/evil.apk',
+          downloadLabel: '下載新版 APK',
+          downloadHint: '',
+          assetSizeBytes: null,
+          assetSizeLabel: null,
+          releaseNotes: '',
+          publishedAt: null,
+          channel: 'sideload',
+          providerId: 'static-feed',
+        },
+      }),
+    );
+    expect(readCachedUpdate('0.3.5', 'android', 'sideload')).toBeNull();
+  });
+
+  it('rejects invalid apkVersion/ipaVersion semver strings in latest-release.json', () => {
+    const parsed = parseLatestReleaseFeed({
+      version: '0.4.0',
+      releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.4.0',
+      apkVersion: 'not-a-semver',
+      apkUrl: 'https://github.com/chiehmin/minptt/releases/download/v0.4.0/minptt-0.4.0.apk',
+      apkSizeBytes: 5_000_000,
+      ipaVersion: 'invalid!!!',
+      ipaUrl: 'https://github.com/chiehmin/minptt/releases/download/v0.4.0/minptt-0.4.0.ipa',
+      ipaSizeBytes: 6_000_000,
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed?.apkUrl).toBeNull();
+    expect(parsed?.ipaUrl).toBeNull();
+  });
+
+  it('does not abort shared inFlightAutoCheck when one hook instance unmounts', async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveCheck!: (v: UpdateInfo | null) => void;
+
+    const updateInfo: UpdateInfo = {
+      currentVersion: '0.3.5',
+      latestVersion: '0.4.0',
+      releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.4.0',
+      downloadUrl: 'https://github.com/chiehmin/minptt/releases/download/v0.4.0/minptt-0.4.0.apk',
+      downloadLabel: '下載新版 APK',
+      downloadHint: '升級',
+      assetSizeBytes: null,
+      assetSizeLabel: null,
+      releaseNotes: 'Fix',
+      publishedAt: null,
+      channel: 'sideload',
+      providerId: 'shared-mock',
+    };
+
+    const provider: UpdateProvider = {
+      id: 'shared-mock',
+      supportsAutoCheck: true,
+      checkForUpdate: (ctx) => {
+        capturedSignal = ctx.signal;
+        return new Promise((resolve) => {
+          resolveCheck = resolve;
+        });
+      },
+    };
+
+    const hookA = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 50,
+    });
+    const hookB = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 50,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(50);
+      await Promise.resolve();
+    });
+
+    // Unmounting A must NOT abort the shared auto-check that B is awaiting
+    hookA.unmount();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      resolveCheck(updateInfo);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(hookB.current.status).toBe('available');
+    expect(hookB.current.update?.latestVersion).toBe('0.4.0');
+    hookB.unmount();
   });
 });

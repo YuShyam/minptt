@@ -66,8 +66,6 @@ export {
   buildUpdateInfoFromRelease,
   createGitHubReleaseProvider,
   createStaticFeedProvider,
-  getRegisteredUpdateProviders,
-  getUpdateProvider,
   githubReleaseUpdateProvider,
   isGitHubApiRateLimited,
   isTrustedGitHubUrl,

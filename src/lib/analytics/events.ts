@@ -170,7 +170,7 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
   if (msg.includes('timeout') || msg.includes('逾時') || msg.includes('超時')) {
     return 'timeout';
   }
-  if (msg.includes('2fa') || msg.includes('兩階段') || msg.includes('驗證碼')) {
+  if (msg.includes('2fa') || msg.includes('兩步驟') || msg.includes('兩階段') || msg.includes('驗證碼')) {
     return 'needs_2fa';
   }
   if (
@@ -184,7 +184,14 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
   if (msg.includes('尚未登入') || msg.includes('請先登入') || msg.includes('未登入')) {
     return 'not_authenticated';
   }
-  if (msg.includes('過快') || msg.includes('太快') || msg.includes('頻率') || msg.includes('稍後')) {
+  if (
+    msg.includes('過快') ||
+    msg.includes('太快') ||
+    msg.includes('頻率') ||
+    msg.includes('頻繁') ||
+    msg.includes('冷卻') ||
+    msg.includes('稍候')
+  ) {
     return 'rate_limited';
   }
   if (

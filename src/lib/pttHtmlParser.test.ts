@@ -167,4 +167,46 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     expect(nestedSeg && nestedSeg.type === 'text' ? nestedSeg.colorClass : '').toBe('f3 b4 hl');
     expect(docArt).toEqual(parseArticle(docTitleHtml, 'NBA', 'custom-id', true));
   });
+
+  it('matches server fallback parity when #main-content is absent, handles invalid hrefs, and avoids duplicate push media id collisions', () => {
+    const noMainHtml = `
+      <html>
+        <head>
+          <meta property="og:title" content="[閒聊] 無 main-content 頁面" />
+        </head>
+        <body>
+          <div id="topbar"><a class="board" href="/bbs/Stock/index.html"><span class="board-label">看板 </span>Stock</a></div>
+        </body>
+      </html>
+    `;
+    const clientNoMain = parseArticleDom(noMainHtml, '', 'M.1798265140.A.C62', true);
+    const serverNoMain = parseArticle(noMainHtml, '', 'M.1798265140.A.C62', true);
+    expect(clientNoMain).toEqual(serverNoMain);
+    expect(clientNoMain.title).toBe('[閒聊] 無 main-content 頁面');
+    expect(clientNoMain.board).toBe('Stock');
+    expect(clientNoMain.hasAnsiArt).toBe(false);
+    expect(clientNoMain.date).toBeTruthy();
+
+    const edgeHtml = `
+      <div id="main-content">
+        <a href="https://[::bad-url">壞連結文字</a>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: https://i.imgur.com/dup111.jpg</span><span class="push-ipdatetime"> 12/27 10:00</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: https://i.imgur.com/dup111.jpg</span><span class="push-ipdatetime"> 12/27 10:01</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u3</span><span class="push-content">: https://i.imgur.com/uniq22.jpg</span><span class="push-ipdatetime"> 12/27 10:02</span></div>
+      </div>
+    `;
+    const clientEdge = parseArticleDom(edgeHtml, 'Test', 'M.1798265140.A.C62', true);
+    const serverEdge = parseArticle(edgeHtml, 'Test', 'M.1798265140.A.C62', true);
+    expect(clientEdge).toEqual(serverEdge);
+
+    const bodySegs = clientEdge.lines.flatMap((l) => l.segments);
+    expect(bodySegs.some((s) => s.type === 'link')).toBe(false);
+    expect(bodySegs.some((s) => s.type === 'text' && s.text === '壞連結文字')).toBe(true);
+
+    // Push #2 reuses Push #1's media item (id 'push-0'), so Push #3 gets distinct 'push-1' without collision
+    expect(clientEdge.media.map((m) => m.id)).toEqual(['push-0', 'push-1']);
+    expect(clientEdge.pushes[0].media[0].id).toBe('push-0');
+    expect(clientEdge.pushes[1].media[0].id).toBe('push-0');
+    expect(clientEdge.pushes[2].media[0].id).toBe('push-1');
+  });
 });

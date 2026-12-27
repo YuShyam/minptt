@@ -155,7 +155,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     );
     expect(androidPlugin).toContain('.followRedirects(false)');
     expect(androidPlugin).toContain('.followSslRedirects(false)');
-    expect(androidPlugin).toContain('isAllowedHttpUrl(nextUrl.toString())');
+    expect(androidPlugin).toContain('isAllowedHttpUrl(nextUrl)');
     expect(androidPlugin).toContain('KeyPermanentlyInvalidatedException');
     expect(androidPlugin).toContain('AEADBadTagException');
     expect(androidPlugin).toContain('httpCall.cancel();');

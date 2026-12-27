@@ -1,4 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  isInsideHorizontallyScrollableChild,
+  isInteractiveControl,
+} from './gestureTargets';
 
 export const HORIZONTAL_SWIPE_EDGE_EXCLUSION_PX = 28;
 export const HORIZONTAL_SWIPE_LOCK_DX = 14;
@@ -16,43 +20,8 @@ export const HORIZONTAL_SWIPE_SNAP_BACK_MS = 180;
 export type SwipeDirection = 'left' | 'right';
 export type TabSlideDirection = SwipeDirection | null;
 
-function resolveTargetElement(target: EventTarget | null): Element | null {
-  if (target instanceof Element) return target;
-  if (target instanceof Node) return target.parentElement;
-  return null;
-}
-
 function isInteractiveFormControl(target: EventTarget | null): boolean {
-  const el = resolveTargetElement(target);
-  if (!el) return false;
-  return Boolean(
-    el.closest('input, textarea, select, [contenteditable="true"], [data-no-swipe="true"], [data-no-gesture="true"]'),
-  );
-}
-
-function isInsideHorizontallyScrollableChild(
-  target: EventTarget | null,
-  container?: HTMLElement | null,
-): boolean {
-  let cur = resolveTargetElement(target);
-  while (cur && cur !== container && cur !== document.body && cur !== document.documentElement) {
-    if (cur.scrollWidth > cur.clientWidth + 2) {
-      const overflowX =
-        typeof window !== 'undefined' ? window.getComputedStyle(cur).overflowX : '';
-      if (
-        overflowX === 'auto' ||
-        overflowX === 'scroll' ||
-        overflowX === 'overlay' ||
-        cur.classList.contains('overflow-x-auto') ||
-        cur.classList.contains('overflow-x-scroll') ||
-        cur.classList.contains('ptt-board-mode')
-      ) {
-        return true;
-      }
-    }
-    cur = cur.parentElement;
-  }
-  return false;
+  return isInteractiveControl(target, '[data-no-swipe="true"]');
 }
 
 /**
@@ -353,8 +322,19 @@ export function useHorizontalSwipe(
       }
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       if (!active) return;
+      if (e.touches.length > 0) {
+        const wasLocked = directionLock === 'horizontal';
+        const hadOffset = lastOffset !== 0;
+        resetGestureState();
+        if (wasLocked) {
+          setIsSwiping(false);
+          setDragOffset(0);
+          if (hadOffset) startSnapBack();
+        }
+        return;
+      }
       const wasLocked = directionLock === 'horizontal';
       const finalDx = lastDx;
       const finalOffset = lastOffset;

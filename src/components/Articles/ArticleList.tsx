@@ -752,6 +752,362 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
   );
 });
 
+interface ArticleActionSheetProps {
+  article: ArticleSummary;
+  isHotFeed: boolean;
+  isVisible: boolean;
+  bookmarked: boolean;
+  isBlockedAuthor: (author: string) => boolean;
+  onToggleBookmark: (item: {
+    id: string;
+    board: string;
+    title: string;
+    author: string;
+    date: string;
+  }) => void;
+  onAddBlockedAuthor: (author: string) => void;
+  onRemoveBlockedAuthor: (author: string) => void;
+  onSearch: (query: string, board?: string) => void;
+  onArticleDeleted?: (board: string, articleId: string) => void;
+  onNotify: (kind: 'ok' | 'err', text: string) => void;
+  onClose: () => void;
+}
+
+function ArticleActionSheet({
+  article: art,
+  isHotFeed,
+  isVisible,
+  bookmarked,
+  isBlockedAuthor,
+  onToggleBookmark,
+  onAddBlockedAuthor,
+  onRemoveBlockedAuthor,
+  onSearch,
+  onArticleDeleted,
+  onNotify,
+  onClose,
+}: ArticleActionSheetProps) {
+  const bbs = useBbsSession();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingArticle, setDeletingArticle] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const safeClose = useCallback(() => {
+    if (deletingArticle) return;
+    setConfirmDelete(false);
+    setDeleteError(null);
+    onClose();
+  }, [deletingArticle, onClose]);
+
+  const articleActionSwipe = useSheetSwipeDismiss({
+    enabled: isVisible && !deletingArticle,
+    onClose: safeClose,
+  });
+
+  // LIFO priority: Android back dismisses Article Action Bottom Sheet before other overlays
+  useBackHandler(isVisible, () => {
+    if (deletingArticle) return;
+    if (confirmDelete) {
+      setConfirmDelete(false);
+      setDeleteError(null);
+    } else {
+      onClose();
+    }
+  });
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingArticle) {
+        safeClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isVisible, deletingArticle, safeClose]);
+
+  const authorClean = art.author.trim();
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const effectiveUser = bbs.effectiveUsername || bbs.username || null;
+  const isSignedIn = accountState !== 'logged_out';
+  const currentUserLower =
+    isSignedIn && effectiveUser ? effectiveUser.trim().toLowerCase() : '';
+  const isSelfAuthor = Boolean(
+    currentUserLower && authorClean && authorClean.toLowerCase() === currentUserLower,
+  );
+  const canBlockAuthor = Boolean(authorClean && authorClean !== '-' && !isSelfAuthor);
+  const authorBlocked = canBlockAuthor && isBlockedAuthor(authorClean);
+  const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+  const deletableAid = resolveDeletableArticleAid(art, isSignedIn, effectiveUser);
+  const shareUrl =
+    art.url ||
+    (isValidArticleId(art.id)
+      ? `https://www.ptt.cc/bbs/${encodeURIComponent(art.board)}/${encodeURIComponent(art.id)}.html`
+      : '');
+
+  const handleConfirmDelete = async () => {
+    if (!deletableAid || deletingArticle) return;
+    setDeletingArticle(true);
+    setDeleteError(null);
+    try {
+      await pttBbsSession.deleteArticle(art.board, deletableAid);
+      setConfirmDelete(false);
+      setDeleteError(null);
+      onClose();
+      if (onArticleDeleted) {
+        onArticleDeleted(art.board, art.id);
+      } else {
+        onNotify('ok', '已刪除文章');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '刪除文章失敗，請稍後重試';
+      setDeleteError(msg);
+      onNotify('err', msg);
+    } finally {
+      setDeletingArticle(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="文章快捷選單"
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      onClick={safeClose}
+    >
+      <div
+        aria-hidden="true"
+        style={articleActionSwipe.backdropStyle}
+        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+      />
+      <div
+        ref={articleActionSwipe.sheetRef}
+        style={articleActionSwipe.sheetStyle}
+        onClick={(e) => e.stopPropagation()}
+        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+      >
+        <div
+          {...articleActionSwipe.handleProps}
+          data-sheet-grabber="true"
+          className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+        >
+          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+        </div>
+
+        <div
+          {...articleActionSwipe.handleProps}
+          className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+        >
+          <div className="min-w-0 flex-1">
+            <h2 className="line-clamp-2 text-sm font-bold leading-snug text-[var(--text-primary)]">
+              {art.title}
+            </h2>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
+              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
+                {art.board}
+              </span>
+              {authorClean && (
+                <span className="truncate font-medium text-[var(--text-secondary)]">
+                  {authorClean}
+                </span>
+              )}
+              {art.date && <span className="font-mono-num shrink-0">{art.date}</span>}
+              {resolvedAid && (
+                <span className="font-mono-num shrink-0 text-[var(--text-muted)]">{resolvedAid}</span>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={deletingArticle}
+            onClick={safeClose}
+            aria-label="關閉文章選單"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div
+          ref={articleActionSwipe.scrollRef}
+          className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+        >
+          {!art.id.startsWith('optimistic-') && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={() => {
+                onToggleBookmark({
+                  id: art.id,
+                  board: art.board,
+                  title: art.title,
+                  author: art.author,
+                  date: art.date,
+                });
+                safeClose();
+                onNotify('ok', bookmarked ? '已取消收藏' : '已收藏文章');
+              }}
+              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <Bookmark
+                className={`h-4 w-4 shrink-0 ${
+                  bookmarked ? 'fill-current text-amber-400' : 'text-amber-400'
+                }`}
+              />
+              {bookmarked ? '取消收藏' : '收藏文章'}
+            </button>
+          )}
+
+          {art.cleanTitle && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={() => {
+                safeClose();
+                onSearch(`thread:${art.cleanTitle}`, isHotFeed ? art.board : undefined);
+              }}
+              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+              {isHotFeed ? `在 ${art.board} 搜尋同標題討論串` : '搜尋同標題討論串'}
+            </button>
+          )}
+
+          {authorClean && authorClean !== '-' && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={() => {
+                safeClose();
+                onSearch(`author:${authorClean}`, isHotFeed ? art.board : undefined);
+              }}
+              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <User className="h-4 w-4 shrink-0 text-sky-400" />
+              {isHotFeed
+                ? `在 ${art.board} 搜尋 ${authorClean} 的文章`
+                : `搜尋作者文章 (${authorClean})`}
+            </button>
+          )}
+
+          {shareUrl && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={async () => {
+                safeClose();
+                const res = await shareArticleNative({
+                  title: `${art.title} - ${art.board} | PTT`,
+                  text: `[${art.board}] ${art.title}${resolvedAid ? ` (${resolvedAid})` : ''}`,
+                  url: shareUrl,
+                });
+                if (res === 'copied') {
+                  onNotify('ok', '已複製文章連結');
+                }
+              }}
+              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              分享／複製文章網址
+            </button>
+          )}
+
+          {canBlockAuthor && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={() => {
+                if (authorBlocked) {
+                  onRemoveBlockedAuthor(authorClean);
+                  onNotify('ok', `已將 ${authorClean} 移出黑名單`);
+                } else {
+                  onAddBlockedAuthor(authorClean);
+                  onNotify('ok', `已封鎖作者 ${authorClean}`);
+                }
+                safeClose();
+              }}
+              className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
+            >
+              <Ban className="h-4 w-4 shrink-0" />
+              {authorBlocked
+                ? `將 ${authorClean} 移出黑名單`
+                : `封鎖作者 (${authorClean})`}
+            </button>
+          )}
+
+          {deletableAid && (
+            <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDelete(true);
+                    setDeleteError(null);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-4 w-4 shrink-0" />
+                  刪除文章
+                </button>
+              ) : (
+                <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3">
+                  <p className="text-sm font-semibold text-rose-300">
+                    確定要永久刪除這篇文章？
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    刪除後無法復原（{art.board} · {deletableAid}）
+                  </p>
+                  {deleteError && (
+                    <p className="mt-2 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-300">
+                      {deleteError}
+                    </p>
+                  )}
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingArticle}
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        setDeleteError(null);
+                      }}
+                      className="flex h-10 flex-1 items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-3 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingArticle}
+                      onClick={() => void handleConfirmDelete()}
+                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
+                    >
+                      {deletingArticle ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          {!bbs.isAuthenticated ? '等待自動重連…' : '刪除文章中…'}
+                        </>
+                      ) : (
+                        '確認刪除'
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ArticleList({
   board,
   boardTitle,
@@ -788,7 +1144,6 @@ export function ArticleList({
   onArticleDeleted,
   onNotify,
 }: ArticleListProps) {
-  const bbs = useBbsSession();
   const {
     favorites,
     isFavorite,
@@ -814,9 +1169,6 @@ export function ArticleList({
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
   const [actionSheetArticle, setActionSheetArticle] = useState<ArticleSummary | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deletingArticle, setDeletingArticle] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [localToast, setLocalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
 
@@ -836,6 +1188,8 @@ export function ArticleList({
   const feedKey = `${board}:${effectiveHotMode}:${activeQuery}`;
   const feedKeyRef = useRef(feedKey);
   feedKeyRef.current = feedKey;
+  const activeQueryRef = useRef(activeQuery);
+  activeQueryRef.current = activeQuery;
   const onSelectArticleRef = useRef(onSelectArticle);
   onSelectArticleRef.current = onSelectArticle;
 
@@ -929,8 +1283,6 @@ export function ArticleList({
       }
       const cur = actionSheetArticleRef.current;
       if (cur && cur.board === art.board && cur.id === art.id) return;
-      setConfirmDelete(false);
-      setDeleteError(null);
       setActionSheetArticle(art);
     },
     [armGhostClickGuard],
@@ -941,16 +1293,8 @@ export function ArticleList({
   }, [armGhostClickGuard]);
 
   const closeActionSheet = useCallback(() => {
-    if (deletingArticle) return;
     setActionSheetArticle(null);
-    setConfirmDelete(false);
-    setDeleteError(null);
-  }, [deletingArticle]);
-
-  const articleActionSwipe = useSheetSwipeDismiss({
-    enabled: Boolean(actionSheetArticle) && !deletingArticle,
-    onClose: closeActionSheet,
-  });
+  }, []);
 
   const handleThumbError = useCallback((thumbKey: string) => {
     setBrokenThumbs((prev) => (prev[thumbKey] ? prev : { ...prev, [thumbKey]: true }));
@@ -973,7 +1317,7 @@ export function ArticleList({
     target: feedScrollEl,
     onRefresh: handlePtrRefresh,
     refreshing: ptrRefreshing && loading,
-    enabled: !requiresOver18 && actionSheetArticle === null && !boardPickerOpen,
+    enabled: isVisible && !requiresOver18 && actionSheetArticle === null && !boardPickerOpen,
   });
 
   // Tab order: [0] 我的最愛 | [1] 全站
@@ -1000,6 +1344,7 @@ export function ArticleList({
     canSwipeLeft: effectiveHotMode === 'favorites',
     canSwipeRight: effectiveHotMode === 'all' && hasFavorites,
     enabled:
+      isVisible &&
       isHotFeed &&
       Boolean(onHotModeChange) &&
       !requiresOver18 &&
@@ -1013,6 +1358,7 @@ export function ArticleList({
       : true;
   const effectiveCanSwipeBackToBoards = canSwipeBackToBoards ?? isMobileViewportDefault;
   const boardBackSwipeEnabled =
+    isVisible &&
     !isHotFeed &&
     Boolean(onOpenBoardsDrawer) &&
     effectiveCanSwipeBackToBoards &&
@@ -1049,31 +1395,6 @@ export function ArticleList({
   useBackHandler(isVisible && boardPickerOpen, () => {
     setBoardPickerOpen(false);
   });
-
-  // LIFO priority: Android back dismisses Article Action Bottom Sheet before other overlays
-  useBackHandler(isVisible && actionSheetArticle !== null, () => {
-    if (deletingArticle) return;
-    if (confirmDelete) {
-      setConfirmDelete(false);
-      setDeleteError(null);
-    } else {
-      setActionSheetArticle(null);
-      setDeleteError(null);
-    }
-  });
-
-  useEffect(() => {
-    if (!actionSheetArticle) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deletingArticle) {
-        setActionSheetArticle(null);
-        setConfirmDelete(false);
-        setDeleteError(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [actionSheetArticle, deletingArticle]);
 
   // Release hidden search input focus when navigating away from the list on mobile
   useEffect(() => {
@@ -1122,17 +1443,17 @@ export function ArticleList({
     if (activeQuery) setSearchOpen(true);
   }, [activeQuery]);
 
-  // Reset filters when switching board or hot scope
+  // Reset filters & transient UI state when switching board or hot scope
   React.useEffect(() => {
     setSelectedCategory('__all__');
     setSelectedHotBoard('__all__');
     setBoardPickerOpen(false);
     setLocalHotFilter('');
+    setShowPinned(false);
     setActionSheetArticle(null);
-    setConfirmDelete(false);
-    setDeleteError(null);
-    if (board === HOT_ARTICLES_BOARD) {
+    if (board === HOT_ARTICLES_BOARD || !activeQueryRef.current) {
       setSearchOpen(false);
+      setSearchInput('');
     }
   }, [board, hotMode]);
 
@@ -2160,295 +2481,24 @@ export function ArticleList({
         />
       )}
 
-      {/* Long-Press / Right-Click Article Action Bottom Sheet */}
-      {actionSheetArticle && (() => {
-        const art = actionSheetArticle;
-        const bookmarked = isBookmarked(art.board, art.id);
-        const authorClean = art.author.trim();
-        const accountState = bbs.isAuthenticated
-          ? 'connected'
-          : (bbs.accountState ??
-            (bbs.hasSavedCredentials
-              ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-                ? 'reconnecting'
-                : 'offline_ready'
-              : 'logged_out'));
-        const effectiveUser = bbs.effectiveUsername || bbs.username || null;
-        const isSignedIn = accountState !== 'logged_out';
-        const currentUserLower =
-          isSignedIn && effectiveUser ? effectiveUser.trim().toLowerCase() : '';
-        const isSelfAuthor = Boolean(
-          currentUserLower && authorClean && authorClean.toLowerCase() === currentUserLower,
-        );
-        const canBlockAuthor = Boolean(authorClean && authorClean !== '-' && !isSelfAuthor);
-        const authorBlocked = canBlockAuthor && isBlockedAuthor(authorClean);
-        const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
-        const deletableAid = resolveDeletableArticleAid(
-          art,
-          isSignedIn,
-          effectiveUser,
-        );
-        const shareUrl =
-          art.url ||
-          (isValidArticleId(art.id)
-            ? `https://www.ptt.cc/bbs/${encodeURIComponent(art.board)}/${encodeURIComponent(art.id)}.html`
-            : '');
-
-        const handleConfirmDelete = async () => {
-          if (!deletableAid || deletingArticle) return;
-          setDeletingArticle(true);
-          setDeleteError(null);
-          try {
-            await pttBbsSession.deleteArticle(art.board, deletableAid);
-            setActionSheetArticle(null);
-            setConfirmDelete(false);
-            setDeleteError(null);
-            if (onArticleDeleted) {
-              onArticleDeleted(art.board, art.id);
-            } else {
-              notify('ok', '已刪除文章');
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : '刪除文章失敗，請稍後重試';
-            setDeleteError(msg);
-            notify('err', msg);
-          } finally {
-            setDeletingArticle(false);
-          }
-        };
-
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="文章快捷選單"
-            className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
-            onClick={closeActionSheet}
-          >
-            <div
-              aria-hidden="true"
-              style={articleActionSwipe.backdropStyle}
-              className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-            />
-            <div
-              ref={articleActionSwipe.sheetRef}
-              style={articleActionSwipe.sheetStyle}
-              onClick={(e) => e.stopPropagation()}
-              className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-            >
-              <div
-                {...articleActionSwipe.handleProps}
-                data-sheet-grabber="true"
-                className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-              >
-                <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-              </div>
-
-              <div
-                {...articleActionSwipe.handleProps}
-                className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
-              >
-                <div className="min-w-0 flex-1">
-                  <h2 className="line-clamp-2 text-sm font-bold leading-snug text-[var(--text-primary)]">
-                    {art.title}
-                  </h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
-                    <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
-                      {art.board}
-                    </span>
-                    {authorClean && (
-                      <span className="truncate font-medium text-[var(--text-secondary)]">
-                        {authorClean}
-                      </span>
-                    )}
-                    {art.date && <span className="font-mono-num shrink-0">{art.date}</span>}
-                    {resolvedAid && (
-                      <span className="font-mono-num shrink-0 text-[var(--text-muted)]">{resolvedAid}</span>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={deletingArticle}
-                  onClick={closeActionSheet}
-                  aria-label="關閉文章選單"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div
-                ref={articleActionSwipe.scrollRef}
-                className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
-              >
-                {!art.id.startsWith('optimistic-') && (
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      toggleBookmark({
-                        id: art.id,
-                        board: art.board,
-                        title: art.title,
-                        author: art.author,
-                        date: art.date,
-                      });
-                      closeActionSheet();
-                      notify('ok', bookmarked ? '已取消收藏' : '已收藏文章');
-                    }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <Bookmark
-                      className={`h-4 w-4 shrink-0 ${
-                        bookmarked ? 'fill-current text-amber-400' : 'text-amber-400'
-                      }`}
-                    />
-                    {bookmarked ? '取消收藏' : '收藏文章'}
-                  </button>
-                )}
-
-                {art.cleanTitle && (
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      closeActionSheet();
-                      onSearch(`thread:${art.cleanTitle}`, isHotFeed ? art.board : undefined);
-                    }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
-                    {isHotFeed ? `在 ${art.board} 搜尋同標題討論串` : '搜尋同標題討論串'}
-                  </button>
-                )}
-
-                {authorClean && authorClean !== '-' && (
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      closeActionSheet();
-                      onSearch(`author:${authorClean}`, isHotFeed ? art.board : undefined);
-                    }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <User className="h-4 w-4 shrink-0 text-sky-400" />
-                    {isHotFeed
-                      ? `在 ${art.board} 搜尋 ${authorClean} 的文章`
-                      : `搜尋作者文章 (${authorClean})`}
-                  </button>
-                )}
-
-                {shareUrl && (
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={async () => {
-                      closeActionSheet();
-                      const res = await shareArticleNative({
-                        title: `${art.title} - ${art.board} | PTT`,
-                        text: `[${art.board}] ${art.title}${resolvedAid ? ` (${resolvedAid})` : ''}`,
-                        url: shareUrl,
-                      });
-                      if (res === 'copied') {
-                        notify('ok', '已複製文章連結');
-                      }
-                    }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                    分享／複製文章網址
-                  </button>
-                )}
-
-                {canBlockAuthor && (
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      if (authorBlocked) {
-                        removeBlockedAuthor(authorClean);
-                        notify('ok', `已將 ${authorClean} 移出黑名單`);
-                      } else {
-                        addBlockedAuthor(authorClean);
-                        notify('ok', `已封鎖作者 ${authorClean}`);
-                      }
-                      closeActionSheet();
-                    }}
-                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
-                  >
-                    <Ban className="h-4 w-4 shrink-0" />
-                    {authorBlocked
-                      ? `將 ${authorClean} 移出黑名單`
-                      : `封鎖作者 (${authorClean})`}
-                  </button>
-                )}
-
-                {deletableAid && (
-                  <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
-                    {!confirmDelete ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDelete(true);
-                          setDeleteError(null);
-                        }}
-                        className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
-                      >
-                        <Trash2 className="h-4 w-4 shrink-0" />
-                        刪除文章
-                      </button>
-                    ) : (
-                      <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3">
-                        <p className="text-sm font-semibold text-rose-300">
-                          確定要永久刪除這篇文章？
-                        </p>
-                        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                          刪除後無法復原（{art.board} · {deletableAid}）
-                        </p>
-                        {deleteError && (
-                          <p className="mt-2 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-300">
-                            {deleteError}
-                          </p>
-                        )}
-                        <div className="mt-3 flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={deletingArticle}
-                            onClick={() => {
-                              setConfirmDelete(false);
-                              setDeleteError(null);
-                            }}
-                            className="flex h-10 flex-1 items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-3 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingArticle}
-                            onClick={() => void handleConfirmDelete()}
-                            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
-                          >
-                            {deletingArticle ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                {!bbs.isAuthenticated ? '等待自動重連…' : '刪除文章中…'}
-                              </>
-                            ) : (
-                              '確認刪除'
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* Long-Press / Right-Click Article Action Bottom Sheet (isolated useBbsSession) */}
+      {actionSheetArticle && (
+        <ArticleActionSheet
+          key={`${actionSheetArticle.board}:${actionSheetArticle.id}`}
+          article={actionSheetArticle}
+          isHotFeed={isHotFeed}
+          isVisible={isVisible}
+          bookmarked={isBookmarked(actionSheetArticle.board, actionSheetArticle.id)}
+          isBlockedAuthor={isBlockedAuthor}
+          onToggleBookmark={toggleBookmark}
+          onAddBlockedAuthor={addBlockedAuthor}
+          onRemoveBlockedAuthor={removeBlockedAuthor}
+          onSearch={onSearch}
+          onArticleDeleted={onArticleDeleted}
+          onNotify={notify}
+          onClose={closeActionSheet}
+        />
+      )}
     </div>
   );
 }

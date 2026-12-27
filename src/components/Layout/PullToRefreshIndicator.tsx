@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowDown, ChevronLeft, RefreshCw } from 'lucide-react';
 import type { PullRefreshState } from '../../hooks/useMobileGestures';
 

@@ -10,17 +10,28 @@ import {
   computeDampedPull,
   isScrolledNearBottom,
   shouldTriggerSwipeBack,
+  usePullToRefresh,
   usePullUpToRefresh,
+  useSwipeBack,
   type PullToRefreshResult,
+  type SwipeBackResult,
 } from './useMobileGestures';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeTouchEvent(type: string, x: number, y: number): Event {
-  const evt = new Event(type, { bubbles: true, cancelable: true });
-  const touchList = [{ clientX: x, clientY: y }];
-  Object.defineProperty(evt, 'touches', { value: type === 'touchend' ? [] : touchList });
-  Object.defineProperty(evt, 'changedTouches', { value: touchList });
+function makeTouchEvent(
+  type: string,
+  x: number,
+  y: number,
+  opts: {
+    touches?: Array<{ clientX: number; clientY: number }>;
+    cancelable?: boolean;
+  } = {},
+): Event {
+  const evt = new Event(type, { bubbles: true, cancelable: opts.cancelable ?? true });
+  const touchList = opts.touches ?? (type === 'touchend' ? [] : [{ clientX: x, clientY: y }]);
+  Object.defineProperty(evt, 'touches', { value: touchList });
+  Object.defineProperty(evt, 'changedTouches', { value: [{ clientX: x, clientY: y }] });
   return evt;
 }
 
@@ -160,5 +171,146 @@ describe('usePullUpToRefresh', () => {
     expect(onRefresh).not.toHaveBeenCalled();
 
     harness.unmount();
+  });
+
+  it('resets on multi-touch pinch and ignores Text-node targets inside [data-no-gesture="true"] and .ptt-board-mode', () => {
+    const onRefresh = vi.fn();
+    const harness = mountPullUpHarness(onRefresh);
+
+    Object.defineProperty(harness.el, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(harness.el, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(harness.el, 'scrollTop', { configurable: true, value: 600 });
+
+    // 1. Multi-touch added mid-pull -> resets immediately and lifting 2nd finger does NOT trigger onRefresh
+    act(() => {
+      harness.el.dispatchEvent(makeTouchEvent('touchstart', 180, 500));
+      harness.el.dispatchEvent(makeTouchEvent('touchmove', 180, 340)); // locked & ready
+    });
+    expect(harness.state.state).toBe('ready');
+
+    act(() => {
+      harness.el.dispatchEvent(
+        makeTouchEvent('touchstart', 180, 340, {
+          touches: [
+            { clientX: 180, clientY: 340 },
+            { clientX: 240, clientY: 380 },
+          ],
+        }),
+      );
+      harness.el.dispatchEvent(
+        makeTouchEvent('touchend', 240, 380, {
+          touches: [{ clientX: 180, clientY: 340 }],
+        }),
+      );
+    });
+    expect(harness.state.state).toBe('idle');
+    expect(harness.state.pullDistance).toBe(0);
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // 2. WebKit Text node inside [data-no-gesture="true"] -> ignored
+    const noGesture = document.createElement('div');
+    noGesture.setAttribute('data-no-gesture', 'true');
+    const textNode = document.createTextNode('Interactive label');
+    noGesture.appendChild(textNode);
+    harness.el.appendChild(noGesture);
+
+    act(() => {
+      textNode.dispatchEvent(makeTouchEvent('touchstart', 180, 500));
+      textNode.dispatchEvent(makeTouchEvent('touchmove', 180, 320));
+      textNode.dispatchEvent(makeTouchEvent('touchend', 180, 320));
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // 3. WebKit Text node inside overflowing .ptt-board-mode -> ignored
+    const ansiBlock = document.createElement('div');
+    ansiBlock.className = 'ptt-board-mode';
+    Object.defineProperty(ansiBlock, 'scrollWidth', { configurable: true, value: 800 });
+    Object.defineProperty(ansiBlock, 'clientWidth', { configurable: true, value: 360 });
+    const ansiText = document.createTextNode('ANSI line');
+    ansiBlock.appendChild(ansiText);
+    harness.el.appendChild(ansiBlock);
+
+    act(() => {
+      ansiText.dispatchEvent(makeTouchEvent('touchstart', 180, 500));
+      ansiText.dispatchEvent(makeTouchEvent('touchmove', 180, 320));
+      ansiText.dispatchEvent(makeTouchEvent('touchend', 180, 320));
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    harness.unmount();
+  });
+});
+
+describe('usePullToRefresh & useSwipeBack hardening', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('prevents cross-gesture dual-lock when defaultPrevented is set and handles multi-touch & non-cancelable events', () => {
+    const onRefresh = vi.fn();
+    const onBack = vi.fn();
+    let ptrState: PullToRefreshResult = { pullDistance: 0, state: 'idle', isDragging: false };
+    let swipeState: SwipeBackResult = { offsetX: 0, progress: 0, isSwiping: false };
+    let outerEl: HTMLDivElement | null = null;
+    let innerEl: HTMLDivElement | null = null;
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+
+    function NestedHarness() {
+      const [outer, setOuter] = useState<HTMLDivElement | null>(null);
+      const [inner, setInner] = useState<HTMLDivElement | null>(null);
+      outerEl = outer;
+      innerEl = inner;
+      swipeState = useSwipeBack({ target: outer, onBack });
+      ptrState = usePullToRefresh({ target: inner, onRefresh });
+      return React.createElement(
+        'div',
+        { ref: setOuter },
+        React.createElement('div', { ref: setInner }),
+      );
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    act(() => {
+      root.render(React.createElement(NestedHarness));
+    });
+
+    // Diagonal pull-down-right: inner PTR locks at 6px and calls preventDefault -> outer swipe-back must NOT dual-lock!
+    act(() => {
+      innerEl!.dispatchEvent(makeTouchEvent('touchstart', 50, 100));
+      innerEl!.dispatchEvent(makeTouchEvent('touchmove', 65, 130)); // dy=30, dx=15 -> PTR locks and calls preventDefault
+      innerEl!.dispatchEvent(makeTouchEvent('touchmove', 180, 160));
+    });
+    expect(ptrState.isDragging).toBe(true);
+    expect(swipeState.isSwiping).toBe(false);
+
+    // Multi-touch cancels active PTR cleanly without calling onRefresh
+    act(() => {
+      innerEl!.dispatchEvent(
+        makeTouchEvent('touchmove', 180, 260, {
+          touches: [
+            { clientX: 180, clientY: 260 },
+            { clientX: 220, clientY: 300 },
+          ],
+        }),
+      );
+      innerEl!.dispatchEvent(makeTouchEvent('touchend', 180, 260));
+    });
+    expect(ptrState.isDragging).toBe(false);
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Non-cancelable touchmove during swipe-back does not throw and respects cancelable guard
+    act(() => {
+      outerEl!.dispatchEvent(makeTouchEvent('touchstart', 40, 200));
+      outerEl!.dispatchEvent(makeTouchEvent('touchmove', 140, 204, { cancelable: false }));
+      outerEl!.dispatchEvent(makeTouchEvent('touchend', 140, 204));
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+    container.remove();
   });
 });

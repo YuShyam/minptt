@@ -1,6 +1,6 @@
 {
   "name": "minptt",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "private": true,
   "type": "module",
   "description": "MinPtt — 零廣告、開源跨平台 PTT PWA（Web / Android / iOS / 平板）",
@@ -14,7 +14,7 @@
     "build:demo": "tsc --noEmit && VITE_DEMO_MODE=true VITE_DEMO_CHANNEL=stable VITE_ENABLE_SELF_UPDATE=false VITE_BASE_PATH=/minptt/demo/ VITE_OUT_DIR=dist-demo vite build",
     "build:demo:nightly": "tsc --noEmit && VITE_DEMO_MODE=true VITE_DEMO_CHANNEL=nightly VITE_NIGHTLY_BUILD=true VITE_ENABLE_SELF_UPDATE=false VITE_BASE_PATH=/minptt/demo/nightly/ VITE_OUT_DIR=dist-demo-nightly vite build",
     "build:pages": "npm run demo:snapshot && npm run build:demo && npm run build:demo:nightly && MINPTT_REQUIRE_DEMO=1 node scripts/build-site.mjs",
-    "build:mobile": "VITE_MOBILE_BUILD=1 tsc --noEmit && VITE_MOBILE_BUILD=1 vite build",
+    "build:mobile": "tsc --noEmit && VITE_MOBILE_BUILD=1 vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "build:site": "node scripts/build-site.mjs",
     "icons": "node scripts/generate-icons.mjs",

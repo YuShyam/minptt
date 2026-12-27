@@ -3,6 +3,7 @@ import { Download, Eye, EyeOff, KeyRound, Loader2, LogOut, RefreshCw, ShieldChec
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
+import { useBackHandler } from '../../lib/backButton';
 import { isNativeApp } from '../../native/pttNative';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -73,6 +74,11 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const sheetSwipe = useSheetSwipeDismiss({
     enabled: open && !isBusy,
     onClose,
+  });
+
+  useBackHandler(open, () => {
+    if (!isBusy) onClose();
+    return true;
   });
 
   useEffect(() => {

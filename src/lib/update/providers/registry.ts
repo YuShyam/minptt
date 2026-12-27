@@ -68,14 +68,6 @@ export function unregisterUpdateProvider(providerId: string): void {
   }
 }
 
-export function getUpdateProvider(providerId: string): UpdateProvider | undefined {
-  return providerRegistry.get(providerId);
-}
-
-export function getRegisteredUpdateProviders(): ReadonlyMap<string, UpdateProvider> {
-  return providerRegistry;
-}
-
 /**
  * Resolves the active `UpdateProvider` for the current build/channel configuration.
  *

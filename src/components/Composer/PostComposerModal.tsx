@@ -87,9 +87,12 @@ export function PostComposerModal({
       : `Re: ${target.originalTitle}`;
   }, [target]);
 
+  const skipFlushOnUnmountRef = useRef(false);
+
   // Restore saved draft whenever composer opens for a target
   useEffect(() => {
     if (!target) return;
+    skipFlushOnUnmountRef.current = false;
     setError(null);
     setSubmitting(false);
     setConfirmCloseDraft(false);
@@ -146,7 +149,7 @@ export function PostComposerModal({
 
   const flushDraftRef = useRef<() => void>(() => {});
   const flushDraftSync = useCallback(() => {
-    if (!target) return;
+    if (!target || skipFlushOnUnmountRef.current) return;
     const key = getDraftKey(target);
     try {
       if (hasDraftContent) {
@@ -242,6 +245,7 @@ export function PostComposerModal({
   const displayUser = effectiveUser || 'PTT 帳號';
 
   const handleClearDraft = () => {
+    skipFlushOnUnmountRef.current = true;
     try {
       window.localStorage.removeItem(getDraftKey(target));
     } catch {
@@ -294,6 +298,7 @@ export function PostComposerModal({
           body: bodyToSubmit,
         });
       }
+      skipFlushOnUnmountRef.current = true;
       try {
         window.localStorage.removeItem(getDraftKey(target));
       } catch {
@@ -543,7 +548,10 @@ export function PostComposerModal({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setCategory((cur) => (cur === cat ? '' : cat))}
+                    onClick={() => {
+                      skipFlushOnUnmountRef.current = false;
+                      setCategory((cur) => (cur === cat ? '' : cat));
+                    }}
                     className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
                       category === cat
                         ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)]'
@@ -571,7 +579,10 @@ export function PostComposerModal({
             <input
               type="text"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                skipFlushOnUnmountRef.current = false;
+                setTitle(e.target.value);
+              }}
               placeholder={isReply ? '文章標題' : '輸入文章標題...'}
               disabled={submitting}
               className="min-w-0 flex-1 bg-transparent text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
@@ -588,7 +599,10 @@ export function PostComposerModal({
           {/* Reply Quote Toggle */}
           {isReply && (
             <div
-              onClick={() => setQuoteOriginal((v) => !v)}
+              onClick={() => {
+                skipFlushOnUnmountRef.current = false;
+                setQuoteOriginal((v) => !v);
+              }}
               className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-2.5 transition active:bg-[var(--bg-hover)]"
             >
               <span className="text-xs text-[var(--text-secondary)]">
@@ -601,6 +615,7 @@ export function PostComposerModal({
                 aria-label="送出時自動附加原文引文"
                 onClick={(e) => {
                   e.stopPropagation();
+                  skipFlushOnUnmountRef.current = false;
                   setQuoteOriginal((v) => !v);
                 }}
                 className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${
@@ -619,7 +634,10 @@ export function PostComposerModal({
           {/* Body Textarea */}
           <textarea
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              skipFlushOnUnmountRef.current = false;
+              setBody(e.target.value);
+            }}
             placeholder={
               isReply
                 ? '寫下你的回文內容（支援自動保存草稿）...'

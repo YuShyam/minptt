@@ -117,12 +117,14 @@ export class PttBbsSession {
   private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
     null;
   private version = 0;
+  private cachedSnapshot: BbsSnapshot | null = null;
   private screenRevision = 0;
   private listeners = new Set<Listener>();
   private screenWaiters: Array<{
     onUpdate: () => void;
     onAbort: (err: Error) => void;
   }> = [];
+  private pendingConnectReject: ((err: Error) => void) | null = null;
   private opLock = false;
   private opQueue: Promise<void> = Promise.resolve();
   private inFlightMailList: Promise<MailSummary[]> | null = null;
@@ -181,6 +183,9 @@ export class PttBbsSession {
   }
 
   getSnapshot(): BbsSnapshot {
+    if (this.cachedSnapshot && this.cachedSnapshot.version === this.version) {
+      return this.cachedSnapshot;
+    }
     const isReconnecting =
       this.hasSavedCredentials &&
       !this.authenticated &&
@@ -194,7 +199,7 @@ export class PttBbsSession {
         : isReconnecting
           ? 'reconnecting'
           : 'offline_ready';
-    return {
+    const snap: BbsSnapshot = {
       status: this.status,
       isAuthenticated: this.authenticated,
       isBusy: this.status === 'busy',
@@ -208,6 +213,8 @@ export class PttBbsSession {
       hasSavedCredentials: this.hasSavedCredentials,
       version: this.version,
     };
+    this.cachedSnapshot = snap;
+    return snap;
   }
 
   subscribe(listener: Listener): () => void {
@@ -229,14 +236,19 @@ export class PttBbsSession {
     return this.username || this.savedUsername;
   }
 
+  private isSameUser(a: string | null, b: string | null): boolean {
+    return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+  }
+
+  private assertAuthEpoch(epoch: number): void {
+    if (epoch !== this.authEpoch) {
+      throw new Error('登入已取消');
+    }
+  }
+
   getCachedFavorites(): string[] | null {
     const owner = this.getEffectiveUser();
-    if (
-      !owner ||
-      !this.cachedFavoritesOwner ||
-      this.cachedFavoritesOwner.toLowerCase() !== owner.toLowerCase() ||
-      this.cachedFavorites === null
-    ) {
+    if (!this.isSameUser(this.cachedFavoritesOwner, owner) || this.cachedFavorites === null) {
       return null;
     }
     return [...this.cachedFavorites];
@@ -250,11 +262,7 @@ export class PttBbsSession {
 
   getCachedMailList(): { mails: MailSummary[]; updatedAt: number } {
     const owner = this.getEffectiveUser();
-    if (
-      !owner ||
-      !this.cachedMailOwner ||
-      this.cachedMailOwner.toLowerCase() !== owner.toLowerCase()
-    ) {
+    if (!this.isSameUser(this.cachedMailOwner, owner)) {
       return { mails: [], updatedAt: 0 };
     }
     return { mails: this.cachedMailList, updatedAt: this.cachedMailUpdatedAt };
@@ -262,11 +270,7 @@ export class PttBbsSession {
 
   getCachedMailDetail(index: number): MailDetail | null {
     const owner = this.getEffectiveUser();
-    if (
-      !owner ||
-      !this.cachedMailOwner ||
-      this.cachedMailOwner.toLowerCase() !== owner.toLowerCase()
-    ) {
+    if (!this.isSameUser(this.cachedMailOwner, owner)) {
       return null;
     }
     return this.cachedMailDetails.get(index) ?? null;
@@ -429,7 +433,7 @@ export class PttBbsSession {
       return this.autoLoginPromise;
     }
 
-    const epoch = this.authEpoch;
+    const epoch = ++this.authEpoch;
     this.autoLoginSilent = silent;
     let currentPromise!: Promise<boolean>;
     currentPromise = (async () => {
@@ -476,12 +480,14 @@ export class PttBbsSession {
         if (epoch !== this.authEpoch || this.autoLoginSuppressed) {
           return false;
         }
-        if (this.autoLoginSilent && this.status === 'error') {
-          this.setStatus(
-            'disconnected',
-            this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
-          );
-        } else if (!this.autoLoginSilent && this.status !== 'error') {
+        if (this.autoLoginSilent) {
+          if (this.status === 'error' || this.statusMessage === '正在自動重連 PTT…') {
+            this.setStatus(
+              'disconnected',
+              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
+            );
+          }
+        } else if (this.status !== 'error') {
           const msg =
             err instanceof Error && err.message ? err.message : '自動重連失敗，請稍後再試';
           this.setStatus('error', '重連失敗', msg);
@@ -563,17 +569,19 @@ export class PttBbsSession {
     throw new Error('請先登入 PTT 帳號');
   }
 
-  async connect(): Promise<void> {
+  async connect(opts: { forceReconnect?: boolean; expectedEpoch?: number } = {}): Promise<void> {
+    const epoch = opts.expectedEpoch ?? this.authEpoch;
     if (isNativeApp()) {
-      if (this.nativeConnected) return;
-      await this.connectNative();
+      if (!opts.forceReconnect && this.nativeConnected) return;
+      await this.connectNative(epoch);
       return;
     }
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (!opts.forceReconnect && this.ws && this.ws.readyState === WebSocket.OPEN) {
       return;
     }
     this.teardownTransportOnly();
+    this.assertAuthEpoch(epoch);
     this.screen.reset();
     this.decoder.reset();
     this.setStatus('connecting', '正在連線至 PTT...');
@@ -583,20 +591,65 @@ export class PttBbsSession {
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
+      let settled = false;
+
+      const cancelConnect = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (this.pendingConnectReject === cancelConnect) {
+          this.pendingConnectReject = null;
+        }
+        reject(err);
+      };
+      this.pendingConnectReject = cancelConnect;
 
       const timeout = setTimeout(() => {
-        ws.close();
-        this.setStatus('error', '連線逾時', '無法連上 PTT 中繼伺服器，請確認後端服務運行中');
+        if (settled || this.ws !== ws) return;
+        settled = true;
+        if (this.pendingConnectReject === cancelConnect) {
+          this.pendingConnectReject = null;
+        }
+        this.ws = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        if (epoch === this.authEpoch) {
+          this.setStatus('error', '連線逾時', '無法連上 PTT 中繼伺服器，請確認後端服務運行中');
+        }
         reject(new Error('連線逾時'));
       }, 12_000);
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         clearTimeout(timeout);
+        if (this.pendingConnectReject === cancelConnect) {
+          this.pendingConnectReject = null;
+        }
+        if (epoch !== this.authEpoch) {
+          if (!settled) {
+            settled = true;
+            this.ws = null;
+            try {
+              ws.close(1000, 'Stale connection');
+            } catch {
+              // ignore
+            }
+            reject(new Error('登入已取消'));
+          }
+          return;
+        }
         this.setStatus('connected_guest', '已連線至 PTT，等待登入畫面...');
-        resolve();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         const bytes =
           event.data instanceof ArrayBuffer
             ? new Uint8Array(event.data)
@@ -605,30 +658,55 @@ export class PttBbsSession {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         clearTimeout(timeout);
-        if (this.status === 'connecting') {
-          this.setStatus('error', '連線失敗', 'WebSocket 中繼連線失敗');
+        if (!settled) {
+          settled = true;
+          if (this.pendingConnectReject === cancelConnect) {
+            this.pendingConnectReject = null;
+          }
+          this.ws = null;
+          if (epoch === this.authEpoch) {
+            this.setStatus('error', '連線失敗', 'WebSocket 中繼連線失敗');
+          }
           reject(new Error('WebSocket 連線失敗'));
         }
       };
 
       ws.onclose = () => {
         clearTimeout(timeout);
-        if (this.ws === ws) {
+        const isCurrent = this.ws === ws;
+        if (isCurrent) {
           this.ws = null;
           this.opLock = false;
-          if (this.status !== 'error') {
+          if (!settled) {
+            settled = true;
+            if (this.pendingConnectReject === cancelConnect) {
+              this.pendingConnectReject = null;
+            }
+            if (epoch === this.authEpoch && this.status !== 'error') {
+              this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線');
+            }
+            reject(new Error('連線已關閉'));
+          } else if (this.status !== 'error') {
             this.setStatus('disconnected', '已中斷與 PTT 的連線');
           }
           this.abortWaiters('與 PTT 的連線已中斷');
+        } else if (!settled) {
+          settled = true;
+          if (this.pendingConnectReject === cancelConnect) {
+            this.pendingConnectReject = null;
+          }
+          reject(new Error('連線已關閉'));
         }
       };
     });
   }
 
-  private async connectNative(): Promise<void> {
+  private async connectNative(epoch: number): Promise<void> {
     this.teardownTransportOnly();
     await this.clearNativeListeners();
+    this.assertAuthEpoch(epoch);
     this.screen.reset();
     this.decoder.reset();
     this.setStatus(
@@ -638,18 +716,40 @@ export class PttBbsSession {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+
+      const cancelConnect = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (this.pendingConnectReject === cancelConnect) {
+          this.pendingConnectReject = null;
+        }
+        reject(err);
+      };
+      this.pendingConnectReject = cancelConnect;
+
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
+        if (this.pendingConnectReject === cancelConnect) {
+          this.pendingConnectReject = null;
+        }
         this.nativeConnected = false;
         PttNative.wsClose().catch(() => {});
-        this.setStatus('error', '連線逾時', '連線至 PTT 逾時，請確認網路連線');
+        void this.clearNativeListeners();
+        if (epoch === this.authEpoch) {
+          this.setStatus('error', '連線逾時', '連線至 PTT 逾時，請確認網路連線');
+        }
         reject(new Error('連線逾時'));
       }, 12_000);
 
       Promise.all([
         PttNative.addListener('wsOpen', () => {
+          if (epoch !== this.authEpoch) return;
           clearTimeout(timeout);
+          if (this.pendingConnectReject === cancelConnect) {
+            this.pendingConnectReject = null;
+          }
           this.nativeConnected = true;
           this.setStatus(
             'connected_guest',
@@ -661,17 +761,23 @@ export class PttBbsSession {
           }
         }),
         PttNative.addListener('wsMessage', (ev) => {
+          if (epoch !== this.authEpoch) return;
           if (ev?.dataBase64) {
             this.handleIncomingBytes(base64ToBytes(ev.dataBase64));
           }
         }),
         PttNative.addListener('wsError', (ev) => {
+          if (epoch !== this.authEpoch) return;
           clearTimeout(timeout);
           const msg = ev?.message || '連線發生網路錯誤';
           this.nativeConnected = false;
           this.opLock = false;
           if (!settled) {
             settled = true;
+            if (this.pendingConnectReject === cancelConnect) {
+              this.pendingConnectReject = null;
+            }
+            void this.clearNativeListeners();
             this.setStatus('error', '連線失敗', msg);
             reject(new Error(msg));
           } else {
@@ -683,11 +789,16 @@ export class PttBbsSession {
           this.abortWaiters(msg);
         }),
         PttNative.addListener('wsClose', () => {
+          if (epoch !== this.authEpoch) return;
           clearTimeout(timeout);
           this.nativeConnected = false;
           this.opLock = false;
           if (!settled) {
             settled = true;
+            if (this.pendingConnectReject === cancelConnect) {
+              this.pendingConnectReject = null;
+            }
+            void this.clearNativeListeners();
             this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線');
             reject(new Error('連線已關閉'));
           } else if (this.status !== 'error') {
@@ -700,6 +811,20 @@ export class PttBbsSession {
         }),
       ])
         .then((handles) => {
+          if (epoch !== this.authEpoch || settled) {
+            for (const h of handles) {
+              void h.remove().catch(() => {});
+            }
+            if (!settled) {
+              clearTimeout(timeout);
+              settled = true;
+              if (this.pendingConnectReject === cancelConnect) {
+                this.pendingConnectReject = null;
+              }
+              reject(new Error('登入已取消'));
+            }
+            return;
+          }
           this.nativeHandles.push(...handles);
           return PttNative.wsConnect({
             url: PTT_DIRECT_WSS,
@@ -708,10 +833,17 @@ export class PttBbsSession {
         })
         .catch((err) => {
           clearTimeout(timeout);
+          this.nativeConnected = false;
+          void this.clearNativeListeners();
           if (!settled) {
             settled = true;
+            if (this.pendingConnectReject === cancelConnect) {
+              this.pendingConnectReject = null;
+            }
             const msg = err instanceof Error ? err.message : '無法啟動原生連線';
-            this.setStatus('error', '連線失敗', msg);
+            if (epoch === this.authEpoch) {
+              this.setStatus('error', '連線失敗', msg);
+            }
             reject(new Error(msg));
           }
         });
@@ -720,6 +852,8 @@ export class PttBbsSession {
 
   private teardownTransportOnly(): void {
     this.stopKeepalive();
+    const cancelConnect = this.pendingConnectReject;
+    this.pendingConnectReject = null;
     if (isNativeApp()) {
       this.nativeConnected = false;
       PttNative.wsClose().catch(() => {});
@@ -732,6 +866,9 @@ export class PttBbsSession {
       } catch {
         // ignore
       }
+    }
+    if (cancelConnect) {
+      cancelConnect(new Error('連線已中斷'));
     }
     this.abortWaiters('與 PTT 的連線已中斷');
   }
@@ -861,20 +998,22 @@ export class PttBbsSession {
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  private async finalizeSavedCredentials(): Promise<void> {
+  private async finalizeSavedCredentials(epoch: number): Promise<void> {
     const pending = this.pendingRememberCreds;
     this.pendingRememberCreds = null;
-    if (!pending || !this.authenticated || !isNativeApp()) return;
+    if (!pending || !this.authenticated || !isNativeApp() || epoch !== this.authEpoch) return;
     if (pending.remember) {
       await PttNative.saveCredentials({
         username: pending.username,
         password: pending.password,
       }).catch(() => {});
+      if (epoch !== this.authEpoch || !this.authenticated) return;
       this.hasSavedCredentials = true;
       this.persistSavedUsername(pending.username);
       this.emit();
     } else {
       await PttNative.clearCredentials().catch(() => {});
+      if (epoch !== this.authEpoch || !this.authenticated) return;
       this.hasSavedCredentials = false;
       this.persistSavedUsername(null);
       this.emit();
@@ -892,6 +1031,10 @@ export class PttBbsSession {
       throw new Error('請輸入帳號與密碼');
     }
 
+    const epoch = opts.isAutoLogin && this.autoLoginPromise ? this.authEpoch : ++this.authEpoch;
+    if (!opts.isAutoLogin) {
+      this.autoLoginPromise = null;
+    }
     this.autoLoginSuppressed = false;
     const remember = opts.remember ?? true;
     this.pendingRememberCreds = isNativeApp()
@@ -899,13 +1042,15 @@ export class PttBbsSession {
       : null;
 
     try {
-      await this.connect();
+      await this.connect({ forceReconnect: true, expectedEpoch: epoch });
+      this.assertAuthEpoch(epoch);
       this.setStatus(
         'logging_in',
         opts.isAutoLogin ? '正在自動重連 PTT…' : '等待 PTT 帳號提示...',
       );
 
       await this.waitForCondition((t) => t.includes('請輸入代號') || t.includes('guest'), 10_000);
+      this.assertAuthEpoch(epoch);
 
       // Trailing comma instructs PTT to switch output stream to UTF-8
       this.decoder.armAutoUtf8Switch();
@@ -919,6 +1064,7 @@ export class PttBbsSession {
         (t) => t.includes('請輸入您的密碼') || t.includes('無此帳號') || t.includes('系統過載'),
         8_000,
       );
+      this.assertAuthEpoch(epoch);
 
       if (afterUser.includes('無此帳號')) {
         this.pendingRememberCreds = null;
@@ -941,15 +1087,17 @@ export class PttBbsSession {
       const beforePass = this.screen.getPlainText();
       const beforePassRev = this.screenRevision;
       this.sendRaw(`${password}\r`);
-      if (this.cachedFavoritesOwner && this.cachedFavoritesOwner !== cleanId) {
+      if (this.cachedFavoritesOwner && !this.isSameUser(this.cachedFavoritesOwner, cleanId)) {
         this.clearFavoritesCache();
       }
-      if (this.cachedMailOwner && this.cachedMailOwner !== cleanId) {
+      if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, cleanId)) {
         this.clearMailCache();
       }
       this.username = cleanId;
       await this.waitForScreenUpdate(beforePass, 4_000, beforePassRev);
-      await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate));
+      this.assertAuthEpoch(epoch);
+      await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate), { epoch });
+      this.assertAuthEpoch(epoch);
 
       try {
         window.localStorage.setItem(LAST_USER_STORAGE_KEY, cleanId);
@@ -958,15 +1106,17 @@ export class PttBbsSession {
       }
 
       if (this.authenticated) {
-        await this.finalizeSavedCredentials();
+        await this.finalizeSavedCredentials(epoch);
         void trackBbsAction(action, 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction(action, 'error', 'needs_2fa');
       }
     } catch (err) {
-      this.pendingRememberCreds = null;
-      this.failIfStillLoggingIn(err, '登入失敗，請稍後重試');
-      void trackBbsAction(action, 'error', classifyBbsError(err));
+      if (epoch === this.authEpoch) {
+        this.pendingRememberCreds = null;
+        this.failIfStillLoggingIn(err, '登入失敗，請稍後重試');
+        void trackBbsAction(action, 'error', classifyBbsError(err));
+      }
       throw err;
     }
   }
@@ -980,21 +1130,26 @@ export class PttBbsSession {
 
   async respondKickDuplicate(kick: boolean): Promise<void> {
     if (this.status !== 'needs_kick_confirm') return;
+    const epoch = this.authEpoch;
     const before = this.screen.getPlainText();
     const beforeRev = this.screenRevision;
     this.setStatus('logging_in', kick ? '正在剔除其他重複登入...' : '保留其他連線並繼續登入...');
     this.sendRaw(kick ? 'y\r' : 'n\r');
     try {
       await this.waitForScreenUpdate(before, 4_000, beforeRev);
-      await this.continuePostLoginFlow(false, { initialSentDuplicate: true });
+      this.assertAuthEpoch(epoch);
+      await this.continuePostLoginFlow(false, { initialSentDuplicate: true, epoch });
+      this.assertAuthEpoch(epoch);
       if (this.authenticated) {
-        await this.finalizeSavedCredentials();
+        await this.finalizeSavedCredentials(epoch);
         void trackBbsAction('login', 'ok');
       }
     } catch (err) {
-      this.pendingRememberCreds = null;
-      this.failIfStillLoggingIn(err, '處理重複登入失敗，請稍後重試');
-      void trackBbsAction('login', 'error', classifyBbsError(err));
+      if (epoch === this.authEpoch) {
+        this.pendingRememberCreds = null;
+        this.failIfStillLoggingIn(err, '處理重複登入失敗，請稍後重試');
+        void trackBbsAction('login', 'error', classifyBbsError(err));
+      }
       throw err;
     }
   }
@@ -1003,28 +1158,34 @@ export class PttBbsSession {
     if (this.status !== 'needs_2fa') return;
     const trimmed = code.trim();
     if (!trimmed) return;
+    const epoch = this.authEpoch;
     const before = this.screen.getPlainText();
     const beforeRev = this.screenRevision;
     this.setStatus('logging_in', '提交兩步驟驗證碼...');
     this.sendRaw(`${trimmed}\r`);
     try {
       await this.waitForScreenUpdate(before, 4_000, beforeRev);
+      this.assertAuthEpoch(epoch);
       await this.continuePostLoginFlow(false, {
         initialSubmitted2fa: true,
         before2faText: before,
         before2faRev: beforeRev,
         submitted2faCode: trimmed,
+        epoch,
       });
+      this.assertAuthEpoch(epoch);
       if (this.authenticated) {
-        await this.finalizeSavedCredentials();
+        await this.finalizeSavedCredentials(epoch);
         void trackBbsAction('login', 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction('login', 'error', 'needs_2fa');
       }
     } catch (err) {
-      this.pendingRememberCreds = null;
-      this.failIfStillLoggingIn(err, '兩步驟驗證失敗，請稍後重試');
-      void trackBbsAction('login', 'error', classifyBbsError(err));
+      if (epoch === this.authEpoch) {
+        this.pendingRememberCreds = null;
+        this.failIfStillLoggingIn(err, '兩步驟驗證失敗，請稍後重試');
+        void trackBbsAction('login', 'error', classifyBbsError(err));
+      }
       throw err;
     }
   }
@@ -1083,8 +1244,10 @@ export class PttBbsSession {
       before2faText?: string;
       before2faRev?: number;
       submitted2faCode?: string;
+      epoch?: number;
     } = {},
   ): Promise<void> {
+    const epoch = opts.epoch ?? this.authEpoch;
     let sentDuplicate = Boolean(opts.initialSentDuplicate);
     let submitted2fa = Boolean(opts.initialSubmitted2fa);
     const before2faText = opts.before2faText;
@@ -1113,6 +1276,7 @@ export class PttBbsSession {
     };
 
     for (let step = 0; step < 15; step++) {
+      this.assertAuthEpoch(epoch);
       const text = await this.waitForCondition(
         (t) =>
           t.includes('【主功能表】') ||
@@ -1128,6 +1292,7 @@ export class PttBbsSession {
           (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
         9_000,
       );
+      this.assertAuthEpoch(epoch);
 
       if (text.includes('密碼不對')) {
         this.username = null;
@@ -1311,6 +1476,9 @@ export class PttBbsSession {
         this.sendRaw(KEY_CTRL_C);
       } else if (isPushConfirmPrompt(lines)) {
         this.sendRaw('n\r');
+      } else if (isNewMultilineCommentScreen(lines)) {
+        // Ctrl-C aborts the 2026 multiline comment editor cleanly without submitting
+        this.sendRaw(KEY_CTRL_C);
       } else if (isPushTextInputPrompt(lines)) {
         // Blank Enter cancels classic push cleanly back to board list
         this.sendRaw('\r');
@@ -1804,7 +1972,7 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+        if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
           if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
             this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
           }
@@ -1846,7 +2014,7 @@ export class PttBbsSession {
 
         if (!matchedEntry || !matchedEntry.board) {
           await this.ensureMainMenu().catch(() => {});
-          if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+          if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
             this.cachedFavorites = this.cachedFavorites.filter(
               (b) => b.toLowerCase() !== targetLower,
             );
@@ -1883,7 +2051,7 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+        if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
           this.cachedFavorites = this.cachedFavorites.filter(
             (b) => b.toLowerCase() !== targetLower,
           );
@@ -2833,7 +3001,7 @@ export class PttBbsSession {
               throw new Error(restriction);
             }
 
-            const bottomLine = promptLines[23] || promptLines[22] || '';
+            const bottomLine = getBottomPromptText(promptLines);
 
             // Path A: PTT 2026 multiline comment system (direct or via 只留言 rating prompt)
             if (isNewMultilineCommentScreen(promptLines) || bottomLine.includes('只留言')) {
@@ -2899,8 +3067,6 @@ export class PttBbsSession {
         void trackBbsAction('push', 'ok');
         return sentLinesTotal;
       } catch (err) {
-        this.sendRaw(`${KEY_LEFT}${KEY_LEFT}`);
-        await this.delay(180);
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('push', 'error', classifyBbsError(err));
         throw err;
@@ -2983,7 +3149,7 @@ export class PttBbsSession {
         // Preserve previously loaded older mails strictly below the newly fetched range,
         // and never resurrect stale entries if cache was invalidated by deleteMail().
         if (
-          this.cachedMailOwner === this.username &&
+          this.isSameUser(this.cachedMailOwner, this.username) &&
           this.cachedMailUpdatedAt > 0 &&
           Number.isFinite(minIdx)
         ) {

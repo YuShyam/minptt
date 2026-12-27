@@ -259,11 +259,98 @@ function makeArticleKey(board: string, id: string): string {
   return `${board.toLowerCase()}:${id}`;
 }
 
+const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
+const VALID_FONT_SIZES = new Set<FontSizeScale>(['sm', 'md', 'lg', 'xl']);
+
+function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BookmarkedArticle[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const board = typeof rec.board === 'string' ? rec.board.trim() : '';
+    if (!id || !board) continue;
+    out.push({
+      id,
+      board,
+      title: typeof rec.title === 'string' ? rec.title : '',
+      author: typeof rec.author === 'string' ? rec.author : '',
+      date: typeof rec.date === 'string' ? rec.date : '',
+      savedAt: typeof rec.savedAt === 'number' && Number.isFinite(rec.savedAt) ? rec.savedAt : 0,
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function sanitizeHistory(raw: unknown): ReadingHistoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ReadingHistoryEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const board = typeof rec.board === 'string' ? rec.board.trim() : '';
+    if (!id || !board) continue;
+    out.push({
+      id,
+      board,
+      title: typeof rec.title === 'string' ? rec.title : '',
+      author: typeof rec.author === 'string' ? rec.author : '',
+      date: typeof rec.date === 'string' ? rec.date : '',
+      visitedAt:
+        typeof rec.visitedAt === 'number' && Number.isFinite(rec.visitedAt) ? rec.visitedAt : 0,
+    });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function persistStateToStorage(stateToSave: PersistedState): boolean {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
+    return true;
+  } catch {
+    // QuotaExceededError recovery: evict expendable SWR cache keys and retry once.
+    try {
+      const swrKeys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith('minptt_swr_')) {
+          swrKeys.push(k);
+        }
+      }
+      for (const k of swrKeys) {
+        window.localStorage.removeItem(k);
+      }
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
+      return true;
+    } catch {
+      try {
+        const compact: PersistedState = {
+          ...stateToSave,
+          history: stateToSave.history.slice(0, 30),
+          readIds: Object.fromEntries(Object.entries(stateToSave.readIds).slice(-120)),
+          lastReadFloors: Object.fromEntries(
+            Object.entries(stateToSave.lastReadFloors).slice(-80),
+          ),
+        };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+}
+
 function loadState(): PersistedState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_STATE;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    const parsed = JSON.parse(raw) as Partial<PersistedState> | null;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE;
 
     // Normalize legacy mixed-case readIds keys to lowercase board keys
     const normalizedReadIds: Record<string, number> = {};
@@ -275,6 +362,9 @@ function loadState(): PersistedState {
         normalizedReadIds[key] = Math.max(normalizedReadIds[key] ?? 0, v);
       }
     }
+    const readEntries = Object.entries(normalizedReadIds);
+    const cappedReadIds =
+      readEntries.length > 600 ? Object.fromEntries(readEntries.slice(-400)) : normalizedReadIds;
 
     const normalizedFloors: Record<string, number> = {};
     if (parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object') {
@@ -285,6 +375,9 @@ function loadState(): PersistedState {
         normalizedFloors[key] = Math.max(normalizedFloors[key] ?? 0, v);
       }
     }
+    const floorEntries = Object.entries(normalizedFloors);
+    const cappedFloors =
+      floorEntries.length > 350 ? Object.fromEntries(floorEntries.slice(-240)) : normalizedFloors;
 
     const rawPttOwner =
       typeof parsed.pttFavoritesOwner === 'string' && parsed.pttFavoritesOwner.trim().length > 0
@@ -296,24 +389,49 @@ function loadState(): PersistedState {
         : null;
     const pttFavoritesOwner = pttFavorites !== null ? rawPttOwner : null;
 
+    const rawSettings: Partial<Record<keyof AppSettings, unknown>> =
+      parsed.settings && typeof parsed.settings === 'object'
+        ? (parsed.settings as Partial<Record<keyof AppSettings, unknown>>)
+        : {};
+
     return {
       favorites: Array.isArray(parsed.favorites)
         ? dedupeCaseInsensitive(parsed.favorites)
         : DEFAULT_FAVORITES,
       pttFavorites,
       pttFavoritesOwner,
-      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks.slice(0, 200) : [],
-      history: Array.isArray(parsed.history) ? parsed.history.slice(0, 100) : [],
-      readIds: normalizedReadIds,
-      lastReadFloors: normalizedFloors,
+      bookmarks: sanitizeBookmarks(parsed.bookmarks),
+      history: sanitizeHistory(parsed.history),
+      readIds: cappedReadIds,
+      lastReadFloors: cappedFloors,
       blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors),
       blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords),
       settings: {
-        ...DEFAULT_STATE.settings,
-        ...(parsed.settings || {}),
+        theme: VALID_THEMES.has(rawSettings.theme as AppTheme)
+          ? (rawSettings.theme as AppTheme)
+          : DEFAULT_STATE.settings.theme,
+        fontSize: VALID_FONT_SIZES.has(rawSettings.fontSize as FontSizeScale)
+          ? (rawSettings.fontSize as FontSizeScale)
+          : DEFAULT_STATE.settings.fontSize,
+        autoLoadImages:
+          typeof rawSettings.autoLoadImages === 'boolean'
+            ? rawSettings.autoLoadImages
+            : DEFAULT_STATE.settings.autoLoadImages,
+        compactList:
+          typeof rawSettings.compactList === 'boolean'
+            ? rawSettings.compactList
+            : DEFAULT_STATE.settings.compactList,
+        over18Confirmed:
+          typeof rawSettings.over18Confirmed === 'boolean'
+            ? rawSettings.over18Confirmed
+            : DEFAULT_STATE.settings.over18Confirmed,
+        pwaBannerDismissed:
+          typeof rawSettings.pwaBannerDismissed === 'boolean'
+            ? rawSettings.pwaBannerDismissed
+            : DEFAULT_STATE.settings.pwaBannerDismissed,
         appendPostSignature:
-          typeof parsed.settings?.appendPostSignature === 'boolean'
-            ? parsed.settings.appendPostSignature
+          typeof rawSettings.appendPostSignature === 'boolean'
+            ? rawSettings.appendPostSignature
             : DEFAULT_STATE.settings.appendPostSignature,
       },
     };
@@ -330,17 +448,14 @@ interface AppStoreValue extends PersistedState {
   syncPttFavorites: (username: string, boards: string[]) => void;
   clearPttFavorites: () => void;
   setFavoriteSyncDelegate: (delegate: FavoriteSyncDelegate | null) => void;
-  moveFavorite: (board: string, direction: -1 | 1) => void;
   reorderFavorite: (fromIndex: number, toIndex: number) => void;
   moveFavoriteToTop: (board: string) => void;
   isFavorite: (board: string) => boolean;
   toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
   isBookmarked: (board: string, id: string) => boolean;
-  recordHistory: (item: Omit<ReadingHistoryEntry, 'visitedAt'>) => void;
   recordArticleVisit: (item: Omit<ReadingHistoryEntry, 'visitedAt'>) => void;
   removeHistoryItem: (board: string, id: string) => void;
   clearHistory: () => void;
-  markRead: (board: string, id: string) => void;
   isRead: (board: string, id: string) => boolean;
   getLastReadFloor: (board: string, id: string) => number;
   setLastReadFloor: (board: string, id: string, floor: number) => void;
@@ -394,7 +509,7 @@ export function AppStoreProvider({
   const moveOpIdRef = useRef(0);
   const moveQueueEpochRef = useRef(0);
   const pendingMoveOpsRef = useRef<PendingMoveOp[]>([]);
-  const isMoveQueueRunningRef = useRef(false);
+  const runningMoveEpochRef = useRef<number | null>(null);
   const inFlightToggleCountRef = useRef(0);
   const lastSyncActionRef = useRef<'add' | 'remove' | 'move' | undefined>(undefined);
   const favoriteSyncResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -566,39 +681,55 @@ export function AppStoreProvider({
     [attachConnectionSubscription],
   );
 
-  // Debounced localStorage persistence (avoids main-thread jank on rapid navigation)
+  const isDirtyRef = useRef(false);
+  const hasMountedPersistRef = useRef(false);
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPersist = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (!isDirtyRef.current) return;
+    if (persistStateToStorage(latestStateRef.current)) {
+      isDirtyRef.current = false;
+    }
+  }, []);
+
+  // Debounced localStorage persistence (only writes when state actually changes)
   useEffect(() => {
-    const timer = setTimeout(() => {
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
-      } catch {
-        // Ignore storage quota errors
+    if (!hasMountedPersistRef.current) {
+      hasMountedPersistRef.current = true;
+      return;
+    }
+    isDirtyRef.current = true;
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = null;
+      if (!isDirtyRef.current) return;
+      if (persistStateToStorage(latestStateRef.current)) {
+        isDirtyRef.current = false;
       }
     }, 300);
-    return () => clearTimeout(timer);
   }, [state]);
 
-  // Flush immediately if app is backgrounded or closed before debounce completes
+  // Flush dirty state immediately if app is backgrounded, closed, or unmounted before debounce completes
   useEffect(() => {
-    const flush = () => {
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(latestStateRef.current));
-      } catch {
-        // ignore
-      }
-    };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flush();
+        flushPersist();
       }
     };
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', flushPersist);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', flushPersist);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushPersist();
     };
-  }, []);
+  }, [flushPersist]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -644,8 +775,10 @@ export function AppStoreProvider({
       const cur = favSliceRef.current!;
 
       if (!authUser) {
-        // Logged-out / guest mode: update local favorites only (never touch PTT)
         const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+        // When a sync delegate is wired and reports no signed-in user yet, never mutate
+        // hydrated cached PTT favorites locally without syncing.
+        if (usePtt && delegate !== null) return;
         const list = usePtt ? cur.pttFavorites! : cur.favorites;
         const exists = list.some((b) => b.toLowerCase() === lower);
         const next = exists
@@ -656,10 +789,15 @@ export function AppStoreProvider({
       }
 
       const ownerLower = authUser.toLowerCase();
-      const curBase =
-        cur.pttFavorites !== null && cur.pttFavoritesOwner !== null
-          ? cur.pttFavorites
-          : cur.favorites;
+      // Never promote guest defaults (cur.favorites) into pttFavorites before initial PTT sync completes.
+      if (
+        cur.pttFavorites === null ||
+        !cur.pttFavoritesOwner ||
+        cur.pttFavoritesOwner.toLowerCase() !== ownerLower
+      ) {
+        return;
+      }
+      const curBase = cur.pttFavorites;
       const baseIdx = curBase.findIndex((b) => b.toLowerCase() === lower);
       const pending = pendingFavoriteOpsRef.current.get(lower);
       const isCurrentlyFav =
@@ -717,7 +855,11 @@ export function AppStoreProvider({
             pendingFavoriteOpsRef.current.delete(lower);
           }
           if (opEpoch === moveQueueEpochRef.current) {
-            markSyncSavedIfIdle(action);
+            if (favoriteOpSeqRef.current.get(lower) === seq) {
+              markSyncSavedIfIdle(action);
+            } else if (getActivePendingCount() > 0) {
+              updateInProgressSyncState();
+            }
           }
         },
         (err: unknown) => {
@@ -792,11 +934,14 @@ export function AppStoreProvider({
         cur.pttFavoritesOwner !== null &&
         cur.pttFavoritesOwner.toLowerCase() === ownerLower;
 
-      // Account switch: discard stale pending moves belonging to a previous account
+      // Account switch: unconditionally clear all pending toggle/move state and sync status
       const switchedFromAnotherOwner = cur.pttFavoritesOwner !== null && !sameOwner;
-      if (switchedFromAnotherOwner && (pendingMoveOpsRef.current.length > 0 || inFlightToggleCountRef.current > 0)) {
+      if (switchedFromAnotherOwner) {
         clearFavoriteSyncResetTimer();
+        pendingFavoriteOpsRef.current.clear();
+        favoriteOpSeqRef.current.clear();
         moveQueueEpochRef.current += 1;
+        favoriteMutationVersionRef.current += 1;
         pendingMoveOpsRef.current = [];
         inFlightToggleCountRef.current = 0;
         lastSyncActionRef.current = undefined;
@@ -822,7 +967,7 @@ export function AppStoreProvider({
         pttFavoritesOwner: cleanUser,
       });
     },
-    [commitFavSlice],
+    [clearFavoriteSyncResetTimer, commitFavSlice],
   );
 
   const clearPttFavorites = useCallback(() => {
@@ -849,18 +994,22 @@ export function AppStoreProvider({
   }, [clearFavoriteSyncResetTimer, commitFavSlice]);
 
   const pumpMoveQueue = useCallback(() => {
-    if (isMoveQueueRunningRef.current) return;
+    const pumpEpoch = moveQueueEpochRef.current;
+    if (runningMoveEpochRef.current === pumpEpoch) return;
     if (pendingMoveOpsRef.current.length === 0) return;
 
-    isMoveQueueRunningRef.current = true;
+    runningMoveEpochRef.current = pumpEpoch;
 
     const runLoop = async () => {
       try {
         while (pendingMoveOpsRef.current.length > 0) {
+          if (!mountedRef.current || moveQueueEpochRef.current !== pumpEpoch) {
+            break;
+          }
           const op = pendingMoveOpsRef.current[0];
           if (!op) break;
 
-          if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
+          if (op.epoch !== pumpEpoch) {
             pendingMoveOpsRef.current.shift();
             continue;
           }
@@ -880,12 +1029,11 @@ export function AppStoreProvider({
 
           try {
             const canonical = await moveBoardFn(op.board, op.toIndex);
+            if (!mountedRef.current || moveQueueEpochRef.current !== pumpEpoch) {
+              break;
+            }
             if (pendingMoveOpsRef.current[0]?.id === op.id) {
               pendingMoveOpsRef.current.shift();
-            }
-
-            if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
-              continue;
             }
 
             const cur = favSliceRef.current!;
@@ -923,12 +1071,11 @@ export function AppStoreProvider({
             }
             markSyncSavedIfIdle('move');
           } catch (err: unknown) {
+            if (!mountedRef.current || moveQueueEpochRef.current !== pumpEpoch) {
+              break;
+            }
             if (pendingMoveOpsRef.current[0]?.id === op.id) {
               pendingMoveOpsRef.current.shift();
-            }
-
-            if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
-              continue;
             }
 
             const cur = favSliceRef.current!;
@@ -961,6 +1108,9 @@ export function AppStoreProvider({
                 });
               } else {
                 const restored = applyBoardMove(cur.pttFavorites, op.board, op.fromIndex);
+                for (const nextOp of remainingForOwner) {
+                  nextOp.prevOrder = applyBoardMove(nextOp.prevOrder, op.board, op.fromIndex);
+                }
                 commitFavSlice({
                   ...cur,
                   pttFavorites: restored,
@@ -975,8 +1125,14 @@ export function AppStoreProvider({
           }
         }
       } finally {
-        isMoveQueueRunningRef.current = false;
-        if (mountedRef.current && pendingMoveOpsRef.current.length > 0) {
+        if (runningMoveEpochRef.current === pumpEpoch) {
+          runningMoveEpochRef.current = null;
+        }
+        if (
+          mountedRef.current &&
+          moveQueueEpochRef.current === pumpEpoch &&
+          pendingMoveOpsRef.current.length > 0
+        ) {
           pumpMoveQueue();
         }
       }
@@ -1030,14 +1186,20 @@ export function AppStoreProvider({
         return;
       }
 
+      const delegate = favoriteSyncRef.current;
+      const authUser = resolveSignedInUser(delegate);
+      const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
+      // When a sync delegate is wired, never locally mutate cached PTT favorites if no user
+      // (or a different user) is currently signed in.
+      if (delegate !== null && (!authUser || authUser.toLowerCase() !== ownerLower)) {
+        return;
+      }
+
       commitFavSlice({
         ...cur,
         pttFavorites: next,
       });
 
-      const delegate = favoriteSyncRef.current;
-      const authUser = resolveSignedInUser(delegate);
-      const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
       if (!authUser || authUser.toLowerCase() !== ownerLower || !delegate?.moveBoard) {
         return;
       }
@@ -1082,22 +1244,6 @@ export function AppStoreProvider({
     [performReorder],
   );
 
-  const moveFavorite = useCallback(
-    (board: string, direction: -1 | 1) => {
-      const lower = board.trim().toLowerCase();
-      if (!lower) return;
-      const cur = favSliceRef.current!;
-      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
-      const list = usePtt ? cur.pttFavorites! : cur.favorites;
-      const idx = list.findIndex((b) => b.toLowerCase() === lower);
-      if (idx < 0) return;
-      const target = idx + direction;
-      if (target < 0 || target >= list.length) return;
-      performReorder(idx, target);
-    },
-    [performReorder],
-  );
-
   const isFavorite = useCallback(
     (board: string) => activeFavorites.some((b) => b.toLowerCase() === board.toLowerCase()),
     [activeFavorites],
@@ -1122,21 +1268,6 @@ export function AppStoreProvider({
       state.bookmarks.some((b) => b.board.toLowerCase() === board.toLowerCase() && b.id === id),
     [state.bookmarks],
   );
-
-  const recordHistory = useCallback((item: Omit<ReadingHistoryEntry, 'visitedAt'>) => {
-    const key = makeArticleKey(item.board, item.id);
-    setState((prev) => {
-      const rest = prev.history.filter((h) => makeArticleKey(h.board, h.id) !== key);
-      const nextEntry: ReadingHistoryEntry = {
-        ...item,
-        visitedAt: Date.now(),
-      };
-      return {
-        ...prev,
-        history: [nextEntry, ...rest].slice(0, 100),
-      };
-    });
-  }, []);
 
   const recordArticleVisit = useCallback((item: Omit<ReadingHistoryEntry, 'visitedAt'>) => {
     const key = makeArticleKey(item.board, item.id);
@@ -1173,16 +1304,6 @@ export function AppStoreProvider({
     setState((prev) => ({ ...prev, history: [] }));
   }, []);
 
-  const markRead = useCallback((board: string, id: string) => {
-    const key = makeArticleKey(board, id);
-    setState((prev) => {
-      if (prev.readIds[key]) return prev;
-      const entries = Object.entries(prev.readIds);
-      const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : prev.readIds;
-      return { ...prev, readIds: { ...trimmed, [key]: Date.now() } };
-    });
-  }, []);
-
   const isRead = useCallback(
     (board: string, id: string) => Boolean(state.readIds[makeArticleKey(board, id)]),
     [state.readIds],
@@ -1200,9 +1321,12 @@ export function AppStoreProvider({
     setState((prev) => {
       const cur = prev.lastReadFloors[key] ?? 0;
       if (floor <= cur) return prev;
-      const entries = Object.entries(prev.lastReadFloors);
+      // Delete before re-inserting so frequently revisited threads move to the end (true MRU)
+      const nextFloors = { ...prev.lastReadFloors };
+      delete nextFloors[key];
+      const entries = Object.entries(nextFloors);
       const trimmed =
-        entries.length > 350 ? Object.fromEntries(entries.slice(-240)) : prev.lastReadFloors;
+        entries.length >= 350 ? Object.fromEntries(entries.slice(-240)) : nextFloors;
       return { ...prev, lastReadFloors: { ...trimmed, [key]: floor } };
     });
   }, []);
@@ -1273,17 +1397,14 @@ export function AppStoreProvider({
       syncPttFavorites,
       clearPttFavorites,
       setFavoriteSyncDelegate,
-      moveFavorite,
       reorderFavorite,
       moveFavoriteToTop,
       isFavorite,
       toggleBookmark,
       isBookmarked,
-      recordHistory,
       recordArticleVisit,
       removeHistoryItem,
       clearHistory,
-      markRead,
       isRead,
       getLastReadFloor,
       setLastReadFloor,
@@ -1304,17 +1425,14 @@ export function AppStoreProvider({
       syncPttFavorites,
       clearPttFavorites,
       setFavoriteSyncDelegate,
-      moveFavorite,
       reorderFavorite,
       moveFavoriteToTop,
       isFavorite,
       toggleBookmark,
       isBookmarked,
-      recordHistory,
       recordArticleVisit,
       removeHistoryItem,
       clearHistory,
-      markRead,
       isRead,
       getLastReadFloor,
       setLastReadFloor,

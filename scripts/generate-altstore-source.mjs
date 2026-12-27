@@ -418,7 +418,7 @@ export function buildNightlyAltStoreSource({
         caption: '在 AltStore 下拉重整即可安裝最新預覽版。',
         date: cleanDate,
         tintColor: '#f59e0b',
-        imageURL: `${SITE_BASE_URL}/screenshots/desktop_3pane.png`,
+        imageURL: `${SITE_BASE_URL}/og-image.png`,
         notify: true,
         appID: BUNDLE_ID,
         url: releaseUrl,

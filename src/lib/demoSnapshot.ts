@@ -100,11 +100,11 @@ export async function loadDemoSnapshot(): Promise<DemoSnapshot> {
     return data;
   })();
 
-  inflightSnapshot = req;
-  req.finally(() => {
-    if (inflightSnapshot === req) inflightSnapshot = null;
+  const tracked = req.finally(() => {
+    if (inflightSnapshot === tracked) inflightSnapshot = null;
   });
-  return req;
+  inflightSnapshot = tracked;
+  return tracked;
 }
 
 function normalizeThreadTitle(raw: string): string {

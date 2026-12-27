@@ -20,6 +20,7 @@ vi.mock('../native/pttNative', async (importOriginal) => {
   };
 });
 
+import { buildPollingDeltaPath } from '../../shared/polling';
 import {
   clearPttApiCacheForTests,
   extractArticlePollingMeta,
@@ -34,7 +35,7 @@ import {
   DEMO_SNAPSHOT_MISSING_NOTICE,
   setDemoModeOverrideForTests,
 } from '../lib/demoMode';
-import { clearDemoSnapshotCacheForTests } from '../lib/demoSnapshot';
+import { clearDemoSnapshotCacheForTests, loadDemoSnapshot } from '../lib/demoSnapshot';
 import {
   formatOptimisticPushTime,
   reconcileOptimisticPushes,
@@ -437,5 +438,89 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     // Strictly ONE static snapshot request; zero /api or external proxy calls!
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toBe('/minptt/demo/demo-snapshot.json');
+  });
+
+  it('builds polling delta paths with ? or & and splices inside #main-content even with sibling divs', () => {
+    expect(buildPollingDeltaPath('/poll/Test/M.1.A.1.html', 512, 'sig1')).toBe(
+      '/poll/Test/M.1.A.1.html?size=512&size-sig=sig1',
+    );
+    expect(buildPollingDeltaPath('/poll/Test/M.1.A.1.html?offset=100', 512, 'sig1')).toBe(
+      '/poll/Test/M.1.A.1.html?offset=100&size=512&size-sig=sig1',
+    );
+
+    const htmlWithSibling = [
+      '<div id="main-content"><div class="push">old</div></div>',
+      '<div class="sibling-ad">banner</div>',
+      '<div id="article-polling" data-pollurl="/poll/Test/M.1.A.1.html" data-longpollurl="/v1/longpoll?id=1" data-offset="10"></div>',
+    ].join('');
+    const meta = extractArticlePollingMeta(htmlWithSibling)!;
+    const spliced = splicePollingContentHtml(
+      htmlWithSibling,
+      meta.tagStart,
+      '<div class="push">new</div>',
+    );
+    expect(spliced).toBe(
+      '<div id="main-content"><div class="push">old</div><div class="push">new</div></div>' +
+        '<div class="sibling-ad">banner</div>' +
+        '<div id="article-polling" data-pollurl="/poll/Test/M.1.A.1.html" data-longpollurl="/v1/longpoll?id=1" data-offset="10"></div>',
+    );
+  });
+
+  it('does not trigger unhandled rejections when fetchHotBoards or loadDemoSnapshot fails', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mockNativeState.isNative = true;
+      mockNativeState.httpGet.mockRejectedValueOnce(new Error('native hotboards boom'));
+      await expect(fetchHotBoards(false)).rejects.toThrow('native hotboards boom');
+
+      mockNativeState.isNative = false;
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('boom', { status: 500 }));
+      await expect(loadDemoSnapshot()).rejects.toThrow('無法載入試用快照 (500)');
+
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('passes AbortSignal to web fetches and aborts native requests cleanly', async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ boards: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await fetchHotBoards(false, controller.signal);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/boards/hot',
+      expect.objectContaining({ signal: controller.signal }),
+    );
+
+    controller.abort();
+    await expect(fetchBoardPage({ board: 'Gossiping', signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await expect(
+      fetchArticleDetail({
+        board: 'Gossiping',
+        articleId: 'M.1798303652.A.D8E',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    // Native abort while in-flight
+    mockNativeState.isNative = true;
+    const nativeCtrl = new AbortController();
+    mockNativeState.httpGet.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = fetchBoardPage({ board: 'Test', signal: nativeCtrl.signal });
+    nativeCtrl.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

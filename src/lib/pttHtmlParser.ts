@@ -500,43 +500,27 @@ export function parseArticleDom(
 
   const doc = parseDom(html);
   const main = doc.querySelector('#main-content');
-  if (!main) {
-    return {
-      id: cleanId,
-      board,
-      aid,
-      author: '',
-      authorId: '',
-      title: '',
-      category: null,
-      cleanTitle: '',
-      date: '',
-      url,
-      lines: [],
-      pushes: [],
-      media: [],
-      stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
-    };
-  }
 
   let author = '';
   let title = '';
   let date = '';
   let parsedBoard = board;
 
-  main.querySelectorAll('.article-metaline').forEach((el) => {
-    const tag = el.querySelector('.article-meta-tag')?.textContent?.trim() || '';
-    const val = el.querySelector('.article-meta-value')?.textContent?.trim() || '';
-    if (tag === '作者') author = val.replace(/\s*\(\s*\)$/, '').trim();
-    else if (tag === '標題') title = val;
-    else if (tag === '時間') date = val;
-  });
+  if (main) {
+    main.querySelectorAll('.article-metaline').forEach((el) => {
+      const tag = el.querySelector('.article-meta-tag')?.textContent?.trim() || '';
+      const val = el.querySelector('.article-meta-value')?.textContent?.trim() || '';
+      if (tag === '作者') author = val.replace(/\s*\(\s*\)$/, '').trim();
+      else if (tag === '標題') title = val;
+      else if (tag === '時間') date = val;
+    });
 
-  main.querySelectorAll('.article-metaline-right').forEach((el) => {
-    const tag = el.querySelector('.article-meta-tag')?.textContent?.trim() || '';
-    const val = el.querySelector('.article-meta-value')?.textContent?.trim() || '';
-    if (tag === '看板' && val) parsedBoard = val;
-  });
+    main.querySelectorAll('.article-metaline-right').forEach((el) => {
+      const tag = el.querySelector('.article-meta-tag')?.textContent?.trim() || '';
+      const val = el.querySelector('.article-meta-value')?.textContent?.trim() || '';
+      if (tag === '看板' && val) parsedBoard = val;
+    });
+  }
 
   if (!parsedBoard) {
     const topbarBoard = (doc.querySelector('#topbar a.board')?.textContent || '')
@@ -548,7 +532,7 @@ export function parseArticleDom(
   let authorId = author.split(/\s+/)[0] || '';
 
   const media: MediaItem[] = [];
-  const seenMediaUrls = new Set<string>();
+  const mediaByUrl = new Map<string, MediaItem>();
   const addMedia = (
     itemUrl: string,
     originalUrl: string,
@@ -556,6 +540,10 @@ export function parseArticleDom(
     floor?: number,
     itemAuthor?: string,
   ): MediaItem => {
+    const existing = mediaByUrl.get(itemUrl);
+    if (existing) {
+      return existing;
+    }
     const item: MediaItem = {
       id: `${source}-${media.length}`,
       url: itemUrl,
@@ -564,15 +552,14 @@ export function parseArticleDom(
       ...(floor !== undefined ? { floor } : {}),
       ...(itemAuthor ? { author: itemAuthor } : {}),
     };
-    if (!seenMediaUrls.has(itemUrl)) {
-      seenMediaUrls.add(itemUrl);
-      media.push(item);
-    }
+    mediaByUrl.set(itemUrl, item);
+    media.push(item);
     return item;
   };
 
   const warningText =
-    main.querySelector('.richcontent .warning-box, .warning-box')?.textContent?.trim() || undefined;
+    main?.querySelector('.richcontent .warning-box, .warning-box')?.textContent?.trim() ||
+    undefined;
 
   // Walk #main-content directly, skipping metalines/pushes/richcontent/scripts (avoids cloning 5,000+ push nodes)
   const lines: ArticleLine[] = [{ segments: [] }];
@@ -617,8 +604,14 @@ export function parseArticleDom(
             lines[lines.length - 1].segments.push(seg);
           } else if (seg.type === 'youtube') {
             lines[lines.length - 1].segments.push(seg);
+          } else if (seg.type === 'link') {
+            lines[lines.length - 1].segments.push({ type: 'link', url: seg.url, label });
           } else {
-            lines[lines.length - 1].segments.push({ type: 'link', url: href, label });
+            lines[lines.length - 1].segments.push({
+              type: 'text',
+              text: label,
+              ...(inheritedColor ? { colorClass: inheritedColor } : {}),
+            });
           }
           return;
         }
@@ -628,7 +621,9 @@ export function parseArticleDom(
     }
   };
 
-  main.childNodes.forEach((child) => walk(child));
+  if (main) {
+    main.childNodes.forEach((child) => walk(child));
+  }
 
   while (lines.length > 0 && lines[0].segments.length === 0) lines.shift();
   while (lines.length > 0 && lines[lines.length - 1].segments.length === 0) lines.pop();
@@ -756,7 +751,8 @@ export function parseArticleDom(
   let booCount = 0;
   let arrowCount = 0;
 
-  main.querySelectorAll('.push').forEach((p) => {
+  if (main) {
+    main.querySelectorAll('.push').forEach((p) => {
     const rawTag = p.querySelector('.push-tag')?.textContent?.trim() || '';
     const userId = p.querySelector('.push-userid')?.textContent?.trim() || '';
     if (!userId) return;
@@ -789,7 +785,8 @@ export function parseArticleDom(
       isOp: Boolean(authorId && userId === authorId),
       media: pushMedia,
     });
-  });
+    });
+  }
 
   const hasAnsiArt = detectHasAnsiArt(lines);
 

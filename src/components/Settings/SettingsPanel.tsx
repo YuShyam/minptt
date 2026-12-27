@@ -46,7 +46,7 @@ import {
   resolveDeviceSignatureLine,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.10';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.11';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -93,7 +93,13 @@ export function SettingsPanel({
 
   const [authorInput, setAuthorInput] = useState('');
   const [kwInput, setKwInput] = useState('');
-  const [wsUrl, setWsUrl] = useState(() => window.localStorage.getItem('minptt_ws_url') || '');
+  const [wsUrl, setWsUrl] = useState(() => {
+    try {
+      return window.localStorage.getItem('minptt_ws_url') || '';
+    } catch {
+      return '';
+    }
+  });
   const [savedWs, setSavedWs] = useState(false);
   const [clearedHistory, setClearedHistory] = useState(false);
   const savedWsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -151,10 +157,14 @@ export function SettingsPanel({
   const handleSaveWs = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = wsUrl.trim();
-    if (trimmed) {
-      window.localStorage.setItem('minptt_ws_url', trimmed);
-    } else {
-      window.localStorage.removeItem('minptt_ws_url');
+    try {
+      if (trimmed) {
+        window.localStorage.setItem('minptt_ws_url', trimmed);
+      } else {
+        window.localStorage.removeItem('minptt_ws_url');
+      }
+    } catch {
+      // ignore storage errors in restricted WebViews / private mode
     }
     setSavedWs(true);
     if (savedWsTimerRef.current) clearTimeout(savedWsTimerRef.current);

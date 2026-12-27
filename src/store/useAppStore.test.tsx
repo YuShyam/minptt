@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -254,6 +254,10 @@ describe('useAppStore', () => {
 
     const mounted = mountStore();
     try {
+      // Seeded >600 readIds and >350 lastReadFloors are capped immediately on load
+      expect(Object.keys(mounted.store.readIds)).toHaveLength(400);
+      expect(Object.keys(mounted.store.lastReadFloors)).toHaveLength(240);
+
       act(() => {
         for (let i = 0; i < 205; i++) {
           mounted.store.toggleBookmark({
@@ -264,8 +268,25 @@ describe('useAppStore', () => {
             date: '12/26',
           });
         }
+        mounted.store.recordArticleVisit({
+          id: 'M.9999.A.1',
+          board: 'Stock',
+          title: 'Visit 9999',
+          author: 'user',
+          date: '12/26',
+        });
+        mounted.store.setLastReadFloor('Stock', 'M.9999.A.1', 88);
+      });
+
+      expect(mounted.store.bookmarks).toHaveLength(200);
+      expect(Object.keys(mounted.store.readIds)).toHaveLength(401);
+      expect(mounted.store.isRead('Stock', 'M.9999.A.1')).toBe(true);
+      expect(Object.keys(mounted.store.lastReadFloors)).toHaveLength(241);
+      expect(mounted.store.getLastReadFloor('Stock', 'M.9999.A.1')).toBe(88);
+
+      act(() => {
         for (let i = 0; i < 105; i++) {
-          mounted.store.recordHistory({
+          mounted.store.recordArticleVisit({
             id: `M.${i}.A.2`,
             board: 'Stock',
             title: `History ${i}`,
@@ -273,16 +294,8 @@ describe('useAppStore', () => {
             date: '12/26',
           });
         }
-        mounted.store.markRead('Stock', 'M.9999.A.1');
-        mounted.store.setLastReadFloor('Stock', 'M.9999.A.1', 88);
       });
-
-      expect(mounted.store.bookmarks).toHaveLength(200);
       expect(mounted.store.history).toHaveLength(100);
-      expect(Object.keys(mounted.store.readIds)).toHaveLength(401);
-      expect(mounted.store.isRead('Stock', 'M.9999.A.1')).toBe(true);
-      expect(Object.keys(mounted.store.lastReadFloors)).toHaveLength(241);
-      expect(mounted.store.getLastReadFloor('Stock', 'M.9999.A.1')).toBe(88);
     } finally {
       mounted.unmount();
     }
@@ -1304,6 +1317,311 @@ describe('useAppStore', () => {
         vi.useRealTimers();
       }
     });
+
+    it('never promotes guest DEFAULT_FAVORITES into pttFavorites when toggling while signed in pre-sync', () => {
+      const addFavoriteBoard = vi.fn(async () => {});
+      const removeFavoriteBoard = vi.fn(async () => {});
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        addFavoriteBoard,
+        removeFavoriteBoard,
+      });
+
+      try {
+        expect(mounted.store.isPttFavorites).toBe(false);
+        const guestBefore = [...mounted.store.guestFavorites];
+
+        act(() => {
+          mounted.store.toggleFavorite('MacShop');
+        });
+
+        expect(mounted.store.isPttFavorites).toBe(false);
+        expect(mounted.store.pttFavoritesOwner).toBeNull();
+        expect(mounted.store.guestFavorites).toEqual(guestBefore);
+        expect(addFavoriteBoard).not.toHaveBeenCalled();
+        expect(removeFavoriteBoard).not.toHaveBeenCalled();
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('keys move pump by epoch so a hung move on previous account never stalls a new account and clears stale sync state on switch', async () => {
+      let currentUser = 'alice';
+      const pendingByBoard = new Map<string, (boards: string[]) => void>();
+      const moveBoard = vi.fn(
+        (board: string) =>
+          new Promise<string[]>((resolve) => {
+            pendingByBoard.set(board, resolve);
+          }),
+      );
+
+      const mounted = mountStore({
+        getSignedInUser: () => currentUser,
+        isConnected: () => true,
+        moveBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock']);
+        });
+        // Start a move for alice that hangs forever (never resolves before account switch)
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+        expect(moveBoard).toHaveBeenLastCalledWith('Gossiping', 2);
+
+        // Switch directly to bob via syncPttFavorites
+        currentUser = 'bob';
+        act(() => {
+          mounted.store.syncPttFavorites('bob', ['NBA', 'Baseball', 'iOS']);
+        });
+        expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+
+        // Bob's reorder MUST pump immediately even though alice's old promise is still pending!
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(2);
+        expect(moveBoard).toHaveBeenLastCalledWith('NBA', 2);
+
+        // Resolve bob's move cleanly
+        await act(async () => {
+          pendingByBoard.get('NBA')?.(['Baseball', 'iOS', 'NBA']);
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['Baseball', 'iOS', 'NBA']);
+        expect(mounted.store.favoriteSyncState.phase).toBe('saved');
+
+        // Late resolution of alice's abandoned promise must NOT corrupt bob's state
+        await act(async () => {
+          pendingByBoard.get('Gossiping')?.(['C_Chat', 'Stock', 'Gossiping']);
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['Baseball', 'iOS', 'NBA']);
+        expect(mounted.store.pttFavoritesOwner).toBe('bob');
+
+        // Switching to charlie while sync status is 'saved' (pendingCount === 0) still resets status to idle
+        currentUser = 'charlie';
+        act(() => {
+          mounted.store.syncPttFavorites('charlie', ['Tech_Job']);
+        });
+        expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('prevents an older superseded toggle resolution from overwriting a newer toggle error state', async () => {
+      let resolveAdd!: () => void;
+      let rejectRemove!: (err: Error) => void;
+      const addFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAdd = resolve;
+          }),
+      );
+      const removeFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectRemove = reject;
+          }),
+      );
+
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        addFavoriteBoard,
+        removeFavoriteBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping']);
+        });
+        // seq 1: add Stock, seq 2: remove Stock
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+          mounted.store.toggleFavorite('Stock');
+        });
+
+        // seq 2 rejects first while seq 1 is still in flight -> error later or in-progress
+        await act(async () => {
+          rejectRemove(new Error('移除失敗'));
+          await Promise.resolve();
+        });
+        // Now only seq 1 is left; resolve seq 1 -> must NOT flip phase to 'saved' because seq 2 was latest!
+        await act(async () => {
+          resolveAdd();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favoriteSyncState.phase).not.toBe('saved');
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('updates queued move prevOrder when an earlier move rolls back after a toggle (hadToggleAfter)', async () => {
+      const moveDeferreds: Array<{
+        resolve: (v: string[] | void) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[] | void>((resolve, reject) => {
+            moveDeferreds.push({ resolve, reject });
+          }),
+      );
+      const addFavoriteBoard = vi.fn(async () => {});
+
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        moveBoard,
+        addFavoriteBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['A', 'B', 'C', 'D']);
+        });
+        // Move 1: A (0 -> 2) -> ['B', 'C', 'A', 'D']
+        // Toggle: add 'E' -> ['B', 'C', 'A', 'D', 'E'] (sets hadToggleAfter on Move 1)
+        // Move 2: D (3 -> 0) -> ['D', 'B', 'C', 'A', 'E']
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+          mounted.store.toggleFavorite('E');
+          mounted.store.moveFavoriteToTop('D');
+        });
+
+        // Move 1 fails -> restores A back to index 0 and updates Move 2's prevOrder
+        await act(async () => {
+          moveDeferreds[0]?.reject(new Error('Move 1 failed'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites[0]).toBe('A');
+        expect(mounted.store.favorites).toContain('E');
+
+        // Move 2 ALSO fails -> rolls back Move 2 WITHOUT re-applying the failed Move 1!
+        await act(async () => {
+          moveDeferreds[1]?.reject(new Error('Move 2 failed'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['A', 'B', 'C', 'D', 'E']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('sanitizes malformed bookmarks/history/settings on load, evicts SWR keys on QuotaExceededError, and uses true MRU eviction for lastReadFloors', () => {
+      // 1. Malformed entries & invalid settings unions sanitized cleanly on load
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          bookmarks: [
+            null,
+            { id: 'M.1.A.1' }, // missing board
+            { id: 'M.2.A.2', board: 'Stock', title: 123, author: null, savedAt: 'bad' },
+          ],
+          history: [
+            'bad',
+            { id: 'M.3.A.3', board: 'NBA', title: 'Valid', author: 'op', date: '12/27', visitedAt: 100 },
+          ],
+          settings: {
+            theme: 'neon-invalid',
+            fontSize: 'giant',
+            compactList: 'yes',
+          },
+        }),
+      );
+      const m1 = mountStore();
+      try {
+        expect(m1.store.bookmarks).toEqual([
+          { id: 'M.2.A.2', board: 'Stock', title: '', author: '', date: '', savedAt: 0 },
+        ]);
+        expect(m1.store.history).toHaveLength(1);
+        expect(m1.store.history[0]?.board).toBe('NBA');
+        expect(m1.store.settings.theme).toBe('dark');
+        expect(m1.store.settings.fontSize).toBe('md');
+        expect(m1.store.settings.compactList).toBe(false);
+      } finally {
+        m1.unmount();
+      }
+
+      // 2. True MRU eviction in setLastReadFloor: revisiting oldest entry keeps it past 350 cap
+      const seedFloors: Record<string, number> = {};
+      for (let i = 0; i < 350; i++) {
+        seedFloors[`stock:M.${i}.A.1`] = 10;
+      }
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ lastReadFloors: seedFloors }));
+      const m2 = mountStore();
+      try {
+        // Revisit M.0.A.1 (oldest key) to move it to MRU end
+        act(() => {
+          m2.store.setLastReadFloor('Stock', 'M.0.A.1', 50);
+          // Insert a 351st key to trigger eviction
+          m2.store.setLastReadFloor('Stock', 'M.9999.A.1', 20);
+        });
+        expect(m2.store.getLastReadFloor('Stock', 'M.0.A.1')).toBe(50);
+        expect(m2.store.getLastReadFloor('Stock', 'M.9999.A.1')).toBe(20);
+        // Untouched M.1.A.1 was evicted
+        expect(m2.store.getLastReadFloor('Stock', 'M.1.A.1')).toBe(0);
+      } finally {
+        m2.unmount();
+      }
+
+      // 3. QuotaExceededError recovery evicts minptt_swr_* cache and retries successfully on unmount flush
+      const backing = new Map<string, string>([
+        ['minptt_swr_hotboards_v1', 'x'.repeat(2000)],
+        ['other_key', 'keep'],
+      ]);
+      let failWhileSwrExists = true;
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: {
+          get length() {
+            return backing.size;
+          },
+          clear() {
+            backing.clear();
+          },
+          getItem(k: string) {
+            return backing.has(k) ? backing.get(k)! : null;
+          },
+          key(idx: number) {
+            return Array.from(backing.keys())[idx] ?? null;
+          },
+          removeItem(k: string) {
+            backing.delete(k);
+          },
+          setItem(k: string, v: string) {
+            if (failWhileSwrExists && k === STORAGE_KEY && backing.has('minptt_swr_hotboards_v1')) {
+              const err = new Error('QuotaExceededError');
+              err.name = 'QuotaExceededError';
+              throw err;
+            }
+            backing.set(k, String(v));
+          },
+        } satisfies Storage,
+      });
+
+      const m3 = mountStore();
+      act(() => {
+        m3.store.updateSettings({ compactList: true });
+      });
+      // Unmount flushes dirty state immediately without waiting 300ms debounce
+      m3.unmount();
+
+      expect(backing.has('minptt_swr_hotboards_v1')).toBe(false);
+      expect(backing.get('other_key')).toBe('keep');
+      const saved = JSON.parse(backing.get(STORAGE_KEY) || '{}');
+      expect(saved.settings?.compactList).toBe(true);
+      failWhileSwrExists = false;
+    });
   });
 
   describe('BoardsPanel favorites UX, pull-to-refresh & horizontal swipe', () => {
@@ -1585,7 +1903,7 @@ describe('useAppStore', () => {
 
         const dialog = mounted.container.querySelector<HTMLElement>('[role="dialog"]')!;
         expect(dialog).not.toBeNull();
-        expect(dialog.innerHTML).toContain('pb-safe-nav');
+        expect(dialog.innerHTML).toContain('pb-sheet-safe');
         expect(dialog.textContent).toContain('Stock');
         expect(dialog.textContent).toContain('股板');
         expect(dialog.textContent).toContain('移至最愛頂端');

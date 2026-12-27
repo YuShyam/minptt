@@ -87,7 +87,7 @@ public class PttNativePlugin extends Plugin {
                     throw new IOException("Too many redirects");
                 }
                 HttpUrl nextUrl = currentReq.url().resolve(location);
-                if (nextUrl == null || !isAllowedHttpUrl(nextUrl.toString())) {
+                if (nextUrl == null || !isAllowedHttpUrl(nextUrl)) {
                     response.close();
                     throw new IOException("Redirect to disallowed host blocked");
                 }
@@ -110,17 +110,21 @@ public class PttNativePlugin extends Plugin {
     private final Object wsLock = new Object();
     @Nullable
     private WebSocket activeSocket = null;
+    private long connectionToken = 0L;
 
-    private static boolean isAllowedHttpUrl(String rawUrl) {
-        try {
-            URI uri = URI.create(rawUrl);
-            return "https".equalsIgnoreCase(uri.getScheme()) && "www.ptt.cc".equalsIgnoreCase(uri.getHost());
-        } catch (Exception ex) {
-            return false;
-        }
+    private static boolean isAllowedHttpUrl(@Nullable HttpUrl url) {
+        return url != null
+            && "https".equalsIgnoreCase(url.scheme())
+            && "www.ptt.cc".equalsIgnoreCase(url.host());
     }
 
-    private static boolean isAllowedWsUrl(String rawUrl) {
+    private static boolean isAllowedHttpUrl(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        return isAllowedHttpUrl(HttpUrl.parse(rawUrl));
+    }
+
+    private static boolean isAllowedWsUrl(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
         try {
             URI uri = URI.create(rawUrl);
             return "wss".equalsIgnoreCase(uri.getScheme()) && "ws.ptt.cc".equalsIgnoreCase(uri.getHost());
@@ -129,16 +133,47 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
-    private static boolean isSafeExternalUrl(String rawUrl) {
-        try {
-            URI uri = URI.create(rawUrl);
-            String scheme = uri.getScheme();
-            return ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
-                && uri.getHost() != null
-                && !uri.getHost().isEmpty();
-        } catch (Exception ex) {
-            return false;
+    private static String percentEncodeUnsafeUrlChars(@NonNull String input) {
+        StringBuilder sb = new StringBuilder(input.length());
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            boolean isSafeAscii =
+                (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || "-._~:/?#[]@!$&'()*+,;=%".indexOf(c) >= 0;
+            if (isSafeAscii && c != '[' && c != ']') {
+                sb.append(c);
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                for (byte b : utf8) {
+                    sb.append(String.format(Locale.ROOT, "%%%02X", b & 0xFF));
+                }
+            }
         }
+        return sb.toString();
+    }
+
+    @Nullable
+    private static String sanitizeExternalUrl(@Nullable String rawUrl) {
+        if (rawUrl == null) return null;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == 0x7f) return null;
+        }
+        HttpUrl parsed = HttpUrl.parse(trimmed);
+        if (parsed == null) {
+            parsed = HttpUrl.parse(percentEncodeUnsafeUrlChars(trimmed));
+        }
+        if (parsed == null) return null;
+        String scheme = parsed.scheme();
+        String host = parsed.host();
+        if ((!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) || host.isEmpty()) {
+            return null;
+        }
+        return parsed.toString();
     }
 
     private static byte[] readBoundedBytes(
@@ -220,7 +255,8 @@ public class PttNativePlugin extends Plugin {
             return;
         }
 
-        int timeoutMs = call.getInt("timeoutMs", 12000);
+        int rawTimeoutMs = call.getInt("timeoutMs", 12000);
+        int timeoutMs = Math.max(1000, Math.min(rawTimeoutMs, 60000));
         Integer requestedMaxBytes = call.getInt("maxBytes");
         boolean truncate = requestedMaxBytes != null && requestedMaxBytes > 0;
         int effectiveMaxBytes = truncate ? requestedMaxBytes : MAX_HTTP_BYTES;
@@ -338,8 +374,12 @@ public class PttNativePlugin extends Plugin {
             prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
             call.resolve(empty);
         } catch (Exception ex) {
-            // Transient Keystore/binder failure (e.g. shortly after boot): preserve vault for retry
-            call.resolve(empty);
+            // Transient Keystore/binder failure (e.g. shortly after boot): reject so caller preserves vault for retry
+            call.reject(
+                "無法存取憑證保險庫: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()),
+                "KEYSTORE_ERROR",
+                ex
+            );
         }
     }
 
@@ -351,8 +391,8 @@ public class PttNativePlugin extends Plugin {
 
     @PluginMethod
     public void openBrowser(PluginCall call) {
-        String url = call.getString("url");
-        if (url == null || !isSafeExternalUrl(url)) {
+        String safeUrl = sanitizeExternalUrl(call.getString("url"));
+        if (safeUrl == null) {
             call.reject("Invalid external URL");
             return;
         }
@@ -371,11 +411,11 @@ public class PttNativePlugin extends Plugin {
                     .setShowTitle(true)
                     .setUrlBarHidingEnabled(true)
                     .build();
-                customTabsIntent.launchUrl(activity, Uri.parse(url));
+                customTabsIntent.launchUrl(activity, Uri.parse(safeUrl));
                 call.resolve();
             } catch (Exception ex) {
                 try {
-                    Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl));
                     activity.startActivity(fallback);
                     call.resolve();
                 } catch (Exception inner) {
@@ -529,66 +569,75 @@ public class PttNativePlugin extends Plugin {
             .header("User-Agent", "Mozilla/5.0 (MinPtt Android)")
             .build();
 
-        WebSocket ws = WS_CLIENT.newWebSocket(request, new WebSocketListener() {
-            @Override
-            public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
-                synchronized (wsLock) {
-                    if (activeSocket != webSocket) return;
-                }
-                notifyListeners("wsOpen", new JSObject());
-            }
-
-            @Override
-            public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
-                synchronized (wsLock) {
-                    if (activeSocket != webSocket) return;
-                }
-                JSObject ev = new JSObject();
-                ev.put("dataBase64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
-                notifyListeners("wsMessage", ev);
-            }
-
-            @Override
-            public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
-                synchronized (wsLock) {
-                    if (activeSocket != webSocket) return;
-                }
-                JSObject ev = new JSObject();
-                ev.put("dataBase64", Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
-                notifyListeners("wsMessage", ev);
-            }
-
-            @Override
-            public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                webSocket.close(1000, null);
-            }
-
-            @Override
-            public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                synchronized (wsLock) {
-                    if (activeSocket != webSocket) return;
-                    activeSocket = null;
-                }
-                JSObject ev = new JSObject();
-                ev.put("code", code);
-                ev.put("reason", reason);
-                notifyListeners("wsClose", ev);
-            }
-
-            @Override
-            public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
-                synchronized (wsLock) {
-                    if (activeSocket != webSocket) return;
-                    activeSocket = null;
-                }
-                JSObject ev = new JSObject();
-                ev.put("message", t.getMessage() != null ? t.getMessage() : "WebSocket 連線異常");
-                notifyListeners("wsError", ev);
-            }
-        });
-
+        final long token;
+        final boolean[] terminated = new boolean[] { false };
         synchronized (wsLock) {
-            activeSocket = ws;
+            token = ++connectionToken;
+            WebSocket ws = WS_CLIENT.newWebSocket(request, new WebSocketListener() {
+                @Override
+                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                    }
+                    notifyListeners("wsOpen", new JSObject());
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("dataBase64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+                    notifyListeners("wsMessage", ev);
+                }
+
+                @Override
+                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("dataBase64", Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+                    notifyListeners("wsMessage", ev);
+                }
+
+                @Override
+                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                    }
+                    webSocket.close(1000, null);
+                }
+
+                @Override
+                public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                        terminated[0] = true;
+                        activeSocket = null;
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("code", code);
+                    ev.put("reason", reason);
+                    notifyListeners("wsClose", ev);
+                }
+
+                @Override
+                public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
+                    synchronized (wsLock) {
+                        if (connectionToken != token || terminated[0]) return;
+                        terminated[0] = true;
+                        activeSocket = null;
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("message", t.getMessage() != null ? t.getMessage() : "WebSocket 連線異常");
+                    notifyListeners("wsError", ev);
+                }
+            });
+            if (!terminated[0] && connectionToken == token) {
+                activeSocket = ws;
+            }
         }
         call.resolve();
     }
@@ -632,6 +681,7 @@ public class PttNativePlugin extends Plugin {
     private void closeSocketInternal() {
         WebSocket old;
         synchronized (wsLock) {
+            connectionToken++;
             old = activeSocket;
             activeSocket = null;
         }

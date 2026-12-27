@@ -14,6 +14,7 @@ import {
 import { isNativeApp } from '../native/pttNative';
 import { isDemoMode } from '../lib/demoMode';
 import { getDemoHotArticles } from '../lib/demoSnapshot';
+import { fetchJson, isAbortError, throwIfAborted } from './http';
 import { fetchBoardPage, fetchHotBoards } from './pttApi';
 
 export {
@@ -101,26 +102,6 @@ export function getStaleHotArticles(
   );
 }
 
-async function fetchJson<T>(url: string, noCache = false): Promise<T> {
-  const res = await fetch(
-    url,
-    noCache
-      ? {
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
-          },
-        }
-      : undefined,
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `請求失敗 (${res.status})`);
-  }
-  return data as T;
-}
-
 function buildBoardNuserMap(hotBoards: BoardInfo[]): Map<string, number> {
   const map = new Map<string, number>();
   for (const b of hotBoards) {
@@ -166,6 +147,7 @@ export interface FetchHotArticlesParams {
   over18?: boolean;
   refresh?: boolean;
   onProgress?: (partial: HotArticlesResponse) => void;
+  signal?: AbortSignal;
 }
 
 /**
@@ -186,7 +168,10 @@ export async function fetchHotArticles(
     over18 = true,
     refresh = false,
     onProgress,
+    signal,
   } = params;
+
+  throwIfAborted(signal);
 
   if (!isNativeApp() && isDemoMode()) {
     return getDemoHotArticles();
@@ -199,11 +184,13 @@ export async function fetchHotArticles(
   // otherwise a 55-board `.fav` list would fall back to raw `.fav` order and miss busy boards!
   if (hotBoards.length === 0) {
     try {
-      hotBoards = await fetchHotBoards(false);
-    } catch {
+      hotBoards = await fetchHotBoards(false, signal);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
       hotBoards = [];
     }
   }
+  throwIfAborted(signal);
 
   const favSig = buildFavoriteSignature(favorites, hotBoards);
   const cacheKey = `hot-feed:${isNative ? 'native' : 'web'}:unified:over18=${over18 ? 1 : 0}:fav=${favSig}`;
@@ -244,6 +231,7 @@ export async function fetchHotArticles(
     const failedBoards: string[] = [];
 
     for (let i = 0; i < targetBoards.length; i += HOT_CONCURRENCY) {
+      throwIfAborted(signal);
       const batch = targetBoards.slice(i, i + HOT_CONCURRENCY);
       await Promise.all(
         batch.map(async (board) => {
@@ -255,6 +243,7 @@ export async function fetchHotArticles(
               query,
               over18,
               refresh,
+              ...(signal ? { signal } : {}),
             });
             if (page.requiresOver18) {
               skippedOver18Boards.push(board);
@@ -262,11 +251,13 @@ export async function fetchHotArticles(
             }
             scannedBoards.push(board);
             collected.push(...page.articles);
-          } catch {
+          } catch (err) {
+            if (isAbortError(err)) throw err;
             failedBoards.push(board);
           }
         }),
       );
+      throwIfAborted(signal);
 
       if (onProgress && i + HOT_CONCURRENCY < targetBoards.length && collected.length > 0) {
         onProgress({
@@ -326,6 +317,7 @@ export async function fetchHotArticles(
   const result = await fetchJson<HotArticlesResponse>(
     `/api/articles/hot?${qs.toString()}`,
     refresh,
+    signal,
   );
   cacheSet(cacheKey, result, HOT_ARTICLES_TTL_MS);
   if (result.articles.length > 0) {
@@ -341,6 +333,7 @@ export interface FetchMissingFavoritesParams {
   hotBoards?: BoardInfo[];
   favorites: string[];
   over18?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -360,19 +353,23 @@ export async function fetchMissingFavoriteHotBoards(
     hotBoards: inputHotBoards = [],
     favorites,
     over18 = true,
+    signal,
   } = params;
 
+  throwIfAborted(signal);
   if (favorites.length === 0) return null;
   if (!isNativeApp() && isDemoMode()) return null;
 
   let hotBoards = inputHotBoards;
   if (hotBoards.length === 0) {
     try {
-      hotBoards = await fetchHotBoards(false);
-    } catch {
+      hotBoards = await fetchHotBoards(false, signal);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
       hotBoards = [];
     }
   }
+  throwIfAborted(signal);
 
   const missingBoards = getMissingActiveFavoriteBoards({
     favorites,
@@ -394,6 +391,7 @@ export async function fetchMissingFavoriteHotBoards(
 
   if (isNative) {
     for (let i = 0; i < missingBoards.length; i += HOT_CONCURRENCY) {
+      throwIfAborted(signal);
       const batch = missingBoards.slice(i, i + HOT_CONCURRENCY);
       await Promise.all(
         batch.map(async (board) => {
@@ -404,6 +402,7 @@ export async function fetchMissingFavoriteHotBoards(
               query,
               over18,
               refresh: false,
+              ...(signal ? { signal } : {}),
             });
             if (page.requiresOver18) {
               newlySkippedOver18.push(board);
@@ -411,18 +410,24 @@ export async function fetchMissingFavoriteHotBoards(
             }
             newlyScanned.push(board);
             newlyCollected.push(...page.articles);
-          } catch {
+          } catch (err) {
+            if (isAbortError(err)) throw err;
             newlyFailed.push(board);
           }
         }),
       );
+      throwIfAborted(signal);
     }
   } else {
     const qs = new URLSearchParams();
     qs.set('mode', 'favorites');
     qs.set('over18', over18 ? '1' : '0');
     qs.set('favorites', missingBoards.join(','));
-    const partial = await fetchJson<HotArticlesResponse>(`/api/articles/hot?${qs.toString()}`);
+    const partial = await fetchJson<HotArticlesResponse>(
+      `/api/articles/hot?${qs.toString()}`,
+      false,
+      signal,
+    );
     newlyCollected.push(...partial.articles);
     newlyScanned.push(...partial.scannedBoards);
     newlySkippedOver18.push(...partial.skippedOver18Boards);

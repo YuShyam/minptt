@@ -70,19 +70,6 @@ export function formatRelativeAge(
 }
 
 /**
- * Query string used with PTT native `/bbs/<board>/search?q=...` for each hot mode.
- */
-export function getHotSearchQuery(mode: HotArticlesMode): string {
-  switch (mode) {
-    case 'favorites':
-      return 'recommend:10';
-    case 'all':
-    default:
-      return 'recommend:30';
-  }
-}
-
-/**
  * Adaptive per-board PTT search query based on live online traffic (`nuser`):
  * - Mega boards (nuser >= 2000): `recommend:30` so fast boards cover hours of high-push bursts
  *   instead of filling page 1 with 10-push posts from the last 15 minutes.

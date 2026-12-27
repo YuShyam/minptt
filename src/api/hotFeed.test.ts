@@ -486,4 +486,29 @@ describe('hotFeed unified board selection & 55-favorites prioritization', () => 
     expect(hydrated?.scannedBoards).toEqual(['Stock']);
     expect(hydrated?.articles).toHaveLength(1);
   });
+
+  it('respects AbortSignal in fetchHotArticles and fetchMissingFavoriteHotBoards', async () => {
+    const ctrl = new AbortController();
+    ctrl.abort();
+
+    await expect(
+      fetchHotArticles({
+        hotBoards: [makeBoard('Gossiping', 5000)],
+        favorites: ['Gossiping'],
+        signal: ctrl.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    await expect(
+      fetchMissingFavoriteHotBoards({
+        existingArticles: [],
+        scannedBoards: [],
+        hotBoards: [makeBoard('Stock', 4000)],
+        favorites: ['Stock'],
+        signal: ctrl.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(mocks.fetchBoardPage).not.toHaveBeenCalled();
+  });
 });

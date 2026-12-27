@@ -277,6 +277,7 @@ interface BoardsPanelProps {
   hotError: string | null;
   syncingFavorites?: boolean;
   selectedBoard: string;
+  isVisible?: boolean;
   activeTab?: BoardTab;
   onTabChange?: (tab: BoardTab) => void;
   onSelectBoard: (board: string) => void;
@@ -298,6 +299,7 @@ export function BoardsPanel({
   hotError,
   syncingFavorites = false,
   selectedBoard,
+  isVisible = true,
   activeTab: controlledTab,
   onTabChange,
   onSelectBoard,
@@ -913,28 +915,34 @@ export function BoardsPanel({
     }
   }, [favorites, cancelAllDrag]);
 
+  useEffect(() => {
+    if (!isVisible) {
+      cancelAllDrag();
+    }
+  }, [isVisible, cancelAllDrag]);
+
   const closeActionSheet = useCallback(() => {
     setActionSheetBoard(null);
   }, []);
 
   const boardActionSwipe = useSheetSwipeDismiss({
-    enabled: actionSheetBoard !== null,
+    enabled: isVisible && actionSheetBoard !== null,
     onClose: closeActionSheet,
   });
 
   // Android hardware / gesture Back button LIFO handlers:
   // Action Sheet dismisses before Batch-Reorder Mode; Batch-Reorder Mode exits before leaving panel.
-  useBackHandler(batchReorderMode, () => {
+  useBackHandler(isVisible && batchReorderMode, () => {
     cancelAllDrag();
     setBatchReorderMode(false);
   });
-  useBackHandler(actionSheetBoard !== null, () => {
+  useBackHandler(isVisible && actionSheetBoard !== null, () => {
     setActionSheetBoard(null);
   });
 
   // Escape dismisses active drag, Action Sheet, or Batch-Reorder Mode
   useEffect(() => {
-    if (!isDragging && actionSheetBoard === null && !batchReorderMode) return;
+    if (!isVisible || (!isDragging && actionSheetBoard === null && !batchReorderMode)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (activeDragRef.current) {
@@ -950,7 +958,7 @@ export function BoardsPanel({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDragging, actionSheetBoard, batchReorderMode, cancelAllDrag]);
+  }, [isVisible, isDragging, actionSheetBoard, batchReorderMode, cancelAllDrag]);
 
   const handleCombinedRefresh = useCallback(async () => {
     if (tab === 'favorites') {
@@ -978,6 +986,7 @@ export function BoardsPanel({
     onRefresh: handlePullRefresh,
     refreshing: tab === 'favorites' ? ptrRefreshing : ptrRefreshing || loadingHot,
     enabled:
+      isVisible &&
       (tab === 'favorites' || tab === 'hot') &&
       !trimmed &&
       !batchReorderMode &&
@@ -1019,7 +1028,12 @@ export function BoardsPanel({
     onSwipeRight: handleSwipeRight,
     canSwipeLeft: tabIndex < BOARD_TABS.length - 1,
     canSwipeRight: tabIndex > 0,
-    enabled: !isBoardSearchMode && !batchReorderMode && !isDragging && actionSheetBoard === null,
+    enabled:
+      isVisible &&
+      !isBoardSearchMode &&
+      !batchReorderMode &&
+      !isDragging &&
+      actionSheetBoard === null,
   });
   const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
 
@@ -1072,7 +1086,7 @@ export function BoardsPanel({
 
   // Lightweight 350ms-debounced live PTT verification for valid unlisted board names
   useEffect(() => {
-    if (!canDirectJump) {
+    if (!isVisible || !canDirectJump) {
       setLiveProbe(null);
       return;
     }
@@ -1128,7 +1142,7 @@ export function BoardsPanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [canDirectJump, lower, trimmed]);
+  }, [isVisible, canDirectJump, lower, trimmed]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2290,7 +2304,7 @@ export function BoardsPanel({
               ref={boardActionSwipe.sheetRef}
               style={boardActionSwipe.sheetStyle}
               onClick={(e) => e.stopPropagation()}
-              className="minptt-sheet-up pb-safe-nav pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+              className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
             >
               <div
                 {...boardActionSwipe.handleProps}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, ExternalLink, FlaskConical, Sparkles, X } from 'lucide-react';
 import {
   DEMO_APP_DOWNLOAD_URL,

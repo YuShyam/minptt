@@ -6,6 +6,7 @@ import {
   BUNDLE_ID,
   formatAltStoreIsoDate,
   NIGHTLY_SOURCE_URL,
+  SITE_BASE_URL,
   SOURCE_URL,
 } from './generate-altstore-source.mjs';
 
@@ -99,5 +100,7 @@ describe('generate-altstore-source', () => {
     });
     expect(m.apps[0].buildVersion).toBe('7');
     expect(m.apps[0].size).toBe(4500000);
+    expect(m.news[0].imageURL).toBe(`${SITE_BASE_URL}/og-image.png`);
+    expect(m.news[0].imageURL).not.toContain('desktop_3pane');
   });
 });

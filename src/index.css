@@ -156,121 +156,129 @@
 
 /* High-contrast WCAG AA/AAA semantic palette remap for Light Mode.
    Dark-mode pastel utilities (-200/-300/-400) become deep, crisp ink tones on white/light surfaces,
-   while preserving intentional dark overlays marked with data-surface="dark" (e.g. ImageLightbox). */
-[data-theme="light"] :where(.text-emerald-200, .text-emerald-300, .text-emerald-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #047857;
-}
-[data-theme="light"] :where(.text-rose-200, .text-rose-300, .text-rose-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #be123c;
-}
-[data-theme="light"] :where(.text-amber-200, .text-amber-300, .text-amber-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #92400e;
-}
-[data-theme="light"] :where(.text-sky-200, .text-sky-300, .text-sky-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #0369a1;
-}
-[data-theme="light"] :where(.text-fuchsia-300, .text-fuchsia-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #a21caf;
-}
-[data-theme="light"] :where(.text-slate-300, .text-slate-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #475569;
-}
+   while preserving intentional dark overlays marked with data-surface="dark" (e.g. ImageLightbox).
+   Placed inside @layer utilities with :where(...) specificity so Tailwind hover:/active:/sm:/md:
+   utilities always win cleanly in Light Mode. */
+@layer utilities {
+  [data-theme="light"] :where(.text-emerald-200, .text-emerald-300, .text-emerald-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #047857;
+  }
+  [data-theme="light"] :where(.text-rose-200, .text-rose-300, .text-rose-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #be123c;
+  }
+  [data-theme="light"] :where(.text-amber-200, .text-amber-300, .text-amber-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #92400e;
+  }
+  [data-theme="light"] :where(.text-sky-200, .text-sky-300, .text-sky-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #0369a1;
+  }
+  [data-theme="light"] :where(.text-fuchsia-300, .text-fuchsia-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #a21caf;
+  }
+  [data-theme="light"] :where(.text-slate-300, .text-slate-400):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #475569;
+  }
 
-/* Crisp light-mode tinted alert / badge surfaces (replaces muddy dark-mode 10% washes) */
-[data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #fef3c7;
-}
-[data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18, .bg-rose-500\/20):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #ffe4e6;
-}
-[data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #d1fae5;
-}
-[data-theme="light"] .bg-emerald-500\/\[0\.04\]:not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: rgba(4, 120, 87, 0.065);
-}
-[data-theme="light"] .bg-emerald-500\/\[0\.07\]:not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: rgba(4, 120, 87, 0.11);
-}
-[data-theme="light"] :where(.bg-sky-500\/20):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #e0f2fe;
-}
-[data-theme="light"] :where(.bg-fuchsia-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #fae8ff;
-}
-[data-theme="light"] :where(.bg-slate-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #e2e8f0;
-}
+  /* Crisp light-mode tinted alert / badge surfaces (replaces muddy dark-mode 10% washes) */
+  [data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #fef3c7;
+  }
+  [data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18, .bg-rose-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #ffe4e6;
+  }
+  [data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #d1fae5;
+  }
+  [data-theme="light"] :where(.bg-emerald-500\/\[0\.04\]):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: rgba(4, 120, 87, 0.065);
+  }
+  [data-theme="light"] :where(.bg-emerald-500\/\[0\.07\]):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: rgba(4, 120, 87, 0.11);
+  }
+  [data-theme="light"] :where(.bg-sky-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #e0f2fe;
+  }
+  [data-theme="light"] :where(.bg-fuchsia-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #fae8ff;
+  }
+  [data-theme="light"] :where(.bg-slate-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #e2e8f0;
+  }
 
-/* Solid light-mode status buttons get deep saturated fills with crisp white ink */
-[data-theme="light"] :where(.bg-amber-400, .bg-amber-500):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #b45309;
-  color: #ffffff;
-}
-[data-theme="light"] :where(.bg-rose-500):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #be123c;
-  color: #ffffff;
-}
-[data-theme="light"] :where(.bg-emerald-500):not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #047857;
-  color: #ffffff;
-}
-[data-theme="light"] .bg-emerald-500\/90:not([data-surface="dark"], [data-surface="dark"] *) {
-  background-color: #047857;
-  color: #ffffff;
-}
+  /* Solid light-mode status buttons get deep saturated fills with crisp white ink */
+  [data-theme="light"] :where(.bg-amber-400, .bg-amber-500):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #b45309;
+    color: #ffffff;
+  }
+  [data-theme="light"] :where(.bg-rose-500):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #be123c;
+    color: #ffffff;
+  }
+  [data-theme="light"] :where(.bg-emerald-500):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #047857;
+    color: #ffffff;
+  }
+  [data-theme="light"] :where(.bg-emerald-500\/90):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #047857;
+    color: #ffffff;
+  }
 
-/* Crisp borders on tinted light cards and elevated segmented pills */
-[data-theme="light"] :where(.border-amber-500\/20, .border-amber-500\/25, .border-amber-500\/30):not([data-surface="dark"], [data-surface="dark"] *) {
-  border-color: #fcd34d;
-}
-[data-theme="light"] :where(.border-rose-500\/30, .border-rose-500\/40):not([data-surface="dark"], [data-surface="dark"] *) {
-  border-color: #fda4af;
-}
-[data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/25, .border-emerald-500\/30, .border-emerald-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
-  border-color: #6ee7b7;
-}
-[data-theme="light"] :where(.border-fuchsia-500\/25, .border-fuchsia-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
-  border-color: #f0abfc;
-}
-[data-theme="light"] .segment-active {
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.05);
-}
-
-html {
-  font-size: 16px;
-}
-
-/* iOS WKWebView ignores iOS Dynamic Type for CSS px/rem whereas Android WebView
-   applies OS font scaling automatically. Use a comfortable Apple HIG base scale
-   (18.5px ≈ +15.6%) on iPhone, synced with iOS Dynamic Type via --ios-root-font-size. */
-html[data-platform="ios"] {
-  font-size: var(--ios-root-font-size, 18.5px);
-}
-
-@media (min-width: 768px) {
-  html[data-platform="ios"] {
-    font-size: min(var(--ios-root-font-size, 17.5px), 18.5px);
+  /* Crisp borders on tinted light cards and elevated segmented pills */
+  [data-theme="light"] :where(.border-amber-500\/20, .border-amber-500\/25, .border-amber-500\/30):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-color: #fcd34d;
+  }
+  [data-theme="light"] :where(.border-rose-500\/30, .border-rose-500\/40):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-color: #fda4af;
+  }
+  [data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/25, .border-emerald-500\/30, .border-emerald-500\/35):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-color: #6ee7b7;
+  }
+  [data-theme="light"] :where(.border-fuchsia-500\/25, .border-fuchsia-500\/35):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-color: #f0abfc;
+  }
+  [data-theme="light"] :where(.segment-active) {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.05);
   }
 }
 
-html,
-body,
-#root {
-  height: 100%;
-  height: 100dvh;
-  margin: 0;
-  padding: 0;
-  background-color: var(--bg-app);
-  color: var(--text-primary);
-  font-family:
-    -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei",
-    "Segoe UI", Roboto, sans-serif;
-  overflow: hidden;
-  overscroll-behavior: none;
-  touch-action: manipulation;
-  -webkit-text-size-adjust: 100%;
-  -webkit-tap-highlight-color: transparent;
+@layer base {
+  html {
+    font-size: 16px;
+    --safe-nav-pb: max(4px, env(safe-area-inset-bottom, 0px));
+  }
+
+  /* iOS WKWebView ignores iOS Dynamic Type for CSS px/rem whereas Android WebView
+     applies OS font scaling automatically. Use a comfortable Apple HIG base scale
+     (18.5px ≈ +15.6%) on iPhone, synced with iOS Dynamic Type via --ios-root-font-size. */
+  html[data-platform="ios"] {
+    font-size: var(--ios-root-font-size, 18.5px);
+    --safe-nav-pb: max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
+  }
+
+  @media (min-width: 768px) {
+    html[data-platform="ios"] {
+      font-size: min(var(--ios-root-font-size, 17.5px), 18.5px);
+    }
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family:
+      -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei",
+      "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
 }
 
 .font-mono-num {
@@ -287,13 +295,10 @@ body,
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 @utility pb-safe-nav {
-  padding-bottom: max(4px, env(safe-area-inset-bottom, 0px));
+  padding-bottom: var(--safe-nav-pb, max(4px, env(safe-area-inset-bottom, 0px)));
 }
 @utility pb-sheet-safe {
   padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
-}
-html[data-platform="ios"] .pb-safe-nav:not(.pb-sheet-safe) {
-  padding-bottom: max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
 }
 
 /* Authentic PTT BBS dark-canvas ANSI palette (immune to Light Theme contrast remaps) */

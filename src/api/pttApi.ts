@@ -4,6 +4,12 @@ import type {
   BoardPageResponse,
 } from '../../shared/types';
 import { isValidArticleId, isValidBoardName } from '../../shared/aid';
+import {
+  appendCacheBuster,
+  buildPollingDeltaPath,
+  extractArticlePollingMeta,
+  splicePollingContentHtml,
+} from '../../shared/polling';
 import { isNativeApp, PttNative } from '../native/pttNative';
 import { isDemoMode } from '../lib/demoMode';
 import {
@@ -13,6 +19,9 @@ import {
   getDemoHotBoards,
 } from '../lib/demoSnapshot';
 import { parseArticleDom, parseBoardPageDom, parseHotBoardsDom } from '../lib/pttHtmlParser';
+import { fetchJson, isAbortError, raceWithSignal, throwIfAborted } from './http';
+
+export { extractArticlePollingMeta, splicePollingContentHtml };
 
 export {
   fetchHotArticles,
@@ -82,58 +91,13 @@ function cacheSet<T>(key: string, value: T, ttlMs: number): void {
   nativeCache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
-function appendCacheBuster(path: string): string {
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}_t=${Date.now()}`;
-}
-
-interface ArticlePollingMeta {
-  pollUrl: string;
-  longPollUrl: string;
-  offset: number;
-  tagStart: number;
-}
-
-export function extractArticlePollingMeta(html: string): ArticlePollingMeta | null {
-  const tagMatch = /<div\b[^>]*\bid=["']article-polling["'][^>]*>/i.exec(html);
-  if (!tagMatch || tagMatch.index === undefined) return null;
-  const tag = tagMatch[0];
-  const pollMatch = /\bdata-pollurl=["']([^"']+)["']/i.exec(tag);
-  const longPollMatch = /\bdata-longpollurl=["']([^"']+)["']/i.exec(tag);
-  const offsetMatch = /\bdata-offset=["'](\d+)["']/i.exec(tag);
-  if (!pollMatch || !longPollMatch || !offsetMatch) return null;
-  const pollUrl = pollMatch[1].replace(/&amp;/g, '&');
-  const longPollUrl = longPollMatch[1].replace(/&amp;/g, '&');
-  const offset = parseInt(offsetMatch[1], 10);
-  if (
-    !pollUrl.startsWith('/') ||
-    pollUrl.startsWith('//') ||
-    !longPollUrl.startsWith('/') ||
-    longPollUrl.startsWith('//') ||
-    !Number.isFinite(offset)
-  ) {
-    return null;
-  }
-  return { pollUrl, longPollUrl, offset, tagStart: tagMatch.index };
-}
-
-export function splicePollingContentHtml(
-  html: string,
-  tagStart: number,
-  contentHtml: string,
-): string {
-  if (!contentHtml.trim()) return html;
-  const closeMainIdx = html.lastIndexOf('</div>', tagStart);
-  if (closeMainIdx < 0) return html;
-  return `${html.slice(0, closeMainIdx)}${contentHtml}${html.slice(closeMainIdx)}`;
-}
-
 async function nativeFetchHtml(
   path: string,
   over18: boolean,
-  opts: { maxBytes?: number; noCache?: boolean; timeoutMs?: number } = {},
+  opts: { maxBytes?: number; noCache?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ status: number; body: string }> {
-  const { maxBytes, noCache = false, timeoutMs = 12_000 } = opts;
+  const { maxBytes, noCache = false, timeoutMs = 12_000, signal } = opts;
+  throwIfAborted(signal);
   const headers: Record<string, string> = {
     'User-Agent': NATIVE_UA,
     Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
@@ -147,12 +111,16 @@ async function nativeFetchHtml(
     headers.Pragma = 'no-cache';
   }
   const targetPath = noCache ? appendCacheBuster(path) : path;
-  const res = await PttNative.httpGet({
-    url: `${PTT_BASE}${targetPath}`,
-    headers,
-    timeoutMs,
-    ...(maxBytes ? { maxBytes } : {}),
-  });
+  const res = await raceWithSignal(
+    PttNative.httpGet({
+      url: `${PTT_BASE}${targetPath}`,
+      headers,
+      timeoutMs,
+      ...(maxBytes ? { maxBytes } : {}),
+    }),
+    signal,
+  );
+  throwIfAborted(signal);
   return { status: res.status, body: res.body };
 }
 
@@ -160,7 +128,11 @@ async function nativeFetchHtml(
  * Hydrate trailing real-time pushes via PTT's `#article-polling` endpoints
  * (`/v1/longpoll` + `/poll/...`) so refreshed articles bypass www.ptt.cc's 900s static HTML cache.
  */
-async function hydrateNativeArticlePushes(html: string, over18: boolean): Promise<string> {
+async function hydrateNativeArticlePushes(
+  html: string,
+  over18: boolean,
+  signal?: AbortSignal,
+): Promise<string> {
   const meta = extractArticlePollingMeta(html);
   if (!meta) return html;
 
@@ -168,6 +140,7 @@ async function hydrateNativeArticlePushes(html: string, over18: boolean): Promis
     const lpRes = await nativeFetchHtml(meta.longPollUrl, over18, {
       noCache: true,
       timeoutMs: 1_500,
+      signal,
     });
     if (lpRes.status !== 200) return html;
     const lp = JSON.parse(lpRes.body) as { size?: number; sig?: string };
@@ -175,47 +148,28 @@ async function hydrateNativeArticlePushes(html: string, over18: boolean): Promis
       return html;
     }
 
-    const deltaPath =
-      `${meta.pollUrl}&size=${encodeURIComponent(String(lp.size))}` +
-      `&size-sig=${encodeURIComponent(lp.sig)}`;
+    const deltaPath = buildPollingDeltaPath(meta.pollUrl, lp.size, lp.sig);
     const pollRes = await nativeFetchHtml(deltaPath, over18, {
       noCache: false,
       timeoutMs: 4_000,
+      signal,
     });
     if (pollRes.status !== 200) return html;
     const payload = JSON.parse(pollRes.body) as { success?: boolean; contentHtml?: string };
     if (payload.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
       return splicePollingContentHtml(html, meta.tagStart, payload.contentHtml);
     }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) throw err;
     // Graceful fallback: return static HTML if longpoll is dormant or times out
   }
   return html;
 }
 
-async function fetchJson<T>(url: string, noCache = false): Promise<T> {
-  const res = await fetch(
-    url,
-    noCache
-      ? {
-          cache: 'no-store',
-          headers: {
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
-          },
-        }
-      : undefined,
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `請求失敗 (${res.status})`);
-  }
-  return data as T;
-}
-
 let inflightHotBoards: Promise<BoardInfo[]> | null = null;
 
-export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
+export async function fetchHotBoards(refresh = false, signal?: AbortSignal): Promise<BoardInfo[]> {
+  throwIfAborted(signal);
   if (!isNativeApp() && isDemoMode()) {
     return getDemoHotBoards();
   }
@@ -225,11 +179,12 @@ export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
     if (!refresh) {
       const cached = cacheGet<BoardInfo[]>(key);
       if (cached) return cached;
-      if (inflightHotBoards) return inflightHotBoards;
+      if (inflightHotBoards) return raceWithSignal(inflightHotBoards, signal);
     }
     const req = (async () => {
       const { status, body } = await nativeFetchHtml('/bbs/hotboards.html', true, {
         noCache: refresh,
+        signal: refresh ? signal : undefined,
       });
       if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
       const boards = parseHotBoardsDom(body);
@@ -238,16 +193,17 @@ export async function fetchHotBoards(refresh = false): Promise<BoardInfo[]> {
       return boards;
     })();
     if (!refresh) {
-      inflightHotBoards = req;
-      req.finally(() => {
-        if (inflightHotBoards === req) inflightHotBoards = null;
+      const tracked = req.finally(() => {
+        if (inflightHotBoards === tracked) inflightHotBoards = null;
       });
+      inflightHotBoards = tracked;
+      return raceWithSignal(tracked, signal);
     }
-    return req;
+    return raceWithSignal(req, signal);
   }
 
   const qs = refresh ? `?refresh=1&_t=${Date.now()}` : '';
-  const data = await fetchJson<{ boards: BoardInfo[] }>(`/api/boards/hot${qs}`, refresh);
+  const data = await fetchJson<{ boards: BoardInfo[] }>(`/api/boards/hot${qs}`, refresh, signal);
   if (data.boards.length > 0) swrWrite(SWR_HOT_BOARDS_KEY, data.boards);
   return data.boards;
 }
@@ -258,8 +214,10 @@ export async function fetchBoardPage(params: {
   query?: string | null;
   over18?: boolean;
   refresh?: boolean;
+  signal?: AbortSignal;
 }): Promise<BoardPageResponse> {
-  const { board, page = null, query = null, over18 = true, refresh = false } = params;
+  const { board, page = null, query = null, over18 = true, refresh = false, signal } = params;
+  throwIfAborted(signal);
 
   if (!isNativeApp() && isDemoMode()) {
     if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
@@ -285,7 +243,7 @@ export async function fetchBoardPage(params: {
       const cached = cacheGet<BoardPageResponse>(key);
       if (cached) return cached;
     }
-    const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh });
+    const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh, signal });
     if (status === 404) throw new Error(`找不到看板「${board}」或該頁不存在`);
     if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
     const data = parseBoardPageDom(body, board, trimmedQuery, page, over18);
@@ -305,6 +263,7 @@ export async function fetchBoardPage(params: {
   return fetchJson<BoardPageResponse>(
     `/api/boards/${encodeURIComponent(board)}/articles?${qs.toString()}`,
     refresh,
+    signal,
   );
 }
 
@@ -313,8 +272,10 @@ export async function fetchArticleDetail(params: {
   articleId: string;
   over18?: boolean;
   refresh?: boolean;
+  signal?: AbortSignal;
 }): Promise<ArticleDetail> {
-  const { board, articleId, over18 = true, refresh = false } = params;
+  const { board, articleId, over18 = true, refresh = false, signal } = params;
+  throwIfAborted(signal);
 
   if (!isNativeApp() && isDemoMode()) {
     if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
@@ -334,10 +295,10 @@ export async function fetchArticleDetail(params: {
       const cached = cacheGet<ArticleDetail>(key);
       if (cached) return cached;
     }
-    const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh });
+    const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh, signal });
     if (status === 404) throw new Error('文章不存在或已被刪除');
     if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
-    const hydratedBody = refresh ? await hydrateNativeArticlePushes(body, over18) : body;
+    const hydratedBody = refresh ? await hydrateNativeArticlePushes(body, over18, signal) : body;
     const detail = parseArticleDom(hydratedBody, board, cleanId, over18);
     if (!detail.requiresOver18) cacheSet(key, detail, 15_000);
     return detail;
@@ -353,6 +314,7 @@ export async function fetchArticleDetail(params: {
   return fetchJson<ArticleDetail>(
     `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(articleId)}?${qs.toString()}`,
     refresh,
+    signal,
   );
 }
 
@@ -365,8 +327,10 @@ export async function fetchArticlePreviewDetail(params: {
   board: string;
   articleId: string;
   over18?: boolean;
+  signal?: AbortSignal;
 }): Promise<ArticleDetail> {
-  const { board, articleId, over18 = true } = params;
+  const { board, articleId, over18 = true, signal } = params;
+  throwIfAborted(signal);
   if (!isNativeApp() && isDemoMode()) {
     if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
     const cleanId = articleId.replace(/\.html$/i, '').trim();
@@ -382,9 +346,9 @@ export async function fetchArticlePreviewDetail(params: {
     const fullCached = cacheGet<ArticleDetail>(`native:article:${path}:over18=${over18 ? 1 : 0}`);
     if (fullCached) return fullCached;
 
-    const { status, body } = await nativeFetchHtml(path, over18, { maxBytes: 49_152 });
+    const { status, body } = await nativeFetchHtml(path, over18, { maxBytes: 49_152, signal });
     if (status >= 400) throw new Error(`HTTP ${status}`);
     return parseArticleDom(body, board, cleanId, over18);
   }
-  return fetchArticleDetail({ board, articleId, over18 });
+  return fetchArticleDetail({ board, articleId, over18, signal });
 }

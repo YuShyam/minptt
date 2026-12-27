@@ -31,6 +31,7 @@ import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
 } from '../Layout/PullToRefreshIndicator';
+import { safeHttpUrl } from '../Reader/MediaWidgets';
 
 export interface MailComposePrefill {
   to: string;
@@ -59,15 +60,19 @@ function renderMailLine(line: string) {
         if (/^https?:\/\//i.test(part)) {
           const clean = part.replace(/[.,;:!?)]+$/, '');
           const trail = part.slice(clean.length);
+          const safeUrl = safeHttpUrl(clean);
+          if (!safeUrl) {
+            return <React.Fragment key={i}>{part}</React.Fragment>;
+          }
           return (
             <React.Fragment key={i}>
               <a
-                href={clean}
+                href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(e) => {
                   e.preventDefault();
-                  void openExternalUrl(clean);
+                  void openExternalUrl(safeUrl);
                 }}
                 className="break-all text-sky-400 underline-offset-2 hover:underline"
               >
@@ -137,9 +142,15 @@ export function MailPanel({
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
   const inboxReqSeqRef = useRef(0);
+  const olderReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
   const autoReconnectTriggeredRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unreadCount = mails.filter((m) => m.isUnread).length;
+
+  useEffect(() => {
+    onUnreadCountChange?.(unreadCount);
+  }, [unreadCount, onUnreadCountChange]);
 
   useEffect(() => {
     return () => {
@@ -170,11 +181,11 @@ export function MailPanel({
       ) {
         setMails(cached.mails);
         setListError(null);
-        onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
         return;
       }
 
       const seq = ++inboxReqSeqRef.current;
+      olderReqSeqRef.current++;
       setLoadingList(true);
       setListError(null);
       try {
@@ -193,7 +204,6 @@ export function MailPanel({
         if (seq !== inboxReqSeqRef.current) return;
         setMails(items);
         setListError(null);
-        onUnreadCountChange?.(items.filter((m) => m.isUnread).length);
       } catch (err) {
         if (seq !== inboxReqSeqRef.current) return;
         setListError(err instanceof Error ? err.message : '無法讀取站內信');
@@ -203,22 +213,26 @@ export function MailPanel({
         }
       }
     },
-    [onUnreadCountChange],
+    [],
   );
 
   const handleLoadOlder = async () => {
     if (loadingOlder || mails.length === 0) return;
     const minIndex = mails[mails.length - 1]?.index ?? 1;
     if (minIndex <= 1) return;
+    const inboxSeq = inboxReqSeqRef.current;
+    const olderSeq = ++olderReqSeqRef.current;
     setLoadingOlder(true);
     try {
       const updated = await pttBbsSession.fetchOlderMails(minIndex);
+      if (inboxSeq !== inboxReqSeqRef.current || olderSeq !== olderReqSeqRef.current) return;
       setMails(updated);
-      onUnreadCountChange?.(updated.filter((m) => m.isUnread).length);
     } catch {
       // keep existing mails
     } finally {
-      setLoadingOlder(false);
+      if (olderSeq === olderReqSeqRef.current) {
+        setLoadingOlder(false);
+      }
     }
   };
 
@@ -231,7 +245,6 @@ export function MailPanel({
       if (cached.mails.length > 0) {
         setMails(cached.mails);
         setListError(null);
-        onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
       }
       if (cached.mails.length === 0 || Date.now() - cached.updatedAt >= MAIL_STALE_MS) {
         void loadInbox(false);
@@ -243,14 +256,16 @@ export function MailPanel({
       }
     } else if (accountState === 'logged_out') {
       autoReconnectTriggeredRef.current = false;
+      inboxReqSeqRef.current++;
+      olderReqSeqRef.current++;
       detailReqSeqRef.current++;
+      setLoadingOlder(false);
       setMails([]);
       setSelectedMail(null);
       setMailDetail(null);
       setLoadingDetail(false);
-      onUnreadCountChange?.(0);
     }
-  }, [accountState, bbs.lastError, loadInbox, onUnreadCountChange]);
+  }, [accountState, bbs.lastError, loadInbox]);
 
   // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
   useEffect(() => {
@@ -282,7 +297,7 @@ export function MailPanel({
     enabled: isSignedIn && !selectedMail && !composeOpen,
   });
 
-  const handleCloseReader = useCallback(() => {
+  const forceCloseReader = useCallback(() => {
     detailReqSeqRef.current++;
     setSelectedMail(null);
     setMailDetail(null);
@@ -290,6 +305,11 @@ export function MailPanel({
     setDetailError(null);
     setConfirmDelete(false);
   }, []);
+
+  const handleCloseReader = useCallback(() => {
+    if (deleting) return;
+    forceCloseReader();
+  }, [deleting, forceCloseReader]);
 
   const hasUnsavedComposeDraft =
     composeBody.trim().length > 0 ||
@@ -329,30 +349,45 @@ export function MailPanel({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (composeOpen) {
+        if (sending) return;
         if (confirmDiscardMail) setConfirmDiscardMail(false);
         else requestCloseCompose();
       } else if (selectedMail) {
+        if (deleting) return;
         handleCloseReader();
       } else if (asModal && onClose) {
+        if (deleting || sending) return;
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [asModal, onClose, composeOpen, confirmDiscardMail, selectedMail, handleCloseReader, requestCloseCompose]);
+  }, [
+    asModal,
+    onClose,
+    composeOpen,
+    confirmDiscardMail,
+    selectedMail,
+    deleting,
+    sending,
+    handleCloseReader,
+    requestCloseCompose,
+  ]);
 
   const swipeBack = useSwipeBack({
     target: readerEl,
     onBack: handleCloseReader,
-    enabled: Boolean(selectedMail) && !composeOpen,
+    enabled: Boolean(selectedMail) && !composeOpen && !deleting,
     edgeOnly: false,
   });
 
   // Android back-button sub-views in priority order (compose > delete confirm > mail detail)
   useBackHandler(Boolean(selectedMail), () => {
+    if (deleting) return;
     handleCloseReader();
   });
   useBackHandler(confirmDelete, () => {
+    if (deleting) return;
     setConfirmDelete(false);
   });
   useBackHandler(composeOpen, () => {
@@ -375,11 +410,9 @@ export function MailPanel({
     if (cached) {
       setMailDetail(cached);
       setLoadingDetail(false);
-      setMails((prev) => {
-        const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
-        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
-        return next;
-      });
+      setMails((prev) =>
+        prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m)),
+      );
       return;
     }
 
@@ -393,11 +426,9 @@ export function MailPanel({
       });
       if (reqSeq !== detailReqSeqRef.current) return;
       setMailDetail(detail);
-      setMails((prev) => {
-        const next = prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m));
-        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
-        return next;
-      });
+      setMails((prev) =>
+        prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m)),
+      );
     } catch (err) {
       if (reqSeq !== detailReqSeqRef.current) return;
       setDetailError(err instanceof Error ? err.message : '讀取信件失敗');
@@ -457,34 +488,36 @@ export function MailPanel({
   };
 
   const handleDeleteCurrent = async () => {
-    if (!selectedMail) return;
+    if (!selectedMail || deleting) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       return;
     }
+    const targetIndex = selectedMail.index;
+    const deleteSeq = detailReqSeqRef.current;
     setDeleting(true);
     try {
-      const targetIndex = selectedMail.index;
       await pttBbsSession.deleteMail(targetIndex);
-      setMails((prev) => {
-        const next = prev
+      setMails((prev) =>
+        prev
           .filter((m) => m.index !== targetIndex)
-          .map((m) => (m.index > targetIndex ? { ...m, index: m.index - 1 } : m));
-        onUnreadCountChange?.(next.filter((m) => m.isUnread).length);
-        return next;
-      });
-      handleCloseReader();
+          .map((m) => (m.index > targetIndex ? { ...m, index: m.index - 1 } : m)),
+      );
+      if (deleteSeq === detailReqSeqRef.current) {
+        forceCloseReader();
+      }
       showToast('已刪除信件');
       void loadInbox(true);
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : '刪除失敗');
+      if (deleteSeq === detailReqSeqRef.current) {
+        setDetailError(err instanceof Error ? err.message : '刪除失敗');
+      }
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
     }
   };
 
-  const unreadCount = mails.filter((m) => m.isUnread).length;
   const oldestIndex = mails.length > 0 ? mails[mails.length - 1].index : 1;
 
   const panelBody = (
@@ -527,9 +560,10 @@ export function MailPanel({
               <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={handleCloseReader}
                   aria-label="返回收件匣"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
                 >
                   <ArrowLeft className="h-4.5 w-4.5" />
                 </button>
@@ -703,9 +737,12 @@ export function MailPanel({
               {onClose && (
                 <button
                   type="button"
-                  onClick={onClose}
+                  disabled={deleting || sending}
+                  onClick={() => {
+                    if (!deleting && !sending) onClose();
+                  }}
                   aria-label="關閉信箱"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
                 >
                   <X className="h-4.5 w-4.5" />
                 </button>
@@ -1098,7 +1135,9 @@ export function MailPanel({
       role="dialog"
       aria-modal="true"
       aria-label="PTT 站內信"
-      onClick={() => onClose?.()}
+      onClick={() => {
+        if (!deleting && !sending) onClose?.();
+      }}
     >
       <div
         onClick={(e) => e.stopPropagation()}

@@ -14,6 +14,34 @@ const SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 const ANDROID_GRADLE = 'android/app/build.gradle';
 const IOS_PBXPROJ = 'ios/App/App.xcodeproj/project.pbxproj';
 
+const FALLBACK_VERSION_TARGETS = [
+  {
+    file: 'src/components/Settings/SettingsPanel.tsx',
+    label: 'APP_VERSION fallback',
+    pattern: /(const APP_VERSION = import\.meta\.env\.VITE_APP_VERSION \|\| ')([^']+)(';)/g,
+  },
+  {
+    file: 'src/lib/update/config.ts',
+    label: 'DEFAULT_FALLBACK_VERSION',
+    pattern: /(const DEFAULT_FALLBACK_VERSION = ')([^']+)(';)/g,
+  },
+  {
+    file: 'src/lib/analytics/config.ts',
+    label: 'DEFAULT_FALLBACK_VERSION',
+    pattern: /(const DEFAULT_FALLBACK_VERSION = ')([^']+)(';)/g,
+  },
+  {
+    file: 'vite.config.ts',
+    label: 'pkgVersion fallback',
+    pattern: /(String\(pkgVersion \|\| ')([^']+)('\))/g,
+  },
+  {
+    file: 'scripts/build-site.mjs',
+    label: 'JSON-LD fallback version',
+    pattern: /(String\(version \|\| ')([^']+)('\))/g,
+  },
+];
+
 function readJson(rel) {
   return JSON.parse(readFileSync(join(root, rel), 'utf8'));
 }
@@ -115,6 +143,28 @@ if (!iosOnly) {
     if (gradleNext !== gradleOriginal) {
       writeFileSync(gradleAbs, gradleNext, 'utf8');
       updated.push(ANDROID_GRADLE);
+    }
+  }
+
+  for (const target of FALLBACK_VERSION_TARGETS) {
+    const abs = join(root, target.file);
+    const original = readFileSync(abs, 'utf8');
+    const matches = [...original.matchAll(target.pattern)];
+    if (matches.length === 0) {
+      console.error(`No ${target.label} found in ${target.file}`);
+      process.exit(1);
+    }
+    for (const m of matches) {
+      if (m[2] !== targetVersion && check) {
+        drifts.push(`${target.file}: ${target.label} ${m[2]} !== ${targetVersion}`);
+      }
+    }
+    if (!check) {
+      const next = original.replace(target.pattern, `$1${targetVersion}$3`);
+      if (next !== original) {
+        writeFileSync(abs, next, 'utf8');
+        updated.push(target.file);
+      }
     }
   }
 }

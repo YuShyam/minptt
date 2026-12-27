@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { isNativeApp } from '../../native/pttNative';
@@ -40,9 +40,13 @@ export function PwaInstallPrompt() {
 
   const handleInstall = async () => {
     if (!deferredPrompt) return;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
+    const promptEvent = deferredPrompt;
+    try {
+      await promptEvent.prompt();
+      await promptEvent.userChoice;
+    } catch {
+      // Ignore InvalidStateError / AbortError if prompt was already consumed or cancelled
+    } finally {
       setDeferredPrompt(null);
     }
   };

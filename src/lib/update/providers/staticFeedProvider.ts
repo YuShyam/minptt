@@ -1,5 +1,5 @@
 import { DEFAULT_FETCH_TIMEOUT_MS } from '../config';
-import { compareSemver, formatAssetSize, hasNewerUpdate, parseSemver } from '../semver';
+import { compareSemver, formatAssetSize, hasNewerUpdate, isValidSemver, parseSemver } from '../semver';
 import type {
   DistributionChannel,
   UpdateCheckContext,
@@ -25,20 +25,64 @@ export interface NormalizedReleaseMetadata {
   publishedAt: string | null;
 }
 
+function hasSuspiciousPathSegments(rawPathname: string): boolean {
+  const segments = rawPathname.split('/');
+  for (const seg of segments) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    if (decoded === '..' || decoded === '.' || decoded.includes('/') || decoded.includes('\\')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseTrustedHttpsUrl(url: unknown): URL | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.includes('\\')) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== '' ||
+    hasSuspiciousPathSegments(parsed.pathname)
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
 export function isTrustedGitHubUrl(url: unknown): url is string {
-  return (
-    typeof url === 'string' &&
-    /^https:\/\/github\.com\/chiehmin\/minptt(?:\/|$)/i.test(url.trim())
-  );
+  const parsed = parseTrustedHttpsUrl(url);
+  if (!parsed) return false;
+  if (parsed.hostname.toLowerCase() !== 'github.com') return false;
+  const pathLower = parsed.pathname.toLowerCase();
+  return pathLower === '/chiehmin/minptt' || pathLower.startsWith('/chiehmin/minptt/');
 }
 
 export function isTrustedUpdateUrl(url: unknown): url is string {
-  if (typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  return (
-    isTrustedGitHubUrl(trimmed) ||
-    /^https:\/\/cmwang\.dev\/minptt(?:\/|$)/i.test(trimmed)
-  );
+  const parsed = parseTrustedHttpsUrl(url);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  const pathLower = parsed.pathname.toLowerCase();
+  if (host === 'github.com') {
+    return pathLower === '/chiehmin/minptt' || pathLower.startsWith('/chiehmin/minptt/');
+  }
+  if (host === 'cmwang.dev') {
+    return pathLower === '/minptt' || pathLower.startsWith('/minptt/');
+  }
+  return false;
 }
 
 export function buildDefaultReleaseTagUrl(version: string): string {
@@ -201,7 +245,8 @@ export function parseLatestReleaseFeed(payload: unknown): NormalizedReleaseMetad
 
   const apkVersion =
     typeof obj.apkVersion === 'string' ? obj.apkVersion.trim().replace(/^[vV]/, '') : null;
-  const apkMatchesVersion = !apkVersion || compareSemver(apkVersion, version) === 0;
+  const apkMatchesVersion =
+    !apkVersion || (isValidSemver(apkVersion) && compareSemver(apkVersion, version) === 0);
   const apkUrl =
     apkMatchesVersion && isTrustedGitHubUrl(obj.apkUrl) ? obj.apkUrl.trim() : null;
   const apkSizeBytes =
@@ -211,7 +256,8 @@ export function parseLatestReleaseFeed(payload: unknown): NormalizedReleaseMetad
 
   const ipaVersion =
     typeof obj.ipaVersion === 'string' ? obj.ipaVersion.trim().replace(/^[vV]/, '') : null;
-  const ipaMatchesVersion = !ipaVersion || compareSemver(ipaVersion, version) === 0;
+  const ipaMatchesVersion =
+    !ipaVersion || (isValidSemver(ipaVersion) && compareSemver(ipaVersion, version) === 0);
   const ipaUrl =
     ipaMatchesVersion && isTrustedGitHubUrl(obj.ipaUrl) ? obj.ipaUrl.trim() : null;
   const ipaSizeBytes =

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   },
   cachedMails: [] as MailSummary[],
   fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
+  fetchOlderMails: vi.fn<(minIndex: number) => Promise<MailSummary[]>>(async () => []),
   fetchMailDetail: vi.fn<(index: number, fallback?: unknown) => Promise<{ index: number; author: string; authorId: string; title: string; date: string; lines: string[] }>>(
     async (index) => ({
       index,
@@ -87,7 +88,7 @@ vi.mock('../bbs/session', () => ({
     getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: Date.now() }),
     getCachedMailDetail: () => null,
     fetchMailList: () => mocks.fetchMailList(),
-    fetchOlderMails: vi.fn(async () => []),
+    fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
     fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
     sendMail: (opts: unknown) => mocks.sendMail(opts),
     deleteMail: (index: number) => mocks.deleteMail(index),
@@ -129,7 +130,13 @@ import { AppStoreProvider, useAppStore } from '../store/useAppStore';
 import { ArticleList } from './Articles/ArticleList';
 import { BoardsPanel } from './Boards/BoardsPanel';
 import { ArticleReader } from './Reader/ArticleReader';
-import { ImageLightbox } from './Reader/MediaWidgets';
+import {
+  AutoImage,
+  ImageLightbox,
+  isValidYouTubeVideoId,
+  safeHttpUrl,
+  YouTubeCard,
+} from './Reader/MediaWidgets';
 import { LoginModal } from './Terminal/LoginModal';
 import { MailPanel } from './Mail/MailPanel';
 import { PostComposerModal } from './Composer/PostComposerModal';
@@ -310,6 +317,8 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     ];
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    mocks.fetchOlderMails.mockReset();
+    mocks.fetchOlderMails.mockResolvedValue([]);
     mocks.fetchMailDetail.mockReset();
     mocks.fetchMailDetail.mockResolvedValue({
       index: 1,
@@ -1852,5 +1861,527 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       await Promise.resolve();
     });
     listView.unmount();
+  });
+
+  it('PostComposerModal never resurrects deleted drafts on unmount after publish or discard', async () => {
+    const draftKey = 'minptt_draft_post_test';
+
+    // 1. Publish -> onClose unmounts immediately -> draft MUST NOT be resurrected in localStorage
+    function ComposerHarness() {
+      const [open, setOpen] = React.useState(true);
+      return open ? (
+        <PostComposerModal
+          target={{ kind: 'post', board: 'Test' }}
+          onClose={() => setOpen(false)}
+          onOpenLogin={() => {}}
+          onPublished={() => {}}
+        />
+      ) : null;
+    }
+
+    const pubView = renderWithStore(<ComposerHarness />);
+    const titleInput = pubView.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyInput = pubView.container.querySelector('textarea') as HTMLTextAreaElement;
+    const form = pubView.container.querySelector('form') as HTMLFormElement;
+
+    act(() => {
+      setNativeInputValue(titleInput, '即將發表的標題');
+      setNativeInputValue(bodyInput, '即將發表的內文');
+      vi.advanceTimersByTime(350);
+    });
+    expect(window.localStorage.getItem(draftKey)).toContain('即將發表的內文');
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Modal unmounted synchronously via onClose; draft must remain deleted
+    expect(pubView.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    pubView.unmount();
+
+    // 2. Discard draft ("捨棄草稿") -> onClose unmounts immediately -> draft MUST NOT be resurrected
+    const discView = renderWithStore(<ComposerHarness />);
+    const dTitle = discView.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const dBody = discView.container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(dTitle, '不要的標題');
+      setNativeInputValue(dBody, '不要的內文');
+      vi.advanceTimersByTime(350);
+    });
+    expect(window.localStorage.getItem(draftKey)).toContain('不要的內文');
+
+    // Click backdrop to open unsaved-draft confirmation banner
+    const dialog = discView.container.querySelector('[role="dialog"]') as HTMLElement;
+    act(() => {
+      dialog.click();
+    });
+    const discardBtn = Array.from(discView.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '捨棄草稿',
+    ) as HTMLButtonElement;
+    expect(discardBtn).toBeTruthy();
+    act(() => {
+      discardBtn.click();
+    });
+    expect(discView.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    discView.unmount();
+  });
+
+  it('MediaWidgets validates http(s) URLs & YouTube videoIds, resets playing on videoId change, and clamps ImageLightbox on shrink', () => {
+    expect(safeHttpUrl('https://example.com/a.jpg')).toBe('https://example.com/a.jpg');
+    expect(safeHttpUrl('http://example.com/a.jpg')).toBe('http://example.com/a.jpg');
+    expect(safeHttpUrl('javascript:alert(1)')).toBeUndefined();
+    expect(safeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeUndefined();
+    expect(safeHttpUrl('not a url')).toBeUndefined();
+
+    expect(isValidYouTubeVideoId('dQw4w9WgXcQ')).toBe(true);
+    expect(isValidYouTubeVideoId('../../evil?a=1')).toBe(false);
+    expect(isValidYouTubeVideoId('short')).toBe(false);
+
+    // AutoImage rejects javascript: URLs without rendering <a href> or <img src>
+    const badImg = renderWithStore(
+      <AutoImage
+        url="javascript:alert(1)"
+        originalUrl="javascript:alert(1)"
+        autoLoad
+        onOpenLightbox={() => {}}
+      />,
+    );
+    expect(badImg.container.querySelector('a')).toBeNull();
+    expect(badImg.container.querySelector('img')).toBeNull();
+    badImg.unmount();
+
+    // YouTubeCard blocks invalid videoId & resets playing when videoId changes
+    const yt = renderWithStore(
+      <YouTubeCard videoId="../bad/id?x=1" url="https://youtu.be/bad" />,
+    );
+    expect(yt.container.querySelector('iframe')).toBeNull();
+    expect(yt.container.querySelector('img')).toBeNull();
+
+    yt.rerender(<YouTubeCard videoId="dQw4w9WgXcQ" url="https://youtu.be/dQw4w9WgXcQ" />);
+    const playBtn = yt.container.querySelector('button') as HTMLButtonElement;
+    act(() => playBtn.click());
+    expect(yt.container.querySelector('iframe')?.getAttribute('src')).toContain('dQw4w9WgXcQ');
+
+    // Switching videoId must reset playing back to false (no auto-play of new video)
+    yt.rerender(<YouTubeCard videoId="9bZkp7q19f0" url="https://youtu.be/9bZkp7q19f0" />);
+    expect(yt.container.querySelector('iframe')).toBeNull();
+    expect(yt.container.querySelector('img')?.getAttribute('src')).toContain('9bZkp7q19f0');
+    yt.unmount();
+
+    // ImageLightbox clamps index when media shrinks and invokes onClose when emptied
+    const onClose = vi.fn();
+    const media3: MediaItem[] = [
+      { id: '1', url: 'https://example.com/1.jpg', originalUrl: 'https://example.com/1.jpg', source: 'body' },
+      { id: '2', url: 'https://example.com/2.jpg', originalUrl: 'https://example.com/2.jpg', source: 'body' },
+      { id: '3', url: 'https://example.com/3.jpg', originalUrl: 'https://example.com/3.jpg', source: 'body' },
+    ];
+    const lb = renderWithStore(
+      <ImageLightbox media={media3} initialIndex={2} onClose={onClose} />,
+    );
+    expect(lb.container.textContent).toContain('3 / 3');
+
+    lb.rerender(<ImageLightbox media={media3.slice(0, 1)} initialIndex={2} onClose={onClose} />);
+    expect(lb.container.textContent).toContain('1 / 1');
+    expect(onClose).not.toHaveBeenCalled();
+
+    lb.rerender(<ImageLightbox media={[]} initialIndex={2} onClose={onClose} />);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    lb.unmount();
+  });
+
+  it('ArticleReader resets lightbox/liveMode/filters on null transition & article switch, renders Over-18 gate with mobile back, and pauses Live polling when hidden', async () => {
+    const mediaItem: MediaItem = {
+      id: 'm1',
+      url: 'https://example.com/pic.jpg',
+      originalUrl: 'https://example.com/pic.jpg',
+      source: 'body',
+    };
+    const artA = makeDetail({
+      id: 'M.1000000001.A.AAA',
+      board: 'Gossiping',
+      media: [mediaItem],
+    });
+    const artB = makeDetail({
+      id: 'M.1000000002.A.BBB',
+      board: 'Gossiping',
+      title: '[問卦] 文章 B',
+      media: [],
+    });
+    const onRefresh = vi.fn();
+    const onConfirmOver18 = vi.fn();
+    const onBack = vi.fn();
+
+    const view = renderWithStore(
+      <ArticleReader
+        article={artA}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+
+    // Enable Live mode, open lightbox via More menu -> 整篇相冊
+    const liveBtn = view.container.querySelector('button[aria-label="開啟 Live 自動更新"]') as HTMLButtonElement;
+    act(() => liveBtn.click());
+    expect(liveBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Inline onRefresh prop change must NOT reset the 15s interval
+    act(() => vi.advanceTimersByTime(10_000));
+    view.rerender(
+      <ArticleReader
+        article={artA}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={() => onRefresh()}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(5_500));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Hiding reader (`isVisible={false}`) pauses Live polling
+    onRefresh.mockClear();
+    view.rerender(
+      <ArticleReader
+        article={artA}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={false}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Restore visibility and open lightbox
+    view.rerender(
+      <ArticleReader
+        article={artA}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    const moreBtn = view.container.querySelector('button[aria-label="更多功能"]') as HTMLButtonElement;
+    act(() => moreBtn.click());
+    const albumBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('整篇相冊'),
+    ) as HTMLButtonElement;
+    act(() => albumBtn.click());
+    expect(view.container.querySelector('[role="dialog"][aria-label="圖片檢視器"]')).not.toBeNull();
+
+    // Transition through article={null} then re-open SAME article -> lightbox & liveMode must be reset!
+    view.rerender(
+      <ArticleReader
+        article={null}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    view.rerender(
+      <ArticleReader
+        article={artA}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    expect(view.container.querySelector('[role="dialog"][aria-label="圖片檢視器"]')).toBeNull();
+    const resetLiveBtn = view.container.querySelector('button[aria-label="開啟 Live 自動更新"]') as HTMLButtonElement;
+    expect(resetLiveBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // QuickPushBar cross-article isolation: mid-push switch from A to B does not clear B's input
+    let resolvePush!: (lines: number) => void;
+    mocks.pushArticle.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+    const pushInputA = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const pushFormA = pushInputA.closest('form') as HTMLFormElement;
+    act(() => setNativeInputValue(pushInputA, '文章 A 的推文'));
+    act(() => {
+      pushFormA.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    // Switch to article B while push on A is in-flight
+    view.rerender(
+      <ArticleReader
+        article={artB}
+        loading={false}
+        error={null}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    const pushInputB = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(pushInputB.value).toBe('');
+    act(() => setNativeInputValue(pushInputB, '文章 B 的草稿'));
+    await act(async () => {
+      resolvePush(1);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((view.container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe(
+      '文章 B 的草稿',
+    );
+
+    // Over-18 gate renders with mobile Back button and invokes onConfirmOver18
+    view.rerender(
+      <ArticleReader
+        article={null}
+        loading={false}
+        error={null}
+        requiresOver18={true}
+        onConfirmOver18={onConfirmOver18}
+        showBackButton
+        isVisible={true}
+        onBack={onBack}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    const gate = view.container.querySelector('[data-testid="reader-over18-gate"]') as HTMLElement;
+    expect(gate).not.toBeNull();
+    const confirmBtn = Array.from(gate.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('我已年滿 18 歲'),
+    ) as HTMLButtonElement;
+    act(() => confirmBtn.click());
+    expect(onConfirmOver18).toHaveBeenCalledTimes(1);
+    const headerBack = view.container.querySelector('button[aria-label="返回列表"]') as HTMLButtonElement;
+    expect(headerBack).toBeTruthy();
+    act(() => headerBack.click());
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
+
+  it('MailPanel syncs unread count cleanly via useEffect, guards mid-delete/mid-send dismissal, and sequence-guards handleLoadOlder', async () => {
+    mocks.cachedMails = [
+      {
+        index: 2,
+        date: '12/27',
+        author: 'friend1',
+        title: '未讀信件',
+        isUnread: true,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+      {
+        index: 1,
+        date: '12/26',
+        author: 'friend2',
+        title: '已讀信件',
+        isUnread: false,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    const onUnread = vi.fn();
+    const onCloseModal = vi.fn();
+
+    const mailView = renderWithStore(
+      <MailPanel
+        asModal
+        onOpenLogin={() => {}}
+        onUnreadCountChange={onUnread}
+        onClose={onCloseModal}
+      />,
+    );
+    expect(onUnread).toHaveBeenLastCalledWith(1);
+
+    // Open unread mail -> marks read and syncs unreadCount to 0 via useEffect
+    const unreadBtn = Array.from(mailView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('未讀信件'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      unreadBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onUnread).toHaveBeenLastCalledWith(0);
+
+    // Start delete -> while deleting, Back button / Escape / Android Back / backdrop MUST NOT dismiss
+    let resolveDelete!: () => void;
+    mocks.deleteMail.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const delBtn = mailView.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement;
+    act(() => delBtn.click());
+    const confirmDelBtn = mailView.container.querySelector('button[aria-label="確認刪除此封信件"]') as HTMLButtonElement;
+    act(() => confirmDelBtn.click());
+
+    const backBtn = mailView.container.querySelector('button[aria-label="返回收件匣"]') as HTMLButtonElement;
+    expect(backBtn.disabled).toBe(true);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      dispatchBackButton();
+      const modalBackdrop = mailView.container.querySelector('[role="dialog"][aria-label="PTT 站內信"]') as HTMLElement;
+      modalBackdrop.click();
+    });
+    expect(onCloseModal).not.toHaveBeenCalled();
+    expect(mailView.container.textContent).toContain('刪除中…');
+
+    await act(async () => {
+      resolveDelete();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // handleLoadOlder sequence guard: logging out mid-fetch discards stale result
+    mocks.cachedMails = [
+      {
+        index: 10,
+        date: '12/27',
+        author: 'friend1',
+        title: '第 10 封',
+        isUnread: false,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    mailView.unmount();
+
+    let resolveOlder!: (items: MailSummary[]) => void;
+    mocks.fetchOlderMails.mockImplementationOnce(
+      () =>
+        new Promise<MailSummary[]>((resolve) => {
+          resolveOlder = resolve;
+        }),
+    );
+    const mailView2 = renderWithStore(
+      <MailPanel onOpenLogin={() => {}} onUnreadCountChange={onUnread} />,
+    );
+    const loadOlderBtn = Array.from(mailView2.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('載入更早信件'),
+    ) as HTMLButtonElement;
+    expect(loadOlderBtn).toBeTruthy();
+    act(() => loadOlderBtn.click());
+
+    // Log out mid-request
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    mailView2.rerender(<MailPanel onOpenLogin={() => {}} onUnreadCountChange={onUnread} />);
+    await act(async () => {
+      resolveOlder([
+        {
+          index: 9,
+          date: '12/20',
+          author: 'staleUser',
+          title: '不應復活的舊信',
+          isUnread: true,
+          isReplied: false,
+          isMarked: false,
+          isReply: false,
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(mailView2.container.textContent).not.toContain('不應復活的舊信');
+    expect(onUnread).toHaveBeenLastCalledWith(0);
+    mailView2.unmount();
+  });
+
+  it('LoginModal registers internal useBackHandler respecting isBusy & BoardsPanel honors isVisible', () => {
+    const onCloseLogin = vi.fn();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+      isBusy: false,
+    };
+    const loginView = renderWithStore(<LoginModal open onClose={onCloseLogin} />);
+    act(() => {
+      expect(dispatchBackButton()).toBe(true);
+    });
+    expect(onCloseLogin).toHaveBeenCalledTimes(1);
+
+    // While isBusy -> Android Back is consumed (returns true) but MUST NOT close LoginModal
+    onCloseLogin.mockClear();
+    mocks.bbsSnapshot = { ...mocks.bbsSnapshot, status: 'logging_in', isBusy: true };
+    loginView.rerender(<LoginModal open onClose={onCloseLogin} />);
+    act(() => {
+      expect(dispatchBackButton()).toBe(true);
+    });
+    expect(onCloseLogin).not.toHaveBeenCalled();
+    loginView.unmount();
+
+    // Hidden BoardsPanel (`isVisible={false}`) does NOT intercept Android Back or Escape
+    const boardsView = renderWithStore(
+      <BoardsPanel
+        hotBoards={[]}
+        loadingHot={false}
+        hotError={null}
+        selectedBoard="Gossiping"
+        isVisible={false}
+        onSelectBoard={() => {}}
+        onSelectBookmark={() => {}}
+        onRefreshHot={() => {}}
+      />,
+    );
+    const favRow = boardsView.container.querySelector('[data-favorite-board="NBA"]') as HTMLElement;
+    act(() => {
+      favRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(boardsView.container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')).not.toBeNull();
+    act(() => {
+      expect(dispatchBackButton()).toBe(false);
+    });
+    boardsView.unmount();
   });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -21,6 +21,32 @@ import {
   type VelocitySample,
 } from '../../hooks/useSheetSwipeDismiss';
 
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+/**
+ * Defense-in-depth URL validator for `<a href>` / `<img src>` attributes:
+ * allows only `http:` or `https:` URLs so crafted schemes (`javascript:`, `data:`, etc.)
+ * can never be rendered into raw anchor/image attributes.
+ */
+export function safeHttpUrl(raw: string | null | undefined): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    // invalid URL
+  }
+  return undefined;
+}
+
+export function isValidYouTubeVideoId(videoId: string | null | undefined): boolean {
+  return typeof videoId === 'string' && YOUTUBE_VIDEO_ID_RE.test(videoId);
+}
+
 interface AutoImageProps {
   url: string;
   originalUrl: string;
@@ -41,6 +67,9 @@ export function AutoImage({
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
+  const safeImgUrl = safeHttpUrl(url);
+  const safeOriginalUrl = safeHttpUrl(originalUrl);
+
   useEffect(() => {
     setExpanded(autoLoad);
     setFailed(false);
@@ -48,20 +77,27 @@ export function AutoImage({
   }, [autoLoad, url]);
 
   useEffect(() => {
-    if (expanded && !failed && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+    if (expanded && !failed && safeImgUrl && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
       setLoaded(true);
     }
-  }, [expanded, failed, url]);
+  }, [expanded, failed, safeImgUrl, url]);
 
-  if (failed) {
+  if (failed || !safeImgUrl) {
+    if (!safeOriginalUrl) {
+      return (
+        <span className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
+          <span className="truncate">{originalUrl}</span>
+        </span>
+      );
+    }
     return (
       <a
-        href={originalUrl}
+        href={safeOriginalUrl}
         target="_blank"
         rel="noopener noreferrer"
         onClick={(e) => {
           e.preventDefault();
-          void openExternalUrl(originalUrl);
+          void openExternalUrl(safeOriginalUrl);
         }}
         className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-sky-400 hover:underline"
       >
@@ -107,7 +143,7 @@ export function AutoImage({
         )}
         <img
           ref={imgRef}
-          src={url}
+          src={safeImgUrl}
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
@@ -123,7 +159,35 @@ export function AutoImage({
 }
 
 export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) {
-  const [playing, setPlaying] = useState(false);
+  const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
+  const validVideoId = isValidYouTubeVideoId(videoId);
+  const safeUrl = safeHttpUrl(url);
+  const playing = validVideoId && playingVideoId === videoId;
+
+  if (!validVideoId) {
+    if (!safeUrl) {
+      return (
+        <span className="my-1 inline-flex max-w-full items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
+          <span className="truncate">{url}</span>
+        </span>
+      );
+    }
+    return (
+      <a
+        href={safeUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => {
+          e.preventDefault();
+          void openExternalUrl(safeUrl);
+        }}
+        className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-sky-400 hover:underline"
+      >
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">{url}</span>
+      </a>
+    );
+  }
 
   if (playing) {
     return (
@@ -143,7 +207,7 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
     <div className="my-2.5 max-w-md overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
       <button
         type="button"
-        onClick={() => setPlaying(true)}
+        onClick={() => setPlayingVideoId(videoId)}
         className="group relative block aspect-video w-full overflow-hidden bg-black"
       >
         <img
@@ -161,18 +225,20 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
       </button>
       <div className="flex items-center justify-between px-3 py-2 text-xs">
         <span className="truncate text-[var(--text-secondary)]">YouTube 影片 · {videoId}</span>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => {
-            e.preventDefault();
-            void openExternalUrl(url);
-          }}
-          className="ml-2 inline-flex min-h-[2rem] shrink-0 items-center rounded-md px-2 text-sky-400 hover:underline"
-        >
-          另開
-        </a>
+        {safeUrl && (
+          <a
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(safeUrl);
+            }}
+            className="ml-2 inline-flex min-h-[2rem] shrink-0 items-center rounded-md px-2 text-sky-400 hover:underline"
+          >
+            另開
+          </a>
+        )}
       </div>
     </div>
   );
@@ -200,15 +266,27 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   onCloseRef.current = onClose;
   const suppressClickUntilRef = useRef(0);
 
-  const current = media[index];
+  const safeIndex = media.length > 0 ? Math.max(0, Math.min(index, media.length - 1)) : 0;
+  const current = media[safeIndex];
+
+  useEffect(() => {
+    if (media.length === 0) {
+      onCloseRef.current();
+      return;
+    }
+    setIndex((prev) => {
+      const clamped = Math.max(0, Math.min(prev, media.length - 1));
+      return clamped === prev ? prev : clamped;
+    });
+  }, [media.length]);
 
   useEffect(() => {
     setImgFailed(false);
-    const activeThumb = thumbRefs.current[index];
+    const activeThumb = thumbRefs.current[safeIndex];
     if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
       activeThumb.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }
-  }, [index, current?.url]);
+  }, [safeIndex, current?.url]);
 
   const resetZoom = useCallback(() => {
     setZoomed(false);
@@ -241,11 +319,13 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   }, [zoomed, imgFailed, resetZoom]);
 
   const goPrev = useCallback(() => {
+    if (media.length === 0) return;
     resetZoom();
     setIndex((i) => (i - 1 + media.length) % media.length);
   }, [media.length, resetZoom]);
 
   const goNext = useCallback(() => {
+    if (media.length === 0) return;
     resetZoom();
     setIndex((i) => (i + 1) % media.length);
   }, [media.length, resetZoom]);
@@ -531,6 +611,10 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
   if (!current) return null;
 
+  const safeCurrentUrl = safeHttpUrl(current.url);
+  const safeCurrentOriginalUrl = safeHttpUrl(current.originalUrl);
+  const effectiveImgFailed = imgFailed || !safeCurrentUrl;
+
   const refHeight = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.6) : 480;
   const backdropOpacity = isDismissing
     ? 0
@@ -569,7 +653,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       >
         <div className="flex min-w-0 items-center pr-2 text-xs">
           <span className="font-mono-num shrink-0 font-bold text-emerald-400">
-            {index + 1} / {media.length}
+            {safeIndex + 1} / {media.length}
           </span>
           <span className="ml-2 truncate text-slate-300">
             {current.source === 'body'
@@ -581,7 +665,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            disabled={imgFailed}
+            disabled={effectiveImgFailed}
             onClick={() => toggleZoom(false)}
             aria-label={zoomed ? '縮小圖片' : '放大圖片'}
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20 disabled:opacity-40"
@@ -589,20 +673,22 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           >
             {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
           </button>
-          <a
-            href={current.originalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => {
-              e.preventDefault();
-              void openExternalUrl(current.originalUrl);
-            }}
-            aria-label="開啟原圖"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
-            title="開啟原圖"
-          >
-            <ExternalLink className="h-4 w-4" />
-          </a>
+          {safeCurrentOriginalUrl && (
+            <a
+              href={safeCurrentOriginalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(safeCurrentOriginalUrl);
+              }}
+              aria-label="開啟原圖"
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
+              title="開啟原圖"
+            >
+              <ExternalLink className="h-4 w-4" />
+            </a>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -643,28 +729,30 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           style={{ touchAction: zoomed ? 'pan-x pan-y' : 'pinch-zoom' }}
           className="flex h-full w-full overflow-auto overscroll-contain p-4"
         >
-          {imgFailed ? (
+          {effectiveImgFailed ? (
             <div className="m-auto flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-5 text-center">
               <ImageIcon className="h-8 w-8 text-slate-400" />
               <p className="text-sm font-semibold text-white">圖片無法載入</p>
-              <a
-                href={current.originalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.preventDefault();
-                  void openExternalUrl(current.originalUrl);
-                }}
-                className="inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                開啟原圖
-              </a>
+              {safeCurrentOriginalUrl && (
+                <a
+                  href={safeCurrentOriginalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openExternalUrl(safeCurrentOriginalUrl);
+                  }}
+                  className="inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  開啟原圖
+                </a>
+              )}
             </div>
           ) : (
             <img
               ref={imgRef}
-              src={current.url}
+              src={safeCurrentUrl}
               alt=""
               draggable={false}
               referrerPolicy="no-referrer"
@@ -726,33 +814,42 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
         >
           <div className="mx-auto flex w-max items-center gap-2 px-4 py-2.5">
-            {media.map((m, idx) => (
-              <button
-                key={m.id}
-                ref={(el) => {
-                  thumbRefs.current[idx] = el;
-                }}
-                type="button"
-                aria-label={`切換至第 ${idx + 1} 張圖片`}
-                aria-current={idx === index ? 'true' : undefined}
-                onClick={() => {
-                  resetZoom();
-                  setIndex(idx);
-                }}
-                className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
-                  idx === index
-                    ? 'border-emerald-400 opacity-100'
-                    : 'border-transparent opacity-50 hover:opacity-80'
-                }`}
-              >
-                <img
-                  src={m.url}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              </button>
-            ))}
+            {media.map((m, idx) => {
+              const safeThumbUrl = safeHttpUrl(m.url);
+              return (
+                <button
+                  key={m.id}
+                  ref={(el) => {
+                    thumbRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  aria-label={`切換至第 ${idx + 1} 張圖片`}
+                  aria-current={idx === safeIndex ? 'true' : undefined}
+                  onClick={() => {
+                    resetZoom();
+                    setIndex(idx);
+                  }}
+                  className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
+                    idx === safeIndex
+                      ? 'border-emerald-400 opacity-100'
+                      : 'border-transparent opacity-50 hover:opacity-80'
+                  }`}
+                >
+                  {safeThumbUrl ? (
+                    <img
+                      src={safeThumbUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-white/10 text-slate-400">
+                      <ImageIcon className="h-4 w-4" />
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
