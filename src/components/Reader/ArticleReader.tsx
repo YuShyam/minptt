@@ -52,6 +52,7 @@ import { AutoImage, ImageLightbox, safeHttpUrl, YouTubeCard } from './MediaWidge
 import { renderBoardModeText } from './boardModeCells';
 import {
   isScrolledNearBottom,
+  PTR_THRESHOLD,
   usePullToRefresh,
   usePullUpToRefresh,
   useSwipeBack,
@@ -1320,7 +1321,7 @@ export function ArticleReader({
   const pullUp = usePullUpToRefresh({
     target: scrollEl,
     onRefresh: handleBottomRefresh,
-    refreshing: bottomRefreshing && loading,
+    refreshing: bottomRefreshing || loading,
     enabled:
       isVisible &&
       Boolean(article) &&
@@ -1893,6 +1894,18 @@ export function ArticleReader({
       articleOwnerId.toLowerCase() === signedInUserLower,
   );
   const canManageCurrentArticle = Boolean(isOwnArticle && !isDemoMode());
+  const isBottomRefreshing = bottomRefreshing || loading || pullUp.state === 'refreshing';
+  const isPullUpReady = !isBottomRefreshing && pullUp.state === 'ready';
+  const isPullUpPulling = !isBottomRefreshing && !isPullUpReady && pullUp.pullDistance > 8;
+  const pullUpOffset =
+    !isBottomRefreshing && pullUp.pullDistance > 0
+      ? Math.min(24, Math.round(pullUp.pullDistance * 0.32))
+      : 0;
+  const pullUpIconDeg = isPullUpReady
+    ? 180
+    : isPullUpPulling
+      ? Math.round(Math.min(1, pullUp.pullDistance / PTR_THRESHOLD) * 180)
+      : 0;
 
   const handleConfirmDeleteArticle = async () => {
     if (!article || !article.aid || deletingArticle) return;
@@ -2163,7 +2176,15 @@ export function ArticleReader({
           {!requiresOver18 && article && (
             <article
               ref={setArticleContentEl}
-              className="mx-auto max-w-3xl px-4 pt-5 pb-6 sm:px-6 sm:pb-10"
+              style={{
+                ...(pullUpOffset > 0
+                  ? { transform: `translate3d(0, -${pullUpOffset}px, 0)` }
+                  : {}),
+                transition: pullUp.isDragging
+                  ? 'none'
+                  : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+              className="mx-auto max-w-3xl px-4 pt-5 pb-8 sm:px-6 sm:pb-10"
             >
               {/* Inline error banner when a refresh or article switch fails while showing content */}
               {error && (
@@ -2454,23 +2475,70 @@ export function ArticleReader({
                   )}
                 </div>
 
-                {/* Subtle Bottom Live-Thread Footer Strip */}
+                {/* Single Unified Bottom Refresh & Live-Thread Card (tap or pull-up) */}
                 <div
                   data-testid="live-bottom-footer"
-                  className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-3 py-1.5 text-xs"
+                  data-pull-state={
+                    isBottomRefreshing
+                      ? 'refreshing'
+                      : isPullUpReady
+                        ? 'ready'
+                        : isPullUpPulling
+                          ? 'pulling'
+                          : 'idle'
+                  }
+                  className={`mt-3 flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs transition-colors duration-150 ${
+                    isPullUpReady
+                      ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-400'
+                      : isPullUpPulling
+                        ? 'border-emerald-500/30 bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80'
+                  }`}
                 >
                   <button
                     type="button"
                     onClick={handleBottomRefresh}
-                    disabled={bottomRefreshing}
+                    disabled={isBottomRefreshing}
                     aria-label="更新最新推文"
-                    className="flex min-h-[2rem] min-w-0 flex-1 items-center gap-1.5 text-left transition active:scale-[0.99] disabled:opacity-70"
+                    className="flex min-h-[2.125rem] min-w-0 flex-1 items-center gap-2 text-left transition active:scale-[0.99] disabled:opacity-75"
                   >
-                    {bottomRefreshing ? (
+                    {isBottomRefreshing ? (
                       <>
                         <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
                         <span className="truncate font-medium text-[var(--text-secondary)]">
-                          載入最新推文中…
+                          更新推文中…
+                        </span>
+                      </>
+                    ) : isPullUpReady ? (
+                      <>
+                        <RefreshCw
+                          data-testid="bottom-refresh-icon"
+                          style={{
+                            transform: `rotate(${pullUpIconDeg}deg)`,
+                            transition: pullUp.isDragging
+                              ? 'none'
+                              : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          }}
+                          className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                        />
+                        <span className="truncate font-semibold text-emerald-400">
+                          放開載入最新推文
+                        </span>
+                      </>
+                    ) : isPullUpPulling ? (
+                      <>
+                        <RefreshCw
+                          data-testid="bottom-refresh-icon"
+                          style={{
+                            transform: `rotate(${pullUpIconDeg}deg)`,
+                            transition: pullUp.isDragging
+                              ? 'none'
+                              : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                          }}
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
+                        />
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          繼續上拉更新推文
                         </span>
                       </>
                     ) : bottomFeedback ? (
@@ -2492,9 +2560,12 @@ export function ArticleReader({
                       </>
                     ) : (
                       <>
-                        <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <RefreshCw
+                          data-testid="bottom-refresh-icon"
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                        />
                         <span className="truncate text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-                          上拉或點擊更新推文
+                          點擊或上拉更新推文
                         </span>
                       </>
                     )}
@@ -2522,44 +2593,6 @@ export function ArticleReader({
                     )}
                     <span>Live</span>
                   </button>
-                </div>
-
-                {/* Elastic Bottom Pull-Up-to-Refresh Indicator */}
-                <div
-                  data-testid="pull-up-indicator"
-                  aria-hidden={!(pullUp.pullDistance > 2 || pullUp.state === 'refreshing')}
-                  style={{
-                    height: `${
-                      pullUp.pullDistance > 2 || pullUp.state === 'refreshing'
-                        ? Math.max(pullUp.pullDistance, pullUp.state === 'refreshing' ? 40 : 0)
-                        : 0
-                    }px`,
-                    transition: pullUp.isDragging
-                      ? 'none'
-                      : 'height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
-                  className="flex items-center justify-center overflow-hidden"
-                >
-                  {(pullUp.pullDistance > 2 || pullUp.state === 'refreshing') && (
-                    <div className="flex items-center gap-1.5 text-[0.71875rem] font-medium text-[var(--text-secondary)]">
-                      {pullUp.state === 'refreshing' ? (
-                        <>
-                          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-strong)]" />
-                          <span>載入最新推文中…</span>
-                        </>
-                      ) : pullUp.state === 'ready' ? (
-                        <>
-                          <RefreshCw className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                          <span className="text-[var(--accent-strong)]">放開載入最新推文</span>
-                        </>
-                      ) : (
-                        <>
-                          <ArrowUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          <span>上拉更新最新推文</span>
-                        </>
-                      )}
-                    </div>
-                  )}
                 </div>
               </section>
             </article>

@@ -494,7 +494,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
       footerRefreshBtn.click();
     });
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(footer.textContent).toContain('載入最新推文中');
+    expect(footer.textContent).toContain('更新推文中…');
 
     // Parent enters loading state
     rerender(
@@ -542,7 +542,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     act(() => {
       vi.advanceTimersByTime(2600);
     });
-    expect(footer.textContent).toContain('上拉或點擊更新推文');
+    expect(footer.textContent).toContain('點擊或上拉更新推文');
 
     // 4. Refresh with no new pushes shows 已是最新推文
     act(() => {

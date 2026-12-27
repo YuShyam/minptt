@@ -3352,4 +3352,131 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(mailScroll.innerHTML).toContain('max-w-4xl');
     mailInline.unmount();
   });
+
+  it('ArticleReader merges pull-up gesture into a single bottom refresh card with zero duplicate indicator below it', () => {
+    const onRefresh = vi.fn();
+    const article = makeDetail({
+      pushes: [
+        {
+          floor: 1,
+          tag: '推',
+          userId: 'fan1',
+          content: '第一樓',
+          segments: [{ type: 'text', text: '第一樓' }],
+          ipDatetime: '12/27 10:00',
+          isOp: false,
+          media: [],
+        },
+      ],
+      stats: { total: 1, push: 1, boo: 0, arrow: 0, score: 1 },
+    });
+
+    const view = renderWithStore(
+      <ArticleReader
+        article={article}
+        loading={false}
+        error={null}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+
+    // 1. Only ONE bottom refresh control exists; ZERO separate stacked/clipped pull-up indicator below it
+    expect(view.container.querySelector('[data-testid="pull-up-indicator"]')).toBeNull();
+    const footers = view.container.querySelectorAll('[data-testid="live-bottom-footer"]');
+    expect(footers.length).toBe(1);
+    const footer = footers[0] as HTMLElement;
+    expect(footer.nextElementSibling).toBeNull();
+    expect(footer.textContent).toContain('點擊或上拉更新推文');
+    expect(footer.getAttribute('data-pull-state')).toBe('idle');
+
+    const scroller = view.container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    const articleEl = view.container.querySelector('article') as HTMLElement;
+    expect(scroller).toBeTruthy();
+    expect(articleEl).toBeTruthy();
+
+    // Position scroller at the bottom
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1400 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 800 });
+
+    // 2. Pull up moderately (dy = -70 -> damped ~34px > 8, < 56) -> SAME card transitions to pulling state
+    act(() => {
+      scroller.dispatchEvent(makeTouchEvent('touchstart', 180, 500));
+      scroller.dispatchEvent(makeTouchEvent('touchmove', 180, 430));
+    });
+    expect(view.container.querySelector('[data-testid="pull-up-indicator"]')).toBeNull();
+    expect(footer.getAttribute('data-pull-state')).toBe('pulling');
+    expect(footer.textContent).toContain('繼續上拉更新推文');
+    expect(footer.className).toContain('border-emerald-500/30');
+    // Upward pull gently translates content UP (negative Y), never downward behind QuickPushBar
+    expect(articleEl.style.transform).toMatch(/^translate3d\(0,\s*-\d+px,\s*0\)$/);
+    const pullingIcon = footer.querySelector('[data-testid="bottom-refresh-icon"]') as HTMLElement;
+    expect(pullingIcon.style.transform).toMatch(/^rotate\(\d+deg\)$/);
+
+    // 3. Pull up past threshold (dy = -160 -> damped >= 56px) -> SAME card highlights emerald & ready
+    act(() => {
+      scroller.dispatchEvent(makeTouchEvent('touchmove', 180, 340));
+    });
+    expect(footer.getAttribute('data-pull-state')).toBe('ready');
+    expect(footer.textContent).toContain('放開載入最新推文');
+    expect(footer.className).toContain('border-emerald-500/45');
+    expect(footer.className).toContain('bg-emerald-500/12');
+    expect(footer.className).toContain('text-emerald-400');
+
+    // 4. Release -> triggers onRefresh and SAME card transitions to refreshing state with zero downward clipping
+    act(() => {
+      scroller.dispatchEvent(makeTouchEvent('touchend', 180, 340));
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(footer.getAttribute('data-pull-state')).toBe('refreshing');
+    expect(footer.textContent).toContain('更新推文中…');
+    expect(articleEl.style.transform).toBe('');
+
+    // Parent toggles loading -> done with 1 new push -> SAME card shows feedback cleanly
+    view.rerender(
+      <ArticleReader
+        article={article}
+        loading={true}
+        error={null}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    expect(footer.textContent).toContain('更新推文中…');
+
+    view.rerender(
+      <ArticleReader
+        article={{
+          ...article,
+          pushes: [
+            ...article.pushes,
+            {
+              floor: 2,
+              tag: '推',
+              userId: 'fan2',
+              content: '最新推文',
+              segments: [{ type: 'text', text: '最新推文' }],
+              ipDatetime: '12/27 10:01',
+              isOp: false,
+              media: [],
+            },
+          ],
+          stats: { total: 2, push: 2, boo: 0, arrow: 0, score: 2 },
+        }}
+        loading={false}
+        error={null}
+        onRefresh={onRefresh}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    expect(footer.getAttribute('data-pull-state')).toBe('idle');
+    expect(footer.textContent).toContain('+1 則新推文');
+    expect(view.container.querySelector('[data-testid="pull-up-indicator"]')).toBeNull();
+
+    view.unmount();
+  });
 });

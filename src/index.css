@@ -233,6 +233,9 @@
   [data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/25, .border-emerald-500\/30, .border-emerald-500\/35):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     border-color: #6ee7b7;
   }
+  [data-theme="light"] :where(.border-emerald-500\/45):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-color: #34d399;
+  }
   [data-theme="light"] :where(.border-fuchsia-500\/25, .border-fuchsia-500\/35):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     border-color: #f0abfc;
   }
