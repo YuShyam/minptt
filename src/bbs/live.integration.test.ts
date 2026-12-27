@@ -589,6 +589,62 @@ describe.skipIf(!RUN_LIVE || !creds)(
     );
 
     it(
+      'handles interactive dual-session duplicate-login confirmation (respondKickDuplicate(false)) on the very first call',
+      async () => {
+        expect(session.getSnapshot().isAuthenticated).toBe(true);
+
+        const sessionB = new PttBbsSession();
+        try {
+          // Manual interactive login (autoKeepDuplicate: false) while connection A stays logged in
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await sessionB.login(creds!.username, creds!.password, {
+                remember: false,
+                autoKeepDuplicate: false,
+              });
+              break;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (attempt < 2 && msg.includes('登入太頻繁')) {
+                await new Promise((r) => setTimeout(r, 6_000));
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          expect(sessionB.getSnapshot().status).toBe('needs_kick_confirm');
+          expect(sessionB.getSnapshot().isAuthenticated).toBe(false);
+
+          const transitions: string[] = [];
+          const unsub = sessionB.subscribe((snap) => {
+            transitions.push(snap.status);
+          });
+
+          const t0 = Date.now();
+          await sessionB.respondKickDuplicate(false);
+          const elapsedMs = Date.now() - t0;
+          unsub();
+
+          console.log(
+            `[live-e2e] Dual-session respondKickDuplicate(false) succeeded on 1st call in ${elapsedMs}ms (transitions: ${transitions.join(' -> ')})`,
+          );
+
+          expect(transitions[0]).toBe('logging_in');
+          expect(transitions).not.toContain('needs_kick_confirm');
+          expect(sessionB.getSnapshot().status).toBe('logged_in');
+          expect(sessionB.getSnapshot().isAuthenticated).toBe(true);
+
+          // Connection A must remain intact while coexisting with B
+          expect(session.getSnapshot().isAuthenticated).toBe(true);
+        } finally {
+          sessionB.disconnect(false);
+        }
+      },
+      45_000,
+    );
+
+    it(
       'deletes both the created post and reply on Test board cleanly via deleteArticle',
       async () => {
         expect(createdArticle).not.toBeNull();

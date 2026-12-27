@@ -419,7 +419,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     unmount();
   });
 
-  it('morphs bottom-right pill from 最新 to 更新 at bottom and shows +N new / latest feedback', () => {
+  it('renders zero floating overlay pills and shows +N new / latest feedback via bottom live footer', () => {
     const onRefresh = vi.fn();
     const initial = makeArticle({ pushes: [makePush(1), makePush(2)] });
     const scrollToSpy = vi.fn();
@@ -441,7 +441,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     expect(scroller).toBeTruthy();
     scroller.scrollTo = scrollToSpy;
 
-    // 1. Scrolled near top (not at bottom) -> floating pill says 最新
+    // 1. Scrolled near top -> zero floating overlay pills exist
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1800 });
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 });
     Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 100 });
@@ -449,31 +449,29 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
       scroller.dispatchEvent(new Event('scroll'));
     });
 
-    const latestPill = container.querySelector(
-      'button[aria-label="直接到底看最新推文"]',
-    ) as HTMLButtonElement;
-    expect(latestPill).toBeTruthy();
-    expect(latestPill.textContent).toContain('最新');
+    expect(container.querySelector('button[aria-label="直接到底看最新推文"]')).toBeNull();
+    expect(container.querySelector('.fixed.right-3')).toBeNull();
 
-    // 2. Scrolled to bottom (within 48px) -> pill morphs cleanly to 更新!
+    // 2. Scrolled to bottom (within 48px) -> only the inline bottom live footer refresh button exists
     Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 1180 });
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
 
-    expect(container.querySelector('button[aria-label="直接到底看最新推文"]')).toBeNull();
-    const pills = Array.from(container.querySelectorAll('button[aria-label="更新最新推文"]'));
-    // One in bottom footer strip, one morphed floating pill
-    expect(pills.length).toBe(2);
-    const floatingRefreshPill = pills.find((b) => b.className.includes('rounded-full')) as HTMLButtonElement;
-    expect(floatingRefreshPill.textContent).toContain('更新');
+    const refreshBtns = Array.from(container.querySelectorAll('button[aria-label="更新最新推文"]'));
+    expect(refreshBtns.length).toBe(1);
+    const footer = container.querySelector('[data-testid="live-bottom-footer"]')!;
+    const footerRefreshBtn = footer.querySelector(
+      'button[aria-label="更新最新推文"]',
+    ) as HTMLButtonElement;
+    expect(footerRefreshBtn).toBe(refreshBtns[0]);
 
-    // 3. Tapping 更新 triggers onRefresh() and transitions loading -> new pushes -> shows +2 則新推文 & scrolls down
+    // 3. Tapping bottom footer refresh triggers onRefresh() and transitions loading -> new pushes -> shows +2 則新推文 & scrolls down
     act(() => {
-      floatingRefreshPill.click();
+      footerRefreshBtn.click();
     });
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(floatingRefreshPill.textContent).toContain('更新中');
+    expect(footer.textContent).toContain('載入最新推文中');
 
     // Parent enters loading state
     rerender(
@@ -507,7 +505,6 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
       </AppStoreProvider>,
     );
 
-    const footer = container.querySelector('[data-testid="live-bottom-footer"]')!;
     expect(footer.textContent).toContain('+2 則新推文');
 
     // Auto-scrolls to reveal new pushes since user was at bottom
@@ -526,7 +523,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
 
     // 4. Refresh with no new pushes shows 已是最新推文
     act(() => {
-      (footer.querySelector('button[aria-label="更新最新推文"]') as HTMLButtonElement).click();
+      footerRefreshBtn.click();
     });
     rerender(
       <AppStoreProvider>
@@ -553,6 +550,152 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
       </AppStoreProvider>,
     );
     expect(footer.textContent).toContain('已是最新推文');
+
+    unmount();
+  });
+
+  it('hides all mobile jump chrome on short articles and cycles smart header jump icon on long articles', () => {
+    const shortArticle = makeArticle({
+      hasAnsiArt: false,
+      pushes: Array.from({ length: 14 }, (_, i) => makePush(i + 1)),
+      stats: { total: 14, push: 14, boo: 0, arrow: 0, score: 14 },
+    });
+    const scrollToSpy = vi.fn();
+
+    const { container, rerender, unmount } = renderNode(
+      <AppStoreProvider>
+        <ArticleReader
+          article={shortArticle}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    scroller.scrollTo = scrollToSpy;
+    const pushSection = container.querySelector('#minptt-pushes') as HTMLElement;
+    const scrollIntoViewSpy = vi.fn();
+    pushSection.scrollIntoView = scrollIntoViewSpy;
+
+    // 1. Short article (scrollHeight <= clientHeight * 1.65) and 14 pushes (< 15):
+    // ZERO floating pills, ZERO header jump icon, and NO inline 到底 button!
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 700 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 980 }); // 1.4x <= 1.65x
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 0 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+
+    expect(container.querySelector('[data-testid="reader-header-jump"]')).toBeNull();
+    expect(container.querySelector('button[title="捲動至最新推文"]')).toBeNull();
+    expect(container.querySelector('.fixed.right-3')).toBeNull();
+
+    // 2. Long article with 15 pushes: shows inline 到底 button AND smart Top Header jump icon
+    const longArticle = makeArticle({
+      id: 'M.1798338674.A.B36',
+      hasAnsiArt: false,
+      pushes: Array.from({ length: 15 }, (_, i) => makePush(i + 1)),
+      stats: { total: 15, push: 15, boo: 0, arrow: 0, score: 15 },
+    });
+    rerender(
+      <AppStoreProvider>
+        <ArticleReader
+          article={longArticle}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    expect(container.querySelector('button[title="捲動至最新推文"]')).not.toBeNull();
+
+    // Measure as long article (2400 > 700 * 1.65) with push section at offsetTop=900
+    Object.defineProperty(pushSection, 'offsetTop', { configurable: true, value: 900 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 700 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2400 });
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 0 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+
+    // Stage A: Above push section -> 跳至推文區
+    let jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn.getAttribute('aria-label')).toBe('跳至推文區');
+    expect(jumpBtn.getAttribute('title')).toBe('跳至推文區');
+    act(() => {
+      jumpBtn.click();
+    });
+    expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: 'smooth' });
+
+    // Stage B: Inside push section, not at bottom -> 跳至最新推文
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 900 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    expect(jumpBtn.getAttribute('aria-label')).toBe('跳至最新推文');
+    scrollToSpy.mockClear();
+    act(() => {
+      jumpBtn.click();
+      vi.advanceTimersByTime(80);
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ top: 2400, behavior: 'smooth' }),
+    );
+
+    // Stage C: At bottom -> 回到頂部
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 1680 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    expect(jumpBtn.getAttribute('aria-label')).toBe('回到頂部');
+    scrollToSpy.mockClear();
+    act(() => {
+      jumpBtn.click();
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+
+    // 3. Long text-only article (0 pushes): 跳至底部 -> 回到頂部
+    const longTextOnly = makeArticle({
+      id: 'M.1798338675.A.B37',
+      hasAnsiArt: false,
+      pushes: [],
+      stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+    });
+    rerender(
+      <AppStoreProvider>
+        <ArticleReader
+          article={longTextOnly}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 0 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    expect(jumpBtn.getAttribute('aria-label')).toBe('跳至底部');
+
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 1680 });
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    expect(jumpBtn.getAttribute('aria-label')).toBe('回到頂部');
 
     unmount();
   });

@@ -36,6 +36,18 @@ class FakePttWebSocket {
     this.onmessage?.({ data: ab });
   }
 
+  /** Emits cursor-addressed updates WITHOUT clearing the terminal (\x1b[2J), matching real PTT keystroke echoes. */
+  emitPatch(lines: Record<number, string>): void {
+    const chunks: string[] = [];
+    for (const [rowStr, text] of Object.entries(lines)) {
+      const r = Number(rowStr) + 1;
+      chunks.push(`\x1b[${r};1H${text}`);
+    }
+    const bytes = new TextEncoder().encode(chunks.join(''));
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    this.onmessage?.({ data: ab });
+  }
+
   send(data: ArrayBuffer | Uint8Array | string): void {
     const text =
       typeof data === 'string'
@@ -1240,5 +1252,430 @@ describe('PttBbsSession protocol state machine', () => {
     expect(session.getSnapshot().status).toBe('logged_in');
 
     session.disconnect(false);
+  });
+
+  it('keeps logging_in through stale screen + echo on respondKickDuplicate(true/false) and logs in on first call', async () => {
+    for (const kick of [true, false]) {
+      let stage: 'login_user' | 'login_pass' | 'kick_prompt' | 'anykey' | 'main' = 'login_user';
+      const sentLog: string[] = [];
+
+      const env = installMockWs((text, ws) => {
+        sentLog.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'kick_prompt';
+          ws.emitScreen({ 20: '您想刪除其他重複登入的連線嗎？[Y/n] ' });
+          return;
+        }
+        if (stage === 'kick_prompt' && text === (kick ? 'y\r' : 'n\r')) {
+          // Simulate real PTT: first 60ms unchanged, at 60ms only echoes keystroke on the SAME prompt,
+          // then 150ms+ later sends the actual next screen (請按任意鍵繼續).
+          setTimeout(() => {
+            ws.emitScreen({ 20: `您想刪除其他重複登入的連線嗎？[Y/n] ${kick ? 'y' : 'n'}` });
+          }, 60);
+          setTimeout(() => {
+            stage = 'anykey';
+            ws.emitScreen({ 23: '請按任意鍵繼續' });
+          }, 160);
+          return;
+        }
+        if (stage === 'anykey' && text === ' ') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', {
+        remember: false,
+        autoKeepDuplicate: false,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      expect(session.getSnapshot().status).toBe('needs_kick_confirm');
+      expect(session.getSnapshot().isAuthenticated).toBe(false);
+
+      const seenStatuses: string[] = [];
+      const unsub = session.subscribe((snap) => {
+        seenStatuses.push(snap.status);
+      });
+
+      const firstCall = session.respondKickDuplicate(kick);
+      // Re-entrant tap while already logging_in must be a no-op
+      const duplicateTap = session.respondKickDuplicate(kick);
+
+      // Immediately after tap, status must be logging_in (never bouncing back at 0ms!)
+      expect(session.getSnapshot().status).toBe('logging_in');
+
+      await Promise.all([firstCall, duplicateTap]);
+      unsub();
+
+      expect(seenStatuses[0]).toBe('logging_in');
+      expect(seenStatuses).not.toContain('needs_kick_confirm');
+      expect(session.getSnapshot().status).toBe('logged_in');
+      expect(session.getSnapshot().isAuthenticated).toBe(true);
+      expect(sentLog.filter((s) => s === (kick ? 'y\r' : 'n\r'))).toHaveLength(1);
+
+      session.disconnect(false);
+      cleanup();
+      cleanup = null;
+    }
+  });
+
+  it('handles stale screen on submit2faCode, distinguishes actual 2FA error, and completes login on valid code', async () => {
+    let stage: 'login_user' | 'login_pass' | 'twofa' | 'anykey' | 'main' = 'login_user';
+    const sentLog: string[] = [];
+
+    const env = installMockWs((text, ws) => {
+      sentLog.push(text);
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        stage = 'twofa';
+        ws.emitScreen({ 20: '請輸入兩步驟驗證碼：' });
+        return;
+      }
+      if (stage === 'twofa' && text === '000000\r') {
+        // Echo digits first, then report 2FA error after 160ms
+        setTimeout(() => {
+          ws.emitScreen({ 20: '請輸入兩步驟驗證碼：000000' });
+        }, 50);
+        setTimeout(() => {
+          ws.emitScreen({
+            19: '兩步驟驗證碼錯誤，請重新輸入',
+            20: '請輸入兩步驟驗證碼：',
+          });
+        }, 160);
+        return;
+      }
+      if (stage === 'twofa' && text === '123456\r') {
+        setTimeout(() => {
+          ws.emitScreen({ 20: '請輸入兩步驟驗證碼：123456' });
+        }, 50);
+        setTimeout(() => {
+          stage = 'anykey';
+          ws.emitScreen({ 23: '請按任意鍵繼續' });
+        }, 160);
+        return;
+      }
+      if (stage === 'anykey' && text === ' ') {
+        stage = 'main';
+        ws.emitScreen(MAIN_MENU_SCREEN);
+      }
+    });
+    cleanup = env.restore;
+
+    const session = new PttBbsSession();
+    const loginPromise = session.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await loginPromise;
+
+    expect(session.getSnapshot().status).toBe('needs_2fa');
+
+    // 1. Invalid 2FA code: stays logging_in during stale/echo window, then returns to needs_2fa WITH error message
+    const wrongStatuses: string[] = [];
+    const unsub1 = session.subscribe((s) => wrongStatuses.push(s.status));
+    const wrongPromise = session.submit2faCode('000000');
+    expect(session.getSnapshot().status).toBe('logging_in');
+    await wrongPromise;
+    unsub1();
+
+    expect(wrongStatuses).toEqual(['logging_in', 'needs_2fa']);
+    expect(session.getSnapshot().status).toBe('needs_2fa');
+    expect(session.getSnapshot().lastError).toContain('兩步驟驗證碼錯誤');
+
+    // 2. Valid 2FA code: stays logging_in during stale/echo window, never bounces back to needs_2fa, finishes logged_in
+    const okStatuses: string[] = [];
+    const unsub2 = session.subscribe((s) => okStatuses.push(s.status));
+    const okPromise = session.submit2faCode('123456');
+    expect(session.getSnapshot().status).toBe('logging_in');
+    await okPromise;
+    unsub2();
+
+    expect(okStatuses).not.toContain('needs_2fa');
+    expect(session.getSnapshot().status).toBe('logged_in');
+    expect(session.getSnapshot().isAuthenticated).toBe(true);
+    expect(sentLog).toContain('000000\r');
+    expect(sentLog).toContain('123456\r');
+
+    session.disconnect(false);
+  });
+
+  it('handles 已超過最大重複登入 explicitly with a clear zh-TW error instead of spinning into timeout', async () => {
+    let stage: 'login_user' | 'login_pass' | 'kick_prompt' = 'login_user';
+    let mode: 'direct_reject' | 'prompt_then_reject' = 'direct_reject';
+
+    const env = installMockWs((text, ws) => {
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        if (mode === 'direct_reject') {
+          ws.emitScreen({ 20: '注意：您已超過最大重複登入連線數！' });
+        } else {
+          stage = 'kick_prompt';
+          ws.emitScreen({
+            19: '注意：您已超過最大重複登入連線數',
+            20: '您想刪除其他重複登入的連線嗎？[Y/n]',
+          });
+        }
+        return;
+      }
+      if (stage === 'kick_prompt' && text === 'n\r') {
+        setTimeout(() => {
+          ws.emitScreen({ 20: '注意：您已超過最大重複登入連線數，無法登入。' });
+        }, 40);
+      }
+    });
+    cleanup = env.restore;
+
+    // 1. Direct max-duplicate rejection fails fast with explicit zh-TW message
+    const session1 = new PttBbsSession();
+    const p1 = session1.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await expect(p1).rejects.toThrow('已超過 PTT 最大重複登入連線數上限');
+    expect(session1.getSnapshot().status).toBe('error');
+    expect(session1.getSnapshot().lastError).toContain('已超過 PTT 最大重複登入');
+    session1.disconnect(false);
+
+    // 2. Max-duplicate warning WITH kick prompt pauses at needs_kick_confirm; choosing N fails clearly
+    stage = 'login_user';
+    mode = 'prompt_then_reject';
+    const session2 = new PttBbsSession();
+    const p2 = session2.login('demo', 'secret', { remember: false, autoKeepDuplicate: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await p2;
+
+    expect(session2.getSnapshot().status).toBe('needs_kick_confirm');
+    expect(session2.getSnapshot().lastError).toContain('已超過 PTT 最大重複登入');
+    await expect(session2.respondKickDuplicate(false)).rejects.toThrow(
+      '已超過 PTT 最大重複登入連線數上限',
+    );
+    expect(session2.getSnapshot().status).toBe('error');
+    session2.disconnect(false);
+  });
+
+  it('handles non-clearing echo on 已超過最大重複登入 + kick(Y), 2FA retry non-clearing echo, timeout error status, and mid-wait disconnect abort', async () => {
+    // 1. 已超過最大重複登入 (row 19) + kick prompt (row 20), user clicks Y -> PTT echoes 'y' WITHOUT \x1b[2J
+    {
+      let stage: 'login_user' | 'login_pass' | 'kick_prompt' | 'anykey' | 'main' = 'login_user';
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'kick_prompt';
+          ws.emitScreen({
+            19: '注意：您已超過最大重複登入連線數',
+            20: '您想刪除其他重複登入的連線嗎？[Y/n] ',
+          });
+          return;
+        }
+        if (stage === 'kick_prompt' && text === 'y\r') {
+          // Non-clearing echo leaves row 19 ('已超過最大重複登入') intact!
+          setTimeout(() => {
+            ws.emitPatch({ 20: '您想刪除其他重複登入的連線嗎？[Y/n] y' });
+          }, 30);
+          setTimeout(() => {
+            stage = 'anykey';
+            ws.emitScreen({ 23: '請按任意鍵繼續' });
+          }, 160);
+          return;
+        }
+        if (stage === 'anykey' && text === ' ') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false, autoKeepDuplicate: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      expect(session.getSnapshot().status).toBe('needs_kick_confirm');
+      await session.respondKickDuplicate(true);
+      expect(session.getSnapshot().status).toBe('logged_in');
+      expect(session.getSnapshot().isAuthenticated).toBe(true);
+      session.disconnect(false);
+      cleanup();
+      cleanup = null;
+    }
+
+    // 2. 2FA retry after 1st wrong code: row 19 keeps prior error while row 20 echoes new code WITHOUT \x1b[2J
+    {
+      let stage: 'login_user' | 'login_pass' | 'twofa' | 'anykey' | 'main' = 'login_user';
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'twofa';
+          ws.emitScreen({ 20: '請輸入兩步驟驗證碼：' });
+          return;
+        }
+        if (stage === 'twofa' && text === '000000\r') {
+          setTimeout(() => ws.emitPatch({ 20: '請輸入兩步驟驗證碼：000000' }), 30);
+          setTimeout(() => {
+            ws.emitScreen({
+              19: '兩步驟驗證碼錯誤，請重新輸入',
+              20: '請輸入兩步驟驗證碼：',
+            });
+          }, 150);
+          return;
+        }
+        if (stage === 'twofa' && text === '111111\r') {
+          // 2nd wrong code: non-clearing echo leaves row 19 error intact, then PTT appends new error on row 21
+          setTimeout(() => ws.emitPatch({ 20: '請輸入兩步驟驗證碼：111111' }), 30);
+          setTimeout(() => {
+            ws.emitPatch({
+              20: '請輸入兩步驟驗證碼：      ',
+              21: '驗證碼錯誤，請重試',
+            });
+          }, 150);
+          return;
+        }
+        if (stage === 'twofa' && text === '123456\r') {
+          // Valid code after prior errors: non-clearing echo leaves rows 19 & 21 intact, then PTT accepts!
+          setTimeout(() => ws.emitPatch({ 20: '請輸入兩步驟驗證碼：123456' }), 30);
+          setTimeout(() => {
+            stage = 'anykey';
+            ws.emitScreen({ 23: '請按任意鍵繼續' });
+          }, 160);
+          return;
+        }
+        if (stage === 'anykey' && text === ' ') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      await session.submit2faCode('000000');
+      expect(session.getSnapshot().status).toBe('needs_2fa');
+      expect(session.getSnapshot().lastError).toContain('兩步驟驗證碼錯誤');
+
+      // 2nd wrong code with non-clearing echo must wait for PTT's verdict and return to needs_2fa
+      await session.submit2faCode('111111');
+      expect(session.getSnapshot().status).toBe('needs_2fa');
+
+      // Valid retry with non-clearing echo must NOT falsely bounce on stale row 19/21 errors
+      const retryStatuses: string[] = [];
+      const unsub = session.subscribe((s) => retryStatuses.push(s.status));
+      await session.submit2faCode('123456');
+      unsub();
+
+      expect(retryStatuses).not.toContain('needs_2fa');
+      expect(session.getSnapshot().status).toBe('logged_in');
+      expect(session.getSnapshot().isAuthenticated).toBe(true);
+      session.disconnect(false);
+      cleanup();
+      cleanup = null;
+    }
+
+    // 3. Timeout during respondKickDuplicate transitions out of logging_in -> error & removes timed-out waiter
+    {
+      let stage: 'login_user' | 'login_pass' | 'kick_prompt' = 'login_user';
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'kick_prompt';
+          ws.emitScreen({ 20: '您想刪除其他重複登入的連線嗎？[Y/n] ' });
+        }
+        // Intentionally never reply to y\r -> force timeout
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false, autoKeepDuplicate: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      vi.useFakeTimers();
+      const kickPromise = session.respondKickDuplicate(true).catch((e) => e as Error);
+      await vi.advanceTimersByTimeAsync(14_000);
+      vi.useRealTimers();
+
+      const err = await kickPromise;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('逾時');
+      expect(session.getSnapshot().status).toBe('error');
+      expect(session.getSnapshot().lastError).toContain('逾時');
+      // Waiter list must be completely drained (no leaked closure)
+      expect((session as unknown as { screenWaiters: unknown[] }).screenWaiters).toHaveLength(0);
+      session.disconnect(false);
+      cleanup();
+      cleanup = null;
+    }
+
+    // 4. Mid-wait disconnect aborts immediately without hanging & does not leak waiters into reconnect
+    {
+      let stage: 'login_user' | 'login_pass' | 'kick_prompt' | 'main' = 'login_user';
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'kick_prompt';
+          ws.emitScreen({ 20: '您想刪除其他重複登入的連線嗎？[Y/n] ' });
+          return;
+        }
+        if (stage === 'kick_prompt' && text === 'y\r') {
+          // Server drops socket 40ms after y\r
+          setTimeout(() => ws.close(), 40);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false, autoKeepDuplicate: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      const t0 = Date.now();
+      await expect(session.respondKickDuplicate(true)).rejects.toThrow('連線已中斷');
+      const elapsed = Date.now() - t0;
+
+      // Must abort immediately on socket close (far below the 4s + 9s wait timeouts!)
+      expect(elapsed).toBeLessThan(1_000);
+      expect(session.getSnapshot().status).toBe('disconnected');
+      expect((session as unknown as { screenWaiters: unknown[] }).screenWaiters).toHaveLength(0);
+      session.disconnect(false);
+    }
   });
 });

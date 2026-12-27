@@ -624,8 +624,6 @@ interface QuickPushBarProps {
     primaryTag: PushTag;
     userId: string;
   }) => void;
-  onInputFocusChange: (focused: boolean) => void;
-  onFeedbackVisibleChange: (visible: boolean) => void;
 }
 
 const QuickPushBar = React.memo(function QuickPushBar({
@@ -639,8 +637,6 @@ const QuickPushBar = React.memo(function QuickPushBar({
   onScrollToPushes,
   onScrollToLatest,
   onPushCommitted,
-  onInputFocusChange,
-  onFeedbackVisibleChange,
 }: QuickPushBarProps) {
   const bbs = useBbsSession();
   const [pushType, setPushType] = useState<PushType>('push');
@@ -673,10 +669,6 @@ const QuickPushBar = React.memo(function QuickPushBar({
     },
     [clearFeedbackTimer],
   );
-
-  useEffect(() => {
-    onFeedbackVisibleChange(Boolean(pushFeedback));
-  }, [pushFeedback, onFeedbackVisibleChange]);
 
   useEffect(() => {
     clearFeedbackTimer();
@@ -870,8 +862,6 @@ const QuickPushBar = React.memo(function QuickPushBar({
                   type="text"
                   value={pushText}
                   onChange={(e) => setPushText(e.target.value)}
-                  onFocus={() => onInputFocusChange(true)}
-                  onBlur={() => onInputFocusChange(false)}
                   placeholder={
                     bbs.isAuthenticated && bbs.username
                       ? `以 ${bbs.username} 推文...`
@@ -946,9 +936,8 @@ export function ArticleReader({
   const [deleteArticleError, setDeleteArticleError] = useState<string | null>(null);
   const [inPushZone, setInPushZone] = useState(false);
   const [isAtBottom, setIsAtBottom] = useState(false);
+  const [isLongArticle, setIsLongArticle] = useState(false);
   const isAtBottomRef = useRef(false);
-  const [pushInputFocused, setPushInputFocused] = useState(false);
-  const [pushFeedbackVisible, setPushFeedbackVisible] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const [boardModeZoomed, setBoardModeZoomed] = useState(false);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
@@ -1275,9 +1264,9 @@ export function ArticleReader({
       setInPushZone(false);
       isAtBottomRef.current = false;
       setIsAtBottom(false);
+      setIsLongArticle(false);
       setBottomRefreshing(false);
       setBottomFeedback(null);
-      setPushInputFocused(false);
       setBoardMode(Boolean(article.hasAnsiArt));
       setBoardModeZoomed(false);
       setVisiblePushLimit(
@@ -1528,6 +1517,9 @@ export function ArticleReader({
     );
     isAtBottomRef.current = nextAtBottom;
     setIsAtBottom((prev) => (prev === nextAtBottom ? prev : nextAtBottom));
+    const nextIsLong =
+      scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight * 1.65;
+    setIsLongArticle((prev) => (prev === nextIsLong ? prev : nextIsLong));
   }, []);
 
   // Keep `isAtBottom` and `inPushZone` accurate across push updates, board-mode toggles, and content resizes
@@ -1766,6 +1758,37 @@ export function ArticleReader({
 
           {article && (
             <div className="relative flex shrink-0 items-center gap-0.5">
+              {isLongArticle && (() => {
+                const jumpState = isAtBottom
+                  ? {
+                      label: '回到頂部',
+                      onClick: handleScrollTop,
+                      icon: <ArrowUp className="h-4 w-4" />,
+                    }
+                  : !inPushZone && mergedPushes.length > 0
+                    ? {
+                        label: '跳至推文區',
+                        onClick: handleScrollToPushes,
+                        icon: <ArrowDown className="h-4 w-4" />,
+                      }
+                    : {
+                        label: mergedPushes.length > 0 ? '跳至最新推文' : '跳至底部',
+                        onClick: handleScrollToLatestPushes,
+                        icon: <ArrowDownToLine className="h-4 w-4" />,
+                      };
+                return (
+                  <button
+                    type="button"
+                    data-testid="reader-header-jump"
+                    onClick={jumpState.onClick}
+                    title={jumpState.label}
+                    aria-label={jumpState.label}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:hidden"
+                  >
+                    {jumpState.icon}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() =>
@@ -1868,7 +1891,7 @@ export function ArticleReader({
           {article && (
             <article
               ref={setArticleContentEl}
-              className="mx-auto max-w-3xl px-4 pt-5 pb-24 sm:px-6 sm:pb-12"
+              className="mx-auto max-w-3xl px-4 pt-5 pb-6 sm:px-6 sm:pb-10"
             >
               {/* Inline error banner when a refresh or article switch fails while showing content */}
               {error && (
@@ -1969,7 +1992,7 @@ export function ArticleReader({
                   </h2>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    {filteredPushes.length > 5 && (
+                    {filteredPushes.length >= 15 && (
                       <button
                         type="button"
                         onClick={handleScrollToLatestPushes}
@@ -2271,68 +2294,6 @@ export function ArticleReader({
           )}
         </div>
 
-        {/* Mobile Floating Quick-Jump Pill Cluster (hidden while push keyboard is focused) */}
-        {article && !pushInputFocused && (
-          <div
-            className={`fixed right-3 z-20 flex items-center gap-1.5 transition-all sm:hidden ${
-              pushFeedbackVisible
-                ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+116px)]'
-                : 'bottom-[calc(env(safe-area-inset-bottom,0px)+68px)]'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (inPushZone) {
-                  handleScrollTop();
-                } else {
-                  handleScrollToPushes();
-                }
-              }}
-              aria-label={inPushZone ? '回到頂部' : '跳至推文區'}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95"
-            >
-              {inPushZone ? (
-                <>
-                  <ArrowUp className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  <span>頂部</span>
-                </>
-              ) : (
-                <>
-                  <ArrowDown className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  <span>推文{mergedStats.total > 0 ? ` (${mergedStats.total})` : ''}</span>
-                </>
-              )}
-            </button>
-
-            {(filteredPushes.length > 0 || isAtBottom) && (
-              <button
-                type="button"
-                onClick={isAtBottom ? handleBottomRefresh : handleScrollToLatestPushes}
-                disabled={isAtBottom && bottomRefreshing}
-                aria-label={isAtBottom ? '更新最新推文' : '直接到底看最新推文'}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95 disabled:opacity-75"
-              >
-                {isAtBottom ? (
-                  <>
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 text-[var(--accent-strong)] ${
-                        bottomRefreshing ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>{bottomRefreshing ? '更新中' : '更新'}</span>
-                  </>
-                ) : (
-                  <>
-                    <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                    <span>最新</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
         {article && (
           <QuickPushBar
@@ -2346,8 +2307,6 @@ export function ArticleReader({
             onScrollToPushes={handleScrollToPushes}
             onScrollToLatest={handleScrollToLatestPushes}
             onPushCommitted={handlePushCommitted}
-            onInputFocusChange={setPushInputFocused}
-            onFeedbackVisibleChange={setPushFeedbackVisible}
           />
         )}
       </div>

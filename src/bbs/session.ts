@@ -99,8 +99,12 @@ export class PttBbsSession {
   private hasSavedCredentials = false;
   private autoLoginSuppressed = false;
   private version = 0;
+  private screenRevision = 0;
   private listeners = new Set<Listener>();
-  private screenWaiters: Array<() => void> = [];
+  private screenWaiters: Array<{
+    onUpdate: () => void;
+    onAbort: (err: Error) => void;
+  }> = [];
   private opLock = false;
   private opQueue: Promise<void> = Promise.resolve();
   private inFlightMailList: Promise<MailSummary[]> | null = null;
@@ -233,7 +237,14 @@ export class PttBbsSession {
   private wakeWaiters(): void {
     if (this.screenWaiters.length === 0) return;
     const waiters = this.screenWaiters.splice(0, this.screenWaiters.length);
-    for (const resolve of waiters) resolve();
+    for (const waiter of waiters) waiter.onUpdate();
+  }
+
+  private abortWaiters(reason = '與 PTT 的連線已中斷'): void {
+    if (this.screenWaiters.length === 0) return;
+    const err = new Error(reason);
+    const waiters = this.screenWaiters.splice(0, this.screenWaiters.length);
+    for (const waiter of waiters) waiter.onAbort(err);
   }
 
   private setStatus(status: BbsAuthStatus, message: string, error: string | null = null): void {
@@ -284,6 +295,7 @@ export class PttBbsSession {
     if (!text) return;
 
     this.screen.feed(text);
+    this.screenRevision++;
     // Wake protocol waiters immediately without triggering expensive React re-renders per frame!
     this.wakeWaiters();
 
@@ -441,6 +453,7 @@ export class PttBbsSession {
           if (this.status !== 'error') {
             this.setStatus('disconnected', '已中斷與 PTT 的連線');
           }
+          this.abortWaiters('與 PTT 的連線已中斷');
         }
       };
     });
@@ -491,6 +504,7 @@ export class PttBbsSession {
           } else {
             this.setStatus('disconnected', '連線中斷，將於操作時自動重連');
           }
+          this.abortWaiters(msg);
         }),
         PttNative.addListener('wsClose', () => {
           clearTimeout(timeout);
@@ -503,6 +517,7 @@ export class PttBbsSession {
           } else if (this.status !== 'error') {
             this.setStatus('disconnected', '已中斷與 PTT 的連線');
           }
+          this.abortWaiters('與 PTT 的連線已中斷');
         }),
       ])
         .then((handles) => {
@@ -531,18 +546,19 @@ export class PttBbsSession {
       PttNative.wsClose().catch(() => {});
       void this.clearNativeListeners();
     } else if (this.ws) {
+      const oldWs = this.ws;
+      this.ws = null;
       try {
-        this.ws.close(1000, 'Client reconnect');
+        oldWs.close(1000, 'Client reconnect');
       } catch {
         // ignore
       }
-      this.ws = null;
     }
+    this.abortWaiters('與 PTT 的連線已中斷');
   }
 
   disconnect(clearSavedCredentials = true): void {
     this.autoLoginSuppressed = true;
-    this.teardownTransportOnly();
     this.username = null;
     this.opLock = false;
     this.clearMailCache();
@@ -552,6 +568,7 @@ export class PttBbsSession {
       PttNative.clearCredentials().catch(() => {});
     }
     this.setStatus('disconnected', '尚未連線至 PTT');
+    this.teardownTransportOnly();
   }
 
   sendBytes(bytes: Uint8Array): void {
@@ -576,33 +593,68 @@ export class PttBbsSession {
   ): Promise<string> {
     const current = this.screen.getPlainText();
     if (predicate(current)) return current;
+    if (!this.isTransportOpen()) {
+      throw new Error('與 PTT 的連線已中斷');
+    }
 
     return new Promise<string>((resolve, reject) => {
+      let done = false;
+      const removeWaiter = () => {
+        const idx = this.screenWaiters.indexOf(waiter);
+        if (idx !== -1) this.screenWaiters.splice(idx, 1);
+      };
+
       const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        removeWaiter();
         reject(new Error('等待 PTT 回應逾時，請稍後重試'));
       }, timeoutMs);
 
-      const check = () => {
-        const text = this.screen.getPlainText();
-        if (predicate(text)) {
+      const waiter = {
+        onUpdate: () => {
+          if (done) return;
+          const text = this.screen.getPlainText();
+          if (predicate(text)) {
+            done = true;
+            clearTimeout(timer);
+            resolve(text);
+          } else {
+            this.screenWaiters.push(waiter);
+          }
+        },
+        onAbort: (err: Error) => {
+          if (done) return;
+          done = true;
           clearTimeout(timer);
-          resolve(text);
-        } else {
-          this.screenWaiters.push(check);
-        }
+          reject(err);
+        },
       };
-      this.screenWaiters.push(check);
+      this.screenWaiters.push(waiter);
     });
   }
 
   /**
-   * Resolves as soon as the screen changes relative to `snapshotBefore`, with a short settle buffer.
+   * Resolves as soon as the screen changes relative to `snapshotBefore` (or `beforeRevision`),
+   * with a short settle buffer.
    */
-  private async waitForScreenUpdate(snapshotBefore: string, timeoutMs = 2_500): Promise<string> {
+  private async waitForScreenUpdate(
+    snapshotBefore: string,
+    timeoutMs = 2_500,
+    beforeRevision?: number,
+  ): Promise<string> {
     try {
-      await this.waitForCondition((t) => t !== snapshotBefore, timeoutMs);
+      await this.waitForCondition(
+        (t) =>
+          t !== snapshotBefore ||
+          (beforeRevision !== undefined && this.screenRevision !== beforeRevision),
+        timeoutMs,
+      );
       await this.delay(65);
-    } catch {
+    } catch (err) {
+      if (!this.isTransportOpen()) {
+        throw err;
+      }
       // Timed out without screen change
     }
     return this.screen.getPlainText();
@@ -651,6 +703,8 @@ export class PttBbsSession {
         throw new Error('系統過載');
       }
 
+      const beforePass = this.screen.getPlainText();
+      const beforePassRev = this.screenRevision;
       this.sendRaw(`${password}\r`);
       if (this.cachedFavoritesOwner && this.cachedFavoritesOwner !== cleanId) {
         this.clearFavoritesCache();
@@ -659,6 +713,7 @@ export class PttBbsSession {
         this.clearMailCache();
       }
       this.username = cleanId;
+      await this.waitForScreenUpdate(beforePass, 4_000, beforePassRev);
       await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate));
 
       try {
@@ -685,21 +740,33 @@ export class PttBbsSession {
         void trackBbsAction(action, 'error', 'needs_2fa');
       }
     } catch (err) {
+      this.failIfStillLoggingIn(err, '登入失敗，請稍後重試');
       void trackBbsAction(action, 'error', classifyBbsError(err));
       throw err;
     }
   }
 
+  private failIfStillLoggingIn(err: unknown, fallback: string): void {
+    if (this.status === 'logging_in') {
+      const msg = err instanceof Error ? err.message : fallback;
+      this.setStatus('error', '登入失敗', msg);
+    }
+  }
+
   async respondKickDuplicate(kick: boolean): Promise<void> {
     if (this.status !== 'needs_kick_confirm') return;
+    const before = this.screen.getPlainText();
+    const beforeRev = this.screenRevision;
     this.setStatus('logging_in', kick ? '正在剔除其他重複登入...' : '保留其他連線並繼續登入...');
     this.sendRaw(kick ? 'y\r' : 'n\r');
     try {
-      await this.continuePostLoginFlow(false);
+      await this.waitForScreenUpdate(before, 4_000, beforeRev);
+      await this.continuePostLoginFlow(false, { initialSentDuplicate: true });
       if (this.authenticated) {
         void trackBbsAction('login', 'ok');
       }
     } catch (err) {
+      this.failIfStillLoggingIn(err, '處理重複登入失敗，請稍後重試');
       void trackBbsAction('login', 'error', classifyBbsError(err));
       throw err;
     }
@@ -707,22 +774,114 @@ export class PttBbsSession {
 
   async submit2faCode(code: string): Promise<void> {
     if (this.status !== 'needs_2fa') return;
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    const before = this.screen.getPlainText();
+    const beforeRev = this.screenRevision;
     this.setStatus('logging_in', '提交兩步驟驗證碼...');
-    this.sendRaw(`${code.trim()}\r`);
+    this.sendRaw(`${trimmed}\r`);
     try {
-      await this.continuePostLoginFlow(false);
+      await this.waitForScreenUpdate(before, 4_000, beforeRev);
+      await this.continuePostLoginFlow(false, {
+        initialSubmitted2fa: true,
+        before2faText: before,
+        before2faRev: beforeRev,
+        submitted2faCode: trimmed,
+      });
       if (this.authenticated) {
         void trackBbsAction('login', 'ok');
+      } else if (this.status === 'needs_2fa') {
+        void trackBbsAction('login', 'error', 'needs_2fa');
       }
     } catch (err) {
+      this.failIfStillLoggingIn(err, '兩步驟驗證失敗，請稍後重試');
       void trackBbsAction('login', 'error', classifyBbsError(err));
       throw err;
     }
   }
 
-  private async continuePostLoginFlow(autoKeepDuplicate: boolean): Promise<void> {
-    let sentDuplicate = false;
+  private is2faErrorText(text: string): boolean {
+    if (
+      text.includes('驗證碼錯誤') ||
+      text.includes('驗證失敗') ||
+      text.includes('認證碼錯誤') ||
+      text.includes('不正確')
+    ) {
+      return true;
+    }
+    return (
+      text.includes('兩步驟驗證') &&
+      (text.includes('錯誤') ||
+        text.includes('失敗') ||
+        text.includes('無效') ||
+        text.includes('重新輸入') ||
+        text.includes('重試'))
+    );
+  }
+
+  private isOnly2faEcho(
+    currentText: string,
+    beforeText: string,
+    submittedCode: string,
+  ): boolean {
+    if (currentText === beforeText) return false;
+    const beforeLines = beforeText.split('\n').map((l) => l.trimEnd());
+    const currLines = currentText.split('\n').map((l) => l.trimEnd());
+    if (beforeLines.length !== currLines.length) return false;
+
+    let changedCount = 0;
+    for (let i = 0; i < currLines.length; i++) {
+      const prev = beforeLines[i];
+      const next = currLines[i];
+      if (prev === next) continue;
+      changedCount++;
+      if (!next.startsWith(prev)) return false;
+      const appended = next.slice(prev.length).trim();
+      if (!appended) continue;
+      const isCodePrefix = submittedCode.startsWith(appended);
+      const isMask =
+        /^[*\u2022\u25cf]+$/.test(appended) && appended.length <= submittedCode.length;
+      if (!isCodePrefix && !isMask) return false;
+    }
+    return changedCount > 0;
+  }
+
+  private async continuePostLoginFlow(
+    autoKeepDuplicate: boolean,
+    opts: {
+      initialSentDuplicate?: boolean;
+      initialSubmitted2fa?: boolean;
+      before2faText?: string;
+      before2faRev?: number;
+      submitted2faCode?: string;
+    } = {},
+  ): Promise<void> {
+    let sentDuplicate = Boolean(opts.initialSentDuplicate);
+    let submitted2fa = Boolean(opts.initialSubmitted2fa);
+    const before2faText = opts.before2faText;
+    const before2faRev = opts.before2faRev;
+    const submitted2faCode = opts.submitted2faCode;
     let sentWrongAttempt = false;
+    let pending2faError: string | null = null;
+
+    const isStaleMaxDuplicatePrompt = (t: string): boolean =>
+      sentDuplicate &&
+      t.includes('您想刪除其他重複登入') &&
+      !t.includes('無法登入') &&
+      !t.includes('再見');
+
+    const isFresh2faError = (t: string): boolean => {
+      if (!this.is2faErrorText(t)) return false;
+      if (before2faRev !== undefined && this.screenRevision === before2faRev) return false;
+      if (
+        before2faText !== undefined &&
+        submitted2faCode &&
+        this.isOnly2faEcho(t, before2faText, submitted2faCode)
+      ) {
+        return false;
+      }
+      return true;
+    };
 
     for (let step = 0; step < 15; step++) {
       const text = await this.waitForCondition(
@@ -731,12 +890,13 @@ export class PttBbsSession {
           t.includes('(F)avorite') ||
           t.includes('密碼不對') ||
           (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
-          t.includes('兩步驟驗證') ||
+          (!submitted2fa && t.includes('兩步驟驗證')) ||
+          (submitted2fa && isFresh2faError(t)) ||
           (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
           t.includes('請按任意鍵繼續') ||
           t.includes('任意鍵') ||
           t.includes('登入太頻繁') ||
-          t.includes('已超過最大重複登入'),
+          (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
         9_000,
       );
 
@@ -759,29 +919,71 @@ export class PttBbsSession {
         this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
         return;
       }
+      if (text.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(text)) {
+        if (!sentDuplicate && !autoKeepDuplicate && text.includes('您想刪除其他重複登入')) {
+          this.setStatus(
+            'needs_kick_confirm',
+            '已超過最大重複登入次數，是否刪除其他連線？',
+            '已超過 PTT 最大重複登入次數，請刪除其他連線以繼續登入',
+          );
+          return;
+        }
+        this.username = null;
+        const msg = '已超過 PTT 最大重複登入連線數上限，請先登出其他裝置或選擇刪除其他連線';
+        this.setStatus('error', '登入失敗', msg);
+        throw new Error(msg);
+      }
       if (!sentDuplicate && text.includes('您想刪除其他重複登入')) {
         if (autoKeepDuplicate) {
+          const beforeRev = this.screenRevision;
           this.sendRaw('n\r');
           sentDuplicate = true;
-          await this.waitForScreenUpdate(text, 2_500);
+          await this.waitForScreenUpdate(text, 2_500, beforeRev);
           continue;
         }
         this.setStatus('needs_kick_confirm', '偵測到其他重複登入連線，是否刪除？');
         return;
       }
-      if (text.includes('兩步驟驗證')) {
-        this.setStatus('needs_2fa', '請輸入 PTT 兩步驟驗證碼 (2FA)');
+      if (submitted2fa && isFresh2faError(text)) {
+        if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
+          pending2faError = '兩步驟驗證碼錯誤，請重新輸入';
+          submitted2fa = false;
+          const beforeRev = this.screenRevision;
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
+        }
+        this.setStatus(
+          'needs_2fa',
+          '請輸入 PTT 兩步驟驗證碼 (2FA)',
+          '兩步驟驗證碼錯誤，請重新輸入',
+        );
+        return;
+      }
+      if (!submitted2fa && text.includes('兩步驟驗證')) {
+        this.setStatus('needs_2fa', '請輸入 PTT 兩步驟驗證碼 (2FA)', pending2faError);
         return;
       }
       if (!sentWrongAttempt && text.includes('您要刪除以上錯誤嘗試')) {
+        const beforeRev = this.screenRevision;
         this.sendRaw('n\r');
         sentWrongAttempt = true;
-        await this.waitForScreenUpdate(text, 2_000);
+        if (!text.includes('您想刪除其他重複登入')) {
+          sentDuplicate = false;
+        }
+        await this.waitForScreenUpdate(text, 2_000, beforeRev);
         continue;
       }
       if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
+        const beforeRev = this.screenRevision;
         this.sendRaw(' ');
-        await this.waitForScreenUpdate(text, 2_000);
+        if (!text.includes('您想刪除其他重複登入')) {
+          sentDuplicate = false;
+        }
+        if (!text.includes('兩步驟驗證')) {
+          submitted2fa = false;
+        }
+        await this.waitForScreenUpdate(text, 2_000, beforeRev);
         continue;
       }
       await this.delay(250);
@@ -811,22 +1013,44 @@ export class PttBbsSession {
   ): Promise<string[]> {
     const initial = this.getScreenLines();
     if (predicate(initial)) return initial;
+    if (!this.isTransportOpen()) {
+      throw new Error('與 PTT 的連線已中斷');
+    }
 
     return new Promise<string[]>((resolve, reject) => {
+      let done = false;
+      const removeWaiter = () => {
+        const idx = this.screenWaiters.indexOf(waiter);
+        if (idx !== -1) this.screenWaiters.splice(idx, 1);
+      };
+
       const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        removeWaiter();
         reject(new Error('等待 PTT 回應逾時，請稍後重試'));
       }, timeoutMs);
 
-      const check = () => {
-        const lines = this.getScreenLines();
-        if (predicate(lines)) {
+      const waiter = {
+        onUpdate: () => {
+          if (done) return;
+          const lines = this.getScreenLines();
+          if (predicate(lines)) {
+            done = true;
+            clearTimeout(timer);
+            resolve(lines);
+          } else {
+            this.screenWaiters.push(waiter);
+          }
+        },
+        onAbort: (err: Error) => {
+          if (done) return;
+          done = true;
           clearTimeout(timer);
-          resolve(lines);
-        } else {
-          this.screenWaiters.push(check);
-        }
+          reject(err);
+        },
       };
-      this.screenWaiters.push(check);
+      this.screenWaiters.push(waiter);
     });
   }
 

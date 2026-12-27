@@ -24,6 +24,8 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const [remember, setRemember] = useState(true);
   const [twoFaCode, setTwoFaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [submittingKick, setSubmittingKick] = useState<'kick' | 'keep' | null>(null);
+  const [submitting2fa, setSubmitting2fa] = useState(false);
   const wasAuthWhenOpenedRef = useRef(false);
 
   // Track whether modal was opened while already logged in (account view) vs logging in
@@ -31,6 +33,8 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     if (open) {
       wasAuthWhenOpenedRef.current = bbs.isAuthenticated;
       setLocalError(null);
+      setSubmittingKick(null);
+      setSubmitting2fa(false);
       if (!username) {
         const last = pttBbsSession.getLastUsername();
         if (last) setUsername(last);
@@ -47,7 +51,12 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   }, [open, bbs.isAuthenticated, onClose]);
 
   const isBusy =
-    !isDemoMode() && (bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.isBusy);
+    !isDemoMode() &&
+    (bbs.status === 'connecting' ||
+      bbs.status === 'logging_in' ||
+      bbs.isBusy ||
+      submittingKick !== null ||
+      submitting2fa);
 
   const sheetSwipe = useSheetSwipeDismiss({
     enabled: open && !isBusy,
@@ -164,15 +173,31 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     }
   };
 
+  const handleKickDuplicate = async (kick: boolean) => {
+    if (submittingKick !== null || isBusy) return;
+    setLocalError(null);
+    setSubmittingKick(kick ? 'kick' : 'keep');
+    try {
+      await pttBbsSession.respondKickDuplicate(kick);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '處理重複登入失敗');
+    } finally {
+      setSubmittingKick(null);
+    }
+  };
+
   const handleSubmit2fa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!twoFaCode.trim()) return;
+    if (!twoFaCode.trim() || submitting2fa || isBusy) return;
     setLocalError(null);
+    setSubmitting2fa(true);
     try {
       await pttBbsSession.submit2faCode(twoFaCode);
       setTwoFaCode('');
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '驗證碼失敗');
+    } finally {
+      setSubmitting2fa(false);
     }
   };
 
@@ -270,22 +295,20 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setLocalError(null);
-                    pttBbsSession.respondKickDuplicate(true);
-                  }}
-                  className="rounded-xl bg-[var(--accent)] py-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
+                  disabled={isBusy}
+                  onClick={() => void handleKickDuplicate(true)}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-[0.98] disabled:opacity-50"
                 >
+                  {submittingKick === 'kick' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   刪除其他連線 (Y)
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setLocalError(null);
-                    pttBbsSession.respondKickDuplicate(false);
-                  }}
-                  className="rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98]"
+                  disabled={isBusy}
+                  onClick={() => void handleKickDuplicate(false)}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] disabled:opacity-50"
                 >
+                  {submittingKick === 'keep' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   保留並共存 (N)
                 </button>
               </div>
@@ -301,8 +324,9 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 value={twoFaCode}
                 onChange={(e) => setTwoFaCode(e.target.value)}
                 placeholder="123456"
+                disabled={isBusy}
                 autoFocus
-                className="font-mono-num w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-center text-lg tracking-[0.3em] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="font-mono-num w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-center text-lg tracking-[0.3em] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
               {(localError || bbs.lastError) && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -311,11 +335,35 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               )}
               <button
                 type="submit"
-                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98]"
+                disabled={isBusy || !twoFaCode.trim()}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] disabled:opacity-45"
               >
-                提交驗證碼
+                {submitting2fa && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting2fa ? '驗證中...' : '提交驗證碼'}
               </button>
             </form>
+          ) : bbs.status === 'logging_in' ? (
+            <div
+              data-testid="login-loading-state"
+              className="flex flex-col items-center justify-center space-y-3 py-8 text-center"
+            >
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  {bbs.statusMessage || '正在登入 PTT...'}
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  請稍候，正在等待 PTT 伺服器回應
+                </p>
+              </div>
+              {(localError || bbs.lastError) && (
+                <div className="w-full rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
+            </div>
           ) : (
             <form onSubmit={handleLogin} className="space-y-3.5">
               <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/8 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-emerald-300">

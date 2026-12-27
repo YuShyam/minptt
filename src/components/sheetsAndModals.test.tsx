@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
   sendMail: vi.fn<(opts: unknown) => Promise<void>>(async () => {}),
   login: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  respondKickDuplicate: vi.fn<(kick: boolean) => Promise<void>>(async () => {}),
+  submit2faCode: vi.fn<(code: string) => Promise<void>>(async () => {}),
   disconnect: vi.fn<(...args: unknown[]) => void>(),
   deleteArticle: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   postArticle: vi.fn<(opts: { board: string; category?: string; title: string; body: string }) => Promise<{ aid: string; articleId: string }>>(
@@ -66,6 +68,8 @@ vi.mock('../bbs/session', () => ({
     sendMail: (opts: unknown) => mocks.sendMail(opts),
     deleteMail: vi.fn(async () => {}),
     login: (...args: unknown[]) => mocks.login(...args),
+    respondKickDuplicate: (kick: boolean) => mocks.respondKickDuplicate(kick),
+    submit2faCode: (code: string) => mocks.submit2faCode(code),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
     deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
     postArticle: (opts: { board: string; category?: string; title: string; body: string }) =>
@@ -277,6 +281,10 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     ];
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    mocks.respondKickDuplicate.mockReset();
+    mocks.respondKickDuplicate.mockResolvedValue(undefined);
+    mocks.submit2faCode.mockReset();
+    mocks.submit2faCode.mockResolvedValue(undefined);
     mocks.postArticle.mockReset();
     mocks.postArticle.mockResolvedValue({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
     mocks.replyArticle.mockReset();
@@ -680,6 +688,101 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     swipeDown(busyDialog.querySelector('[data-sheet-grabber="true"]')!, 140);
     act(() => busyDialog.click());
     expect(onCloseLogin).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('LoginModal handles kick-confirm buttons with disabled loading state, centered logging_in view, and clean error display', async () => {
+    const onCloseLogin = vi.fn();
+    let resolveKick: (() => void) | null = null;
+    mocks.respondKickDuplicate.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveKick = resolve;
+        }),
+    );
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'needs_kick_confirm',
+      statusMessage: '偵測到其他重複登入連線，是否刪除？',
+      isAuthenticated: false,
+      isBusy: false,
+      lastError: null,
+    };
+
+    const { container, rerender, unmount } = renderWithStore(
+      <LoginModal open onClose={onCloseLogin} />,
+    );
+
+    const kickBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('刪除其他連線 (Y)'),
+    ) as HTMLButtonElement;
+    const keepBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保留並共存 (N)'),
+    ) as HTMLButtonElement;
+    expect(kickBtn).toBeTruthy();
+    expect(keepBtn).toBeTruthy();
+    expect(kickBtn.disabled).toBe(false);
+    expect(keepBtn.disabled).toBe(false);
+
+    // Click kick -> calls respondKickDuplicate(true) once and disables both buttons while pending
+    act(() => kickBtn.click());
+    expect(mocks.respondKickDuplicate).toHaveBeenCalledTimes(1);
+    expect(mocks.respondKickDuplicate).toHaveBeenCalledWith(true);
+    expect(kickBtn.disabled).toBe(true);
+    expect(keepBtn.disabled).toBe(true);
+
+    // Clicking again while in-flight is blocked
+    act(() => keepBtn.click());
+    expect(mocks.respondKickDuplicate).toHaveBeenCalledTimes(1);
+
+    // When session transitions needs_kick_confirm -> logging_in, show centered loading state (NOT empty login form!)
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logging_in',
+      statusMessage: '正在剔除其他重複登入...',
+      isAuthenticated: false,
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(<LoginModal open onClose={onCloseLogin} />);
+    const loadingBox = container.querySelector('[data-testid="login-loading-state"]') as HTMLElement;
+    expect(loadingBox).not.toBeNull();
+    expect(loadingBox.textContent).toContain('正在剔除其他重複登入...');
+    expect(container.querySelector('input[placeholder="輸入你的 PTT 帳號"]')).toBeNull();
+    expect(container.querySelector('input[placeholder="輸入密碼"]')).toBeNull();
+
+    // Finish pending kick promise
+    await act(async () => {
+      resolveKick?.();
+      await Promise.resolve();
+    });
+
+    // Test keep (N) failure surfaces error cleanly via try/catch without unhandled rejection
+    mocks.respondKickDuplicate.mockReset();
+    mocks.respondKickDuplicate.mockRejectedValueOnce(new Error('已超過 PTT 最大重複登入連線數上限'));
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'needs_kick_confirm',
+      statusMessage: '偵測到其他重複登入連線，是否刪除？',
+      isAuthenticated: false,
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(<LoginModal open onClose={onCloseLogin} />);
+
+    const keepBtn2 = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('保留並共存 (N)'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      keepBtn2.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.respondKickDuplicate).toHaveBeenCalledWith(false);
+    expect(container.textContent).toContain('已超過 PTT 最大重複登入連線數上限');
 
     unmount();
   });
