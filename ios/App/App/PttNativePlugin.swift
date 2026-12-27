@@ -16,6 +16,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "httpGet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fetchLinkPreview", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shortenUrl", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "uploadImage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearCredentials", returnType: CAPPluginReturnPromise),
@@ -60,6 +62,30 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         cfg.timeoutIntervalForResource = 65
         return URLSession(configuration: cfg, delegate: PttRedirectGuardDelegate(), delegateQueue: nil)
     }()
+
+    private let mediaToolsSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 25
+        return URLSession(configuration: cfg)
+    }()
+
+    private static let maxImageUploadBytes = 10 * 1024 * 1024
+    private static let maxMediaResponseBytes = 64 * 1024
+    private static let freeimageApiKey = "6d207e02198a847aa98d0a2a901485a5"
+    private static let allowedImageMimeTypes: [String: String] = [
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/gif": "gif"
+    ]
+    private static let urlQueryValueAllowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
 
     private let wsQueue = DispatchQueue(label: "dev.cmwang.minptt.ws")
     private var wsSession: URLSession?
@@ -370,6 +396,302 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             task.resume()
             session.finishTasksAndInvalidate()
         }
+    }
+
+    private static func isBlockedIpLiteral(_ rawHost: String) -> Bool {
+        var clean = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("[") && clean.hasSuffix("]") {
+            clean = String(clean.dropFirst().dropLast())
+        }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, clean, &v4) == 1 {
+            var sAddr = v4.s_addr
+            let bytes = withUnsafeBytes(of: &sAddr) { Array($0) }
+            return bytes.count != 4 || isBlockedIPv4(bytes[0], bytes[1], bytes[2], bytes[3])
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, clean, &v6) == 1 {
+            let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+            return isBlockedIPv6(bytes)
+        }
+        return false
+    }
+
+    private static func isValidReturnedHttpsUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("https://"),
+              trimmed.count <= 2048,
+              !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7f }),
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private static func sanitizeUploadFilename(_ raw: String?, ext: String) -> String {
+        let lastComponent = (raw ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .last
+            .map(String.init) ?? ""
+        let base: String
+        if let dotIdx = lastComponent.lastIndex(of: ".") {
+            base = String(lastComponent[..<dotIdx])
+        } else {
+            base = lastComponent
+        }
+        let allowed = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+        )
+        var cleaned = ""
+        for scalar in base.unicodeScalars {
+            if allowed.contains(scalar) {
+                cleaned.unicodeScalars.append(scalar)
+            } else {
+                cleaned.append("_")
+            }
+        }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "._-"))
+        if cleaned.count > 64 {
+            cleaned = String(cleaned.prefix(64))
+        }
+        return "\(cleaned.isEmpty ? "upload" : cleaned).\(ext)"
+    }
+
+    private static func buildMultipartBody(
+        boundary: String,
+        fields: [(String, String)],
+        fileField: String,
+        filename: String,
+        mimeType: String,
+        fileData: Data
+    ) -> Data {
+        var body = Data()
+        for (name, value) in fields {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data("\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(filename)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return body
+    }
+
+    @objc public func shortenUrl(_ call: CAPPluginCall) {
+        guard let rawUrl = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawUrl.isEmpty,
+              rawUrl.count <= 2048,
+              !rawUrl.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }),
+              let parsedUrl = URL(string: rawUrl),
+              Self.isAllowedLinkPreviewUrlSyntax(parsedUrl),
+              let host = parsedUrl.host,
+              !Self.isBlockedIpLiteral(host),
+              let encoded = parsedUrl.absoluteString.addingPercentEncoding(withAllowedCharacters: Self.urlQueryValueAllowed) else {
+            call.reject("Invalid or blocked URL", "FORBIDDEN_URL")
+            return
+        }
+
+        guard let isGdUrl = URL(string: "https://is.gd/create.php?format=json&url=\(encoded)"),
+              let tinyUrl = URL(string: "https://tinyurl.com/api-create.php?url=\(encoded)") else {
+            call.reject("Invalid URL encoding", "INVALID_URL")
+            return
+        }
+
+        let tryTinyUrl: () -> Void = { [weak self] in
+            guard let self = self else {
+                call.reject("Plugin deallocated")
+                return
+            }
+            var fallbackReq = URLRequest(
+                url: tinyUrl,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: 6.0
+            )
+            fallbackReq.httpMethod = "GET"
+            fallbackReq.httpShouldHandleCookies = false
+            fallbackReq.setValue("text/plain", forHTTPHeaderField: "Accept")
+            fallbackReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
+
+            self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+                guard error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let data = data,
+                      data.count <= Self.maxMediaResponseBytes,
+                      let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      Self.isValidReturnedHttpsUrl(text) else {
+                    call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED")
+                    return
+                }
+                call.resolve([
+                    "shortUrl": text,
+                    "provider": "tinyurl.com"
+                ])
+            }.resume()
+        }
+
+        var primaryReq = URLRequest(
+            url: isGdUrl,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 6.0
+        )
+        primaryReq.httpMethod = "GET"
+        primaryReq.httpShouldHandleCookies = false
+        primaryReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        primaryReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
+
+        mediaToolsSession.dataTask(with: primaryReq) { data, response, error in
+            if error == nil,
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let data = data,
+               data.count <= Self.maxMediaResponseBytes,
+               let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+               let rawShort = (json["shorturl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               Self.isValidReturnedHttpsUrl(rawShort) {
+                call.resolve([
+                    "shortUrl": rawShort,
+                    "provider": "is.gd"
+                ])
+                return
+            }
+            tryTinyUrl()
+        }.resume()
+    }
+
+    @objc public func uploadImage(_ call: CAPPluginCall) {
+        let rawMime = (call.getString("mimeType") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedMime = rawMime == "image/jpg" ? "image/jpeg" : rawMime
+        guard let ext = Self.allowedImageMimeTypes[normalizedMime] else {
+            call.reject("Unsupported image MIME type", "INVALID_MIME_TYPE")
+            return
+        }
+
+        guard let rawBase64 = call.getString("dataBase64") else {
+            call.reject("Missing image data", "INVALID_IMAGE_DATA")
+            return
+        }
+        let cleanedBase64 = rawBase64.components(separatedBy: .whitespacesAndNewlines).joined()
+        if cleanedBase64.isEmpty {
+            call.reject("Empty image data", "INVALID_IMAGE_DATA")
+            return
+        }
+        if cleanedBase64.count > ((Self.maxImageUploadBytes * 4) / 3) + 64 {
+            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE")
+            return
+        }
+        guard let imageData = Data(base64Encoded: cleanedBase64), !imageData.isEmpty else {
+            call.reject("Invalid base64 image data", "INVALID_IMAGE_DATA")
+            return
+        }
+        if imageData.count > Self.maxImageUploadBytes {
+            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE")
+            return
+        }
+
+        let safeFilename = Self.sanitizeUploadFilename(call.getString("filename"), ext: ext)
+        guard let freeimageUrl = URL(string: "https://freeimage.host/api/1/upload"),
+              let catboxUrl = URL(string: "https://catbox.moe/user/api.php") else {
+            call.reject("Invalid upload endpoint", "UPLOAD_FAILED")
+            return
+        }
+
+        let tryCatbox: () -> Void = { [weak self] in
+            guard let self = self else {
+                call.reject("Plugin deallocated")
+                return
+            }
+            let boundary = "MinPttBoundary-\(UUID().uuidString)"
+            let body = Self.buildMultipartBody(
+                boundary: boundary,
+                fields: [("reqtype", "fileupload")],
+                fileField: "fileToUpload",
+                filename: safeFilename,
+                mimeType: normalizedMime,
+                fileData: imageData
+            )
+            var fallbackReq = URLRequest(
+                url: catboxUrl,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: 20.0
+            )
+            fallbackReq.httpMethod = "POST"
+            fallbackReq.httpShouldHandleCookies = false
+            fallbackReq.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            fallbackReq.setValue("text/plain", forHTTPHeaderField: "Accept")
+            fallbackReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
+            fallbackReq.httpBody = body
+
+            self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+                guard error == nil,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let data = data,
+                      data.count <= Self.maxMediaResponseBytes,
+                      let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      Self.isValidReturnedHttpsUrl(text) else {
+                    call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED")
+                    return
+                }
+                call.resolve([
+                    "url": text,
+                    "provider": "catbox.moe"
+                ])
+            }.resume()
+        }
+
+        let boundary = "MinPttBoundary-\(UUID().uuidString)"
+        let primaryBody = Self.buildMultipartBody(
+            boundary: boundary,
+            fields: [
+                ("key", Self.freeimageApiKey),
+                ("action", "upload"),
+                ("format", "json")
+            ],
+            fileField: "source",
+            filename: safeFilename,
+            mimeType: normalizedMime,
+            fileData: imageData
+        )
+        var primaryReq = URLRequest(
+            url: freeimageUrl,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 20.0
+        )
+        primaryReq.httpMethod = "POST"
+        primaryReq.httpShouldHandleCookies = false
+        primaryReq.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        primaryReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        primaryReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
+        primaryReq.httpBody = primaryBody
+
+        mediaToolsSession.dataTask(with: primaryReq) { data, response, error in
+            if error == nil,
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let data = data,
+               data.count <= Self.maxMediaResponseBytes,
+               let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+               let statusCode = (json["status_code"] as? NSNumber)?.intValue,
+               statusCode == 200,
+               let imageObj = json["image"] as? [String: Any],
+               let rawUrl = (imageObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               Self.isValidReturnedHttpsUrl(rawUrl) {
+                call.resolve([
+                    "url": rawUrl,
+                    "provider": "freeimage.host"
+                ])
+                return
+            }
+            tryCatbox()
+        }.resume()
     }
 
     private func keychainBaseQuery() -> [String: Any] {
@@ -1125,6 +1447,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     deinit {
         httpSession.invalidateAndCancel()
+        mediaToolsSession.invalidateAndCancel()
         pingTimer?.cancel()
         pingTimer = nil
         wsTask?.cancel(with: .normalClosure, reason: nil)

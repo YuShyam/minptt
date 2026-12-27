@@ -29,6 +29,22 @@ export interface PttLinkPreviewResponse {
   contentType?: string;
 }
 
+export interface PttShortenUrlResult {
+  shortUrl: string;
+  provider: string;
+}
+
+export interface PttUploadImageOptions {
+  dataBase64: string;
+  filename?: string;
+  mimeType: string;
+}
+
+export interface PttUploadImageResult {
+  url: string;
+  provider: string;
+}
+
 export interface PttStoredCredentials {
   username: string | null;
   password: string | null;
@@ -67,6 +83,8 @@ export interface NativeDeviceInfo {
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
   fetchLinkPreview(options: PttLinkPreviewOptions): Promise<PttLinkPreviewResponse>;
+  shortenUrl(options: { url: string }): Promise<PttShortenUrlResult>;
+  uploadImage(options: PttUploadImageOptions): Promise<PttUploadImageResult>;
   saveCredentials(options: { username: string; password: string }): Promise<void>;
   loadCredentials(options?: { username?: string }): Promise<PttStoredCredentials>;
   clearCredentials(options?: { username?: string; deactivateOnly?: boolean }): Promise<void>;

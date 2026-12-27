@@ -742,14 +742,14 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     };
   }
 
-  it('defaults to 我的最愛 first, switches 我的最愛 ⇄ 全站 via horizontal swipe & pills, and clears single-board filter on swipe', () => {
+  it('defaults to 我的最愛 first and switches 我的最愛 ⇄ 全站 via horizontal swipe & pills', () => {
     const multiBoardArticles: ArticleSummary[] = [
       sampleHotArticle,
       {
         ...sampleHotArticle,
         id: 'M.1735280001.A.124',
         board: 'NBA',
-        title: '[情報] NBA 單看板篩選文章',
+        title: '[情報] NBA 最愛熱門文章',
       },
       {
         ...sampleHotArticle,
@@ -771,13 +771,19 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     expect(allButtonTexts).not.toContain('全站熱門');
     expect(allButtonTexts).not.toContain('最愛熱門');
 
-    // Filter strip puts 我的最愛 FIRST on the left and 全站 SECOND
+    // Filter strip puts 我的最愛 FIRST, 全站 SECOND, and 分區 | 混搭 on the right
     const filterStrip = container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
     const stripButtons = Array.from(filterStrip.querySelectorAll('button'));
-    expect(stripButtons[0].textContent).toContain('我的最愛');
+    expect(stripButtons.map((b) => b.textContent?.trim())).toEqual([
+      '我的最愛',
+      '全站',
+      '分區',
+      '混搭',
+    ]);
     expect(stripButtons[0].getAttribute('aria-pressed')).toBe('true');
-    expect(stripButtons[1].textContent?.trim()).toBe('全站');
     expect(stripButtons[1].getAttribute('aria-pressed')).toBe('false');
+    expect(stripButtons[2].getAttribute('aria-pressed')).toBe('true');
+    expect(stripButtons[3].getAttribute('aria-pressed')).toBe('false');
 
     // Initial 我的最愛 landing screen filters out non-favorite KoreaStar instantaneously
     expect(container.textContent).not.toContain('非最愛熱門看板文章');
@@ -801,16 +807,9 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     });
     expect(onHotModeChange).not.toHaveBeenCalled();
 
-    // Select a single board (NBA) first, then swipe left -> clears single-board filter & switches favorites -> all
-    const nbaQuickChip = container.querySelector('[data-quick-hot-board="NBA"]') as HTMLButtonElement;
-    expect(nbaQuickChip).toBeTruthy();
-    act(() => {
-      nbaQuickChip.click();
-    });
-    expect(container.querySelector('button[aria-label="清除 NBA 看板篩選"]')).not.toBeNull();
-
+    // 1. Swiping left on 我的最愛 switches favorites -> all without firing row click or action dialog
     const nbaRow = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('NBA 單看板篩選文章'),
+      b.textContent?.includes('NBA 最愛熱門文章'),
     )!;
     act(() => {
       dispatchSingleTouch(nbaRow, 'touchstart', 260, 220);
@@ -825,7 +824,6 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     expect(onHotModeChange).toHaveBeenCalledWith('all');
     expect(onSelectArticle).not.toHaveBeenCalled();
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="清除 NBA 看板篩選"]')).toBeNull();
     expect(getSlideEl().className).toContain('animate-tab-slide-left');
     // 全站 view reveals non-favorite KoreaStar immediately
     expect(container.textContent).toContain('非最愛熱門看板文章');
@@ -914,7 +912,7 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     zeroFavs.unmount();
   });
 
-  it('caps quick board chips to <= 3 and supports grouped searchable BoardFilterSheet with removable board pill', () => {
+  it('streamlines hot-filter-strip to mode pills + 分區 | 混搭 toggle (zero board filter chips) and preserves horizontal swipe across both layouts', () => {
     const boardNames = [
       'Gossiping',
       'Stock',
@@ -934,71 +932,49 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
       })),
     );
 
-    const { container, unmount } = mountHotArticleList('all', true, { articles });
+    const { container, onHotModeChange, unmount } = mountHotArticleList('all', true, { articles });
 
-    // Strictly capped to <= 3 quick board pills in Row 2
-    const quickChips = container.querySelectorAll('[data-quick-hot-board]');
-    expect(quickChips.length).toBe(3);
+    // Streamlined Row 2 has zero board filter pills or 依看板 picker
+    const strip = container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(strip.className).not.toContain('overflow-x-auto');
+    expect(container.querySelectorAll('[data-quick-hot-board]').length).toBe(0);
+    expect(strip.textContent).not.toContain('依看板');
+    expect(Array.from(strip.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual([
+      '我的最愛',
+      '全站',
+      '分區',
+      '混搭',
+    ]);
 
-    // Open BoardFilterSheet via 依看板 (8)
-    const pickerTrigger = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('依看板') && b.textContent?.includes('(8)'),
-    )!;
-    expect(pickerTrigger).toBeTruthy();
+    // Defaults to 分區 grouped board sections without redundant row board badges
+    expect(container.querySelectorAll('[data-testid^="hot-board-section-"]').length).toBe(8);
+    expect(container.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(0);
 
-    act(() => {
-      pickerTrigger.click();
-    });
-
-    const dialog = container.querySelector('[role="dialog"][aria-label="依看板篩選"]') as HTMLElement;
-    expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain('我的最愛看板');
-    expect(dialog.textContent).toContain('其他熱門看板');
-
-    // Search inside sheet filters down to KoreaStar
-    const searchInput = dialog.querySelector('input[aria-label="篩選看板"]') as HTMLInputElement;
-    act(() => {
-      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-      setVal.call(searchInput, 'korea');
-      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    expect(dialog.textContent).toContain('KoreaStar');
-    expect(dialog.textContent).not.toContain('HatePolitics');
-
-    // 1-tap selection picks KoreaStar, closes sheet, shows removable pill, and filters list
-    const koreaBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('KoreaStar'),
+    // Switch to 混搭 flat list -> shows board badges and still supports right-swipe 全站 -> 我的最愛
+    const toggle = container.querySelector('[data-testid="hot-layout-toggle"]')!;
+    const mixedBtn = Array.from(toggle.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '混搭',
     )!;
     act(() => {
-      koreaBtn.click();
+      mixedBtn.click();
     });
 
-    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
-    const clearBtn = container.querySelector(
-      'button[aria-label="清除 KoreaStar 看板篩選"]',
-    ) as HTMLButtonElement;
-    expect(clearBtn).not.toBeNull();
-    expect(container.textContent).toContain('KoreaStar 文章 #0');
-    expect(container.textContent).not.toContain('Gossiping 文章 #0');
+    expect(container.querySelectorAll('[data-testid^="hot-board-section-"]').length).toBe(0);
+    expect(container.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(
+      articles.length,
+    );
 
-    // Clicking × clears back to previous scope (全站)
-    act(() => {
-      clearBtn.click();
-    });
-    expect(container.querySelector('button[aria-label="清除 KoreaStar 看板篩選"]')).toBeNull();
-    expect(container.textContent).toContain('Gossiping 文章 #0');
-
-    // Reopening sheet auto-cleared the search input
-    const reopenBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('依看板'),
+    const rowInMixed = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Gossiping 文章 #0'),
     )!;
     act(() => {
-      reopenBtn.click();
+      dispatchSingleTouch(rowInMixed, 'touchstart', 80, 220);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(rowInMixed, 'touchmove', 190, 220);
+      dispatchSingleTouch(rowInMixed, 'touchend', 190, 220);
     });
-    const reopenedInput = container.querySelector(
-      'input[aria-label="篩選看板"]',
-    ) as HTMLInputElement;
-    expect(reopenedInput.value).toBe('');
+    expect(onHotModeChange).toHaveBeenCalledWith('favorites');
 
     unmount();
   });

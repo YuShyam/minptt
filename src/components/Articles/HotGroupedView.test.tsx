@@ -208,7 +208,7 @@ function makeDefaultListProps(overrides: Partial<React.ComponentProps<typeof Art
   };
 }
 
-describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
+describe('Hot Articles Grouped-by-Board View', () => {
   beforeEach(() => {
     const memStorage = createMemoryStorage();
     Object.defineProperty(window, 'localStorage', {
@@ -225,8 +225,8 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
     vi.useRealTimers();
   });
 
-  it('defaults hotFeedLayout to "mixed" even with legacy persisted settings and renders flat list with no section cards', () => {
-    // Legacy persisted state without `hotFeedLayout`
+  it('defaults hotFeedLayout to "by-board" for fresh and legacy persisted settings, renders board sections out of the box with 分區 first, and preserves explicit saved "mixed"', () => {
+    // 1. Legacy persisted state without `hotFeedLayout`
     seedPersistedState({
       favorites: ['Tech_Job', 'Soft_Job'],
       settings: {
@@ -254,28 +254,54 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
       </>,
     );
 
-    expect(observedLayout).toBe('mixed');
-    const toggle = view.container.querySelector('[data-testid="hot-layout-toggle"]');
-    expect(toggle).not.toBeNull();
-    const mixedBtn = Array.from(toggle!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('混搭'),
-    );
-    const byBoardBtn = Array.from(toggle!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('分區'),
-    );
-    expect(mixedBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(byBoardBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(observedLayout).toBe('by-board');
 
-    // No board section cards in mixed mode
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
-    expect(view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).toBeNull();
-    expect(view.container.textContent).toContain('Tech_Job 熱門文章 #1');
-    expect(view.container.textContent).toContain('Soft_Job 熱門文章 #2');
+    // Toggle puts 分區 first (active) and 混搭 second
+    const toggle = view.container.querySelector('[data-testid="hot-layout-toggle"]')!;
+    expect(toggle).not.toBeNull();
+    const toggleButtons = Array.from(toggle.querySelectorAll('button'));
+    expect(toggleButtons.map((b) => b.textContent?.trim())).toEqual(['分區', '混搭']);
+    expect(toggleButtons[0].getAttribute('aria-pressed')).toBe('true');
+    expect(toggleButtons[1].getAttribute('aria-pressed')).toBe('false');
+
+    // Grouped board sections render out of the box with board name + Chinese title + 進入看板 →
+    const techSection = view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]');
+    const softSection = view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]');
+    expect(techSection).not.toBeNull();
+    expect(softSection).not.toBeNull();
+    expect(techSection!.querySelector('h2')?.textContent?.trim()).toBe('Tech_Job');
+    expect(techSection!.textContent).toContain('科技業工作板');
+    expect(techSection!.textContent).toContain('進入看板 →');
+    expect(softSection!.querySelector('h2')?.textContent?.trim()).toBe('Soft_Job');
+    expect(softSection!.textContent).toContain('軟體工程師板');
+    expect(softSection!.textContent).toContain('進入看板 →');
+
+    // Grouped rows do NOT render redundant board badges inside section cards
+    expect(techSection!.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(0);
+    expect(softSection!.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(0);
 
     view.unmount();
+
+    // 2. Explicit saved 'mixed' preference is preserved on load
+    seedPersistedState({
+      favorites: ['Tech_Job', 'Soft_Job'],
+      settings: { hotFeedLayout: 'mixed' },
+    });
+    const mixedView = renderWithStore(
+      <>
+        <Inspector />
+        <ArticleList {...makeDefaultListProps()} />
+      </>,
+    );
+    expect(observedLayout).toBe('mixed');
+    expect(mixedView.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
+    expect(
+      mixedView.container.querySelectorAll('[data-testid="article-row-board-badge"]').length,
+    ).toBe(3);
+    mixedView.unmount();
   });
 
-  it('clicking 分區 toggle switches to grouped sections and persists hotFeedLayout: "by-board"', () => {
+  it('clicking 混搭 switches to flat list with board badges and persists hotFeedLayout: "mixed"', () => {
     vi.useFakeTimers();
     seedPersistedState({
       favorites: ['Tech_Job', 'Soft_Job'],
@@ -283,38 +309,80 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
 
     const view = renderWithStore(<ArticleList {...makeDefaultListProps()} />);
 
+    // Initially grouped without row board badges
+    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).not.toBeNull();
+    expect(view.container.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(0);
+
     const toggle = view.container.querySelector('[data-testid="hot-layout-toggle"]')!;
-    const byBoardBtn = Array.from(toggle.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('分區'),
+    const mixedBtn = Array.from(toggle.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '混搭',
     )!;
 
     act(() => {
-      byBoardBtn.click();
+      mixedBtn.click();
     });
 
-    const techSection = view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]');
-    const softSection = view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]');
-    expect(techSection).not.toBeNull();
-    expect(softSection).not.toBeNull();
-    expect(techSection!.textContent).toContain('科技業工作板');
-    expect(techSection!.textContent).toContain('2 篇');
-    expect(softSection!.textContent).toContain('軟體工程師板');
-    expect(softSection!.textContent).toContain('1 篇');
+    expect(mixedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).toBeNull();
+
+    // Flat mixed list shows board badges on each row
+    const badges = Array.from(
+      view.container.querySelectorAll('[data-testid="article-row-board-badge"]'),
+    ).map((el) => el.textContent?.trim());
+    expect(badges).toEqual(['Tech_Job', 'Soft_Job', 'Tech_Job']);
 
     // Flush debounced localStorage persistence
     act(() => {
       vi.advanceTimersByTime(350);
     });
     const saved = JSON.parse(window.localStorage.getItem('minptt_state_v1') || '{}');
-    expect(saved.settings?.hotFeedLayout).toBe('by-board');
+    expect(saved.settings?.hotFeedLayout).toBe('mixed');
 
     view.unmount();
   });
 
-  it('orders sections by user favorites order in favorites mode and by highest hotScore in all mode', () => {
+  it('removes 依看板 and quick board chips so hot-filter-strip is a single non-scrolling bar with only mode pills + 分區 | 混搭', () => {
+    seedPersistedState({
+      favorites: ['Tech_Job', 'Soft_Job', 'Stock'],
+    });
+
+    const view = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          hotMode: 'all',
+          articles: [
+            makeHotArticle('Tech_Job', 1, { hotScore: 300 }),
+            makeHotArticle('Soft_Job', 2, { hotScore: 250 }),
+            makeHotArticle('Stock', 3, { hotScore: 200 }),
+            makeHotArticle('NBA', 4, { hotScore: 180 }),
+          ],
+        })}
+      />,
+    );
+
+    const strip = view.container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(strip.className).not.toContain('overflow-x-auto');
+    expect(strip.className).toContain('justify-between');
+
+    // Zero redundant board filter pills or board picker dialog
+    expect(view.container.querySelectorAll('[data-quick-hot-board]').length).toBe(0);
+    expect(strip.textContent).not.toContain('依看板');
+    expect(view.container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+
+    // Exact 4 buttons in strip: 我的最愛, 全站, 分區, 混搭
+    const stripButtonLabels = Array.from(strip.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(stripButtonLabels).toEqual(['我的最愛', '全站', '分區', '混搭']);
+
+    view.unmount();
+  });
+
+  it('orders sections by user favorites order in favorites mode and by highest hotScore (tie-break article count) in all mode', () => {
     seedPersistedState({
       favorites: ['Soft_Job', 'Tech_Job'],
-      settings: { hotFeedLayout: 'by-board' },
     });
 
     const articles: HotArticleItem[] = [
@@ -322,6 +390,7 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
       makeHotArticle('Stock', 2, { hotScore: 500 }),
       makeHotArticle('Soft_Job', 3, { hotScore: 120 }),
       makeHotArticle('Tech_Job', 4, { hotScore: 200 }),
+      makeHotArticle('Baseball', 5, { hotScore: 300 }),
     ];
 
     const favView = renderWithStore(
@@ -341,7 +410,7 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
       'hot-board-section-Soft_Job',
       'hot-board-section-Tech_Job',
     ]);
-    // Also verify thumbnail hydrator received grouped-order articles (Soft_Job first)
+    // Thumbnail hydrator receives grouped-order articles (Soft_Job first)
     const lastHydrateCall =
       mocks.hydrateHotThumbnails.mock.calls[mocks.hydrateHotThumbnails.mock.calls.length - 1]?.[0];
     expect(lastHydrateCall?.articles.map((a) => a.board)).toEqual([
@@ -364,20 +433,20 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
     const allSections = Array.from(
       allView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
     ).map((el) => el.getAttribute('data-testid'));
-    // In 'all' mode: Stock (500) -> Tech_Job (300) -> Soft_Job (120)
+    // In 'all' mode: Stock (500) -> Tech_Job (300, 2 articles) -> Baseball (300, 1 article) -> Soft_Job (120)
     expect(allSections).toEqual([
       'hot-board-section-Stock',
       'hot-board-section-Tech_Job',
+      'hot-board-section-Baseball',
       'hot-board-section-Soft_Job',
     ]);
 
     allView.unmount();
   });
 
-  it('caps sections at 4 articles initially, expands/collapses inline, and invokes onOpenBoard (or onSearch fallback)', () => {
+  it('caps sections at 4 articles initially, expands/collapses inline, invokes onOpenBoard (or onSearch fallback), and filters by title/author/board', () => {
     seedPersistedState({
       favorites: ['Tech_Job', 'Soft_Job'],
-      settings: { hotFeedLayout: 'by-board' },
     });
 
     const sixTechArticles = Array.from({ length: 6 }, (_, i) =>
@@ -435,6 +504,23 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
     expect(onOpenBoard).toHaveBeenCalledTimes(1);
     expect(onOpenBoard).toHaveBeenCalledWith('Tech_Job');
 
+    // Local search matches board name as well as title/author
+    const searchToggle = view.container.querySelector(
+      'button[aria-label="過濾熱門文章"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      searchToggle.click();
+    });
+    const searchInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(searchInput).not.toBeNull();
+    act(() => {
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setVal.call(searchInput, 'soft_job');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
+
     view.unmount();
 
     // Fallback to onSearch('', board) when onOpenBoard is omitted
@@ -461,76 +547,16 @@ describe('Hot Articles Grouped-by-Board View (Issue #3)', () => {
     fallbackView.unmount();
   });
 
-  it('bypasses grouped wrapper cleanly when filtering to a single board', () => {
-    seedPersistedState({
-      favorites: ['Tech_Job', 'Soft_Job'],
-      settings: { hotFeedLayout: 'by-board' },
-    });
-
-    const view = renderWithStore(<ArticleList {...makeDefaultListProps()} />);
-
-    // Initially grouped
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-testid="hot-layout-toggle"]')).not.toBeNull();
-
-    // Click quick board chip for Tech_Job
-    const techChip = view.container.querySelector('[data-quick-hot-board="Tech_Job"]') as HTMLButtonElement;
-    expect(techChip).not.toBeNull();
-    act(() => {
-      techChip.click();
-    });
-
-    // No redundant single-board section wrapper and layout toggle hidden
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
-    expect(view.container.querySelector('[data-testid="hot-layout-toggle"]')).toBeNull();
-    expect(view.container.textContent).toContain('Tech_Job 熱門文章 #1');
-    expect(view.container.textContent).not.toContain('Soft_Job 熱門文章 #2');
-
-    view.unmount();
-  });
-
-  it('SettingsPanel toggle updates settings.hotFeedLayout and stays synced with ArticleList', () => {
+  it('SettingsPanel no longer renders the duplicate 熱門文章排版 setting', () => {
     seedPersistedState({
       favorites: ['Tech_Job', 'Soft_Job'],
     });
 
-    const view = renderWithStore(
-      <>
-        <ArticleList {...makeDefaultListProps()} />
-        <SettingsPanel open={true} asModal={false} />
-      </>,
-    );
+    const view = renderWithStore(<SettingsPanel open={true} asModal={false} />);
 
-    const settingsMixed = view.container.querySelector(
-      '[data-testid="settings-hot-layout-mixed"]',
-    ) as HTMLButtonElement;
-    const settingsByBoard = view.container.querySelector(
-      '[data-testid="settings-hot-layout-by-board"]',
-    ) as HTMLButtonElement;
-    expect(settingsMixed).not.toBeNull();
-    expect(settingsByBoard).not.toBeNull();
-    expect(settingsMixed.getAttribute('aria-pressed')).toBe('true');
-    expect(settingsByBoard.getAttribute('aria-pressed')).toBe('false');
-
-    // Switch via SettingsPanel -> ArticleList immediately switches to grouped sections
-    act(() => {
-      settingsByBoard.click();
-    });
-    expect(settingsByBoard.getAttribute('aria-pressed')).toBe('true');
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).not.toBeNull();
-
-    // Switch back via ArticleList toolbar toggle -> SettingsPanel immediately reflects 'mixed'
-    const toolbarToggle = view.container.querySelector('[data-testid="hot-layout-toggle"]')!;
-    const toolbarMixedBtn = Array.from(toolbarToggle.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('混搭'),
-    )!;
-    act(() => {
-      toolbarMixedBtn.click();
-    });
-    expect(settingsMixed.getAttribute('aria-pressed')).toBe('true');
-    expect(settingsByBoard.getAttribute('aria-pressed')).toBe('false');
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="settings-hot-layout-mixed"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="settings-hot-layout-by-board"]')).toBeNull();
+    expect(view.container.textContent).not.toContain('熱門文章排版');
 
     view.unmount();
   });

@@ -97,6 +97,8 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     for (const method of [
       'httpGet',
       'fetchLinkPreview',
+      'shortenUrl',
+      'uploadImage',
       'saveCredentials',
       'loadCredentials',
       'clearCredentials',
@@ -136,6 +138,8 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     for (const method of [
       'public void httpGet',
       'public void fetchLinkPreview',
+      'public void shortenUrl',
+      'public void uploadImage',
       'public void saveCredentials',
       'public void loadCredentials',
       'public void clearCredentials',
@@ -301,6 +305,58 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(androidPlugin).toContain('LINK_PREVIEW_MAX_REDIRECTS = 4');
     expect(androidPlugin).toContain('UNSUPPORTED_CONTENT_TYPE');
     expect(androidPlugin).toContain('containsClosingHeadTag(');
+  });
+
+  it('enforces shortenUrl & uploadImage allowlist contracts on iOS & Android while keeping httpGet locked to www.ptt.cc', () => {
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    expect(iosPlugin).toContain('name: "shortenUrl"');
+    expect(iosPlugin).toContain('name: "uploadImage"');
+    expect(iosPlugin).toContain('@objc public func shortenUrl(');
+    expect(iosPlugin).toContain('@objc public func uploadImage(');
+    expect(iosPlugin).toContain('isAllowedLinkPreviewUrlSyntax(parsedUrl)');
+    expect(iosPlugin).toContain('isBlockedIpLiteral(');
+    expect(iosPlugin).toContain('https://is.gd/create.php?format=json&url=');
+    expect(iosPlugin).toContain('https://tinyurl.com/api-create.php?url=');
+    expect(iosPlugin).toContain('https://freeimage.host/api/1/upload');
+    expect(iosPlugin).toContain('https://catbox.moe/user/api.php');
+    expect(iosPlugin).toContain('maxImageUploadBytes = 10 * 1024 * 1024');
+    expect(iosPlugin).toContain('"image/jpeg": "jpg"');
+    expect(iosPlugin).toContain('"image/png": "png"');
+    expect(iosPlugin).toContain('"image/webp": "webp"');
+    expect(iosPlugin).toContain('"image/gif": "gif"');
+    // httpGet remains strictly locked to www.ptt.cc
+    const iosHttpGet = iosPlugin.slice(
+      iosPlugin.indexOf('@objc public func httpGet('),
+      iosPlugin.indexOf('@objc public func fetchLinkPreview('),
+    );
+    expect(iosHttpGet).toContain('isAllowedHttpUrl(url)');
+
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    expect(androidPlugin).toContain('public void shortenUrl(PluginCall call)');
+    expect(androidPlugin).toContain('public void uploadImage(PluginCall call)');
+    expect(androidPlugin).toContain('MEDIA_SHORTEN_CLIENT');
+    expect(androidPlugin).toContain('MEDIA_UPLOAD_CLIENT');
+    expect(androidPlugin).toContain('MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024');
+    expect(androidPlugin).toContain('https://is.gd/create.php');
+    expect(androidPlugin).toContain('https://tinyurl.com/api-create.php');
+    expect(androidPlugin).toContain('https://freeimage.host/api/1/upload');
+    expect(androidPlugin).toContain('https://catbox.moe/user/api.php');
+    expect(androidPlugin).toContain('MultipartBody.Builder()');
+    expect(androidPlugin).toContain('isAllowedLinkPreviewUrl(parsedTarget)');
+    // httpGet remains strictly locked to www.ptt.cc
+    const androidHttpGet = androidPlugin.slice(
+      androidPlugin.indexOf('public void httpGet('),
+      androidPlugin.indexOf('public void fetchLinkPreview('),
+    );
+    expect(androidHttpGet).toContain('isAllowedHttpUrl(url)');
+
+    const serverIndex = readFileSync(join(root, 'server/index.ts'), 'utf8');
+    expect(serverIndex).toContain("allowMethods: ['GET', 'POST', 'OPTIONS']");
+    expect(serverIndex).toContain("'/api/tools/shorten-url'");
+    expect(serverIndex).toContain("'/api/tools/upload-image'");
   });
 
   it('enforces WebSocket relay Origin validation, maxPayload limit, session cap, and non-wildcard CORS', () => {

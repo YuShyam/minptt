@@ -11,7 +11,9 @@ import {
   Copy,
   ExternalLink,
   Image as ImageIcon,
+  ImagePlus,
   Layers,
+  Link2,
   Loader2,
   Mail,
   MessageSquare,
@@ -45,7 +47,9 @@ import type {
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
+import { extractShortenableUrls } from '../../../shared/mediaTools';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
+import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -1157,13 +1161,17 @@ const QuickPushBar = React.memo(
     const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
       null,
     );
+    const [uploadingImage, setUploadingImage] = useState(false);
+    const [shorteningUrls, setShorteningUrls] = useState(false);
     const pushInputRef = useRef<HTMLInputElement | null>(null);
     const nestTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const imageInputRef = useRef<HTMLInputElement | null>(null);
     const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const activeArticleKeyRef = useRef(articleKey);
     activeArticleKeyRef.current = articleKey;
     const mountedRef = useRef(true);
     const isNestMode = commentMode === 'nest';
+    const demoMode = isDemoMode();
 
     const clearFeedbackTimer = useCallback(() => {
       if (pushFeedbackTimerRef.current) {
@@ -1220,6 +1228,8 @@ const QuickPushBar = React.memo(
       setPushFeedback(null);
       setPushProgress(null);
       setPushing(false);
+      setUploadingImage(false);
+      setShorteningUrls(false);
       pushInputRef.current?.blur();
       nestTextareaRef.current?.blur();
     }, [articleKey, clearFeedbackTimer]);
@@ -1258,6 +1268,163 @@ const QuickPushBar = React.memo(
       () => (isNestMode ? wrapCommentForNest(pushText) : null),
       [isNestMode, pushText],
     );
+    const shortenableUrls = useMemo(
+      () => extractShortenableUrls(pushText, 28),
+      [pushText],
+    );
+
+    const insertUrlIntoPushText = useCallback(
+      (url: string) => {
+        const cleanUrl = url.trim();
+        if (!cleanUrl) return;
+        const el = isNestMode ? nestTextareaRef.current : pushInputRef.current;
+        let nextCaretPos: number | null = null;
+        setPushText((prev) => {
+          const hasSelection =
+            el != null &&
+            typeof el.selectionStart === 'number' &&
+            typeof el.selectionEnd === 'number' &&
+            el.selectionStart >= 0 &&
+            el.selectionEnd >= el.selectionStart &&
+            el.selectionEnd <= prev.length &&
+            (document.activeElement === el || el.selectionStart > 0 || prev.length === 0);
+
+          if (hasSelection && el) {
+            const start = el.selectionStart!;
+            const end = el.selectionEnd!;
+            const before = prev.slice(0, start);
+            const after = prev.slice(end);
+            const needSpaceBefore = before.length > 0 && !/\s$/.test(before);
+            const needSpaceAfter = after.length > 0 && !/^\s/.test(after);
+            const inserted = `${needSpaceBefore ? ' ' : ''}${cleanUrl}${needSpaceAfter ? ' ' : ''}`;
+            nextCaretPos = before.length + inserted.length;
+            return `${before}${inserted}${after}`;
+          }
+
+          if (!prev) {
+            nextCaretPos = cleanUrl.length;
+            return cleanUrl;
+          }
+          const needSpace = !/\s$/.test(prev);
+          const result = `${prev}${needSpace ? ' ' : ''}${cleanUrl}`;
+          nextCaretPos = result.length;
+          return result;
+        });
+
+        if (el) {
+          el.focus();
+          if (nextCaretPos !== null) {
+            const pos = nextCaretPos;
+            requestAnimationFrame(() => {
+              if (!mountedRef.current) return;
+              try {
+                el.setSelectionRange(pos, pos);
+              } catch {
+                // ignore selection errors on detached or non-selectable inputs
+              }
+            });
+          }
+        }
+      },
+      [isNestMode],
+    );
+
+    const handleUploadImage = useCallback(
+      async (file: File) => {
+        if (pushing || uploadingImage || demoMode) return;
+        const targetArticleKey = articleKey;
+        setUploadingImage(true);
+        try {
+          const result = await uploadImageFile(file);
+          if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+          insertUrlIntoPushText(result.url);
+          showPushFeedback('ok', '已上傳圖片', 3000);
+        } catch (err) {
+          if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+          showPushFeedback(
+            'err',
+            err instanceof Error ? err.message : '圖片上傳失敗，請稍後重試',
+            5000,
+          );
+        } finally {
+          if (mountedRef.current && activeArticleKeyRef.current === targetArticleKey) {
+            setUploadingImage(false);
+          }
+        }
+      },
+      [articleKey, demoMode, insertUrlIntoPushText, pushing, showPushFeedback, uploadingImage],
+    );
+
+    const handleImageFileChange = useCallback(
+      (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        void handleUploadImage(file);
+      },
+      [handleUploadImage],
+    );
+
+    const handleInputPaste = useCallback(
+      (e: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        const items = Array.from(e.clipboardData?.items ?? []);
+        let imageFile: File | null = null;
+        for (const item of items) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            imageFile = item.getAsFile();
+            if (imageFile) break;
+          }
+        }
+        if (!imageFile) {
+          const files = Array.from(e.clipboardData?.files ?? []);
+          imageFile = files.find((f) => f.type.startsWith('image/')) ?? null;
+        }
+        if (!imageFile) return;
+        e.preventDefault();
+        if (pushing || uploadingImage || demoMode) return;
+        void handleUploadImage(imageFile);
+      },
+      [demoMode, handleUploadImage, pushing, uploadingImage],
+    );
+
+    const handleShortenUrls = useCallback(async () => {
+      if (pushing || shorteningUrls || demoMode) return;
+      const sourceText = pushText;
+      if (extractShortenableUrls(sourceText, 28).length === 0) return;
+      const targetArticleKey = articleKey;
+      setShorteningUrls(true);
+      try {
+        const result = await shortenUrlsInText(sourceText, 28);
+        if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+        if (result.shortenedCount > 0) {
+          setPushText((curr) => (curr === sourceText ? result.text : curr));
+          if (result.failedCount > 0) {
+            showPushFeedback(
+              'ok',
+              `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
+              4000,
+            );
+          } else {
+            showPushFeedback('ok', '已縮短網址', 3000);
+          }
+        } else if (result.failedCount > 0) {
+          showPushFeedback('err', '縮短網址失敗，請稍後重試', 5000);
+        } else {
+          showPushFeedback('ok', '目前沒有需要縮短的長網址', 2500);
+        }
+      } catch (err) {
+        if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+        showPushFeedback(
+          'err',
+          err instanceof Error ? err.message : '縮短網址失敗，請稍後重試',
+          5000,
+        );
+      } finally {
+        if (mountedRef.current && activeArticleKeyRef.current === targetArticleKey) {
+          setShorteningUrls(false);
+        }
+      }
+    }, [articleKey, demoMode, pushText, pushing, shorteningUrls, showPushFeedback]);
 
     const submitComment = async () => {
       if (pushing) return;
@@ -1357,6 +1524,16 @@ const QuickPushBar = React.memo(
 
     return (
       <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          data-testid="quick-push-image-input"
+          disabled={pushing || uploadingImage || demoMode}
+          onChange={handleImageFileChange}
+          className="hidden"
+        />
+
         {pushing && (
           <div
             role="status"
@@ -1382,6 +1559,8 @@ const QuickPushBar = React.memo(
 
         {!pushing && pushFeedback && (
           <div
+            role={pushFeedback.kind === 'err' ? 'alert' : 'status'}
+            data-testid="quick-push-feedback"
             className={`mb-2 flex items-center justify-between gap-2 rounded-lg pl-2.5 pr-1 py-1 text-xs ${
               pushFeedback.kind === 'ok'
                 ? 'bg-emerald-500/15 text-emerald-300'
@@ -1403,7 +1582,34 @@ const QuickPushBar = React.memo(
           </div>
         )}
 
-        <div className={`mx-auto flex max-w-3xl gap-2 ${isNestMode ? 'items-end' : 'items-center'}`}>
+        {!demoMode && !pushing && shortenableUrls.length > 0 && (
+          <div className="mx-auto mb-2 flex max-w-3xl items-center">
+            <button
+              type="button"
+              data-testid="quick-push-shorten-pill"
+              disabled={pushing || shorteningUrls}
+              onClick={() => void handleShortenUrls()}
+              className="inline-flex min-h-[2rem] items-center gap-1.5 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent-strong)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
+            >
+              {shorteningUrls ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>
+                {shorteningUrls
+                  ? '縮短網址中…'
+                  : shortenableUrls.length > 1
+                    ? `縮短 ${shortenableUrls.length} 個長網址`
+                    : '偵測到長網址 · 一鍵縮短'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        <div
+          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${isNestMode ? 'items-end' : 'items-center'}`}
+        >
           {/* Desktop Quick Jump Utilities */}
           <div className="hidden shrink-0 items-center gap-1 sm:flex">
             <button
@@ -1432,7 +1638,7 @@ const QuickPushBar = React.memo(
             </button>
           </div>
 
-          {isDemoMode() ? (
+          {demoMode ? (
             <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
               <span className="truncate text-[var(--text-secondary)]">
                 網頁試用版僅供純瀏覽；推文與互動請下載 App
@@ -1453,13 +1659,29 @@ const QuickPushBar = React.memo(
               data-testid="nest-comment-form"
               className="flex min-w-0 flex-1 items-end gap-1.5"
             >
-              <div className="relative flex-1">
+              <button
+                type="button"
+                data-testid="quick-push-upload-btn"
+                aria-label="上傳圖片"
+                title="上傳圖片"
+                disabled={pushing || uploadingImage || demoMode}
+                onClick={() => imageInputRef.current?.click()}
+                className="mb-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+              >
+                {uploadingImage ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                ) : (
+                  <ImagePlus className="h-4 w-4" />
+                )}
+              </button>
+              <div className="relative min-w-0 flex-1">
                 <textarea
                   ref={nestTextareaRef}
                   data-testid="nest-comment-input"
                   rows={1}
                   value={pushText}
                   onChange={(e) => setPushText(e.target.value)}
+                  onPaste={handleInputPaste}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
@@ -1542,12 +1764,28 @@ const QuickPushBar = React.memo(
 
               {/* Comment Input (with auto multi-line badge!) */}
               <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
-                <div className="relative flex-1">
+                <button
+                  type="button"
+                  data-testid="quick-push-upload-btn"
+                  aria-label="上傳圖片"
+                  title="上傳圖片"
+                  disabled={pushing || uploadingImage || demoMode}
+                  onClick={() => imageInputRef.current?.click()}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                >
+                  {uploadingImage ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                  ) : (
+                    <ImagePlus className="h-4 w-4" />
+                  )}
+                </button>
+                <div className="relative min-w-0 flex-1">
                   <input
                     ref={pushInputRef}
                     type="text"
                     value={pushText}
                     onChange={(e) => setPushText(e.target.value)}
+                    onPaste={handleInputPaste}
                     placeholder={
                       accountState === 'connected' && displayUser
                         ? `以 ${displayUser} 推文...`
@@ -1579,7 +1817,7 @@ const QuickPushBar = React.memo(
                   type="submit"
                   aria-label="送出推文"
                   disabled={pushing || (isSignedIn && !pushText.trim())}
-                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-2.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45 sm:px-3"
                 >
                   {pushing ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

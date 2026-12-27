@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   Download,
+  ImagePlus,
+  Link2,
   Loader2,
   LogIn,
   Pencil,
@@ -14,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import type { ArticleLine } from '../../../shared/types';
+import { extractShortenableUrls } from '../../../shared/mediaTools';
+import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { fetchArticleDetail } from '../../api/pttApi';
 import { pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
@@ -171,6 +175,12 @@ export function PostComposerModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmCloseDraft, setConfirmCloseDraft] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [shorteningUrls, setShorteningUrls] = useState(false);
+  const [mediaFeedback, setMediaFeedback] = useState<{
+    kind: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
 
   const isEdit = target?.kind === 'edit';
   const isReply = target?.kind === 'reply';
@@ -198,8 +208,88 @@ export function PostComposerModal({
 
   const skipFlushOnUnmountRef = useRef(false);
   const restoredEditDraftBodyRef = useRef(false);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyRef = useRef(body);
+  bodyRef.current = body;
+  const mediaFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mediaOpGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const targetRef = useRef<PostComposerTarget | null>(target);
   targetRef.current = target;
+
+  const clearMediaFeedback = useCallback(() => {
+    if (mediaFeedbackTimerRef.current !== null) {
+      clearTimeout(mediaFeedbackTimerRef.current);
+      mediaFeedbackTimerRef.current = null;
+    }
+    setMediaFeedback(null);
+  }, []);
+
+  const showMediaFeedback = useCallback(
+    (kind: 'success' | 'info' | 'error', message: string, autoClearMs?: number) => {
+      if (mediaFeedbackTimerRef.current !== null) {
+        clearTimeout(mediaFeedbackTimerRef.current);
+        mediaFeedbackTimerRef.current = null;
+      }
+      setMediaFeedback({ kind, message });
+      if (autoClearMs && autoClearMs > 0) {
+        mediaFeedbackTimerRef.current = setTimeout(() => {
+          mediaFeedbackTimerRef.current = null;
+          setMediaFeedback(null);
+        }, autoClearMs);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (mediaFeedbackTimerRef.current !== null) {
+        clearTimeout(mediaFeedbackTimerRef.current);
+        mediaFeedbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const insertTextAtCursor = useCallback((snippet: string) => {
+    const trimmed = snippet.trim();
+    if (!trimmed) return;
+    const el = bodyTextareaRef.current;
+    const currentBody = bodyRef.current;
+    const rawStart =
+      el && typeof el.selectionStart === 'number' ? el.selectionStart : currentBody.length;
+    const rawEnd = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : rawStart;
+    const start = Math.max(0, Math.min(rawStart, currentBody.length));
+    const end = Math.max(start, Math.min(rawEnd, currentBody.length));
+    const before = currentBody.slice(0, start);
+    const after = currentBody.slice(end);
+    const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+    const nextBody = `${before}${prefix}${trimmed}${suffix}${after}`;
+    const nextCaret = start + prefix.length + trimmed.length;
+
+    skipFlushOnUnmountRef.current = false;
+    bodyRef.current = nextBody;
+    setBody(nextBody);
+
+    const restoreCursor = () => {
+      const textarea = bodyTextareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(nextCaret, nextCaret);
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(restoreCursor);
+    } else {
+      restoreCursor();
+    }
+  }, []);
+
+  const shortenableUrls = useMemo(() => extractShortenableUrls(body), [body]);
+  const shortenableCount = shortenableUrls.length;
 
   // Restore saved draft whenever composer opens for a new target
   useEffect(() => {
@@ -207,6 +297,10 @@ export function PostComposerModal({
     if (!activeTarget || !targetIdentityKey) return;
     skipFlushOnUnmountRef.current = false;
     restoredEditDraftBodyRef.current = false;
+    mediaOpGenRef.current += 1;
+    setUploadingImage(false);
+    setShorteningUrls(false);
+    clearMediaFeedback();
     setError(null);
     setSubmitting(false);
     setConfirmCloseDraft(false);
@@ -270,7 +364,7 @@ export function PostComposerModal({
     setTitle(activeTarget.kind === 'reply' ? defaultReplyTitle : '');
     setBody('');
     setQuoteOriginal(false);
-  }, [targetIdentityKey, defaultReplyTitle]);
+  }, [targetIdentityKey, defaultReplyTitle, clearMediaFeedback]);
 
   // Fetch existing article body when edit mode is opened from ArticleList without originalBody
   useEffect(() => {
@@ -469,6 +563,7 @@ export function PostComposerModal({
       setQuoteOriginal(false);
     }
     setError(null);
+    clearMediaFeedback();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -585,6 +680,119 @@ export function PostComposerModal({
   const submitDisabled = isEdit
     ? demoMode || submitting || !cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)
     : demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong;
+
+  const mediaToolsDisabled =
+    submitting || demoMode || (isEdit && !bodyReady) || uploadingImage || shorteningUrls;
+
+  const handleUploadImage = async (file: File) => {
+    if (mediaToolsDisabled) return;
+    const opGen = mediaOpGenRef.current;
+    setUploadingImage(true);
+    clearMediaFeedback();
+    try {
+      const result = await uploadImageFile(file);
+      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      insertTextAtCursor(result.url);
+      showMediaFeedback('success', '已上傳圖片並插入連結', 3000);
+    } catch (err) {
+      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      const msg = err instanceof Error && err.message ? err.message : '圖片上傳失敗，請稍後再試';
+      showMediaFeedback('error', msg);
+    } finally {
+      if (mediaOpGenRef.current === opGen && mountedRef.current) {
+        setUploadingImage(false);
+      }
+    }
+  };
+
+  const handleTriggerImagePicker = () => {
+    if (mediaToolsDisabled) return;
+    const input = imageInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  };
+
+  const handleImageInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void handleUploadImage(file);
+  };
+
+  const handleBodyPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (mediaToolsDisabled) {
+      return;
+    }
+    const items = e.clipboardData?.items;
+    let imageFile: File | null = null;
+    if (items && items.length > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type && item.type.toLowerCase().startsWith('image/')) {
+          const file = item.getAsFile?.();
+          if (file) {
+            imageFile = file;
+            break;
+          }
+        }
+      }
+    }
+    if (!imageFile && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+      for (let i = 0; i < e.clipboardData.files.length; i++) {
+        const file = e.clipboardData.files[i];
+        if (file.type && file.type.toLowerCase().startsWith('image/')) {
+          imageFile = file;
+          break;
+        }
+      }
+    }
+    if (!imageFile) return;
+    e.preventDefault();
+    void handleUploadImage(imageFile);
+  };
+
+  const handleShortenUrls = async () => {
+    if (mediaToolsDisabled) return;
+    if (shortenableCount === 0) {
+      showMediaFeedback('info', '目前沒有需要縮短的長網址', 3000);
+      return;
+    }
+    const opGen = mediaOpGenRef.current;
+    const sourceText = bodyRef.current;
+    setShorteningUrls(true);
+    clearMediaFeedback();
+    try {
+      const result = await shortenUrlsInText(sourceText);
+      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      if (result.shortenedCount > 0) {
+        skipFlushOnUnmountRef.current = false;
+        bodyRef.current = result.text;
+        setBody(result.text);
+        if (result.failedCount > 0) {
+          showMediaFeedback(
+            'info',
+            `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
+            4000,
+          );
+        } else {
+          showMediaFeedback('success', `已縮短 ${result.shortenedCount} 個網址`, 3000);
+        }
+      } else if (result.failedCount > 0) {
+        showMediaFeedback('error', `縮網址失敗（${result.failedCount} 個網址無法縮短）`);
+      } else {
+        showMediaFeedback('info', '目前沒有需要縮短的長網址', 3000);
+      }
+    } catch (err) {
+      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      const msg = err instanceof Error && err.message ? err.message : '縮網址失敗，請稍後再試';
+      showMediaFeedback('error', msg);
+    } finally {
+      if (mediaOpGenRef.current === opGen && mountedRef.current) {
+        setShorteningUrls(false);
+      }
+    }
+  };
 
   return (
     <div
@@ -957,11 +1165,13 @@ export function PostComposerModal({
           {/* Body Textarea (with loading overlay when fetching original body in edit mode) */}
           <div className="relative flex min-h-[8rem] flex-1 flex-col">
             <textarea
+              ref={bodyTextareaRef}
               value={body}
               onChange={(e) => {
                 skipFlushOnUnmountRef.current = false;
                 setBody(e.target.value);
               }}
+              onPaste={handleBodyPaste}
               placeholder={
                 isEdit
                   ? loadingBody
@@ -1025,11 +1235,80 @@ export function PostComposerModal({
           )}
         </div>
 
-        {/* Footer status */}
+        {/* Footer media tools & status */}
         <div className="pb-safe shrink-0 border-t border-[var(--border-subtle)]">
-          <div className="flex items-center justify-between px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-            <span>{isEdit ? '修改草稿自動暫存於本機' : '草稿自動儲存於本機'}</span>
-            <span className="font-mono-num">
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            data-testid="composer-image-input"
+            onChange={handleImageInputChange}
+            className="hidden"
+          />
+          {mediaFeedback && (
+            <div
+              role={mediaFeedback.kind === 'error' ? 'alert' : 'status'}
+              data-testid="composer-media-feedback"
+              className={`flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-4 py-1.5 text-xs ${
+                mediaFeedback.kind === 'error'
+                  ? 'bg-rose-500/10 text-rose-300'
+                  : mediaFeedback.kind === 'success'
+                    ? 'bg-emerald-500/10 text-emerald-300'
+                    : 'bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)]'
+              }`}
+            >
+              {mediaFeedback.kind === 'error' && (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="min-w-0 flex-1 truncate">{mediaFeedback.message}</span>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 px-3.5 py-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="composer-upload-image-btn"
+                disabled={mediaToolsDisabled}
+                onClick={handleTriggerImagePicker}
+                aria-label="上傳圖片"
+                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+              >
+                {uploadingImage ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{uploadingImage ? '上傳中…' : '上傳圖片'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="composer-shorten-url-btn"
+                disabled={mediaToolsDisabled}
+                onClick={() => void handleShortenUrls()}
+                aria-label="縮網址"
+                className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition active:scale-95 disabled:pointer-events-none disabled:opacity-45 ${
+                  shortenableCount > 0 && !mediaToolsDisabled
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:brightness-110'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {shorteningUrls ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{shorteningUrls ? '縮短中…' : '縮網址'}</span>
+                {shortenableCount > 0 && !shorteningUrls && (
+                  <span
+                    data-testid="composer-shorten-count-badge"
+                    className="font-mono-num inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[0.625rem] font-bold text-[var(--accent-fg)]"
+                  >
+                    {shortenableCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            <span className="font-mono-num shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
               {lineCount} 行 · {charCount} 字
             </span>
           </div>

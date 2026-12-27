@@ -404,7 +404,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     document.body.innerHTML = '';
   });
 
-  it('BoardFilterSheet supports handle swipe-down, scrollTop===0 body pull-down, scroll protection, search filter, and Escape/Back', () => {
+  it('Hot Feed renders streamlined filter strip without BoardFilterSheet and dismisses local search bar on Android Back', () => {
     const articles: ArticleSummary[] = [
       makeHotArticle({ id: 'M.1.A.001', board: 'Gossiping', title: '[問卦] 八卦熱文' }),
       makeHotArticle({ id: 'M.1.A.002', board: 'NBA', title: '[Live] NBA 熱文' }),
@@ -433,55 +433,37 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       />,
     );
 
-    const openPicker = () => {
-      const btn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('依看板'),
-      )!;
-      expect(btn).toBeTruthy();
-      act(() => btn.click());
-      const dialog = container.querySelector('[role="dialog"][aria-label="依看板篩選"]') as HTMLElement;
-      expect(dialog).not.toBeNull();
-      return dialog;
-    };
-
-    // 1. Swipe down on grabber handle dismisses BoardFilterSheet smoothly
-    let dialog = openPicker();
-    const grabber = dialog.querySelector('[data-sheet-grabber="true"]')!;
-    expect(grabber).toBeTruthy();
-    swipeDown(grabber, 120);
+    // Streamlined Row 2: no 依看板 trigger, no quick board chips, no BoardFilterSheet dialog
+    const strip = container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).not.toContain('依看板');
+    expect(container.querySelectorAll('[data-quick-hot-board]').length).toBe(0);
     expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+    expect(Array.from(strip.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual([
+      '我的最愛',
+      '全站',
+      '分區',
+      '混搭',
+    ]);
 
-    // 2. Inside scrollable board list: when scrollTop > 0 do NOT dismiss; when scrollTop === 0 dismiss!
-    dialog = openPicker();
-    const scroller = dialog.querySelector('.overflow-y-auto') as HTMLDivElement;
-    expect(scroller).toBeTruthy();
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 80 });
-    swipeDown(scroller, 140);
-    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).not.toBeNull();
+    // Local search bar filters hot articles by board name and clears on Android Back
+    const searchBtn = container.querySelector(
+      'button[aria-label="過濾熱門文章"]',
+    ) as HTMLButtonElement;
+    expect(searchBtn).not.toBeNull();
+    act(() => searchBtn.click());
 
-    scroller.scrollTop = 0;
-    swipeDown(scroller, 120);
-    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
-
-    // 3. Search & select board filters list and closes sheet
-    dialog = openPicker();
-    const searchInput = dialog.querySelector('input[aria-label="篩選看板"]') as HTMLInputElement;
+    const searchInput = container.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(searchInput).not.toBeNull();
     act(() => setNativeInputValue(searchInput, 'stock'));
-    const stockBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Stock'),
-    )!;
-    expect(stockBtn).toBeTruthy();
-    act(() => stockBtn.click());
-    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
     expect(container.textContent).toContain('股板熱文');
     expect(container.textContent).not.toContain('八卦熱文');
 
-    // 4. Android Back dismisses BoardFilterSheet cleanly
-    openPicker();
     act(() => {
       expect(dispatchBackButton()).toBe(true);
     });
-    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+    expect(container.querySelector('input[type="text"]')).toBeNull();
+    expect(container.textContent).toContain('八卦熱文');
 
     unmount();
   });

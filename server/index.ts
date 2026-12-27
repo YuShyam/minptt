@@ -16,6 +16,7 @@ import {
 import type { HotScanMode } from '../shared/hotRank.js';
 import { isPreviewableUrl } from '../shared/linkPreview.js';
 import { fetchServerLinkPreview } from './linkPreview.js';
+import { MediaToolsError, shortenUrlServer, uploadImageServer } from './mediaTools.js';
 import { attachPttWsRelay } from './wsRelay.js';
 
 const app = new Hono();
@@ -46,7 +47,7 @@ app.use(
       }
       return null;
     },
-    allowMethods: ['GET', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
   }),
 );
 
@@ -177,6 +178,53 @@ app.get('/api/link-preview', async (c) => {
     return c.json({ preview });
   } catch {
     return c.json({ preview: null });
+  }
+});
+
+app.post('/api/tools/shorten-url', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { url?: unknown } | null;
+  if (!body || typeof body.url !== 'string') {
+    return c.json({ error: '無效或不支援的網址' }, 400);
+  }
+  try {
+    const result = await shortenUrlServer(body.url);
+    return c.json(result);
+  } catch (err) {
+    if (err instanceof MediaToolsError) {
+      return c.json({ error: err.message }, err.status);
+    }
+    return c.json({ error: '縮網址服務暫時無法使用，請稍後再試' }, 502);
+  }
+});
+
+app.post('/api/tools/upload-image', async (c) => {
+  const rawLength = c.req.header('content-length');
+  if (rawLength) {
+    const parsedLength = parseInt(rawLength, 10);
+    if (Number.isFinite(parsedLength) && parsedLength > 15 * 1024 * 1024) {
+      return c.json({ error: '圖片超過 10 MB 上限' }, 413);
+    }
+  }
+  const body = (await c.req.json().catch(() => null)) as {
+    dataBase64?: unknown;
+    filename?: unknown;
+    mimeType?: unknown;
+  } | null;
+  if (!body || typeof body.dataBase64 !== 'string' || typeof body.mimeType !== 'string') {
+    return c.json({ error: '缺少必要圖片上傳參數' }, 400);
+  }
+  try {
+    const result = await uploadImageServer({
+      dataBase64: body.dataBase64,
+      filename: typeof body.filename === 'string' ? body.filename : undefined,
+      mimeType: body.mimeType,
+    });
+    return c.json(result);
+  } catch (err) {
+    if (err instanceof MediaToolsError) {
+      return c.json({ error: err.message }, err.status);
+    }
+    return c.json({ error: '圖片上傳服務暫時無法使用，請稍後再試' }, 502);
   }
 });
 

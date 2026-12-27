@@ -31,10 +31,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.AEADBadTagException;
@@ -47,8 +50,11 @@ import okhttp3.Callback;
 import okhttp3.CookieJar;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okhttp3.WebSocket;
@@ -75,6 +81,20 @@ public class PttNativePlugin extends Plugin {
     private static final int LINK_PREVIEW_MIN_MAX_BYTES = 8192;
     private static final int LINK_PREVIEW_MAX_MAX_BYTES = 131072;
     private static final int LINK_PREVIEW_DEFAULT_TIMEOUT_MS = 4500;
+    private static final int MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_MEDIA_RESPONSE_BYTES = 64 * 1024;
+    private static final String FREEIMAGE_API_KEY = "6d207e02198a847aa98d0a2a901485a5";
+    private static final Map<String, String> ALLOWED_IMAGE_MIME_EXT;
+
+    static {
+        Map<String, String> m = new HashMap<>();
+        m.put("image/jpeg", "jpg");
+        m.put("image/png", "png");
+        m.put("image/webp", "webp");
+        m.put("image/gif", "gif");
+        ALLOWED_IMAGE_MIME_EXT = Collections.unmodifiableMap(m);
+    }
+
     private static final int MAX_SAVED_ACCOUNTS = 20;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "minptt_ptt_cred_v1";
@@ -194,6 +214,21 @@ public class PttNativePlugin extends Plugin {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
+        .build();
+
+    private static final OkHttpClient MEDIA_SHORTEN_CLIENT = new OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(7, TimeUnit.SECONDS)
+        .build();
+
+    private static final OkHttpClient MEDIA_UPLOAD_CLIENT = new OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(22, TimeUnit.SECONDS)
         .build();
 
     private final Object wsLock = new Object();
@@ -697,6 +732,295 @@ public class PttNativePlugin extends Plugin {
                 } catch (Exception ex) {
                     call.reject("Link preview read failed: " + ex.getMessage(), "HTTP_ERROR", ex);
                 }
+            }
+        });
+    }
+
+    private static boolean isValidReturnedHttpsUrl(@Nullable String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("https://") || trimmed.length() > 2048) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
+        HttpUrl parsed = HttpUrl.parse(trimmed);
+        return parsed != null && "https".equalsIgnoreCase(parsed.scheme()) && !parsed.host().isEmpty();
+    }
+
+    private static String sanitizeUploadFilename(@Nullable String raw, @NonNull String ext) {
+        String normalized = raw != null ? raw.trim().replace('\\', '/') : "";
+        int slashIdx = normalized.lastIndexOf('/');
+        String lastSegment = slashIdx >= 0 ? normalized.substring(slashIdx + 1) : normalized;
+        int dotIdx = lastSegment.lastIndexOf('.');
+        String base = dotIdx >= 0 ? lastSegment.substring(0, dotIdx) : lastSegment;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            boolean ok =
+                (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.'
+                    || c == '_'
+                    || c == '-';
+            sb.append(ok ? c : '_');
+        }
+        String cleaned = sb.toString().replaceAll("^[._-]+|[._-]+$", "");
+        if (cleaned.length() > 64) {
+            cleaned = cleaned.substring(0, 64);
+        }
+        return (cleaned.isEmpty() ? "upload" : cleaned) + "." + ext;
+    }
+
+    @PluginMethod
+    public void shortenUrl(PluginCall call) {
+        String rawUrl = call.getString("url");
+        if (rawUrl == null) {
+            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            return;
+        }
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 2048) {
+            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            return;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+                return;
+            }
+        }
+        HttpUrl parsedTarget = HttpUrl.parse(trimmed);
+        if (!isAllowedLinkPreviewUrl(parsedTarget)) {
+            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            return;
+        }
+        String normalizedTarget = parsedTarget.toString();
+
+        HttpUrl isGdBase = HttpUrl.parse("https://is.gd/create.php");
+        HttpUrl tinyBase = HttpUrl.parse("https://tinyurl.com/api-create.php");
+        if (isGdBase == null || tinyBase == null) {
+            call.reject("Shortener endpoint error", "SHORTEN_FAILED");
+            return;
+        }
+
+        HttpUrl isGdUrl = isGdBase.newBuilder()
+            .addQueryParameter("format", "json")
+            .addQueryParameter("url", normalizedTarget)
+            .build();
+        HttpUrl tinyUrl = tinyBase.newBuilder()
+            .addQueryParameter("url", normalizedTarget)
+            .build();
+
+        Runnable tryTinyUrl = () -> {
+            Request fallbackReq = new Request.Builder()
+                .url(tinyUrl)
+                .get()
+                .header("Accept", "text/plain")
+                .header("User-Agent", "MinPtt/1.0")
+                .build();
+            MEDIA_SHORTEN_CLIENT.newCall(fallbackReq).enqueue(new Callback() {
+                @Override
+                public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                    call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED", e);
+                }
+
+                @Override
+                public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                    try (Response res = response) {
+                        if (!res.isSuccessful()) {
+                            call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED");
+                            return;
+                        }
+                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                        String text = new String(raw, StandardCharsets.UTF_8).trim();
+                        if (!isValidReturnedHttpsUrl(text)) {
+                            call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED");
+                            return;
+                        }
+                        JSObject out = new JSObject();
+                        out.put("shortUrl", text);
+                        out.put("provider", "tinyurl.com");
+                        call.resolve(out);
+                    } catch (Exception ex) {
+                        call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED", ex);
+                    }
+                }
+            });
+        };
+
+        Request primaryReq = new Request.Builder()
+            .url(isGdUrl)
+            .get()
+            .header("Accept", "application/json")
+            .header("User-Agent", "MinPtt/1.0")
+            .build();
+
+        MEDIA_SHORTEN_CLIENT.newCall(primaryReq).enqueue(new Callback() {
+            @Override
+            public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                tryTinyUrl.run();
+            }
+
+            @Override
+            public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                try (Response res = response) {
+                    if (res.isSuccessful()) {
+                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                        JSONObject json = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                        String shortUrl = json.optString("shorturl", "").trim();
+                        if (isValidReturnedHttpsUrl(shortUrl)) {
+                            JSObject out = new JSObject();
+                            out.put("shortUrl", shortUrl);
+                            out.put("provider", "is.gd");
+                            call.resolve(out);
+                            return;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to tinyurl.com
+                }
+                tryTinyUrl.run();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void uploadImage(PluginCall call) {
+        String rawMime = call.getString("mimeType");
+        String normalizedMime = rawMime != null ? rawMime.trim().toLowerCase(Locale.ROOT) : "";
+        if ("image/jpg".equals(normalizedMime)) {
+            normalizedMime = "image/jpeg";
+        }
+        String ext = ALLOWED_IMAGE_MIME_EXT.get(normalizedMime);
+        if (ext == null) {
+            call.reject("Unsupported image MIME type", "INVALID_MIME_TYPE");
+            return;
+        }
+
+        String rawBase64 = call.getString("dataBase64");
+        if (rawBase64 == null) {
+            call.reject("Missing image data", "INVALID_IMAGE_DATA");
+            return;
+        }
+        String cleanedBase64 = rawBase64.replaceAll("\\s+", "");
+        if (cleanedBase64.isEmpty()) {
+            call.reject("Empty image data", "INVALID_IMAGE_DATA");
+            return;
+        }
+        if (cleanedBase64.length() > ((MAX_IMAGE_UPLOAD_BYTES * 4) / 3) + 64) {
+            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
+            return;
+        }
+
+        final byte[] imageBytes;
+        try {
+            imageBytes = Base64.decode(cleanedBase64, Base64.DEFAULT);
+        } catch (IllegalArgumentException ex) {
+            call.reject("Invalid base64 image data", "INVALID_IMAGE_DATA", ex);
+            return;
+        }
+        if (imageBytes == null || imageBytes.length == 0) {
+            call.reject("Empty image data", "INVALID_IMAGE_DATA");
+            return;
+        }
+        if (imageBytes.length > MAX_IMAGE_UPLOAD_BYTES) {
+            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
+            return;
+        }
+
+        final String finalMime = normalizedMime;
+        final String safeFilename = sanitizeUploadFilename(call.getString("filename"), ext);
+        final MediaType mediaType = MediaType.parse(finalMime);
+
+        Runnable tryCatbox = () -> {
+            RequestBody fileBody = RequestBody.create(imageBytes, mediaType);
+            MultipartBody body = new MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("reqtype", "fileupload")
+                .addFormDataPart("fileToUpload", safeFilename, fileBody)
+                .build();
+            Request fallbackReq = new Request.Builder()
+                .url("https://catbox.moe/user/api.php")
+                .post(body)
+                .header("Accept", "text/plain")
+                .header("User-Agent", "MinPtt/1.0")
+                .build();
+            MEDIA_UPLOAD_CLIENT.newCall(fallbackReq).enqueue(new Callback() {
+                @Override
+                public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                    call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", e);
+                }
+
+                @Override
+                public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                    try (Response res = response) {
+                        if (!res.isSuccessful()) {
+                            call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
+                            return;
+                        }
+                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                        String text = new String(raw, StandardCharsets.UTF_8).trim();
+                        if (!isValidReturnedHttpsUrl(text)) {
+                            call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
+                            return;
+                        }
+                        JSObject out = new JSObject();
+                        out.put("url", text);
+                        out.put("provider", "catbox.moe");
+                        call.resolve(out);
+                    } catch (Exception ex) {
+                        call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", ex);
+                    }
+                }
+            });
+        };
+
+        RequestBody primaryFileBody = RequestBody.create(imageBytes, mediaType);
+        MultipartBody primaryBody = new MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("key", FREEIMAGE_API_KEY)
+            .addFormDataPart("action", "upload")
+            .addFormDataPart("format", "json")
+            .addFormDataPart("source", safeFilename, primaryFileBody)
+            .build();
+        Request primaryReq = new Request.Builder()
+            .url("https://freeimage.host/api/1/upload")
+            .post(primaryBody)
+            .header("Accept", "application/json")
+            .header("User-Agent", "MinPtt/1.0")
+            .build();
+
+        MEDIA_UPLOAD_CLIENT.newCall(primaryReq).enqueue(new Callback() {
+            @Override
+            public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                tryCatbox.run();
+            }
+
+            @Override
+            public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                try (Response res = response) {
+                    if (res.isSuccessful()) {
+                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                        JSONObject json = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                        if (json.optInt("status_code", 0) == 200) {
+                            JSONObject imageObj = json.optJSONObject("image");
+                            String url = imageObj != null ? imageObj.optString("url", "").trim() : "";
+                            if (isValidReturnedHttpsUrl(url)) {
+                                JSObject out = new JSObject();
+                                out.put("url", url);
+                                out.put("provider", "freeimage.host");
+                                call.resolve(out);
+                                return;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to catbox.moe
+                }
+                tryCatbox.run();
             }
         });
     }

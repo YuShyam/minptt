@@ -238,7 +238,7 @@ const DEFAULT_STATE: PersistedState = {
     over18Confirmed: false,
     pwaBannerDismissed: false,
     appendPostSignature: true,
-    hotFeedLayout: 'mixed',
+    hotFeedLayout: 'by-board',
   },
 };
 

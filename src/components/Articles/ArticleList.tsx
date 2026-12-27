@@ -73,315 +73,6 @@ export interface HotFeedMeta {
   updatedAt: number;
 }
 
-interface HotBoardOption {
-  name: string;
-  count: number;
-  isFavorite: boolean;
-  maxHotScore: number;
-  title?: string;
-}
-
-interface BoardFilterSheetProps {
-  open: boolean;
-  favoriteBoards: HotBoardOption[];
-  otherHotBoards: HotBoardOption[];
-  inactiveFavoriteBoards: Array<{ name: string; title?: string }>;
-  selectedBoard: string;
-  timeWindowLabel: string;
-  totalArticlesCount: number;
-  onSelectBoard: (board: string) => void;
-  onClose: () => void;
-}
-
-function BoardFilterSheet({
-  open,
-  favoriteBoards,
-  otherHotBoards,
-  inactiveFavoriteBoards,
-  selectedBoard,
-  timeWindowLabel,
-  totalArticlesCount,
-  onSelectBoard,
-  onClose,
-}: BoardFilterSheetProps) {
-  const [query, setQuery] = useState('');
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const sheetSwipe = useSheetSwipeDismiss({
-    enabled: open,
-    onClose,
-  });
-
-  useEffect(() => {
-    if (!open) {
-      setQuery('');
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
-  const trimmed = query.trim().toLowerCase();
-
-  const filteredFavorites = useMemo(() => {
-    if (!trimmed) return favoriteBoards;
-    return favoriteBoards.filter(
-      (b) =>
-        b.name.toLowerCase().includes(trimmed) ||
-        (b.title ? b.title.toLowerCase().includes(trimmed) : false),
-    );
-  }, [favoriteBoards, trimmed]);
-
-  const filteredOther = useMemo(() => {
-    if (!trimmed) return otherHotBoards;
-    return otherHotBoards.filter(
-      (b) =>
-        b.name.toLowerCase().includes(trimmed) ||
-        (b.title ? b.title.toLowerCase().includes(trimmed) : false),
-    );
-  }, [otherHotBoards, trimmed]);
-
-  const filteredInactiveFavs = useMemo(() => {
-    if (!trimmed) return [];
-    return inactiveFavoriteBoards.filter(
-      (b) =>
-        b.name.toLowerCase().includes(trimmed) ||
-        (b.title ? b.title.toLowerCase().includes(trimmed) : false),
-    );
-  }, [inactiveFavoriteBoards, trimmed]);
-
-  if (!open) return null;
-
-  const totalBoardCount = favoriteBoards.length + otherHotBoards.length;
-  const hasAnyMatches =
-    filteredFavorites.length > 0 ||
-    filteredOther.length > 0 ||
-    filteredInactiveFavs.length > 0;
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="依看板篩選"
-      className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-4"
-      onClick={onClose}
-    >
-      <div
-        aria-hidden="true"
-        style={sheetSwipe.backdropStyle}
-        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-      />
-      <div
-        ref={sheetSwipe.sheetRef}
-        style={sheetSwipe.sheetStyle}
-        onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[84dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl md:max-h-[75dvh] md:rounded-2xl md:border md:pb-0"
-      >
-        <div
-          {...sheetSwipe.handleProps}
-          data-sheet-grabber="true"
-          className="flex w-full shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing md:hidden"
-        >
-          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
-
-        {/* Header */}
-        <div
-          {...sheetSwipe.handleProps}
-          className="flex cursor-grab items-center justify-between gap-2 px-4 pt-0.5 pb-2.5 select-none active:cursor-grabbing md:pt-3.5"
-        >
-          <div className="min-w-0">
-            <h2 className="text-sm font-bold text-[var(--text-primary)]">依看板篩選</h2>
-            <p className="text-[0.75rem] text-[var(--text-muted)]">
-              近 {timeWindowLabel} 共 {totalBoardCount} 個看板 · {totalArticlesCount} 篇熱文
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="關閉看板篩選"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Instant Search Input */}
-        <div className="border-b border-[var(--border-subtle)] px-4 pb-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="篩選看板..."
-              aria-label="篩選看板"
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-9 pl-8.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  inputRef.current?.focus();
-                }}
-                aria-label="清除看板篩選關鍵字"
-                className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          {selectedBoard !== '__all__' && !trimmed && (
-            <button
-              type="button"
-              onClick={() => {
-                onSelectBoard('__all__');
-                onClose();
-              }}
-              className="mt-2.5 flex min-h-[2.5rem] w-full items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.99] hover:border-[var(--border-strong)]"
-            >
-              <span>顯示全部看板（取消目前篩選）</span>
-              <span className="font-mono-num text-[0.75rem] text-[var(--text-muted)]">
-                {totalArticlesCount}
-              </span>
-            </button>
-          )}
-        </div>
-
-        {/* Grouped Board Grid */}
-        <div
-          ref={sheetSwipe.scrollRef}
-          className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3"
-        >
-          {(filteredFavorites.length > 0 || filteredInactiveFavs.length > 0) && (
-            <section>
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
-                  <Star className="h-3.5 w-3.5 fill-current text-amber-400" />
-                  <span>我的最愛看板</span>
-                </h3>
-                <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
-                  {filteredFavorites.length} 個有熱文
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {filteredFavorites.map((b) => {
-                  const active = selectedBoard.toLowerCase() === b.name.toLowerCase();
-                  return (
-                    <button
-                      key={b.name}
-                      type="button"
-                      onClick={() => {
-                        onSelectBoard(b.name);
-                        onClose();
-                      }}
-                      className={`flex min-h-[2.75rem] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition active:scale-[0.98] ${
-                        active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <span className="min-w-0 truncate text-xs font-semibold">{b.name}</span>
-                      <span
-                        className={`font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[0.6875rem] font-semibold ${
-                          active
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {b.count}
-                      </span>
-                    </button>
-                  );
-                })}
-                {filteredInactiveFavs.map((b) => (
-                  <button
-                    key={`inactive:${b.name}`}
-                    type="button"
-                    onClick={() => {
-                      onSelectBoard(b.name);
-                      onClose();
-                    }}
-                    className="flex min-h-[2.75rem] items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-left text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
-                  >
-                    <span className="min-w-0 truncate text-xs font-medium">{b.name}</span>
-                    <span className="font-mono-num shrink-0 rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem]">
-                      0
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {filteredOther.length > 0 && (
-            <section>
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
-                  <Flame className="h-3.5 w-3.5 text-rose-400" />
-                  <span>其他熱門看板</span>
-                </h3>
-                <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
-                  {filteredOther.length} 個看板
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {filteredOther.map((b) => {
-                  const active = selectedBoard.toLowerCase() === b.name.toLowerCase();
-                  return (
-                    <button
-                      key={b.name}
-                      type="button"
-                      onClick={() => {
-                        onSelectBoard(b.name);
-                        onClose();
-                      }}
-                      className={`flex min-h-[2.75rem] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition active:scale-[0.98] ${
-                        active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <span className="min-w-0 truncate text-xs font-semibold">{b.name}</span>
-                      <span
-                        className={`font-mono-num shrink-0 rounded-full px-1.5 py-0.5 text-[0.6875rem] font-semibold ${
-                          active
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {b.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {!hasAnyMatches && (
-            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              {trimmed
-                ? `找不到符合「${query.trim()}」的看板`
-                : `近 ${timeWindowLabel} 內尚無可篩選的看板`}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 interface ArticleListProps {
   board: string;
   boardTitle?: string;
@@ -681,13 +372,19 @@ const ArticleRow = React.memo(function ArticleRow({
           <span className="align-middle break-words">{titleWithoutCat}</span>
         </div>
 
-        <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
+        <div className="mt-1 flex items-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]">
           {isHotFeed && showBoardBadge && (
-            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]">
+            <span
+              data-testid="article-row-board-badge"
+              className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]"
+            >
               {art.board}
             </span>
           )}
           <span className="truncate font-medium text-[var(--text-secondary)]">{art.author}</span>
+          <span aria-hidden="true" className="shrink-0 opacity-50">
+            ·
+          </span>
           <span className="font-mono-num shrink-0">
             {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
           </span>
@@ -697,7 +394,7 @@ const ArticleRow = React.memo(function ArticleRow({
               className="h-3 w-3 shrink-0 fill-current text-amber-400"
             />
           )}
-          {art.aid && !thumbUrl && (
+          {art.aid && !thumbUrl && !(isHotFeed && !showBoardBadge) && (
             <span className="font-mono-num ml-auto hidden text-[var(--text-muted)] group-hover:inline sm:inline">
               {art.aid}
             </span>
@@ -708,7 +405,7 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Right-side thumbnail preview for Hot Articles */}
       {thumbUrl && (
         <div
-          className={`mt-0.5 h-[3.75rem] w-[4.75rem] shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
+          className={`mt-0.5 h-12 w-16 shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
             thumbLoaded
               ? 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-100'
               : 'opacity-0'
@@ -1199,8 +896,6 @@ export function ArticleList({
   const [searchInput, setSearchInput] = useState(activeQuery);
   const [localHotFilter, setLocalHotFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
-  const [selectedHotBoard, setSelectedHotBoard] = useState<string>('__all__');
-  const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('24h');
   const [expandedHotGroups, setExpandedHotGroups] = useState<Record<string, boolean>>({});
   const [showPinned, setShowPinned] = useState(false);
@@ -1355,7 +1050,7 @@ export function ArticleList({
     target: feedScrollEl,
     onRefresh: handlePtrRefresh,
     refreshing: ptrRefreshing && loading,
-    enabled: isVisible && !requiresOver18 && actionSheetArticle === null && !boardPickerOpen,
+    enabled: isVisible && !requiresOver18 && actionSheetArticle === null,
   });
 
   // Tab order: [0] 我的最愛 | [1] 全站
@@ -1363,14 +1058,12 @@ export function ArticleList({
 
   const handleSwipeHotLeft = useCallback(() => {
     if (effectiveHotMode === 'favorites') {
-      setSelectedHotBoard('__all__');
       onHotModeChange?.('all');
     }
   }, [effectiveHotMode, onHotModeChange]);
 
   const handleSwipeHotRight = useCallback(() => {
     if (effectiveHotMode === 'all' && hasFavorites) {
-      setSelectedHotBoard('__all__');
       onHotModeChange?.('favorites');
     }
   }, [effectiveHotMode, hasFavorites, onHotModeChange]);
@@ -1386,8 +1079,7 @@ export function ArticleList({
       isHotFeed &&
       Boolean(onHotModeChange) &&
       !requiresOver18 &&
-      actionSheetArticle === null &&
-      !boardPickerOpen,
+      actionSheetArticle === null,
   });
 
   const isMobileViewportDefault =
@@ -1400,8 +1092,7 @@ export function ArticleList({
     !isHotFeed &&
     Boolean(onOpenBoardsDrawer) &&
     effectiveCanSwipeBackToBoards &&
-    actionSheetArticle === null &&
-    !boardPickerOpen;
+    actionSheetArticle === null;
 
   const handleBoardBackSwipeRight = useCallback(() => {
     onOpenBoardsDrawer?.();
@@ -1427,11 +1118,6 @@ export function ArticleList({
       setSearchInput('');
       if (activeQuery) onSearch('');
     }
-  });
-
-  // LIFO priority: Android back dismisses Board Filter Sheet before search bar
-  useBackHandler(isVisible && boardPickerOpen, () => {
-    setBoardPickerOpen(false);
   });
 
   // Release hidden search input focus when navigating away from the list on mobile
@@ -1484,8 +1170,6 @@ export function ArticleList({
   // Reset filters & transient UI state when switching board or hot scope
   React.useEffect(() => {
     setSelectedCategory('__all__');
-    setSelectedHotBoard('__all__');
-    setBoardPickerOpen(false);
     setLocalHotFilter('');
     setExpandedHotGroups({});
     setShowPinned(false);
@@ -1535,104 +1219,14 @@ export function ArticleList({
     });
   }, [articles, isHotFeed, hotTimeWindow]);
 
-  // Group boards represented in the current time window for compact quick chips (<= 3) and BoardFilterSheet
-  const {
-    favoriteHotBoardOptions,
-    otherHotBoardOptions,
-    inactiveFavoriteBoards,
-    quickHotBoards,
-    favoriteTimeFilteredCount,
-    totalHotBoardCount,
-    selectedHotBoardCount,
-    hasWiderFavoriteArticles,
-  } = useMemo(() => {
-    if (!isHotFeed) {
-      return {
-        favoriteHotBoardOptions: [] as HotBoardOption[],
-        otherHotBoardOptions: [] as HotBoardOption[],
-        inactiveFavoriteBoards: [] as Array<{ name: string; title?: string }>,
-        quickHotBoards: [] as HotBoardOption[],
-        favoriteTimeFilteredCount: 0,
-        totalHotBoardCount: 0,
-        selectedHotBoardCount: 0,
-        hasWiderFavoriteArticles: false,
-      };
-    }
-
-    const byKey = new Map<string, HotBoardOption>();
-    let favCount = 0;
-
-    for (const a of timeFilteredArticles) {
-      const key = a.board.toLowerCase();
-      const isFav = favoriteBoardSet.has(key);
-      if (isFav) favCount++;
-      const score = (a as HotArticleItem).hotScore ?? a.pushScore;
-      const existing = byKey.get(key);
-      if (existing) {
-        existing.count += 1;
-        if (score > existing.maxHotScore) existing.maxHotScore = score;
-      } else {
-        byKey.set(key, {
-          name: a.board,
-          count: 1,
-          isFavorite: isFav,
-          maxHotScore: score,
-          title: boardTitleLookup.get(key),
-        });
-      }
-    }
-
-    const sortOptions = (a: HotBoardOption, b: HotBoardOption) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return b.maxHotScore - a.maxHotScore;
-    };
-
-    const allOptions = Array.from(byKey.values()).sort(sortOptions);
-    const favOptions = allOptions.filter((b) => b.isFavorite);
-    const otherOptions = allOptions.filter((b) => !b.isFavorite);
-
-    const inactiveFavs = favorites
-      .filter((name) => {
-        const key = name.trim().toLowerCase();
-        return key && !byKey.has(key);
-      })
-      .map((name) => ({ name, title: boardTitleLookup.get(name.toLowerCase()) }));
-
-    // Strictly cap quick 1-tap chips to at most 3 hottest boards for the current scope
-    const scopedPool = effectiveHotMode === 'favorites' ? favOptions : allOptions;
-    const quick = scopedPool.slice(0, 3);
-
-    const selectedCount =
-      selectedHotBoard !== '__all__'
-        ? (byKey.get(selectedHotBoard.toLowerCase())?.count ?? 0)
-        : 0;
-
-    const widerFavs =
-      hotTimeWindow !== '72h' &&
-      favCount === 0 &&
-      articles.some((a) => favoriteBoardSet.has(a.board.toLowerCase()));
-
-    return {
-      favoriteHotBoardOptions: favOptions,
-      otherHotBoardOptions: otherOptions,
-      inactiveFavoriteBoards: inactiveFavs,
-      quickHotBoards: quick,
-      favoriteTimeFilteredCount: favCount,
-      totalHotBoardCount: allOptions.length,
-      selectedHotBoardCount: selectedCount,
-      hasWiderFavoriteArticles: widerFavs,
-    };
-  }, [
-    isHotFeed,
-    timeFilteredArticles,
-    favoriteBoardSet,
-    boardTitleLookup,
-    favorites,
-    effectiveHotMode,
-    selectedHotBoard,
-    hotTimeWindow,
-    articles,
-  ]);
+  const hasWiderFavoriteArticles = useMemo(() => {
+    if (!isHotFeed || hotTimeWindow === '72h') return false;
+    const hasCurrentFav = timeFilteredArticles.some((a) =>
+      favoriteBoardSet.has(a.board.toLowerCase()),
+    );
+    if (hasCurrentFav) return false;
+    return articles.some((a) => favoriteBoardSet.has(a.board.toLowerCase()));
+  }, [isHotFeed, hotTimeWindow, timeFilteredArticles, favoriteBoardSet, articles]);
 
   const { visibleArticles, hiddenCount } = useMemo(() => {
     let hidden = 0;
@@ -1640,16 +1234,10 @@ export function ArticleList({
     const lowerKeywords = blockedKeywords.map((k) => k.toLowerCase());
     const hotFilterLower = localHotFilter.trim().toLowerCase();
     const source = isHotFeed ? timeFilteredArticles : articles;
-    const selectedHotBoardLower =
-      selectedHotBoard !== '__all__' ? selectedHotBoard.toLowerCase() : '';
 
     const list = source.filter((a) => {
-      if (isHotFeed) {
-        if (selectedHotBoardLower) {
-          if (a.board.toLowerCase() !== selectedHotBoardLower) return false;
-        } else if (effectiveHotMode === 'favorites' && !favoriteBoardSet.has(a.board.toLowerCase())) {
-          return false;
-        }
+      if (isHotFeed && effectiveHotMode === 'favorites' && !favoriteBoardSet.has(a.board.toLowerCase())) {
+        return false;
       }
       if (blockedAuthorSet.has(a.author.toLowerCase())) {
         hidden++;
@@ -1688,15 +1276,13 @@ export function ArticleList({
     blockedAuthors,
     blockedKeywords,
     selectedCategory,
-    selectedHotBoard,
     isHotFeed,
     effectiveHotMode,
     favoriteBoardSet,
     localHotFilter,
   ]);
 
-  const isGroupedHotView =
-    isHotFeed && selectedHotBoard === '__all__' && settings.hotFeedLayout === 'by-board';
+  const isGroupedHotView = isHotFeed && settings.hotFeedLayout === 'by-board';
 
   const hotBoardGroups = useMemo(() => {
     if (!isGroupedHotView || visibleArticles.length === 0) return [];
@@ -2015,167 +1601,77 @@ export function ArticleList({
           </div>
         </div>
 
-        {/* Row 2: Unified Hot Feed Smart Filter Strip (★ 我的最愛 / 全站 / 依看板 Picker + <= 3 quick chips) */}
+        {/* Row 2: Clean Single-Row Hot Feed Bar (Left: Scope Pills | Right: 分區 / 混搭) */}
         {isHotFeed && (
           <div
             data-testid="hot-filter-strip"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border-subtle)]/60 px-3 py-2 text-xs"
+            className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 px-3 py-2 text-xs"
           >
-            {hasFavorites && (
+            <div className="flex min-w-0 items-center gap-1.5">
+              {hasFavorites && (
+                <button
+                  type="button"
+                  aria-pressed={effectiveHotMode === 'favorites'}
+                  onClick={() => onHotModeChange?.('favorites')}
+                  className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 ${
+                    effectiveHotMode === 'favorites'
+                      ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
+                      : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Star
+                    className={`h-3 w-3 shrink-0 ${
+                      effectiveHotMode === 'favorites' ? 'fill-current' : 'text-amber-400'
+                    }`}
+                  />
+                  <span>我的最愛</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                aria-pressed={effectiveHotMode === 'favorites' && selectedHotBoard === '__all__'}
-                onClick={() => {
-                  setSelectedHotBoard('__all__');
-                  onHotModeChange?.('favorites');
-                }}
-                className={`inline-flex min-h-[2.125rem] shrink-0 items-center gap-1 rounded-full px-3 py-1.5 transition active:scale-95 ${
-                  effectiveHotMode === 'favorites' && selectedHotBoard === '__all__'
+                aria-pressed={effectiveHotMode === 'all'}
+                onClick={() => onHotModeChange?.('all')}
+                className={`inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 ${
+                  effectiveHotMode === 'all'
                     ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
                     : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Star
-                  className={`h-3 w-3 shrink-0 ${
-                    effectiveHotMode === 'favorites' && selectedHotBoard === '__all__'
-                      ? 'fill-current'
-                      : 'text-amber-400'
-                  }`}
-                />
-                <span>我的最愛</span>
-                {favoriteTimeFilteredCount > 0 && (
-                  <span className="font-mono-num text-[0.6875rem]">
-                    ({favoriteTimeFilteredCount})
-                  </span>
-                )}
+                全站
               </button>
-            )}
+            </div>
 
-            <button
-              type="button"
-              aria-pressed={effectiveHotMode === 'all' && selectedHotBoard === '__all__'}
-              onClick={() => {
-                setSelectedHotBoard('__all__');
-                onHotModeChange?.('all');
-              }}
-              className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 transition active:scale-95 ${
-                effectiveHotMode === 'all' && selectedHotBoard === '__all__'
-                  ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
-                  : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+            <div
+              role="group"
+              aria-label="熱門文章排版"
+              data-testid="hot-layout-toggle"
+              className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium"
             >
-              全站
-            </button>
-
-            <span
-              aria-hidden="true"
-              className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]"
-            />
-
-            {selectedHotBoard === '__all__' && (
-              <div
-                role="group"
-                aria-label="熱門文章排版"
-                data-testid="hot-layout-toggle"
-                className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-[0.75rem] font-medium"
-              >
-                {(
-                  [
-                    { id: 'mixed', label: '混搭' },
-                    { id: 'by-board', label: '分區' },
-                  ] as Array<{ id: HotFeedLayout; label: string }>
-                ).map((opt) => {
-                  const active = settings.hotFeedLayout === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => updateSettings({ hotFeedLayout: opt.id })}
-                      className={`min-h-[1.875rem] rounded-full px-2.5 py-1 transition ${
-                        active
-                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedHotBoard !== '__all__' ? (
-              <>
-                <div className="inline-flex min-h-[2.125rem] shrink-0 items-center overflow-hidden rounded-full bg-[var(--text-primary)] text-[var(--bg-app)] shadow-xs">
+              {(
+                [
+                  { id: 'by-board', label: '分區' },
+                  { id: 'mixed', label: '混搭' },
+                ] as Array<{ id: HotFeedLayout; label: string }>
+              ).map((opt) => {
+                const active = settings.hotFeedLayout === opt.id;
+                return (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => setBoardPickerOpen(true)}
-                    title="切換看板"
-                    className="inline-flex min-h-[2.125rem] items-center gap-1 py-1.5 pr-1.5 pl-3 font-semibold transition hover:opacity-85"
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ hotFeedLayout: opt.id })}
+                    className={`min-h-[1.875rem] whitespace-nowrap rounded-full px-2.5 py-1 transition ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
-                    <span>{selectedHotBoard}</span>
-                    {selectedHotBoardCount > 0 && (
-                      <span className="font-mono-num text-[0.6875rem]">
-                        {selectedHotBoardCount}
-                      </span>
-                    )}
+                    {opt.label}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedHotBoard('__all__')}
-                    aria-label={`清除 ${selectedHotBoard} 看板篩選`}
-                    title="清除看板篩選"
-                    className="flex min-h-[2.125rem] min-w-[1.875rem] items-center justify-center py-1.5 pr-2.5 pl-1 transition hover:opacity-75"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                {totalHotBoardCount > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setBoardPickerOpen(true)}
-                    aria-haspopup="dialog"
-                    aria-expanded={boardPickerOpen}
-                    className="inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  >
-                    <span>依看板</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                {totalHotBoardCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setBoardPickerOpen(true)}
-                    aria-haspopup="dialog"
-                    aria-expanded={boardPickerOpen}
-                    className="inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  >
-                    <span>依看板</span>
-                    <span className="font-mono-num text-[0.6875rem]">
-                      ({totalHotBoardCount})
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                  </button>
-                )}
-
-                {quickHotBoards.map((b) => (
-                  <button
-                    key={b.name}
-                    type="button"
-                    data-quick-hot-board={b.name}
-                    onClick={() => setSelectedHotBoard(b.name)}
-                    className="inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full bg-[var(--bg-elevated)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
-                  >
-                    {b.name}
-                  </button>
-                ))}
-              </>
-            )}
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -2496,7 +1992,7 @@ export function ArticleList({
         {/* Article Rows (Mixed Flat List or Grouped-by-Board Sections) */}
         {!requiresOver18 && visibleArticles.length > 0 && (
           isGroupedHotView ? (
-            <div className="px-2.5 pt-2.5 pb-3">
+            <div className="space-y-3.5 px-3 py-3">
               {hotBoardGroups.map((group) => {
                 const isExpanded = Boolean(expandedHotGroups[group.key]);
                 const shownArticles = isExpanded
@@ -2508,22 +2004,17 @@ export function ArticleList({
                   <section
                     key={group.key}
                     data-testid={`hot-board-section-${group.board}`}
-                    className="mb-3 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 last:mb-0"
+                    className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
                   >
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
-                            {group.board}
-                          </h2>
-                          <span className="font-mono-num shrink-0 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--text-secondary)]">
-                            {group.articles.length} 篇
-                          </span>
-                        </div>
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 px-3.5 py-2">
+                      <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <h2 className="shrink-0 text-sm font-bold tracking-tight text-[var(--text-primary)]">
+                          {group.board}
+                        </h2>
                         {group.title && (
-                          <p className="mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
+                          <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
                             {group.title}
-                          </p>
+                          </span>
                         )}
                       </div>
                       <button
@@ -2531,13 +2022,13 @@ export function ArticleList({
                         onClick={() =>
                           onOpenBoard ? onOpenBoard(group.board) : onSearch('', group.board)
                         }
-                        className="inline-flex min-h-[2rem] shrink-0 items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
+                        className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
                       >
                         進入看板 →
                       </button>
                     </div>
 
-                    <div className="divide-y divide-[var(--border-subtle)]">
+                    <div className="divide-y divide-[var(--border-subtle)]/50">
                       {shownArticles.map((art) => {
                         const rowKey = `${art.board}:${art.id}`;
                         const selected = selectedArticleKey === rowKey;
@@ -2580,7 +2071,7 @@ export function ArticleList({
                             [group.key]: !prev[group.key],
                           }))
                         }
-                        className="flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <span>
                           {isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}
@@ -2638,15 +2129,13 @@ export function ArticleList({
             {isHotFeed ? (
               <div className="space-y-3">
                 <p>
-                  {selectedHotBoard !== '__all__'
-                    ? `${selectedHotBoard} 在近 ${hotTimeWindowLabel} 內沒有符合的熱門文章。`
-                    : effectiveHotMode === 'favorites'
-                      ? hasWiderFavoriteArticles
-                        ? `近 ${hotTimeWindowLabel} 內最愛看板沒有熱門文章。`
-                        : '目前最愛看板在近期沒有符合的熱門文章。'
-                      : hotTimeWindow === '6h'
-                        ? '近 6 小時內沒有符合的熱門文章，可切換到 24h 或 3天 查看。'
-                        : '目前篩選條件下沒有文章，試著清除關鍵字或切換時間範圍。'}
+                  {effectiveHotMode === 'favorites'
+                    ? hasWiderFavoriteArticles
+                      ? `近 ${hotTimeWindowLabel} 內最愛看板沒有熱門文章。`
+                      : '目前最愛看板在近期沒有符合的熱門文章。'
+                    : hotTimeWindow === '6h'
+                      ? '近 6 小時內沒有符合的熱門文章，可切換到 24h 或 3天 查看。'
+                      : '目前篩選條件下沒有文章，試著清除關鍵字或切換時間範圍。'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {hotTimeWindow !== '72h' && (
@@ -2658,16 +2147,7 @@ export function ArticleList({
                       切換到 3天
                     </button>
                   )}
-                  {selectedHotBoard !== '__all__' && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedHotBoard('__all__')}
-                      className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:brightness-110"
-                    >
-                      清除看板篩選
-                    </button>
-                  )}
-                  {selectedHotBoard === '__all__' && effectiveHotMode === 'favorites' && onHotModeChange && (
+                  {effectiveHotMode === 'favorites' && onHotModeChange && (
                     <button
                       type="button"
                       onClick={() => onHotModeChange('all')}
@@ -2725,21 +2205,6 @@ export function ArticleList({
         >
           {localToast.text}
         </div>
-      )}
-
-      {/* Mobile Bottom Sheet / Desktop Dialog Board Picker for Hot Feed */}
-      {isHotFeed && (
-        <BoardFilterSheet
-          open={boardPickerOpen}
-          favoriteBoards={favoriteHotBoardOptions}
-          otherHotBoards={otherHotBoardOptions}
-          inactiveFavoriteBoards={inactiveFavoriteBoards}
-          selectedBoard={selectedHotBoard}
-          timeWindowLabel={hotTimeWindowLabel}
-          totalArticlesCount={timeFilteredArticles.length}
-          onSelectBoard={(nextBoard) => setSelectedHotBoard(nextBoard)}
-          onClose={() => setBoardPickerOpen(false)}
-        />
       )}
 
       {/* Long-Press / Right-Click Article Action Bottom Sheet (isolated useBbsSession) */}
