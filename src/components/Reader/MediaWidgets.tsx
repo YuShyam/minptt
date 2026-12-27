@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -79,7 +79,7 @@ export function AutoImage({
     setLoaded(false);
   }, [autoLoad, url]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (expanded && !failed && safeImgUrl && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
       setLoaded(true);
     }

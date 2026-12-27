@@ -60,6 +60,7 @@ export interface AppSettings {
   fontSize: FontSizeScale;
   autoLoadImages: boolean;
   compactList: boolean;
+  reverseArticleList: boolean;
   over18Confirmed: boolean;
   pwaBannerDismissed: boolean;
   appendPostSignature: boolean;
@@ -235,6 +236,7 @@ const DEFAULT_STATE: PersistedState = {
     fontSize: 'md',
     autoLoadImages: true,
     compactList: false,
+    reverseArticleList: false,
     over18Confirmed: false,
     pwaBannerDismissed: false,
     appendPostSignature: true,
@@ -425,6 +427,10 @@ function loadState(): PersistedState {
           typeof rawSettings.compactList === 'boolean'
             ? rawSettings.compactList
             : DEFAULT_STATE.settings.compactList,
+        reverseArticleList:
+          typeof rawSettings.reverseArticleList === 'boolean'
+            ? rawSettings.reverseArticleList
+            : DEFAULT_STATE.settings.reverseArticleList,
         over18Confirmed:
           typeof rawSettings.over18Confirmed === 'boolean'
             ? rawSettings.over18Confirmed
@@ -450,7 +456,6 @@ function loadState(): PersistedState {
 interface AppStoreValue extends PersistedState {
   guestFavorites: string[];
   isPttFavorites: boolean;
-  favoriteSyncState: FavoriteSyncState;
   toggleFavorite: (board: string) => void;
   syncPttFavorites: (username: string, boards: string[]) => void;
   clearPttFavorites: () => void;
@@ -475,7 +480,10 @@ interface AppStoreValue extends PersistedState {
   clearReadHistory: () => void;
 }
 
+type StoreReactState = Omit<PersistedState, 'lastReadFloors'>;
+
 const AppStoreContext = createContext<AppStoreValue | null>(null);
+const FavoriteSyncContext = createContext<FavoriteSyncState>(IDLE_FAVORITE_SYNC_STATE);
 
 export function AppStoreProvider({
   children,
@@ -484,7 +492,17 @@ export function AppStoreProvider({
   children: React.ReactNode;
   favoriteSync?: FavoriteSyncDelegate | null;
 }) {
-  const [state, setState] = useState<PersistedState>(() => loadState());
+  const initialLoadedRef = useRef<PersistedState | null>(null);
+  if (initialLoadedRef.current === null) {
+    initialLoadedRef.current = loadState();
+  }
+  const lastReadFloorsRef = useRef<Record<string, number>>(
+    initialLoadedRef.current.lastReadFloors,
+  );
+  const [state, setState] = useState<StoreReactState>(() => {
+    const { lastReadFloors: _floors, ...rest } = initialLoadedRef.current!;
+    return rest;
+  });
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
   const favSliceRef = useRef<FavSlice | null>(null);
@@ -692,23 +710,15 @@ export function AppStoreProvider({
   const hasMountedPersistRef = useRef(false);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const flushPersist = useCallback(() => {
-    if (persistTimerRef.current !== null) {
-      clearTimeout(persistTimerRef.current);
-      persistTimerRef.current = null;
-    }
-    if (!isDirtyRef.current) return;
-    if (persistStateToStorage(latestStateRef.current)) {
-      isDirtyRef.current = false;
-    }
-  }, []);
+  const buildPersistedSnapshot = useCallback(
+    (): PersistedState => ({
+      ...latestStateRef.current,
+      lastReadFloors: lastReadFloorsRef.current,
+    }),
+    [],
+  );
 
-  // Debounced localStorage persistence (only writes when state actually changes)
-  useEffect(() => {
-    if (!hasMountedPersistRef.current) {
-      hasMountedPersistRef.current = true;
-      return;
-    }
+  const schedulePersist = useCallback(() => {
     isDirtyRef.current = true;
     if (persistTimerRef.current !== null) {
       clearTimeout(persistTimerRef.current);
@@ -716,11 +726,31 @@ export function AppStoreProvider({
     persistTimerRef.current = setTimeout(() => {
       persistTimerRef.current = null;
       if (!isDirtyRef.current) return;
-      if (persistStateToStorage(latestStateRef.current)) {
+      if (persistStateToStorage(buildPersistedSnapshot())) {
         isDirtyRef.current = false;
       }
     }, 300);
-  }, [state]);
+  }, [buildPersistedSnapshot]);
+
+  const flushPersist = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (!isDirtyRef.current) return;
+    if (persistStateToStorage(buildPersistedSnapshot())) {
+      isDirtyRef.current = false;
+    }
+  }, [buildPersistedSnapshot]);
+
+  // Debounced localStorage persistence (only writes when state actually changes)
+  useEffect(() => {
+    if (!hasMountedPersistRef.current) {
+      hasMountedPersistRef.current = true;
+      return;
+    }
+    schedulePersist();
+  }, [state, schedulePersist]);
 
   // Flush dirty state immediately if app is backgrounded, closed, or unmounted before debounce completes
   useEffect(() => {
@@ -1317,26 +1347,28 @@ export function AppStoreProvider({
   );
 
   const getLastReadFloor = useCallback(
-    (board: string, id: string) =>
-      latestStateRef.current.lastReadFloors[makeArticleKey(board, id)] ?? 0,
+    (board: string, id: string) => lastReadFloorsRef.current[makeArticleKey(board, id)] ?? 0,
     [],
   );
 
-  const setLastReadFloor = useCallback((board: string, id: string, floor: number) => {
-    if (floor <= 0) return;
-    const key = makeArticleKey(board, id);
-    setState((prev) => {
-      const cur = prev.lastReadFloors[key] ?? 0;
-      if (floor <= cur) return prev;
+  const setLastReadFloor = useCallback(
+    (board: string, id: string, floor: number) => {
+      if (floor <= 0) return;
+      const key = makeArticleKey(board, id);
+      const prevFloors = lastReadFloorsRef.current;
+      const cur = prevFloors[key] ?? 0;
+      if (floor <= cur) return;
       // Delete before re-inserting so frequently revisited threads move to the end (true MRU)
-      const nextFloors = { ...prev.lastReadFloors };
+      const nextFloors = { ...prevFloors };
       delete nextFloors[key];
       const entries = Object.entries(nextFloors);
       const trimmed =
         entries.length >= 350 ? Object.fromEntries(entries.slice(-240)) : nextFloors;
-      return { ...prev, lastReadFloors: { ...trimmed, [key]: floor } };
-    });
-  }, []);
+      lastReadFloorsRef.current = { ...trimmed, [key]: floor };
+      schedulePersist();
+    },
+    [schedulePersist],
+  );
 
   const addBlockedAuthor = useCallback((author: string) => {
     const clean = author.trim();
@@ -1390,16 +1422,19 @@ export function AppStoreProvider({
   }, []);
 
   const clearReadHistory = useCallback(() => {
-    setState((prev) => ({ ...prev, readIds: {}, lastReadFloors: {}, history: [] }));
+    lastReadFloorsRef.current = {};
+    setState((prev) => ({ ...prev, readIds: {}, history: [] }));
   }, []);
 
   const value = useMemo<AppStoreValue>(
     () => ({
       ...state,
+      get lastReadFloors() {
+        return lastReadFloorsRef.current;
+      },
       favorites: activeFavorites,
       guestFavorites: state.favorites,
       isPttFavorites,
-      favoriteSyncState,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,
@@ -1427,7 +1462,6 @@ export function AppStoreProvider({
       state,
       activeFavorites,
       isPttFavorites,
-      favoriteSyncState,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,
@@ -1453,11 +1487,21 @@ export function AppStoreProvider({
     ],
   );
 
-  return <AppStoreContext.Provider value={value}>{children}</AppStoreContext.Provider>;
+  return (
+    <AppStoreContext.Provider value={value}>
+      <FavoriteSyncContext.Provider value={favoriteSyncState}>
+        {children}
+      </FavoriteSyncContext.Provider>
+    </AppStoreContext.Provider>
+  );
 }
 
 export function useAppStore(): AppStoreValue {
   const ctx = useContext(AppStoreContext);
   if (!ctx) throw new Error('useAppStore must be used inside AppStoreProvider');
   return ctx;
+}
+
+export function useFavoriteSyncState(): FavoriteSyncState {
+  return useContext(FavoriteSyncContext);
 }

@@ -11,6 +11,7 @@ import {
   rankHotArticles,
   selectUnifiedHotScanBoards,
 } from '../../shared/hotRank';
+import { LruTtlCache } from '../../shared/ttlCache';
 import { isNativeApp } from '../native/pttNative';
 import { isDemoMode } from '../lib/demoMode';
 import { getDemoHotArticles } from '../lib/demoSnapshot';
@@ -33,29 +34,17 @@ const MAX_GLOBAL_SCAN_BOARDS = 16;
 const MAX_FAVORITE_SCAN_BOARDS = 18;
 const MAX_UNIFIED_SCAN_BOARDS = 32;
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
-}
-
-const hotFeedCache = new Map<string, CacheEntry<HotArticlesResponse>>();
+const hotFeedCache = new LruTtlCache<string, HotArticlesResponse>({
+  maxEntries: 40,
+  defaultTtlMs: HOT_ARTICLES_TTL_MS,
+});
 
 function cacheGet(key: string): HotArticlesResponse | null {
-  const entry = hotFeedCache.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    hotFeedCache.delete(key);
-    return null;
-  }
-  return entry.value;
+  return hotFeedCache.get(key) ?? null;
 }
 
 function cacheSet(key: string, value: HotArticlesResponse, ttlMs = HOT_ARTICLES_TTL_MS): void {
-  if (hotFeedCache.size >= 40) {
-    const oldest = hotFeedCache.keys().next().value;
-    if (oldest) hotFeedCache.delete(oldest);
-  }
-  hotFeedCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  hotFeedCache.set(key, value, ttlMs);
 }
 
 export function clearHotFeedCacheForTests(): void {

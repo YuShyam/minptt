@@ -13,6 +13,7 @@ import type {
   ArticleSummary,
   BoardInfo,
   HotArticlesMode,
+  PushItem,
 } from '../shared/types';
 import { HOT_ARTICLES_BOARD } from '../shared/types';
 import {
@@ -45,8 +46,13 @@ import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
-import { ArticleReader } from './components/Reader/ArticleReader';
+import {
+  extractEditableBody,
+  findOriginFooterStartIndex,
+  getArticleLinePlainText,
+} from './lib/articleEditUtils';
 import type { MailComposePrefill } from './components/Mail/MailPanel';
+import type { OptimisticPushEntry } from './components/Reader/ArticleReader';
 import type {
   EditedArticleInfo,
   PostComposerTarget,
@@ -59,6 +65,9 @@ import { isDemoMode } from './lib/demoMode';
 import { useAppUpdate } from './lib/update';
 import { UpdateBanner } from './components/Update/UpdateBanner';
 
+const loadArticleReader = () =>
+  import('./components/Reader/ArticleReader').then((m) => ({ default: m.ArticleReader }));
+const ArticleReader = React.lazy(loadArticleReader);
 const LoginModal = React.lazy(() =>
   import('./components/Terminal/LoginModal').then((m) => ({ default: m.LoginModal })),
 );
@@ -114,6 +123,8 @@ export interface OptimisticPublishedArticle {
 const OPTIMISTIC_ARTICLE_TTL_MS = 120_000;
 export const RECENTLY_DELETED_TTL_MS = 15 * 60_000;
 export const RECENTLY_EDITED_TTL_MS = 900_000;
+export const RECENTLY_PUSHED_TTL_MS = 15 * 60_000;
+const BBS_AUTO_TAIL_SYNC_COOLDOWN_MS = 10_000;
 export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
 
 export interface RecentlyDeletedEntry {
@@ -125,6 +136,162 @@ export interface RecentlyEditedArticleEntry {
   title?: string;
   body?: string;
   editedAt: number;
+}
+
+export interface RecentlyPushedRecord {
+  entries: OptimisticPushEntry[];
+  updatedAt: number;
+}
+
+function normalizePushContentForMatch(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Overlays a user's just-sent optimistic pushes onto a fetched `ArticleDetail` within
+ * the 15-minute `www.ptt.cc` CDN cache window (`RECENTLY_PUSHED_TTL_MS`), and deduplicates
+ * each entry cleanly once real HTML / poll / BBS pushes include it.
+ */
+export function applyRecentlyPushedArticle(
+  detail: ArticleDetail,
+  record: RecentlyPushedRecord | undefined,
+  nowMs = Date.now(),
+): { detail: ArticleDetail; remainingEntries: OptimisticPushEntry[]; applied: boolean } {
+  if (!record || record.entries.length === 0 || nowMs - record.updatedAt > RECENTLY_PUSHED_TTL_MS) {
+    return { detail, remainingEntries: [], applied: false };
+  }
+
+  const realPushes = detail.pushes;
+  const usedRealIndices = new Set<number>();
+  const remainingEntries: OptimisticPushEntry[] = [];
+
+  for (const opt of record.entries) {
+    const targetNorm = normalizePushContentForMatch(opt.content);
+    const startIdx = Math.max(0, Math.min(opt.baseCount, realPushes.length));
+    let matchedIdx = -1;
+
+    for (let i = startIdx; i < realPushes.length; i++) {
+      if (usedRealIndices.has(i)) continue;
+      const real = realPushes[i];
+      if (opt.userId && real.userId.toLowerCase() !== opt.userId.toLowerCase()) continue;
+      const realNorm = normalizePushContentForMatch(real.content);
+      if (
+        realNorm === targetNorm ||
+        (targetNorm.length >= 4 && realNorm.includes(targetNorm))
+      ) {
+        matchedIdx = i;
+        break;
+      }
+    }
+
+    if (matchedIdx >= 0) {
+      usedRealIndices.add(matchedIdx);
+    } else {
+      remainingEntries.push(opt);
+    }
+  }
+
+  if (remainingEntries.length === 0) {
+    return { detail, remainingEntries: [], applied: false };
+  }
+
+  let maxRealFloor = realPushes.length;
+  for (const p of realPushes) {
+    if (p.floor > maxRealFloor) maxRealFloor = p.floor;
+  }
+
+  let addPush = 0;
+  let addBoo = 0;
+  let addArrow = 0;
+  const appended: PushItem[] = remainingEntries.map((opt, idx) => {
+    if (opt.tag === '推') addPush++;
+    else if (opt.tag === '噓') addBoo++;
+    else addArrow++;
+    return {
+      floor: maxRealFloor + idx + 1,
+      tag: opt.tag,
+      userId: opt.userId,
+      content: opt.content,
+      segments: [{ type: 'text', text: opt.content }],
+      ipDatetime: opt.ipDatetime,
+      isOp: Boolean(detail.authorId && opt.userId.toLowerCase() === detail.authorId.toLowerCase()),
+      media: [],
+      ...(opt.commentLines ? { commentLines: opt.commentLines } : {}),
+      ...(opt.mode ? { mode: opt.mode } : {}),
+    };
+  });
+
+  return {
+    detail: {
+      ...detail,
+      pushes: [...realPushes, ...appended],
+      stats: {
+        total: detail.stats.total + appended.length,
+        push: detail.stats.push + addPush,
+        boo: detail.stats.boo + addBoo,
+        arrow: detail.stats.arrow + addArrow,
+        score: detail.stats.score + addPush - addBoo,
+      },
+    },
+    remainingEntries,
+    applied: true,
+  };
+}
+
+export function stripOptimisticTailPushes(
+  detail: ArticleDetail,
+  record: RecentlyPushedRecord | undefined,
+  nowMs = Date.now(),
+): ArticleDetail {
+  if (!record || record.entries.length === 0 || nowMs - record.updatedAt > RECENTLY_PUSHED_TTL_MS) {
+    return detail;
+  }
+  const pushes = detail.pushes;
+  if (pushes.length === 0) return detail;
+
+  let end = pushes.length;
+  let remPush = 0;
+  let remBoo = 0;
+  let remArrow = 0;
+  const unmatched = [...record.entries];
+
+  while (end > 0 && unmatched.length > 0) {
+    const candidate = pushes[end - 1];
+    let matchIdx = -1;
+    for (let j = unmatched.length - 1; j >= 0; j--) {
+      const opt = unmatched[j];
+      if (
+        candidate.userId === opt.userId &&
+        candidate.content === opt.content &&
+        candidate.ipDatetime === opt.ipDatetime &&
+        candidate.tag === opt.tag
+      ) {
+        matchIdx = j;
+        break;
+      }
+    }
+    if (matchIdx < 0) break;
+    unmatched.splice(matchIdx, 1);
+    if (candidate.tag === '推') remPush++;
+    else if (candidate.tag === '噓') remBoo++;
+    else remArrow++;
+    end--;
+  }
+
+  const removed = pushes.length - end;
+  if (removed === 0) return detail;
+
+  return {
+    ...detail,
+    pushes: pushes.slice(0, end),
+    stats: {
+      total: Math.max(0, detail.stats.total - removed),
+      push: Math.max(0, detail.stats.push - remPush),
+      boo: Math.max(0, detail.stats.boo - remBoo),
+      arrow: Math.max(0, detail.stats.arrow - remArrow),
+      score: detail.stats.score - remPush + remBoo,
+    },
+  };
 }
 
 export function applyRecentlyDeletedSummaries(
@@ -342,53 +509,6 @@ export function reconcileOptimisticArticles(
   };
 }
 
-const ORIGIN_META_PREFIXES = ['※ 發信站:', '※ 文章網址:', '※ 編輯:', '※ 轉錄者:'];
-
-function getLinePlainTextForEdit(line: ArticleLine): string {
-  return line.segments
-    .map((seg) => {
-      if (seg.type === 'text') return seg.text;
-      if (seg.type === 'floorRef') return seg.raw;
-      if (seg.type === 'link') return seg.label;
-      if (seg.type === 'image') return seg.originalUrl || seg.url;
-      return seg.url;
-    })
-    .join('');
-}
-
-function findOriginFooterIndex(plainLines: string[]): number {
-  let idx = plainLines.length - 1;
-  while (idx >= 0 && plainLines[idx].trim() === '') {
-    idx--;
-  }
-  let footerStart = -1;
-  while (idx >= 0) {
-    const trimmed = plainLines[idx].trim();
-    if (ORIGIN_META_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
-      footerStart = idx;
-      idx--;
-      continue;
-    }
-    break;
-  }
-  if (footerStart < 0) return -1;
-  if (footerStart > 0 && plainLines[footerStart - 1].trim() === '--') {
-    footerStart--;
-  }
-  return footerStart;
-}
-
-function extractEditableBodyFromLines(lines: ArticleLine[]): string {
-  const plainLines = lines.map(getLinePlainTextForEdit);
-  const footerStart = findOriginFooterIndex(plainLines);
-  if (footerStart < 0) return plainLines.join('\n');
-  const bodyLines = plainLines.slice(0, footerStart);
-  while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
-    bodyLines.pop();
-  }
-  return bodyLines.join('\n');
-}
-
 function buildOptimisticEditedLines(body: string, prevLines?: ArticleLine[]): ArticleLine[] {
   const bodyLines: ArticleLine[] = body
     .replace(/\r\n?/g, '\n')
@@ -402,7 +522,7 @@ function buildOptimisticEditedLines(body: string, prevLines?: ArticleLine[]): Ar
   if (!prevLines || prevLines.length === 0) {
     return bodyLines;
   }
-  const footerStart = findOriginFooterIndex(prevLines.map(getLinePlainTextForEdit));
+  const footerStart = findOriginFooterStartIndex(prevLines.map(getArticleLinePlainText));
   if (footerStart < 0) {
     return bodyLines;
   }
@@ -437,7 +557,7 @@ export function applyRecentlyEditedArticle(
   }
   if (entry.body !== undefined) {
     const normalizedEditedBody = entry.body.replace(/\r\n?/g, '\n');
-    const fetchedEditableBody = extractEditableBodyFromLines(next.lines).replace(/\r\n?/g, '\n');
+    const fetchedEditableBody = extractEditableBody(next.lines).replace(/\r\n?/g, '\n');
     if (fetchedEditableBody !== normalizedEditedBody) {
       next = {
         ...next,
@@ -556,8 +676,16 @@ function safeDecodeURIComponent(raw: string): string {
   }
 }
 
-function parseHashRoute(): { board: string; article: SelectedArticleRef | null } {
-  const hash = window.location.hash.replace(/^#\/?/, '').trim();
+export function parseHashRoute(
+  hashInput?: string,
+): { board: string; article: SelectedArticleRef | null } {
+  const rawHash =
+    hashInput !== undefined
+      ? hashInput
+      : typeof window !== 'undefined'
+        ? window.location.hash
+        : '';
+  const hash = rawHash.replace(/^#\/?/, '').trim();
   if (!hash) return { board: HOT_ARTICLES_BOARD, article: null };
   const parts = hash.split('/').filter(Boolean);
   const first = safeDecodeURIComponent(parts[0] || HOT_ARTICLES_BOARD).trim();
@@ -566,7 +694,12 @@ function parseHashRoute(): { board: string; article: SelectedArticleRef | null }
     const rawArtId = parts[2] ? safeDecodeURIComponent(parts[2]).trim() : null;
     const artId = rawArtId ? rawArtId.replace(/\.html$/i, '') : null;
     const validArticle =
-      artBoard && artId && isValidBoardName(artBoard) && isValidArticleId(artId)
+      artBoard &&
+      artId &&
+      artBoard !== '.' &&
+      artBoard !== '..' &&
+      isValidBoardName(artBoard) &&
+      isValidArticleId(artId)
         ? { board: artBoard, id: artId }
         : null;
     return {
@@ -574,7 +707,7 @@ function parseHashRoute(): { board: string; article: SelectedArticleRef | null }
       article: validArticle,
     };
   }
-  if (!isValidBoardName(first)) {
+  if (first === '.' || first === '..' || !isValidBoardName(first)) {
     return { board: HOT_ARTICLES_BOARD, article: null };
   }
   const rawArticleId = parts[1] ? safeDecodeURIComponent(parts[1]).trim() : null;
@@ -726,12 +859,44 @@ function MinPttAppShell() {
     };
   }, []);
 
+  // Polite idle prefetch of the lazy ArticleReader chunk after initial mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let idleId: number | null = null;
+    const prefetch = () => {
+      if (cancelled) return;
+      void loadArticleReader().catch(() => {});
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: IdleRequestCallback, opts?: IdleRequestOptions) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(prefetch, { timeout: 1500 });
+    } else {
+      timerId = setTimeout(prefetch, 1500);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    };
+  }, []);
+
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
   const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(new Map());
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
+  const recentlyPushedRef = useRef<Map<string, RecentlyPushedRecord>>(new Map());
+  const bbsAutoTailSyncAtRef = useRef<Map<string, number>>(new Map());
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
   const boardsContainerRef = useRef<HTMLElement | null>(null);
@@ -1444,6 +1609,57 @@ function MinPttAppShell() {
     }
   }, [prevPage, selectedBoard, activeQuery, settings.over18Confirmed, applyRecentArticleOverrides]);
 
+  const getFreshRecentlyPushed = useCallback(
+    (board: string, articleId: string): RecentlyPushedRecord | undefined => {
+      const key = `${board.toLowerCase()}:${articleId}`;
+      const record = recentlyPushedRef.current.get(key);
+      if (!record) return undefined;
+      if (Date.now() - record.updatedAt > RECENTLY_PUSHED_TTL_MS) {
+        recentlyPushedRef.current.delete(key);
+        return undefined;
+      }
+      return record;
+    },
+    [],
+  );
+
+  const handleArticlePushCommitted = useCallback(
+    (board: string, articleId: string, entries: OptimisticPushEntry[]) => {
+      if (entries.length === 0) return;
+      const boardLower = board.toLowerCase();
+      const key = `${boardLower}:${articleId}`;
+      const now = Date.now();
+      const existing = getFreshRecentlyPushed(board, articleId);
+      const curSnap = articleDetailRef.current;
+      const curMatches = Boolean(
+        curSnap && curSnap.board.toLowerCase() === boardLower && curSnap.id === articleId,
+      );
+      const maxBaseCount =
+        curMatches && curSnap
+          ? stripOptimisticTailPushes(curSnap, existing, now).pushes.length
+          : null;
+      const normalizedEntries =
+        maxBaseCount !== null
+          ? entries.map((e) => ({ ...e, baseCount: Math.min(e.baseCount, maxBaseCount) }))
+          : entries;
+      const nextRecord: RecentlyPushedRecord = {
+        entries: existing ? [...existing.entries, ...normalizedEntries] : [...normalizedEntries],
+        updatedAt: now,
+      };
+      recentlyPushedRef.current.set(key, nextRecord);
+
+      setArticleDetail((cur) => {
+        if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
+          return cur;
+        }
+        const cleanCur = stripOptimisticTailPushes(cur, existing, now);
+        const reconciled = applyRecentlyPushedArticle(cleanCur, nextRecord, now);
+        return reconciled.applied ? reconciled.detail : cur;
+      });
+    },
+    [getFreshRecentlyPushed],
+  );
+
   const applyPolledPushDelta = useCallback(
     (board: string, articleId: string, result: PollArticlePushesResult) => {
       if (result.status !== 'updated' || !result.pushes || result.pushes.length === 0) {
@@ -1454,14 +1670,16 @@ function MinPttAppShell() {
         if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
           return cur;
         }
-        const next = mergePolledPushDelta(cur, result);
-        if (next !== cur) {
-          syncCachedArticleDetail(next, settings.over18Confirmed);
+        const freshPushed = getFreshRecentlyPushed(board, articleId);
+        const baseCur = stripOptimisticTailPushes(cur, freshPushed);
+        const mergedReal = mergePolledPushDelta(baseCur, result);
+        if (mergedReal !== baseCur) {
+          syncCachedArticleDetail(mergedReal, settings.over18Confirmed);
         }
-        return next;
+        return applyRecentlyPushedArticle(mergedReal, freshPushed).detail;
       });
     },
-    [settings.over18Confirmed],
+    [getFreshRecentlyPushed, settings.over18Confirmed],
   );
 
   const handleBbsTailSync = useCallback(
@@ -1495,28 +1713,37 @@ function MinPttAppShell() {
         return { addedCount: 0, updatedInlineReplies: 0 };
       }
 
-      const preview = mergeBbsTailPushes(latest, pushes);
+      const freshPushed = getFreshRecentlyPushed(board, articleId);
+      const cleanLatest = stripOptimisticTailPushes(latest, freshPushed);
+      const preview = mergeBbsTailPushes(cleanLatest, pushes);
       if (preview.addedCount > 0 || preview.updatedInlineReplies > 0) {
         syncCachedArticleDetail(preview.detail, settings.over18Confirmed);
         setArticleDetail((cur) => {
           if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
             return cur;
           }
-          const merged = mergeBbsTailPushes(cur, pushes);
+          const curPushed = getFreshRecentlyPushed(board, articleId);
+          const cleanCur = stripOptimisticTailPushes(cur, curPushed);
+          const merged = mergeBbsTailPushes(cleanCur, pushes);
           if (merged.addedCount === 0 && merged.updatedInlineReplies === 0) {
             return cur;
           }
           syncCachedArticleDetail(merged.detail, settings.over18Confirmed);
-          return merged.detail;
+          return applyRecentlyPushedArticle(merged.detail, curPushed).detail;
         });
       }
 
+      const netAdded = Math.max(
+        0,
+        applyRecentlyPushedArticle(preview.detail, freshPushed).detail.pushes.length -
+          latest.pushes.length,
+      );
       return {
-        addedCount: preview.addedCount,
+        addedCount: netAdded,
         updatedInlineReplies: preview.updatedInlineReplies,
       };
     },
-    [settings.over18Confirmed],
+    [getFreshRecentlyPushed, settings.over18Confirmed],
   );
 
   const handleCurrentArticleBbsTailSync = useMemo(() => {
@@ -1595,16 +1822,21 @@ function MinPttAppShell() {
           mergeArticleMetadata(detail),
           getFreshRecentlyEdited(detail.board, detail.id),
         );
-        const preservedSnapshot = preserveSyncedPushesOnRefresh(articleDetailRef.current, merged);
+        const freshPushed = getFreshRecentlyPushed(merged.board, merged.id);
+        const cleanSnapshot = articleDetailRef.current
+          ? stripOptimisticTailPushes(articleDetailRef.current, freshPushed)
+          : null;
+        const preservedSnapshot = preserveSyncedPushesOnRefresh(cleanSnapshot, merged);
         if (preservedSnapshot.preserved) {
           syncCachedArticleDetail(preservedSnapshot.detail, effectiveOver18);
         }
         setArticleDetail((prev) => {
-          const preserved = preserveSyncedPushesOnRefresh(prev, merged);
+          const cleanPrev = prev ? stripOptimisticTailPushes(prev, freshPushed) : prev;
+          const preserved = preserveSyncedPushesOnRefresh(cleanPrev, merged);
           if (preserved.preserved) {
             syncCachedArticleDetail(preserved.detail, effectiveOver18);
           }
-          return preserved.detail;
+          return applyRecentlyPushedArticle(preserved.detail, freshPushed).detail;
         });
         recordArticleVisit({
           id: merged.id,
@@ -1617,9 +1849,13 @@ function MinPttAppShell() {
         // On initial open (`refresh: false`), immediately run a non-blocking delta poll
         // in the background so trailing pushes (e.g. `→` arrows or direct-link opens where
         // `expectedPushScore` wasn't stale) appear within ~300ms without delaying render.
+        // If HTTP delta poll returns no update and the BBS socket is ALREADY authenticated
+        // & idle (`status === 'logged_in'`), politely run a non-blocking BBS tail sync (10s
+        // per-article cooldown) to cover www.ptt.cc's 1–15m static HTML blind window with 0 logins.
         if (!opts.refresh && !isDemoMode()) {
           const bgCtrl = new AbortController();
           articleBgPollAbortRef.current = bgCtrl;
+          const artKey = `${merged.board.toLowerCase()}:${merged.id}`;
           void pollArticlePushesOnce({
             board: merged.board,
             articleId: merged.id,
@@ -1630,7 +1866,22 @@ function MinPttAppShell() {
           })
             .then((pollRes) => {
               if (seq !== articleReqSeqRef.current || bgCtrl.signal.aborted) return;
-              applyPolledPushDelta(merged.board, merged.id, pollRes);
+              if (pollRes.status === 'updated') {
+                applyPolledPushDelta(merged.board, merged.id, pollRes);
+                return;
+              }
+              const bbsSnap = pttBbsSession.getSnapshot();
+              const lastAutoSync = bbsAutoTailSyncAtRef.current.get(artKey) ?? 0;
+              if (
+                bbsSnap.isAuthenticated &&
+                bbsSnap.status === 'logged_in' &&
+                merged.commentMode !== 'nest' &&
+                typeof pttBbsSession.fetchArticleTailPushes === 'function' &&
+                Date.now() - lastAutoSync >= BBS_AUTO_TAIL_SYNC_COOLDOWN_MS
+              ) {
+                bbsAutoTailSyncAtRef.current.set(artKey, Date.now());
+                void handleBbsTailSync(merged.board, merged.id).catch(() => {});
+              }
             })
             .catch(() => {
               // Non-fatal: keep rendered article intact
@@ -1721,9 +1972,11 @@ function MinPttAppShell() {
       settings.over18Confirmed,
       mergeArticleMetadata,
       getFreshRecentlyEdited,
+      getFreshRecentlyPushed,
       rememberArticleMeta,
       recordArticleVisit,
       applyPolledPushDelta,
+      handleBbsTailSync,
     ],
   );
 
@@ -2987,7 +3240,6 @@ function MinPttAppShell() {
             <ErrorBoundary variant="panel" title="站內信箱載入失敗" resetKey="mail-panel">
               <Suspense fallback={<LazyPanelFallback />}>
                 <MailPanel
-                  asModal={false}
                   onOpenLogin={() => openLoginModal('default')}
                   onUnreadCountChange={setUnreadMailCount}
                   composePrefill={mailPrefill}
@@ -3005,7 +3257,6 @@ function MinPttAppShell() {
               <Suspense fallback={<LazyPanelFallback />}>
                 <SettingsPanel
                   open={true}
-                  asModal={false}
                   onOpenLogin={() => openLoginModal('default')}
                   onAddAccount={() => openLoginModal('add_account')}
                   appUpdate={settingsAppUpdate}
@@ -3125,64 +3376,69 @@ function MinPttAppShell() {
               }
             }}
           >
-            <ArticleReader
-              article={articleDetail}
-              loading={loadingArticle}
-              error={articleError}
-              requiresOver18={articleRequiresOver18}
-              onConfirmOver18={handleConfirmOver18}
-              showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
-              isVisible={showArticleReader}
-              onBack={() => {
-                setMobileView('list');
-                if (!isDesktopViewport) {
-                  clearArticleSelection();
-                }
-              }}
-              onRefresh={() => {
-                if (selectedArticle) {
-                  void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
-                }
-              }}
-              onBbsTailSync={handleCurrentArticleBbsTailSync}
-              onLiveModeChange={setLiveModeActive}
-              onSearchInBoard={handleSearchInBoard}
-              onSelectBoard={handleSelectBoard}
-              onComposeReply={(art) => {
-                if (demoMode) {
-                  openLoginModal('default');
-                  return;
-                }
-                if (!art.aid) return;
-                setComposerTarget({
-                  kind: 'reply',
-                  board: art.board,
-                  aid: art.aid,
-                  originalTitle: art.title,
-                });
-              }}
-              onEditArticle={(art) => {
-                if (demoMode) {
-                  openLoginModal('default');
-                  return;
-                }
-                const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
-                if (!resolvedAid) return;
-                const recent = getFreshRecentlyEdited(art.board, art.id);
-                setComposerTarget({
-                  kind: 'edit',
-                  board: art.board,
-                  aid: resolvedAid,
-                  articleId: art.id,
-                  originalTitle: recent?.title ?? art.title,
-                  originalBody: recent?.body ?? extractEditableBodyFromLines(art.lines),
-                });
-              }}
-              onSendMailToUser={handleSendMailToUser}
-              onArticleDeleted={handleArticleDeleted}
-              onNotify={handleNotify}
-              onOpenLogin={() => openLoginModal('default')}
-            />
+            {(showArticleReader || selectedArticle !== null) && (
+              <Suspense fallback={<LazyPanelFallback />}>
+                <ArticleReader
+                  article={articleDetail}
+                  loading={loadingArticle}
+                  error={articleError}
+                  requiresOver18={articleRequiresOver18}
+                  onConfirmOver18={handleConfirmOver18}
+                  showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
+                  isVisible={showArticleReader}
+                  onBack={() => {
+                    setMobileView('list');
+                    if (!isDesktopViewport) {
+                      clearArticleSelection();
+                    }
+                  }}
+                  onRefresh={() => {
+                    if (selectedArticle) {
+                      void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
+                    }
+                  }}
+                  onBbsTailSync={handleCurrentArticleBbsTailSync}
+                  onLiveModeChange={setLiveModeActive}
+                  onPushCommitted={handleArticlePushCommitted}
+                  onSearchInBoard={handleSearchInBoard}
+                  onSelectBoard={handleSelectBoard}
+                  onComposeReply={(art) => {
+                    if (demoMode) {
+                      openLoginModal('default');
+                      return;
+                    }
+                    if (!art.aid) return;
+                    setComposerTarget({
+                      kind: 'reply',
+                      board: art.board,
+                      aid: art.aid,
+                      originalTitle: art.title,
+                    });
+                  }}
+                  onEditArticle={(art) => {
+                    if (demoMode) {
+                      openLoginModal('default');
+                      return;
+                    }
+                    const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+                    if (!resolvedAid) return;
+                    const recent = getFreshRecentlyEdited(art.board, art.id);
+                    setComposerTarget({
+                      kind: 'edit',
+                      board: art.board,
+                      aid: resolvedAid,
+                      articleId: art.id,
+                      originalTitle: recent?.title ?? art.title,
+                      originalBody: recent?.body ?? extractEditableBody(art.lines),
+                    });
+                  }}
+                  onSendMailToUser={handleSendMailToUser}
+                  onArticleDeleted={handleArticleDeleted}
+                  onNotify={handleNotify}
+                  onOpenLogin={() => openLoginModal('default')}
+                />
+              </Suspense>
+            )}
           </ErrorBoundary>
         </main>
       </div>

@@ -55,7 +55,7 @@ import type {
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
-import { extractShortenableUrls } from '../../../shared/mediaTools';
+import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { useAppStore } from '../../store/useAppStore';
@@ -105,6 +105,83 @@ const BBS_SYNC_LONG_PRESS_MOVE_PX = 10;
 const BBS_SYNC_ERROR_DURATION_MS = 3500;
 const MAX_LINK_PREVIEWS_PER_ARTICLE = 10;
 const CLASSIC_PUSH_MAX_LINES = 10;
+
+const READER_URL_TOKEN_RE =
+  /https?:\/\/[^\s<>"'\u3000\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]+/gi;
+
+function stripTrailingUrlPunct(raw: string): string {
+  let url = raw;
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if ('.,;:!?'.includes(last)) {
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      const opens = (url.match(/\(/g) ?? []).length;
+      const closes = (url.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    if (last === ']') {
+      const opens = (url.match(/\[/g) ?? []).length;
+      const closes = (url.match(/\]/g) ?? []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return url;
+}
+
+function deriveUrlReplacements(sourceText: string, shortenedText: string): Map<string, string> {
+  const replacements = new Map<string, string>();
+  if (!sourceText || !shortenedText || sourceText === shortenedText) {
+    return replacements;
+  }
+  const srcMatches: Array<{ start: number; end: number; clean: string }> = [];
+  READER_URL_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = READER_URL_TOKEN_RE.exec(sourceText)) !== null) {
+    const clean = stripTrailingUrlPunct(m[0]);
+    if (!clean) continue;
+    srcMatches.push({ start: m.index, end: m.index + clean.length, clean });
+  }
+  if (srcMatches.length === 0) return replacements;
+
+  let srcPos = 0;
+  let resPos = 0;
+  for (const item of srcMatches) {
+    const gap = sourceText.slice(srcPos, item.start);
+    if (!shortenedText.startsWith(gap, resPos)) {
+      return new Map();
+    }
+    resPos += gap.length;
+    READER_URL_TOKEN_RE.lastIndex = resPos;
+    const resMatch = READER_URL_TOKEN_RE.exec(shortenedText);
+    if (!resMatch || resMatch.index !== resPos) {
+      return new Map();
+    }
+    const resClean = stripTrailingUrlPunct(resMatch[0]);
+    if (!resClean) {
+      return new Map();
+    }
+    if (resClean !== item.clean) {
+      replacements.set(item.clean, resClean);
+    }
+    srcPos = item.end;
+    resPos += resClean.length;
+  }
+  const tail = sourceText.slice(srcPos);
+  if (shortenedText.slice(resPos) !== tail) {
+    return new Map();
+  }
+  return replacements;
+}
 
 interface QuickPushProgressState {
   sent: number;
@@ -274,6 +351,8 @@ interface ArticleReaderProps {
   onBbsTailSync?: () => Promise<{ addedCount: number; updatedInlineReplies: number }>;
   /** Optional parent-owned real-time PTT long-polling controller (`bbs.js` protocol). */
   onLiveModeChange?: (active: boolean) => void;
+  /** Notifies parent when the user commits optimistic push(es) so leaving/re-opening preserves them during stale HTML windows. */
+  onPushCommitted?: (board: string, articleId: string, entries: OptimisticPushEntry[]) => void;
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
   onComposeReply?: (article: ArticleDetail) => void;
@@ -771,6 +850,14 @@ const PushRow = React.memo(function PushRow({
 
   const isTombstone = Boolean(p.isDeleted || p.isRemoved);
   const isNestComment = p.mode === 'nest' || commentMode === 'nest';
+  const pushTextSizeClass =
+    fontSize === 'xl'
+      ? 'text-[1rem]'
+      : fontSize === 'lg'
+        ? 'text-[0.9375rem]'
+        : fontSize === 'sm'
+          ? 'text-[0.8125rem]'
+          : 'text-[0.875rem]';
 
   const tagColor = isTombstone
     ? 'text-[var(--text-muted)] bg-[var(--bg-elevated)] opacity-60'
@@ -874,7 +961,7 @@ const PushRow = React.memo(function PushRow({
                   });
                 }}
                 title="點擊開啟此 ID 的快捷選單"
-                className="min-w-0 truncate font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
+                className="no-touch-callout min-w-0 truncate select-none font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
               >
                 {p.userId}
               </button>
@@ -914,7 +1001,7 @@ const PushRow = React.memo(function PushRow({
                       onClick={() => onQuoteFloor(p.floor)}
                       title="點擊引用樓層"
                       aria-label={`引用 ${p.floor}F`}
-                      className="font-mono-num rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
+                      className="no-touch-callout font-mono-num select-none rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
                     >
                       {p.floor}F
                     </button>
@@ -1002,15 +1089,7 @@ const PushRow = React.memo(function PushRow({
               </div>
             ) : (
               <div
-                className={`mt-1 break-words text-[var(--text-primary)] ${
-                  fontSize === 'xl'
-                    ? 'text-[1rem]'
-                    : fontSize === 'lg'
-                      ? 'text-[0.9375rem]'
-                      : fontSize === 'sm'
-                        ? 'text-[0.8125rem]'
-                        : 'text-[0.875rem]'
-                }`}
+                className={`mt-1 break-words text-[var(--text-primary)] ${pushTextSizeClass}`}
               >
                 {p.commentLines && p.commentLines.length > 0 ? (
                   <div
@@ -1119,7 +1198,9 @@ const PushRow = React.memo(function PushRow({
             <div className="mb-1 text-xs font-semibold text-[var(--accent-strong)]">
               原 PO 回覆
             </div>
-            <div className="space-y-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
+            <div
+              className={`space-y-0.5 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)] ${pushTextSizeClass}`}
+            >
               {p.inlineReplies.map((line, lineIdx) => {
                 if (line.segments.length === 0) {
                   return <div key={lineIdx} className="h-2.5" />;
@@ -1191,9 +1272,10 @@ const QuickPushBar = React.memo(
     const [isComposerFocused, setIsComposerFocused] = useState(false);
     const [pushing, setPushing] = useState(false);
     const [pushProgress, setPushProgress] = useState<QuickPushProgressState | null>(null);
-    const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
-      null,
-    );
+    const [pushFeedback, setPushFeedback] = useState<{
+      kind: 'ok' | 'info' | 'err';
+      text: string;
+    } | null>(null);
     const [uploadingImage, setUploadingImage] = useState(false);
     const [shorteningUrls, setShorteningUrls] = useState(false);
     const pushInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1250,7 +1332,7 @@ const QuickPushBar = React.memo(
     }, []);
 
     const showPushFeedback = useCallback(
-      (kind: 'ok' | 'err', text: string, autoHideMs?: number) => {
+      (kind: 'ok' | 'info' | 'err', text: string, autoHideMs?: number) => {
         clearFeedbackTimer();
         setPushFeedback({ kind, text });
         if (autoHideMs && autoHideMs > 0) {
@@ -1363,11 +1445,6 @@ const QuickPushBar = React.memo(
       [isNestMode, pushText, byteLimit],
     );
     const splitLineCount = Math.max(1, splitLines.length);
-    const pushBytes = isNestMode
-      ? 0
-      : /\n$/.test(pushText)
-        ? 0
-        : getBig5ByteLength(pushText.replace(/\r?\n/g, ''));
     const lastLineBytes = useMemo(() => {
       if (isNestMode || !pushText) return 0;
       if (/\n$/.test(pushText)) return 0;
@@ -1519,17 +1596,35 @@ const QuickPushBar = React.memo(
         const result = await shortenUrlsInText(sourceText, 28);
         if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
         if (result.shortenedCount > 0) {
-          if (pushTextRef.current === sourceText) {
+          const liveText = pushTextRef.current;
+          if (liveText === sourceText) {
             updatePushText(result.text);
-          }
-          if (result.failedCount > 0) {
-            showPushFeedback(
-              'ok',
-              `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
-              4000,
-            );
+            if (result.failedCount > 0) {
+              showPushFeedback(
+                'ok',
+                `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
+                4000,
+              );
+            } else {
+              showPushFeedback('ok', '已縮短網址', 3000);
+            }
           } else {
-            showPushFeedback('ok', '已縮短網址', 3000);
+            const replacements = deriveUrlReplacements(sourceText, result.text);
+            const mergedText = replaceUrlsInText(liveText, replacements);
+            if (mergedText !== liveText) {
+              updatePushText(mergedText);
+              if (result.failedCount > 0) {
+                showPushFeedback(
+                  'ok',
+                  `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
+                  4000,
+                );
+              } else {
+                showPushFeedback('ok', '已縮短網址', 3000);
+              }
+            } else {
+              showPushFeedback('info', '輸入內容已變更，未套用縮網址', 3500);
+            }
           }
         } else if (result.failedCount > 0) {
           showPushFeedback('err', '縮短網址失敗，請稍後重試', 5000);
@@ -1760,7 +1855,9 @@ const QuickPushBar = React.memo(
             className={`mb-2 flex items-center justify-between gap-2 rounded-lg pl-2.5 pr-1 py-1 text-xs ${
               pushFeedback.kind === 'ok'
                 ? 'bg-emerald-500/15 text-emerald-300'
-                : 'bg-rose-500/15 text-rose-300'
+                : pushFeedback.kind === 'info'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  : 'bg-rose-500/15 text-rose-300'
             }`}
           >
             <span>{pushFeedback.text}</span>
@@ -1952,7 +2049,7 @@ const QuickPushBar = React.memo(
                         <span
                           data-testid="quick-push-shorten-badge"
                           aria-hidden="true"
-                          className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-emerald-500 px-1 font-mono-num text-[0.625rem] font-bold leading-none text-slate-950"
+                          className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono-num text-[0.625rem] font-bold leading-none text-[var(--accent-fg)]"
                         >
                           {shortenableUrls.length}
                         </span>
@@ -2074,7 +2171,7 @@ const QuickPushBar = React.memo(
                         : `${pushProgress.current}/${pushProgress.total}`
                       : splitLineCount > 1
                         ? `共 ${splitLineCount} 則 · 末行 ${lastLineBytes}/${byteLimit}B`
-                        : `${pushBytes}/${byteLimit}B`}
+                        : `${lastLineBytes}/${byteLimit}B`}
                   </span>
                 ) : null}
 
@@ -2115,6 +2212,7 @@ export function ArticleReader({
   onRefresh,
   onBbsTailSync,
   onLiveModeChange,
+  onPushCommitted,
   onSearchInBoard,
   onSelectBoard,
   onComposeReply,
@@ -2205,6 +2303,8 @@ export function ArticleReader({
   isBbsConnectedRef.current = isBbsConnected;
   const onLiveModeChangeRef = useRef(onLiveModeChange);
   onLiveModeChangeRef.current = onLiveModeChange;
+  const onPushCommittedRef = useRef(onPushCommitted);
+  onPushCommittedRef.current = onPushCommitted;
   const hasExternalLivePoller = Boolean(onLiveModeChange);
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const scrollRafIdsRef = useRef<number[]>([]);
@@ -3114,14 +3214,27 @@ export function ArticleReader({
       ? mergedPushes.length - baselineFloor
       : 0;
 
-  const openLightboxByUrl = useCallback(
-    (url: string) => {
-      if (!article) return;
-      const idx = article.media.findIndex((m) => m.url === url);
-      setLightboxIdx(idx >= 0 ? idx : 0);
-    },
-    [article],
-  );
+  const articleRef = useRef(article);
+  articleRef.current = article;
+  const articleKeyRef = useRef(articleKey);
+  articleKeyRef.current = articleKey;
+  const mergedPushesRef = useRef(mergedPushes);
+  mergedPushesRef.current = mergedPushes;
+  const visiblePushLimitRef = useRef(visiblePushLimit);
+  visiblePushLimitRef.current = visiblePushLimit;
+  const pushFilterRef = useRef(pushFilter);
+  pushFilterRef.current = pushFilter;
+  const filterUserIdRef = useRef(filterUserId);
+  filterUserIdRef.current = filterUserId;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const openLightboxByUrl = useCallback((url: string) => {
+    const curArticle = articleRef.current;
+    if (!curArticle) return;
+    const idx = curArticle.media.findIndex((m) => m.url === url);
+    setLightboxIdx(idx >= 0 ? idx : 0);
+  }, []);
 
   const handleToggleBoardMode = useCallback(() => {
     setBoardMode((v) => {
@@ -3142,51 +3255,50 @@ export function ArticleReader({
     quickPushRef.current?.insertFloorQuote(floor);
   }, []);
 
-  const handleJumpToFloor = useCallback(
-    (floor: number) => {
-      if (!article) return;
-      const key = articleKey;
-      const hasFloor = mergedPushes.some((p) => p.floor === floor);
-      const needsFilterReset = hasFloor && (pushFilter !== 'all' || filterUserId !== null);
-      if (needsFilterReset) {
-        setPushFilter('all');
-        setFilterUserId(null);
-      }
-      const targetIndex = mergedPushes.findIndex((p) => p.floor === floor);
-      const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
-      const needsLimitExpansion = neededLimit > visiblePushLimit;
-      if (needsLimitExpansion) {
-        setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
-      }
+  const handleJumpToFloor = useCallback((floor: number) => {
+    if (!articleRef.current) return;
+    const key = articleKeyRef.current;
+    const pushes = mergedPushesRef.current;
+    const hasFloor = pushes.some((p) => p.floor === floor);
+    const needsFilterReset =
+      hasFloor && (pushFilterRef.current !== 'all' || filterUserIdRef.current !== null);
+    if (needsFilterReset) {
+      setPushFilter('all');
+      setFilterUserId(null);
+    }
+    const targetIndex = pushes.findIndex((p) => p.floor === floor);
+    const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
+    const needsLimitExpansion = neededLimit > visiblePushLimitRef.current;
+    if (needsLimitExpansion) {
+      setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
+    }
 
-      setHighlightedFloor(floor);
-      if (highlightFloorTimerRef.current) clearTimeout(highlightFloorTimerRef.current);
-      highlightFloorTimerRef.current = setTimeout(() => {
-        highlightFloorTimerRef.current = null;
-        if (mountedRef.current) setHighlightedFloor(null);
-      }, 2400);
+    setHighlightedFloor(floor);
+    if (highlightFloorTimerRef.current) clearTimeout(highlightFloorTimerRef.current);
+    highlightFloorTimerRef.current = setTimeout(() => {
+      highlightFloorTimerRef.current = null;
+      if (mountedRef.current) setHighlightedFloor(null);
+    }, 2400);
 
-      if (jumpToFloorTimerRef.current) {
-        clearTimeout(jumpToFloorTimerRef.current);
+    if (jumpToFloorTimerRef.current) {
+      clearTimeout(jumpToFloorTimerRef.current);
+      jumpToFloorTimerRef.current = null;
+    }
+
+    const existingEl = document.getElementById(`minptt-floor-${floor}`);
+    if (existingEl && !needsFilterReset && !needsLimitExpansion) {
+      existingEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      jumpToFloorTimerRef.current = setTimeout(() => {
         jumpToFloorTimerRef.current = null;
-      }
-
-      const existingEl = document.getElementById(`minptt-floor-${floor}`);
-      if (existingEl && !needsFilterReset && !needsLimitExpansion) {
-        existingEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else {
-        jumpToFloorTimerRef.current = setTimeout(() => {
-          jumpToFloorTimerRef.current = null;
-          if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
-          document.getElementById(`minptt-floor-${floor}`)?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'center',
-          });
-        }, 40);
-      }
-    },
-    [article, articleKey, mergedPushes, pushFilter, filterUserId, visiblePushLimit],
-  );
+        if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
+        document.getElementById(`minptt-floor-${floor}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      }, 40);
+    }
+  }, []);
 
   const showRatingFeedbackMessage = useCallback(
     (kind: 'ok' | 'err', text: string, autoHideMs = 4000) => {
@@ -3204,29 +3316,25 @@ export function ArticleReader({
     [],
   );
 
-  const handleEditComment = useCallback(
-    async (floor: number, newText: string) => {
-      if (!article || !article.aid) {
-        throw new Error('此文章無法換算文章代碼，暫不支援編輯留言');
-      }
-      await pttBbsSession.editMyComment(article.board, article.aid, floor, newText);
-      onNotify?.('ok', '留言已更新');
-      onRefreshRef.current();
-    },
-    [article, onNotify],
-  );
+  const handleEditComment = useCallback(async (floor: number, newText: string) => {
+    const curArticle = articleRef.current;
+    if (!curArticle || !curArticle.aid) {
+      throw new Error('此文章無法換算文章代碼，暫不支援編輯留言');
+    }
+    await pttBbsSession.editMyComment(curArticle.board, curArticle.aid, floor, newText);
+    onNotifyRef.current?.('ok', '留言已更新');
+    onRefreshRef.current();
+  }, []);
 
-  const handleDeleteComment = useCallback(
-    async (floor: number) => {
-      if (!article || !article.aid) {
-        throw new Error('此文章無法換算文章代碼，暫不支援刪除留言');
-      }
-      await pttBbsSession.deleteMyComment(article.board, article.aid, floor);
-      onNotify?.('ok', '留言已刪除');
-      onRefreshRef.current();
-    },
-    [article, onNotify],
-  );
+  const handleDeleteComment = useCallback(async (floor: number) => {
+    const curArticle = articleRef.current;
+    if (!curArticle || !curArticle.aid) {
+      throw new Error('此文章無法換算文章代碼，暫不支援刪除留言');
+    }
+    await pttBbsSession.deleteMyComment(curArticle.board, curArticle.aid, floor);
+    onNotifyRef.current?.('ok', '留言已刪除');
+    onRefreshRef.current();
+  }, []);
 
   const handleCopyAid = async () => {
     if (!article?.aid) return;
@@ -3395,6 +3503,10 @@ export function ArticleReader({
       setFilterUserId(null);
       setOptimisticPushes((prev) => [...prev, ...entries]);
       setVisiblePushLimit((cur) => Math.max(cur, baseCount + entries.length + 40));
+      const curArticle = articleRef.current;
+      if (curArticle && `${curArticle.board.toLowerCase()}:${curArticle.id}` === payload.articleKey) {
+        onPushCommittedRef.current?.(curArticle.board, curArticle.id, entries);
+      }
 
       // Reconcile with real PTT pushes (now live-hydrated via /v1/longpoll + /poll)
       clearPostPushTimers();
@@ -4481,7 +4593,7 @@ export function ArticleReader({
             ref={moreMenuSwipe.sheetRef}
             style={moreMenuSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:w-64 sm:max-w-none sm:rounded-2xl sm:border sm:p-1.5"
+            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:w-64 sm:max-w-none sm:rounded-2xl sm:border sm:p-1.5"
           >
             <div
               {...moreMenuSwipe.handleProps}
@@ -4709,7 +4821,7 @@ export function ArticleReader({
             ref={authorMenuSwipe.sheetRef}
             style={authorMenuSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...authorMenuSwipe.handleProps}
@@ -4831,7 +4943,7 @@ export function ArticleReader({
             ref={pushUserSwipe.sheetRef}
             style={pushUserSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...pushUserSwipe.handleProps}
@@ -4975,7 +5087,7 @@ export function ArticleReader({
             ref={ratingDetailsSwipe.sheetRef}
             style={ratingDetailsSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...ratingDetailsSwipe.handleProps}

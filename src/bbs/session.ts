@@ -232,6 +232,7 @@ export const AUTO_LOGIN_MAX_PER_WINDOW = 3;
 export const AUTO_LOGIN_FAILURE_BACKOFF_MS = [30_000, 120_000, 300_000, 900_000] as const;
 const STANDBY_STATUS_MESSAGE = '待命中 · 操作時自動連線';
 const MAX_SAVED_ACCOUNTS = 20;
+const MAX_CACHED_MAIL_DETAILS = 50;
 const KEEPALIVE_INTERVAL_MS = 120_000;
 const DDOS_HARD_GUARD_MS = 60_000;
 const MAX_PERSISTED_COOLDOWN_MS = 60 * 60_000;
@@ -352,7 +353,7 @@ export class PttBbsSession {
   private pendingConnectReject: ((err: Error) => void) | null = null;
   private opLock = false;
   private opQueue: Promise<void> = Promise.resolve();
-  private inFlightMailList: Promise<MailSummary[]> | null = null;
+  private inFlightMailLists = new Map<number, Promise<MailSummary[]>>();
   private inFlightFavorites: Promise<string[]> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private autoLoginPromise: Promise<boolean> | null = null;
@@ -895,7 +896,12 @@ export class PttBbsSession {
   }
 
   getSnapshot(): BbsSnapshot {
-    if (this.cachedSnapshot && this.cachedSnapshot.version === this.version) {
+    const cachedBlockedUntil = this.cachedSnapshot?.autoLoginBlockedUntil ?? null;
+    if (
+      this.cachedSnapshot &&
+      this.cachedSnapshot.version === this.version &&
+      (cachedBlockedUntil === null || cachedBlockedUntil > Date.now())
+    ) {
       return this.cachedSnapshot;
     }
     const isReconnecting =
@@ -1001,7 +1007,26 @@ export class PttBbsSession {
     if (!this.isSameUser(this.cachedMailOwner, owner)) {
       return null;
     }
-    return this.cachedMailDetails.get(index) ?? null;
+    const cached = this.cachedMailDetails.get(index);
+    if (cached === undefined) {
+      return null;
+    }
+    // Touch entry to maintain LRU recency order
+    this.cachedMailDetails.delete(index);
+    this.cachedMailDetails.set(index, cached);
+    return cached;
+  }
+
+  private setCachedMailDetail(index: number, detail: MailDetail): void {
+    if (this.cachedMailDetails.has(index)) {
+      this.cachedMailDetails.delete(index);
+    } else if (this.cachedMailDetails.size >= MAX_CACHED_MAIL_DETAILS) {
+      const oldestKey = this.cachedMailDetails.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.cachedMailDetails.delete(oldestKey);
+      }
+    }
+    this.cachedMailDetails.set(index, detail);
   }
 
   markCachedMailRead(index: number): void {
@@ -1015,7 +1040,7 @@ export class PttBbsSession {
     this.cachedMailUpdatedAt = 0;
     this.cachedMailDetails.clear();
     this.cachedMailOwner = null;
-    this.inFlightMailList = null;
+    this.inFlightMailLists.clear();
   }
 
   /**
@@ -1262,7 +1287,9 @@ export class PttBbsSession {
     if (!cleanId || !isNativeApp()) {
       throw new Error('找不到該帳號的已儲存密碼，請重新輸入密碼登入');
     }
+    const epoch = this.authEpoch;
     const creds = await PttNative.loadCredentials({ username: cleanId });
+    this.assertAuthEpoch(epoch);
     const storedUser = creds?.username?.trim() || '';
     const storedPass = creds?.password || '';
     if (!storedUser || !storedPass) {
@@ -1449,11 +1476,9 @@ export class PttBbsSession {
         const credsChanged =
           !this.hasSavedCredentials ||
           this.savedUsername !== savedUser ||
-          this.username !== savedUser ||
           this.statusMessage !== '正在自動重連 PTT…';
         this.hasSavedCredentials = true;
         this.persistSavedUsername(savedUser);
-        this.username = savedUser;
         this.statusMessage = '正在自動重連 PTT…';
         this.lastError = null;
         this.lastErrorOwner = null;
@@ -1474,6 +1499,9 @@ export class PttBbsSession {
           return false;
         }
         const errorUser = attemptedUser ?? this.savedUsername ?? this.username;
+        if (!this.authenticated) {
+          this.username = null;
+        }
         if (!loginInvoked && errorUser) {
           this.recordLoginFailure(errorUser);
         }
@@ -5977,8 +6005,10 @@ export class PttBbsSession {
    * cached in memory so tab switches are instant and concurrent callers share the same fetch).
    */
   async fetchMailList(pages = 1): Promise<MailSummary[]> {
-    if (this.inFlightMailList) {
-      return this.inFlightMailList;
+    const maxPages = Math.max(1, Math.min(5, pages));
+    const existingInFlight = this.inFlightMailLists.get(maxPages);
+    if (existingInFlight) {
+      return existingInFlight;
     }
 
     const promise = this.runQueuedOp('正在同步站內信...', async () => {
@@ -5997,7 +6027,6 @@ export class PttBbsSession {
         await this.waitForScreenUpdate(beforeEnd, 450);
 
         const byIndex = new Map<number, MailSummary>();
-        const maxPages = Math.max(1, Math.min(5, pages));
         let minIdx = Infinity;
 
         for (let p = 0; p < maxPages; p++) {
@@ -6046,12 +6075,12 @@ export class PttBbsSession {
         throw err;
       }
     }).finally(() => {
-      if (this.inFlightMailList === promise) {
-        this.inFlightMailList = null;
+      if (this.inFlightMailLists.get(maxPages) === promise) {
+        this.inFlightMailLists.delete(maxPages);
       }
     });
 
-    this.inFlightMailList = promise;
+    this.inFlightMailLists.set(maxPages, promise);
     return promise;
   }
 
@@ -6060,7 +6089,11 @@ export class PttBbsSession {
    */
   async fetchOlderMails(beforeIndex: number): Promise<MailSummary[]> {
     const target = Math.max(1, beforeIndex - 1);
-    if (beforeIndex <= 1) return this.cachedMailList;
+    if (beforeIndex <= 1) {
+      return this.isSameUser(this.cachedMailOwner, this.getEffectiveUser())
+        ? this.cachedMailList
+        : [];
+    }
 
     return this.runQueuedOp('正在載入更早信件...', async () => {
       try {
@@ -6077,8 +6110,10 @@ export class PttBbsSession {
         }
         const parsed = parseMailListLines(rows);
         const byIndex = new Map<number, MailSummary>();
-        for (const existing of this.cachedMailList) {
-          byIndex.set(existing.index, existing);
+        if (this.isSameUser(this.cachedMailOwner, this.username)) {
+          for (const existing of this.cachedMailList) {
+            byIndex.set(existing.index, existing);
+          }
         }
         for (const item of parsed) {
           byIndex.set(item.index, item);
@@ -6178,7 +6213,10 @@ export class PttBbsSession {
           date: parsed.date,
           lines: parsed.bodyLines,
         };
-        this.cachedMailDetails.set(index, detail);
+        if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, this.username)) {
+          this.cachedMailDetails.clear();
+        }
+        this.setCachedMailDetail(index, detail);
         this.cachedMailOwner = this.username;
         this.markCachedMailRead(index);
         void trackBbsAction('mail_read', 'ok');

@@ -552,7 +552,7 @@ describe('Hot Articles Grouped-by-Board View', () => {
       favorites: ['Tech_Job', 'Soft_Job'],
     });
 
-    const view = renderWithStore(<SettingsPanel open={true} asModal={false} />);
+    const view = renderWithStore(<SettingsPanel open={true} />);
 
     expect(view.container.querySelector('[data-testid="settings-hot-layout-mixed"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="settings-hot-layout-by-board"]')).toBeNull();

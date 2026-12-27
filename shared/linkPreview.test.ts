@@ -89,13 +89,21 @@ describe('isPreviewableUrl', () => {
 });
 
 describe('isBlockedIpAddress & isBlockedHostname', () => {
-  it('classifies public vs private IPv4/IPv6 accurately', () => {
+  it('classifies public vs private IPv4/IPv6 accurately and fails closed on malformed IPs', () => {
     expect(isBlockedIpAddress('8.8.8.8')).toBe(false);
     expect(isBlockedIpAddress('2606:2800:220:1:248:1893:25c8:1946')).toBe(false);
     expect(isBlockedIpAddress('::ffff:8.8.8.8')).toBe(false);
     expect(isBlockedIpAddress('::ffff:192.168.0.1')).toBe(true);
     expect(isBlockedIpAddress('fe80::1%en0')).toBe(true);
+    // Fail-closed for malformed / non-canonical IP inputs
+    expect(isBlockedIpAddress('')).toBe(true);
+    expect(isBlockedIpAddress('not-an-ip')).toBe(true);
+    expect(isBlockedIpAddress('127.1')).toBe(true);
+    expect(isBlockedIpAddress('0x7f.0.0.1')).toBe(true);
+    expect(isBlockedIpAddress('::g')).toBe(true);
+    // Valid hostnames must remain allowed by isBlockedHostname
     expect(isBlockedHostname('example.com')).toBe(false);
+    expect(isBlockedHostname('www.ptt.cc')).toBe(false);
     expect(isBlockedHostname('foo.local.')).toBe(true);
   });
 });

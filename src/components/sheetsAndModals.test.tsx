@@ -900,7 +900,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     unmount();
   });
 
-  it('MailPanel compose sheet swipes down when empty, guards unsaved draft, and handles Escape on mobile (asModal=false)', () => {
+  it('MailPanel compose sheet swipes down when empty, guards unsaved draft, and handles Escape on mobile', () => {
     const { container, unmount } = renderWithStore(
       <MailPanel onOpenLogin={() => {}} />,
     );
@@ -1003,37 +1003,32 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     second.unmount();
   });
 
-  it('SettingsPanel desktop modal dismisses on backdrop click and disables blank blacklist submissions', () => {
-    const onClose = vi.fn();
+  it('SettingsPanel disables blank blacklist submissions and adds valid blocked IDs cleanly', () => {
     const { container, unmount } = renderWithStore(
-      <SettingsPanel open asModal onClose={onClose} />,
+      <SettingsPanel open />,
     );
 
-    const dialog = container.querySelector('[role="dialog"][aria-label="個人化設定"]') as HTMLElement;
-    expect(dialog).not.toBeNull();
+    const panel = container.querySelector('[data-testid="settings-panel-root"]') as HTMLElement;
+    expect(panel).not.toBeNull();
 
     // Blacklist buttons disabled while inputs are blank
-    const blockIdBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+    const blockIdBtn = Array.from(panel.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('封鎖 ID'),
     ) as HTMLButtonElement;
-    const blockKwBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+    const blockKwBtn = Array.from(panel.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('過濾詞'),
     ) as HTMLButtonElement;
     expect(blockIdBtn.disabled).toBe(true);
     expect(blockKwBtn.disabled).toBe(true);
 
     // Typing an ID enables submit & adds chip
-    const idInput = dialog.querySelector('input[placeholder="新增封鎖 PTT ID..."]') as HTMLInputElement;
+    const idInput = panel.querySelector('input[placeholder="新增封鎖 PTT ID..."]') as HTMLInputElement;
     act(() => setNativeInputValue(idInput, 'trollUser'));
     expect(blockIdBtn.disabled).toBe(false);
     act(() => {
       idInput.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(dialog.textContent).toContain('trollUser');
-
-    // Clicking backdrop closes modal
-    act(() => dialog.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(panel.textContent).toContain('trollUser');
 
     unmount();
   });
@@ -1045,7 +1040,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     });
 
     const { container, unmount } = renderWithStore(
-      <SettingsPanel open asModal onClose={() => {}} />,
+      <SettingsPanel open />,
     );
 
     await act(async () => {
@@ -1053,10 +1048,10 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       await Promise.resolve();
     });
 
-    const dialog = container.querySelector('[role="dialog"][aria-label="個人化設定"]') as HTMLElement;
-    expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain('發文附上裝置簽名檔');
-    const sigPreview = dialog.querySelector(
+    const panel = container.querySelector('[data-testid="settings-panel-root"]') as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.textContent).toContain('發文附上裝置簽名檔');
+    const sigPreview = panel.querySelector(
       '[data-testid="settings-signature-preview"]',
     ) as HTMLElement;
     expect(sigPreview).not.toBeNull();
@@ -1065,7 +1060,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(sigPreview.className).toContain('whitespace-pre-wrap');
     expect(sigPreview.className).not.toContain('truncate');
 
-    const sigSwitch = dialog.querySelector(
+    const sigSwitch = panel.querySelector(
       'button[role="switch"][aria-label="發文附上裝置簽名檔"]',
     ) as HTMLButtonElement;
     expect(sigSwitch).not.toBeNull();
@@ -1292,7 +1287,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     };
     const onOpenLogin = vi.fn();
     const { container, rerender, unmount } = renderWithStore(
-      <SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />,
+      <SettingsPanel open onOpenLogin={onOpenLogin} />,
     );
     const getCard = () =>
       container.querySelector('[data-testid="settings-ptt-account-card"]') as HTMLElement;
@@ -1317,7 +1312,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isBusy: false,
       lastError: null,
     };
-    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    rerender(<SettingsPanel open onOpenLogin={onOpenLogin} />);
     expect(getCard().dataset.accountState).toBe('reconnecting');
     expect(getCard().textContent).toContain('cmturtle');
     expect(getCard().textContent).toContain('正在自動重連 PTT…');
@@ -1339,7 +1334,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isBusy: false,
       lastError: null,
     };
-    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    rerender(<SettingsPanel open onOpenLogin={onOpenLogin} />);
     expect(getCard().dataset.accountState).toBe('offline_ready');
     expect(getCard().textContent).toContain('cmturtle');
     expect(getCard().textContent).toContain('待命中 · 操作時自動連線');
@@ -1366,7 +1361,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       isBusy: false,
       lastError: null,
     };
-    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    rerender(<SettingsPanel open onOpenLogin={onOpenLogin} />);
     expect(getCard().dataset.accountState).toBe('connected');
     expect(getCard().textContent).toContain('cmturtle');
     expect(getCard().textContent).toContain('已連線 · 按需連線保護中');
@@ -2018,8 +2013,21 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
 
     yt.rerender(<YouTubeCard videoId="dQw4w9WgXcQ" url="https://youtu.be/dQw4w9WgXcQ" />);
     const playBtn = yt.container.querySelector('button') as HTMLButtonElement;
-    act(() => playBtn.click());
-    expect(yt.container.querySelector('iframe')?.getAttribute('src')).toContain('dQw4w9WgXcQ');
+    const origConsoleError = console.error;
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      const first = args[0];
+      const msg = first instanceof Error ? first.message : String(first ?? '');
+      if (msg.includes('Failed to load iframe page') && msg.includes('youtube.com/embed/')) {
+        return;
+      }
+      origConsoleError(...args);
+    });
+    try {
+      act(() => playBtn.click());
+      expect(yt.container.querySelector('iframe')?.getAttribute('src')).toContain('dQw4w9WgXcQ');
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
 
     // Switching videoId must reset playing back to false (no auto-play of new video)
     yt.rerender(<YouTubeCard videoId="9bZkp7q19f0" url="https://youtu.be/9bZkp7q19f0" />);
@@ -2285,7 +2293,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
 
     const mailView = renderWithStore(
       <MailPanel
-        asModal
         onOpenLogin={() => {}}
         onUnreadCountChange={onUnread}
         onClose={onCloseModal}
@@ -2322,8 +2329,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
       dispatchBackButton();
-      const modalBackdrop = mailView.container.querySelector('[role="dialog"][aria-label="PTT 站內信"]') as HTMLElement;
-      modalBackdrop.click();
     });
     expect(onCloseModal).not.toHaveBeenCalled();
     expect(mailView.container.textContent).toContain('刪除中…');
@@ -2875,7 +2880,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     const { container, rerender, unmount } = renderWithStore(
       <SettingsPanel
         open
-        asModal={false}
         onOpenLogin={onOpenLogin}
         onAddAccount={onAddAccount}
       />,
@@ -2933,7 +2937,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     rerender(
       <SettingsPanel
         open
-        asModal={false}
         onOpenLogin={onOpenLogin}
         onAddAccount={onAddAccount}
       />,
@@ -2991,7 +2994,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     rerender(
       <SettingsPanel
         open
-        asModal={false}
         onOpenLogin={onOpenLogin}
         onAddAccount={onAddAccount}
       />,
@@ -3057,7 +3059,6 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     rerender(
       <SettingsPanel
         open
-        asModal={false}
         onOpenLogin={onOpenLogin}
         onAddAccount={onAddAccount}
       />,
@@ -3097,7 +3098,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     };
 
     const { container, rerender, unmount } = renderWithStore(
-      <SettingsPanel open asModal={false} onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />,
+      <SettingsPanel open onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />,
     );
 
     mocks.switchAccount.mockImplementationOnce(async () => {
@@ -3128,7 +3129,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    rerender(<SettingsPanel open asModal={false} onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />);
+    rerender(<SettingsPanel open onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />);
 
     // Inline error clearly identifies cmturtle and survives isAuthenticated true->false transition!
     const actionErr = container.querySelector('[data-testid="settings-account-action-error"]');
@@ -3289,9 +3290,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     view3.unmount();
   });
 
-  it('SettingsPanel and MailPanel enforce min-h-0 flex-1 overflow-y-auto scroll geometry in both inline and modal modes', () => {
-    // 1. SettingsPanel inline mode: root has min-h-0 flex-1, scroll body has min-h-0 flex-1 overflow-y-auto, centered max-w-2xl
-    const settingsInline = renderWithStore(<SettingsPanel open asModal={false} />);
+  it('SettingsPanel and MailPanel enforce min-h-0 flex-1 overflow-y-auto scroll geometry', () => {
+    // 1. SettingsPanel: root has min-h-0 flex-1, scroll body has min-h-0 flex-1 overflow-y-auto, centered max-w-2xl
+    const settingsInline = renderWithStore(<SettingsPanel open />);
     const inlineRoot = settingsInline.container.querySelector(
       '[data-testid="settings-panel-root"]',
     ) as HTMLElement;
@@ -3306,29 +3307,8 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(inlineScroll.firstElementChild?.className).toContain('max-w-2xl');
     settingsInline.unmount();
 
-    // 2. SettingsPanel modal mode: wrapper uses explicit h-[88dvh] max-h-[88dvh] and root/scroll keep min-h-0 flex-1
-    const settingsModal = renderWithStore(<SettingsPanel open asModal onClose={() => {}} />);
-    const modalDialog = settingsModal.container.querySelector(
-      '[role="dialog"][aria-label="個人化設定"]',
-    ) as HTMLElement;
-    const modalSheet = modalDialog.firstElementChild as HTMLElement;
-    const modalRoot = modalDialog.querySelector(
-      '[data-testid="settings-panel-root"]',
-    ) as HTMLElement;
-    const modalScroll = modalDialog.querySelector(
-      '[data-testid="settings-panel-scroll"]',
-    ) as HTMLElement;
-    expect(modalSheet.className).toContain('h-[88dvh]');
-    expect(modalSheet.className).toContain('max-h-[88dvh]');
-    expect(modalRoot.className).toContain('min-h-0');
-    expect(modalRoot.className).toContain('flex-1');
-    expect(modalScroll.className).toContain('min-h-0');
-    expect(modalScroll.className).toContain('flex-1');
-    expect(modalScroll.className).toContain('overflow-y-auto');
-    settingsModal.unmount();
-
-    // 3. MailPanel inline & modal modes enforce min-h-0 flex-1 scroll geometry & comfortable max-w-4xl inline width
-    const mailInline = renderWithStore(<MailPanel asModal={false} onOpenLogin={() => {}} />);
+    // 2. MailPanel enforces min-h-0 flex-1 scroll geometry & comfortable max-w-4xl inline width
+    const mailInline = renderWithStore(<MailPanel onOpenLogin={() => {}} />);
     const mailRoot = mailInline.container.querySelector(
       '[data-testid="mail-panel-root"]',
     ) as HTMLElement;

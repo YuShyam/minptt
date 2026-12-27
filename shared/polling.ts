@@ -256,6 +256,8 @@ export function appendPushesToArticleDetail(
   let maxFloor = detail.pushes.reduce((max, p) => Math.max(max, p.floor), 0);
   let hasNestDelta = false;
 
+  const normalizedAuthor = detail.authorId?.trim().toLowerCase() || '';
+
   const normalizedDelta: PushItem[] = deltaPushes.map((p, idx) => {
     if (p.mode === 'nest') hasNestDelta = true;
     const floor =
@@ -274,7 +276,9 @@ export function appendPushesToArticleDetail(
     return {
       ...p,
       floor,
-      isOp: detail.authorId ? p.userId === detail.authorId : Boolean(p.isOp),
+      isOp: normalizedAuthor
+        ? p.userId.trim().toLowerCase() === normalizedAuthor
+        : Boolean(p.isOp),
       media: pushMedia,
     };
   });

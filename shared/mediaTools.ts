@@ -79,6 +79,7 @@ export function isSafeHttpsUrl(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_SHORTEN_URL_LENGTH) return false;
+  if (!trimmed.startsWith('https://')) return false;
   if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
   let parsed: URL;
   try {
@@ -86,7 +87,10 @@ export function isSafeHttpsUrl(raw: string): boolean {
   } catch {
     return false;
   }
-  return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  if (parsed.protocol !== 'https:' || !parsed.hostname) return false;
+  if (parsed.username || parsed.password) return false;
+  if (isBlockedHostname(parsed.hostname)) return false;
+  return true;
 }
 
 /**

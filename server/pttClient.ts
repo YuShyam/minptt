@@ -1,4 +1,5 @@
 import { isValidArticleId, isValidBoardName } from '../shared/aid.js';
+import { LruTtlCache } from '../shared/ttlCache.js';
 import {
   getBoardHotSearchQuery,
   prioritizeFavoriteBoards,
@@ -57,35 +58,12 @@ export function isAllowedPttUrl(rawUrl: string): boolean {
   }
 }
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
+const cache = new LruTtlCache<string, unknown>({ maxEntries: 200 });
+
+function cacheGet<T>(key: string): T | null {
+  const value = cache.get(key);
+  return value === undefined ? null : (value as T);
 }
-
-class SimpleTtlCache {
-  private map = new Map<string, CacheEntry<unknown>>();
-  private maxEntries = 200;
-
-  get<T>(key: string): T | null {
-    const entry = this.map.get(key);
-    if (!entry) return null;
-    if (Date.now() > entry.expiresAt) {
-      this.map.delete(key);
-      return null;
-    }
-    return entry.value as T;
-  }
-
-  set<T>(key: string, value: T, ttlMs: number): void {
-    if (this.map.size >= this.maxEntries) {
-      const oldest = this.map.keys().next().value;
-      if (oldest) this.map.delete(oldest);
-    }
-    this.map.set(key, { value, expiresAt: Date.now() + ttlMs });
-  }
-}
-
-const cache = new SimpleTtlCache();
 
 async function readBoundedResponseText(
   res: Response,
@@ -144,17 +122,41 @@ interface ServerArticlePollingSession {
 
 const serverPollingSessions = new Map<string, ServerArticlePollingSession>();
 const MAX_SERVER_POLLING_SESSIONS = 200;
+const SERVER_POLLING_SESSION_IDLE_TTL_MS = 20 * 60_000;
 
 function getPollingSessionKey(board: string, articleId: string): string {
   return `${board.toLowerCase()}:${articleId}`;
 }
 
-function setServerPollingSession(key: string, session: ServerArticlePollingSession): void {
-  if (serverPollingSessions.size >= MAX_SERVER_POLLING_SESSIONS && !serverPollingSessions.has(key)) {
-    const oldest = serverPollingSessions.keys().next().value;
-    if (oldest) serverPollingSessions.delete(oldest);
+function pruneServerPollingSessions(now = Date.now()): void {
+  for (const [key, session] of serverPollingSessions) {
+    if (now - session.updatedAt > SERVER_POLLING_SESSION_IDLE_TTL_MS) {
+      serverPollingSessions.delete(key);
+    }
   }
+}
+
+function getServerPollingSession(key: string): ServerArticlePollingSession | undefined {
+  const session = serverPollingSessions.get(key);
+  if (!session) return undefined;
+  const now = Date.now();
+  if (now - session.updatedAt > SERVER_POLLING_SESSION_IDLE_TTL_MS) {
+    serverPollingSessions.delete(key);
+    return undefined;
+  }
+  return session;
+}
+
+function setServerPollingSession(key: string, session: ServerArticlePollingSession): void {
+  const now = Date.now();
+  pruneServerPollingSessions(now);
+  serverPollingSessions.delete(key);
   serverPollingSessions.set(key, session);
+  while (serverPollingSessions.size > MAX_SERVER_POLLING_SESSIONS) {
+    const oldest = serverPollingSessions.keys().next().value;
+    if (!oldest) break;
+    serverPollingSessions.delete(oldest);
+  }
 }
 
 async function fetchPttHtml(
@@ -377,7 +379,7 @@ async function hydrateLiveArticlePushes(
 export async function getHotBoards(refresh = false): Promise<BoardInfo[]> {
   const cacheKey = 'hotboards';
   if (!refresh) {
-    const cached = cache.get<BoardInfo[]>(cacheKey);
+    const cached = cacheGet<BoardInfo[]>(cacheKey);
     if (cached) return cached;
   }
   const { status, html } = await fetchPttHtml('/bbs/hotboards.html', true, { noCache: refresh });
@@ -415,7 +417,7 @@ export async function getBoardArticles(options: {
 
   const cacheKey = `board:${path}:over18=${over18 ? 1 : 0}`;
   if (!refresh) {
-    const cached = cache.get<BoardPageResponse>(cacheKey);
+    const cached = cacheGet<BoardPageResponse>(cacheKey);
     if (cached) return cached;
   }
 
@@ -455,7 +457,7 @@ export async function getArticleDetail(options: {
   const sessionKey = getPollingSessionKey(board, cleanId);
 
   if (!refresh) {
-    const cached = cache.get<ArticleDetail>(cacheKey);
+    const cached = cacheGet<ArticleDetail>(cacheKey);
     if (cached && !isArticleLikelyStale(cached, expectedPushScore)) {
       return cached;
     }
@@ -469,7 +471,7 @@ export async function getArticleDetail(options: {
     throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
   }
 
-  const prevSession = serverPollingSessions.get(sessionKey);
+  const prevSession = getServerPollingSession(sessionKey);
   const preParsed = parseArticle(html, board, cleanId, over18);
   const needsInlineHydration =
     refresh || isArticleLikelyStale(preParsed, expectedPushScore);
@@ -569,14 +571,15 @@ export async function pollArticlePushes(options: {
   }
 
   const sessionKey = getPollingSessionKey(board, cleanId);
-  let session = serverPollingSessions.get(sessionKey);
+  let session = getServerPollingSession(sessionKey);
   if (!session) {
     await getArticleDetail({ board, articleId: cleanId, over18, refresh: false });
-    session = serverPollingSessions.get(sessionKey);
+    session = getServerPollingSession(sessionKey);
     if (!session) {
       return { status: 'idle' };
     }
   }
+  session.updatedAt = Date.now();
 
   const clampedTimeout = Math.max(1_000, Math.min(timeoutMs, 28_000));
   const useCursor = longPoll && Boolean(session.lastModified);
@@ -738,7 +741,7 @@ export async function getHotArticles(options: {
   const cacheKey = `hot-articles:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;
 
   if (!refresh) {
-    const cached = cache.get<HotArticlesResponse>(cacheKey);
+    const cached = cacheGet<HotArticlesResponse>(cacheKey);
     if (cached) return cached;
   }
 

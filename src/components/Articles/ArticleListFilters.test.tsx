@@ -1,0 +1,498 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  HOT_ARTICLES_BOARD,
+  type ArticleSummary,
+  type HotArticleItem,
+} from '../../../shared/types';
+import { articleIdToAid } from '../../../shared/aid';
+import { clearAllBackHandlers } from '../../lib/backButton';
+
+const mocks = vi.hoisted(() => ({
+  bbsSnapshot: {
+    status: 'logged_in' as const,
+    statusMessage: '已登入',
+    username: 'tester' as string | null,
+    savedUsername: 'tester' as string | null,
+    effectiveUsername: 'tester' as string | null,
+    isAuthenticated: true,
+    isReconnecting: false,
+    accountState: 'connected' as const,
+    hasSavedCredentials: true,
+    savedAccounts: ['tester'],
+    isBusy: false,
+    lastError: null as string | null,
+  },
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => false,
+    getPlatform: () => 'web',
+  },
+  registerPlugin: () => ({}),
+  SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  SystemBars: { setStyle: vi.fn(async () => {}) },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
+vi.mock('../../hooks/useBbsSession', () => ({
+  useBbsSession: () => mocks.bbsSnapshot,
+}));
+
+vi.mock('../../bbs/session', () => ({
+  pttBbsSession: {
+    getSnapshot: () => mocks.bbsSnapshot,
+    deleteArticle: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock('../../lib/hotThumbnailHydrator', () => ({
+  getThumbCacheKey: (board: string, id: string) => `${board.toLowerCase()}:${id}`,
+  hydrateHotThumbnails: vi.fn(() => () => {}),
+}));
+
+vi.mock('../../native/pttNative', async () => {
+  const actual = await vi.importActual<typeof import('../../native/pttNative')>(
+    '../../native/pttNative',
+  );
+  return {
+    ...actual,
+    isNativeApp: () => false,
+    shareArticleNative: vi.fn(async () => 'copied' as const),
+    openExternalUrl: vi.fn(async () => {}),
+  };
+});
+
+import { AppStoreProvider } from '../../store/useAppStore';
+import { ArticleList } from './ArticleList';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function setNativeInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function makeArticle(overrides: Partial<ArticleSummary> = {}): ArticleSummary {
+  const id = overrides.id ?? 'M.1735000001.A.AAA';
+  const board = overrides.board ?? 'Gossiping';
+  return {
+    id,
+    board,
+    title: '[問卦] 預設測試文章',
+    category: '問卦',
+    cleanTitle: '預設測試文章',
+    isReply: false,
+    author: 'user1',
+    date: '12/27',
+    pushRaw: '15',
+    pushScore: 15,
+    url: `https://www.ptt.cc/bbs/${board}/${id}.html`,
+    aid: articleIdToAid(id) ?? '#1Test0001',
+    isPinned: false,
+    isDeleted: false,
+    ...overrides,
+  };
+}
+
+function makeDefaultProps(
+  overrides: Partial<React.ComponentProps<typeof ArticleList>> = {},
+): React.ComponentProps<typeof ArticleList> {
+  return {
+    board: 'Gossiping',
+    boardTitle: '綜合 ◎ 八卦板',
+    articles: [
+      makeArticle({
+        id: 'M.1735000001.A.AAA',
+        title: '[問卦] 百推爆文討論',
+        category: '問卦',
+        pushRaw: '爆',
+        pushScore: 100,
+        author: 'boomAuthor',
+      }),
+      makeArticle({
+        id: 'M.1735000002.A.BBB',
+        title: '[新聞] 三十五推焦點新聞',
+        category: '新聞',
+        pushRaw: '35',
+        pushScore: 35,
+        author: 'newsAuthor',
+      }),
+      makeArticle({
+        id: 'M.1735000003.A.CCC',
+        title: '[問卦] 一般十推討論',
+        category: '問卦',
+        pushRaw: '10',
+        pushScore: 10,
+        author: 'normalAuthor',
+      }),
+    ],
+    pinnedArticles: [
+      makeArticle({
+        id: 'M.1730000001.A.PIN',
+        title: '[公告] 八卦板規',
+        category: '公告',
+        isPinned: true,
+        author: 'modUser',
+      }),
+    ],
+    selectedArticleKey: null,
+    loading: false,
+    loadingMore: false,
+    error: null,
+    requiresOver18: false,
+    activeQuery: '',
+    hasMore: false,
+    isHotFeed: false,
+    isVisible: true,
+    onSelectArticle: vi.fn(),
+    onRefresh: vi.fn(),
+    onLoadMore: vi.fn(),
+    onSearch: vi.fn(),
+    onConfirmOver18: vi.fn(),
+    onJumpToArticle: vi.fn(),
+    ...overrides,
+  };
+}
+
+function renderWithStore(ui: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  act(() => {
+    root.render(<AppStoreProvider>{ui}</AppStoreProvider>);
+  });
+  return {
+    container,
+    rerender(nextUi: React.ReactElement) {
+      act(() => {
+        root.render(<AppStoreProvider>{nextUi}</AppStoreProvider>);
+      });
+    },
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & font scaling', () => {
+  beforeEach(() => {
+    const mem = createMemoryStorage();
+    Object.defineProperty(window, 'localStorage', {
+      value: mem,
+      configurable: true,
+      writable: true,
+    });
+    clearAllBackHandlers();
+  });
+
+  afterEach(() => {
+    clearAllBackHandlers();
+    document.body.innerHTML = '';
+  });
+
+  it('filters board articles via board-category-strip pills (全部, 爆, 30推+, dynamic categories)', () => {
+    const view = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    const strip = view.container.querySelector('[data-testid="board-category-strip"]')!;
+    expect(strip).not.toBeNull();
+
+    const getRowTexts = () =>
+      Array.from(view.container.querySelectorAll('[data-testid="article-list-items"] button')).map(
+        (b) => b.textContent || '',
+      );
+
+    expect(getRowTexts()).toHaveLength(3);
+
+    // Click 爆 pill -> only pushScore >= 100
+    const boomPill = Array.from(strip.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '爆',
+    )!;
+    act(() => boomPill.click());
+    expect(getRowTexts()).toHaveLength(1);
+    expect(getRowTexts()[0]).toContain('百推爆文討論');
+
+    // Click 30推+ pill -> pushScore >= 30 (2 articles)
+    const hot30Pill = Array.from(strip.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '30推+',
+    )!;
+    act(() => hot30Pill.click());
+    expect(getRowTexts()).toHaveLength(2);
+
+    // Click dynamic category pill 新聞 -> only 新聞
+    const newsPill = Array.from(strip.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '新聞',
+    )!;
+    act(() => newsPill.click());
+    expect(getRowTexts()).toHaveLength(1);
+    expect(getRowTexts()[0]).toContain('三十五推焦點新聞');
+
+    // Clicking active dynamic category pill again toggles back to 全部
+    act(() => newsPill.click());
+    expect(getRowTexts()).toHaveLength(3);
+
+    view.unmount();
+  });
+
+  it('applies search presets (recommend:100 submits immediately; author: populates input for typing)', () => {
+    const onSearch = vi.fn();
+    const view = renderWithStore(<ArticleList {...makeDefaultProps({ onSearch })} />);
+
+    const searchToggle = view.container.querySelector(
+      'button[aria-label="搜尋看板文章"]',
+    ) as HTMLButtonElement;
+    act(() => searchToggle.click());
+
+    const input = view.container.querySelector(
+      'input[placeholder*="搜尋標題"]',
+    ) as HTMLInputElement;
+    expect(input).not.toBeNull();
+
+    // Clicking 爆文 (100+) sets input AND invokes onSearch('recommend:100')
+    const boomPreset = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('爆文 (100+)'),
+    ) as HTMLButtonElement;
+    act(() => boomPreset.click());
+    expect(input.value).toBe('recommend:100');
+    expect(onSearch).toHaveBeenCalledWith('recommend:100');
+
+    // Clicking 依作者搜 populates 'author:' WITHOUT triggering an empty onSearch
+    onSearch.mockClear();
+    const authorPreset = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('依作者搜'),
+    ) as HTMLButtonElement;
+    act(() => authorPreset.click());
+    expect(input.value).toBe('author:');
+    expect(onSearch).not.toHaveBeenCalled();
+
+    // Typing an author ID and submitting calls onSearch('author:alice')
+    act(() => setNativeInputValue(input, 'author:alice'));
+    act(() => {
+      input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onSearch).toHaveBeenCalledWith('author:alice');
+
+    view.unmount();
+  });
+
+  it('detects #AID and full PTT URLs in search input and triggers onJumpToArticle instead of board search', () => {
+    const onSearch = vi.fn();
+    const onJumpToArticle = vi.fn();
+    const targetId = 'M.1735000001.A.AAA';
+    const targetAid = articleIdToAid(targetId)!;
+
+    const view = renderWithStore(
+      <ArticleList {...makeDefaultProps({ onSearch, onJumpToArticle })} />,
+    );
+
+    const searchToggle = view.container.querySelector(
+      'button[aria-label="搜尋看板文章"]',
+    ) as HTMLButtonElement;
+    act(() => searchToggle.click());
+
+    // 1. Board-relative #AID jump
+    const input = view.container.querySelector(
+      'input[placeholder*="搜尋標題"]',
+    ) as HTMLInputElement;
+    act(() => setNativeInputValue(input, targetAid));
+    expect(view.container.textContent).toContain(`直達文章：Gossiping · ${targetAid}`);
+
+    act(() => {
+      input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onJumpToArticle).toHaveBeenCalledWith('Gossiping', targetId);
+    expect(onSearch).not.toHaveBeenCalled();
+    // Search bar closes cleanly after jump
+    expect(view.container.querySelector('input[placeholder*="搜尋標題"]')).toBeNull();
+
+    // 2. Full PTT URL jump to another board
+    act(() => searchToggle.click());
+    const input2 = view.container.querySelector(
+      'input[placeholder*="搜尋標題"]',
+    ) as HTMLInputElement;
+    act(() =>
+      setNativeInputValue(input2, 'https://www.ptt.cc/bbs/Stock/M.1735000002.A.BBB.html'),
+    );
+    expect(view.container.textContent).toContain('直達文章：Stock ·');
+    act(() => {
+      input2.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onJumpToArticle).toHaveBeenCalledWith('Stock', 'M.1735000002.A.BBB');
+    expect(onSearch).not.toHaveBeenCalled();
+
+    view.unmount();
+  });
+
+  it('closes search input on Escape key press and clears active query if present', () => {
+    const onSearch = vi.fn();
+    const view = renderWithStore(
+      <ArticleList {...makeDefaultProps({ activeQuery: '關鍵字', onSearch })} />,
+    );
+
+    // Search bar starts open when activeQuery is set
+    const input = view.container.querySelector(
+      'input[placeholder*="搜尋標題"]',
+    ) as HTMLInputElement;
+    expect(input).not.toBeNull();
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+
+    expect(view.container.querySelector('input[placeholder*="搜尋標題"]')).toBeNull();
+    expect(onSearch).toHaveBeenCalledWith('');
+
+    // Re-open search without activeQuery and press Escape on window -> closes without firing onSearch('')
+    onSearch.mockClear();
+    view.rerender(<ArticleList {...makeDefaultProps({ activeQuery: '', onSearch })} />);
+    const searchToggle = view.container.querySelector(
+      'button[aria-label="搜尋看板文章"]',
+    ) as HTMLButtonElement;
+    act(() => searchToggle.click());
+    expect(view.container.querySelector('input[placeholder*="搜尋標題"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(view.container.querySelector('input[placeholder*="搜尋標題"]')).toBeNull();
+    expect(onSearch).not.toHaveBeenCalled();
+
+    view.unmount();
+  });
+
+  it('renders Over-18 confirmation UI and invokes onConfirmOver18 when confirmed', () => {
+    const onConfirmOver18 = vi.fn();
+    const view = renderWithStore(
+      <ArticleList
+        {...makeDefaultProps({
+          board: 'Gossiping',
+          requiresOver18: true,
+          onConfirmOver18,
+        })}
+      />,
+    );
+
+    expect(view.container.textContent).toContain('看板「Gossiping」包含十八歲以上內容');
+    expect(view.container.querySelector('[data-testid="board-category-strip"]')).toBeNull();
+
+    const confirmBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('我已年滿 18 歲，進入看板'),
+    ) as HTMLButtonElement;
+    expect(confirmBtn).toBeTruthy();
+
+    act(() => confirmBtn.click());
+    expect(onConfirmOver18).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
+
+  it('scales PinnedArticleRow, ArticleRow metadata, and HotGroupedSection headers with settings.fontSize', () => {
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        favorites: ['Stock'],
+        settings: {
+          theme: 'dark',
+          fontSize: 'xl',
+          autoLoadImages: true,
+          compactList: false,
+          reverseArticleList: false,
+          over18Confirmed: true,
+          hotFeedLayout: 'by-board',
+        },
+      }),
+    );
+
+    // 1. Regular board: PinnedArticleRow & ArticleRow metadata scale to xl rem classes
+    const boardView = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    const pinnedToggle = boardView.container.querySelector(
+      '[data-testid="pinned-articles-section"] button',
+    ) as HTMLButtonElement;
+    act(() => pinnedToggle.click());
+
+    const pinnedButtons = boardView.container.querySelectorAll(
+      '[data-testid="pinned-articles-section"] button',
+    );
+    const pinnedRow = pinnedButtons[1] as HTMLButtonElement;
+    expect(pinnedRow.innerHTML).toContain('text-[1rem]');
+    expect(pinnedRow.innerHTML).toContain('text-[0.84375rem]');
+
+    const firstRow = boardView.container.querySelector(
+      '[data-testid="article-list-items"] button',
+    ) as HTMLButtonElement;
+    expect(firstRow.innerHTML).toContain('text-[0.84375rem]');
+    expect(firstRow.innerHTML).toContain('text-[0.8125rem]');
+    boardView.unmount();
+
+    // 2. Hot Grouped view: HotGroupedSection header scales to xl rem classes
+    const hotItem: HotArticleItem = {
+      ...makeArticle({ board: 'Stock', id: 'M.1735000010.A.STK', title: '[標的] 台積電' }),
+      hotScore: 250,
+      ageHours: 1,
+      createdAt: Math.floor(Date.now() / 1000) - 3600,
+    };
+    const hotView = renderWithStore(
+      <ArticleList
+        {...makeDefaultProps({
+          board: HOT_ARTICLES_BOARD,
+          isHotFeed: true,
+          hotMode: 'favorites',
+          articles: [hotItem],
+          pinnedArticles: [],
+          hotBoards: [
+            {
+              name: 'Stock',
+              title: '股板 ◎ 股票討論',
+              className: '學術',
+              nuser: 5000,
+              nuserRaw: '爆',
+            },
+          ],
+        })}
+      />,
+    );
+
+    const stockSection = hotView.container.querySelector(
+      '[data-testid="hot-board-section-Stock"]',
+    ) as HTMLElement;
+    expect(stockSection).not.toBeNull();
+    expect(stockSection.querySelector('h2')?.className).toContain('text-[1.125rem]');
+    expect(stockSection.innerHTML).toContain('text-[0.90625rem]');
+    hotView.unmount();
+  });
+});

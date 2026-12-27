@@ -392,7 +392,9 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     // Body lines must NOT contain inline reply lines, signature misclassification, or #article-polling text
     const bodyText = art.lines
       .flatMap((l) => l.segments)
-      .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+      .map((s) =>
+        s.type === 'text' ? s.text : s.type === 'floorRef' ? s.raw : s.type === 'link' ? s.label : s.url,
+      )
       .join('\n');
     expect(bodyText).not.toContain('感謝分享跟提醒');
     expect(bodyText).not.toContain('自動重連被當 bot 鎖');

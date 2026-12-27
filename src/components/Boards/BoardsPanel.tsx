@@ -22,14 +22,79 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
 import { useBackHandler } from '../../lib/backButton';
-import { useAppStore } from '../../store/useAppStore';
+import {
+  useAppStore,
+  useFavoriteSyncState,
+  type FontSizeScale,
+} from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
+
+export interface BoardFontScaleConfig {
+  /** Board name (Favorites / Hot / Search) and primary article title (Bookmarks / History) */
+  boardName: string;
+  /** Board description / subtitle and secondary metadata (Bookmarks / History) */
+  subtitle: string;
+  /** Online count badge (`nuserRaw`) and board category pill (`className`) */
+  badge: string;
+  /** Hot-board rank number column (`1`, `2`, ...) */
+  rank: string;
+  /** Board row vertical padding & min-height scaled to avoid clipping at larger sizes */
+  rowPadding: string;
+  /** Bookmark / history row vertical padding & min-height */
+  itemPadding: string;
+  /** Left indent aligning Hot tab subtitle under the board name */
+  hotSubtitleIndent: string;
+}
+
+export const BOARD_FONT_SCALE_CLASSES: Record<FontSizeScale, BoardFontScaleConfig> = {
+  sm: {
+    boardName: 'text-[0.875rem] leading-snug',
+    subtitle: 'text-[0.75rem] leading-snug',
+    badge: 'text-[0.6875rem] leading-tight',
+    rank: 'w-5 text-[0.6875rem] leading-tight',
+    rowPadding: 'py-2 min-h-[3.25rem]',
+    itemPadding: 'py-2.5 min-h-[3.5rem]',
+    hotSubtitleIndent: 'pl-6',
+  },
+  md: {
+    boardName: 'text-[0.9375rem] leading-snug',
+    subtitle: 'text-[0.8125rem] leading-snug',
+    badge: 'text-[0.75rem] leading-tight',
+    rank: 'w-5 text-[0.75rem] leading-tight',
+    rowPadding: 'py-2 min-h-[3.5rem]',
+    itemPadding: 'py-2.5 min-h-[3.75rem]',
+    hotSubtitleIndent: 'pl-6',
+  },
+  lg: {
+    boardName: 'text-[1.0625rem] leading-snug',
+    subtitle: 'text-[0.875rem] leading-snug',
+    badge: 'text-[0.8125rem] leading-tight',
+    rank: 'w-6 text-[0.8125rem] leading-tight',
+    rowPadding: 'py-2.5 min-h-[3.875rem]',
+    itemPadding: 'py-3 min-h-[4.25rem]',
+    hotSubtitleIndent: 'pl-7',
+  },
+  xl: {
+    boardName: 'text-[1.1875rem] leading-snug',
+    subtitle: 'text-[0.9375rem] leading-normal',
+    badge: 'text-[0.875rem] leading-tight',
+    rank: 'w-7 text-[0.875rem] leading-tight',
+    rowPadding: 'py-3 min-h-[4.375rem]',
+    itemPadding: 'py-3.5 min-h-[4.75rem]',
+    hotSubtitleIndent: 'pl-8',
+  },
+};
+
+export function getBoardFontScaleClasses(fontSize: FontSizeScale): BoardFontScaleConfig {
+  return BOARD_FONT_SCALE_CLASSES[fontSize] ?? BOARD_FONT_SCALE_CLASSES.md;
+}
 
 export const FAV_LONG_PRESS_DELAY_MS = 320;
 export const FAV_HOLD_CANCEL_MOVE_PX = 8;
@@ -95,16 +160,6 @@ function tryVibrate(ms: number): void {
     }
   } catch {
     // ignore unsupported haptics
-  }
-}
-
-function clearWindowSelection(): void {
-  try {
-    if (typeof window !== 'undefined') {
-      window.getSelection()?.removeAllRanges();
-    }
-  } catch {
-    // ignore
   }
 }
 
@@ -342,8 +397,6 @@ export function BoardsPanel({
   const activeDragRef = useRef<ActiveDragSession | null>(null);
   const windowListenersCleanupRef = useRef<(() => void) | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
-  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
-  const suppressRowClickUntilRef = useRef(0);
   const lastTouchTimeRef = useRef(0);
   const lastPointerDownAtRef = useRef(0);
   const [liveProbe, setLiveProbe] = useState<LiveBoardProbe | null>(null);
@@ -356,9 +409,9 @@ export function BoardsPanel({
   const {
     favorites,
     isPttFavorites,
-    favoriteSyncState,
     bookmarks,
     history,
+    settings,
     toggleFavorite,
     reorderFavorite,
     moveFavoriteToTop,
@@ -367,6 +420,8 @@ export function BoardsPanel({
     removeHistoryItem,
     clearHistory,
   } = useAppStore();
+  const favoriteSyncState = useFavoriteSyncState();
+  const fontScale = getBoardFontScaleClasses(settings.fontSize);
   const bbs = useBbsSession();
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -384,75 +439,14 @@ export function BoardsPanel({
 
   const isDragging = dragState !== null;
 
-  const disarmGhostClickGuard = useCallback(() => {
-    if (ghostClickCleanupRef.current) {
-      ghostClickCleanupRef.current();
-      ghostClickCleanupRef.current = null;
-    }
-  }, []);
-
-  /**
-   * Capture-phase window click suppressor after long-press or drag release:
-   * swallows a single synthetic ghost `click` so it can neither trigger board selection
-   * nor immediately dismiss/click the newly mounted Board Action Sheet. Disarms
-   * immediately on that ghost click, on any deliberate next touch/pointer press, or on timeout.
-   */
-  const armGhostClickGuard = useCallback(
-    (windowMs: number) => {
-      disarmGhostClickGuard();
-      const expiresAt = Date.now() + windowMs;
-      suppressRowClickUntilRef.current = expiresAt;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      const cleanup = () => {
-        suppressRowClickUntilRef.current = 0;
-        window.removeEventListener('click', onCaptureClick, true);
-        window.removeEventListener('touchstart', onNextTouchStart, true);
-        window.removeEventListener('pointerdown', onNextPointerDown, true);
-        window.removeEventListener('mousedown', onNextMouseDown, true);
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        if (ghostClickCleanupRef.current === cleanup) {
-          ghostClickCleanupRef.current = null;
-        }
-      };
-
-      const onCaptureClick = (ev: MouseEvent) => {
-        if (Date.now() <= expiresAt) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          ev.stopImmediatePropagation();
-        }
-        cleanup();
-      };
-
-      const onNextTouchStart = () => {
-        cleanup();
-      };
-
-      const onNextPointerDown = (ev: PointerEvent) => {
-        if (ev.pointerType !== 'touch') {
-          cleanup();
-        }
-      };
-
-      const onNextMouseDown = () => {
-        if (Date.now() - lastTouchTimeRef.current >= 600) {
-          cleanup();
-        }
-      };
-
-      window.addEventListener('click', onCaptureClick, true);
-      window.addEventListener('touchstart', onNextTouchStart, true);
-      window.addEventListener('pointerdown', onNextPointerDown, true);
-      window.addEventListener('mousedown', onNextMouseDown, true);
-      timer = setTimeout(cleanup, windowMs);
-      ghostClickCleanupRef.current = cleanup;
-    },
-    [disarmGhostClickGuard],
-  );
+  const {
+    arm: armGhostClickGuard,
+    disarm: disarmGhostClickGuard,
+    isSuppressed: isRowClickSuppressed,
+  } = useGhostClickGuard({
+    lastTouchTimeRef,
+    disarmOnPointerAndMouse: true,
+  });
 
   const stopAutoScroll = useCallback(() => {
     if (autoScrollRafRef.current !== null) {
@@ -1457,27 +1451,38 @@ export function BoardsPanel({
             {canDirectJump && (
               <div className="px-0.5">
                 {liveProbe?.status === 'found' ? (
-                  <div className="no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 py-2 transition">
+                  <div
+                    data-search-probe="found"
+                    className={`no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 transition ${fontScale.rowPadding}`}
+                  >
                     <button
                       type="button"
                       onClick={() => onSelectBoard(liveProbe.board)}
                       className="no-touch-callout min-w-0 flex-1 select-none text-left"
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-[var(--accent-strong)]">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`min-w-0 truncate font-semibold text-[var(--accent-strong)] ${fontScale.boardName}`}
+                        >
                           {liveProbe.board}
                         </span>
                         {liveProbe.className && (
-                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                          <span
+                            className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                          >
                             {liveProbe.className}
                           </span>
                         )}
-                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-emerald-400">
-                          <CheckCircle2 className="h-2.5 w-2.5" />
+                        <span
+                          className={`inline-flex shrink-0 whitespace-nowrap items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-400 ${fontScale.badge}`}
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
                           全站看板
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                      <p
+                        className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                      >
                         {liveProbe.subtitle}
                       </p>
                     </button>
@@ -1498,20 +1503,27 @@ export function BoardsPanel({
                     </button>
                   </div>
                 ) : liveProbe?.status === 'not_found' ? (
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 text-xs text-[var(--text-secondary)]">
+                  <div
+                    className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[var(--text-secondary)] ${fontScale.rowPadding} ${fontScale.subtitle}`}
+                  >
                     找不到看板「<span className="font-semibold text-[var(--text-primary)]">{trimmed}</span>」，請確認英文看板名稱是否正確
                   </div>
                 ) : (
                   <button
                     type="button"
+                    data-search-quick-go="true"
                     onClick={() => onSelectBoard(trimmed)}
-                    className="no-touch-callout flex w-full select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 py-2.5 text-left text-xs font-medium text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+                    className={`no-touch-callout flex w-full select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-3 text-left font-medium text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110 ${fontScale.rowPadding}`}
                   >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    <span className="flex min-w-0 items-center gap-1.5">
                       <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">直接前往看板「{trimmed}」</span>
+                      <span className={`min-w-0 truncate ${fontScale.boardName}`}>
+                        直接前往看板「{trimmed}」
+                      </span>
                     </span>
-                    <span className="font-mono-num inline-flex shrink-0 items-center gap-1 text-[0.6875rem] opacity-85">
+                    <span
+                      className={`font-mono-num inline-flex shrink-0 whitespace-nowrap items-center gap-1 opacity-85 ${fontScale.badge}`}
+                    >
                       {liveProbe?.status === 'checking' ? (
                         <>
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1529,7 +1541,9 @@ export function BoardsPanel({
             {/* Matched Favorites Group */}
             {siteSearch.matchedFavorites.length > 0 && (
               <div>
-                <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                <div
+                  className={`flex items-center justify-between px-2.5 pb-1 font-semibold text-[var(--text-muted)] ${fontScale.badge}`}
+                >
                   <span>最愛看板</span>
                   <span className="font-mono-num">{siteSearch.matchedFavorites.length}</span>
                 </div>
@@ -1540,7 +1554,8 @@ export function BoardsPanel({
                     return (
                       <div
                         key={`fav-${board.name}`}
-                        className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                        data-search-board={board.name}
+                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1551,29 +1566,33 @@ export function BoardsPanel({
                           onClick={() => onSelectBoard(board.name)}
                           className="no-touch-callout min-w-0 flex-1 select-none text-left"
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`truncate text-sm font-semibold ${
+                              className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
                                 active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                               }`}
                             >
                               {board.name}
                             </span>
                             {board.className && (
-                              <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                              <span
+                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                              >
                                 {board.className}
                               </span>
                             )}
                           </div>
-                          <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                          <p
+                            className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                          >
                             {board.title || '自訂最愛看板'}
                           </p>
                         </button>
 
-                        <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                        <div className="ml-1.5 flex shrink-0 items-center gap-1.5">
                           {board.nuserRaw && (
                             <span
-                              className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                              className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
                                 board.nuser,
                                 board.nuserRaw,
                               )}`}
@@ -1605,7 +1624,9 @@ export function BoardsPanel({
             {/* Matched Site Boards Group (Live HotBoards + Curated Directory) */}
             {siteSearch.matchedSiteBoards.length > 0 && (
               <div>
-                <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+                <div
+                  className={`flex items-center justify-between px-2.5 pb-1 font-semibold text-[var(--text-muted)] ${fontScale.badge}`}
+                >
                   <span>全站看板</span>
                   <span className="font-mono-num">{siteSearch.matchedSiteBoards.length}</span>
                 </div>
@@ -1616,7 +1637,8 @@ export function BoardsPanel({
                     return (
                       <div
                         key={`site-${board.name}`}
-                        className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                        data-search-board={board.name}
+                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1627,29 +1649,33 @@ export function BoardsPanel({
                           onClick={() => onSelectBoard(board.name)}
                           className="no-touch-callout min-w-0 flex-1 select-none text-left"
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`truncate text-sm font-semibold ${
+                              className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
                                 active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                               }`}
                             >
                               {board.name}
                             </span>
                             {board.className && (
-                              <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                              <span
+                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                              >
                                 {board.className}
                               </span>
                             )}
                           </div>
-                          <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                          <p
+                            className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                          >
                             {board.title}
                           </p>
                         </button>
 
-                        <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                        <div className="ml-1.5 flex shrink-0 items-center gap-1.5">
                           {board.nuserRaw && (
                             <span
-                              className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                              className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
                                 board.nuser,
                                 board.nuserRaw,
                               )}`}
@@ -1930,7 +1956,7 @@ export function BoardsPanel({
                     data-dragging={isDraggedRow ? 'true' : undefined}
                     style={rowTransformStyle}
                     {...rowPressHandlers}
-                    className={`group no-touch-callout flex select-none items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 motion-reduce:transition-none ${
+                    className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 motion-reduce:transition-none ${fontScale.rowPadding} ${
                       isDraggedRow
                         ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
                         : active && !batchReorderMode
@@ -1956,17 +1982,23 @@ export function BoardsPanel({
 
                     {batchReorderMode ? (
                       <div className="no-touch-callout min-w-0 flex-1 select-none text-left">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`min-w-0 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
+                          >
                             {displayName}
                           </span>
                           {info?.className && (
-                            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                            <span
+                              className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                            >
                               {info.className}
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                        <p
+                          className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                        >
                           {info?.title || '自訂最愛看板'}
                         </p>
                       </div>
@@ -1975,7 +2007,7 @@ export function BoardsPanel({
                         type="button"
                         onClick={(e) => {
                           if (
-                            Date.now() < suppressRowClickUntilRef.current ||
+                            isRowClickSuppressed() ||
                             activeDragRef.current !== null
                           ) {
                             e.preventDefault();
@@ -1986,21 +2018,25 @@ export function BoardsPanel({
                         }}
                         className="no-touch-callout min-w-0 flex-1 select-none text-left"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <span
-                            className={`truncate text-sm font-semibold ${
+                            className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
                               active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                             }`}
                           >
                             {displayName}
                           </span>
                           {info?.className && (
-                            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                            <span
+                              className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                            >
                               {info.className}
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                        <p
+                          className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                        >
                           {info?.title || '自訂最愛看板'}
                         </p>
                       </button>
@@ -2020,7 +2056,7 @@ export function BoardsPanel({
                       ) : (
                         info?.nuserRaw && (
                           <span
-                            className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                            className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
                               info.nuser,
                               info.nuserRaw,
                             )}`}
@@ -2060,7 +2096,8 @@ export function BoardsPanel({
                 return (
                   <div
                     key={board.name}
-                    className={`group no-touch-callout flex select-none items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                    data-hot-board={board.name}
+                    className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
                       active
                         ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                         : 'hover:bg-[var(--bg-hover)]'
@@ -2071,29 +2108,37 @@ export function BoardsPanel({
                       onClick={() => onSelectBoard(board.name)}
                       className="no-touch-callout min-w-0 flex-1 select-none text-left"
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono-num w-5 shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`font-mono-num shrink-0 text-[var(--text-muted)] ${fontScale.rank}`}
+                        >
                           {idx + 1}
                         </span>
                         <span
-                          className={`truncate text-sm font-semibold ${
+                          className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
                             active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                           }`}
                         >
                           {board.name}
                         </span>
-                        <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                          {board.className}
-                        </span>
+                        {board.className && (
+                          <span
+                            className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                          >
+                            {board.className}
+                          </span>
+                        )}
                       </div>
-                      <p className="mt-0.5 truncate pl-6 text-xs text-[var(--text-secondary)]">
+                      <p
+                        className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.hotSubtitleIndent} ${fontScale.subtitle}`}
+                      >
                         {board.title}
                       </p>
                     </button>
 
-                    <div className="ml-2 flex shrink-0 items-center gap-1.5">
+                    <div className="ml-1.5 flex shrink-0 items-center gap-1.5">
                       <span
-                        className={`font-mono-num rounded-md px-1.5 py-0.5 text-[0.6875rem] font-semibold ${getHotnessColor(
+                        className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
                           board.nuser,
                           board.nuserRaw,
                         )}`}
@@ -2139,19 +2184,24 @@ export function BoardsPanel({
               filteredBookmarks.map((bm) => (
                 <div
                   key={`${bm.board}:${bm.id}`}
-                  className="no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
+                  data-bookmark-item={`${bm.board}:${bm.id}`}
+                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${fontScale.itemPadding}`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectBookmark(bm.board, bm.id)}
                     className="no-touch-callout min-w-0 flex-1 select-none text-left"
                   >
-                    <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
-                      <span className="font-semibold">{bm.board}</span>
+                    <div
+                      className={`flex min-w-0 items-center gap-1.5 text-[var(--accent-strong)] ${fontScale.subtitle}`}
+                    >
+                      <span className="shrink-0 font-semibold">{bm.board}</span>
                       <span className="truncate text-[var(--text-muted)]">· {bm.author}</span>
                       <span className="shrink-0 text-[var(--text-muted)]">· {bm.date}</span>
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs font-medium text-[var(--text-primary)]">
+                    <p
+                      className={`mt-0.5 line-clamp-2 font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
+                    >
                       {bm.title}
                     </p>
                   </button>
@@ -2222,21 +2272,26 @@ export function BoardsPanel({
               filteredHistory.map((item) => (
                 <div
                   key={`${item.board}:${item.id}`}
-                  className="no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
+                  data-history-item={`${item.board}:${item.id}`}
+                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${fontScale.itemPadding}`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectBookmark(item.board, item.id)}
                     className="no-touch-callout min-w-0 flex-1 select-none text-left"
                   >
-                    <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
-                      <span className="font-semibold">{item.board}</span>
+                    <div
+                      className={`flex min-w-0 items-center gap-1.5 text-[var(--accent-strong)] ${fontScale.subtitle}`}
+                    >
+                      <span className="shrink-0 font-semibold">{item.board}</span>
                       <span className="truncate text-[var(--text-muted)]">· {item.author}</span>
                       <span className="font-mono-num shrink-0 text-[var(--text-muted)]">
                         · {formatRelativeAge(Math.floor(item.visitedAt / 1000))}
                       </span>
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs font-medium text-[var(--text-primary)]">
+                    <p
+                      className={`mt-0.5 line-clamp-2 font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
+                    >
                       {item.title}
                     </p>
                   </button>
@@ -2305,17 +2360,23 @@ export function BoardsPanel({
                 className="no-touch-callout flex shrink-0 cursor-grab select-none items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 active:cursor-grabbing"
               >
                 <div className="no-touch-callout min-w-0 flex-1 select-none">
-                  <div className="flex items-center gap-2">
-                    <h2 className="no-touch-callout truncate select-none text-sm font-bold text-[var(--text-primary)]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h2
+                      className={`no-touch-callout min-w-0 truncate select-none font-bold text-[var(--text-primary)] ${fontScale.boardName}`}
+                    >
                       {displayName}
                     </h2>
                     {info?.className && (
-                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                      <span
+                        className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                      >
                         {info.className}
                       </span>
                     )}
                   </div>
-                  <p className="no-touch-callout mt-0.5 truncate select-none text-xs text-[var(--text-secondary)]">
+                  <p
+                    className={`no-touch-callout mt-0.5 truncate select-none text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                  >
                     {subtitle}
                   </p>
                 </div>

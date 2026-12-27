@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeClientPayload, sanitizeUpstreamCloseCode } from './wsRelay';
-import { isAllowedPttUrl } from './pttClient';
+import { normalizeClientPayload, sanitizeUpstreamCloseCode } from './wsRelay.js';
+import { isAllowedPttUrl } from './pttClient.js';
 
 describe('wsRelay binary framing & close-code sanitization', () => {
   it('concatenates fragmented Buffer[] frames without corrupting bytes', () => {

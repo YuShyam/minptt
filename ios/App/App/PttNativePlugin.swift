@@ -400,19 +400,33 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static func isBlockedIpLiteral(_ rawHost: String) -> Bool {
         var clean = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasSuffix(".") {
+            clean.removeLast()
+        }
         if clean.hasPrefix("[") && clean.hasSuffix("]") {
             clean = String(clean.dropFirst().dropLast())
         }
+        if clean.isEmpty { return true }
+
         var v4 = in_addr()
         if inet_pton(AF_INET, clean, &v4) == 1 {
             var sAddr = v4.s_addr
             let bytes = withUnsafeBytes(of: &sAddr) { Array($0) }
             return bytes.count != 4 || isBlockedIPv4(bytes[0], bytes[1], bytes[2], bytes[3])
         }
-        var v6 = in6_addr()
-        if inet_pton(AF_INET6, clean, &v6) == 1 {
-            let bytes = withUnsafeBytes(of: &v6) { Array($0) }
-            return isBlockedIPv6(bytes)
+        // Reject non-canonical shorthand/hex/octal/integer IPv4 literals (e.g. 127.1, 0x7f.0.0.1, 2130706433)
+        var legacyV4 = in_addr()
+        if inet_aton(clean, &legacyV4) != 0 {
+            return true
+        }
+        if clean.contains(":") {
+            var v6 = in6_addr()
+            if inet_pton(AF_INET6, clean, &v6) == 1 {
+                let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+                return isBlockedIPv6(bytes)
+            }
+            // Fail-closed on malformed IPv6 literals
+            return true
         }
         return false
     }
@@ -424,8 +438,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
               !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7f }),
               let url = URL(string: trimmed),
               url.scheme?.lowercased() == "https",
+              Self.isAllowedLinkPreviewUrlSyntax(url),
               let host = url.host,
-              !host.isEmpty else {
+              !Self.isBlockedIpLiteral(host) else {
             return false
         }
         return true

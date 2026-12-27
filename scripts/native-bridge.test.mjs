@@ -198,6 +198,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       androidPlugin.indexOf('public void wsSend('),
     );
     expect(androidWsConnect).toContain('synchronized (wsLock)');
+    expect(androidWsConnect).toContain('oldSocket = activeSocket;');
     expect(androidWsConnect).toContain('token = ++connectionToken;');
     expect(androidWsConnect).toContain('activeSocket = ws;');
     expect(androidWsConnect).toContain('if (connectionToken != token || terminated[0]) return;');
@@ -315,6 +316,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(iosPlugin).toContain('@objc public func uploadImage(');
     expect(iosPlugin).toContain('isAllowedLinkPreviewUrlSyntax(parsedUrl)');
     expect(iosPlugin).toContain('isBlockedIpLiteral(');
+    expect(iosPlugin).toContain('inet_aton(');
+    expect(iosPlugin).toContain('Self.isAllowedLinkPreviewUrlSyntax(url)');
+    expect(iosPlugin).toContain('!Self.isBlockedIpLiteral(host)');
     expect(iosPlugin).toContain('https://is.gd/create.php?format=json&url=');
     expect(iosPlugin).toContain('https://tinyurl.com/api-create.php?url=');
     expect(iosPlugin).toContain('https://freeimage.host/api/1/upload');
@@ -346,6 +350,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(androidPlugin).toContain('https://catbox.moe/user/api.php');
     expect(androidPlugin).toContain('MultipartBody.Builder()');
     expect(androidPlugin).toContain('isAllowedLinkPreviewUrl(parsedTarget)');
+    expect(androidPlugin).toContain('return isAllowedLinkPreviewUrl(parsed);');
     // httpGet remains strictly locked to www.ptt.cc
     const androidHttpGet = androidPlugin.slice(
       androidPlugin.indexOf('public void httpGet('),
@@ -357,6 +362,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(serverIndex).toContain("allowMethods: ['GET', 'POST', 'OPTIONS']");
     expect(serverIndex).toContain("'/api/tools/shorten-url'");
     expect(serverIndex).toContain("'/api/tools/upload-image'");
+    expect(serverIndex).toContain('bodyLimit(');
   });
 
   it('enforces WebSocket relay Origin validation, maxPayload limit, session cap, and non-wildcard CORS', () => {

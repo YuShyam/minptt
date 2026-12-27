@@ -65,6 +65,7 @@ import {
   type PushProgressInfo,
 } from './session';
 import { base64ToBytes, bytesToBase64 } from '../native/pttNative';
+import { resolveBbsAccountState } from '../hooks/useBbsSession';
 
 class FakePttWebSocket {
   static readonly CONNECTING = 0;
@@ -3250,6 +3251,119 @@ describe('PttBbsSession protocol state machine', () => {
 
       upgradedSession.disconnect(true);
     });
+
+    it('aborts loginSavedAccount cleanly when disconnect() bumps authEpoch while loadCredentials is pending', async () => {
+      let connectCount = 0;
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          connectCount++;
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+      });
+      cleanup = env.restore;
+
+      let resolveCreds!: (creds: { username: string | null; password: string | null }) => void;
+      nativeBridge.loadCredentials.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCreds = resolve;
+          }),
+      );
+
+      const session = new PttBbsSession();
+      const loginPromise = session.loginSavedAccount('alphaUser');
+
+      // User disconnects while Keychain read is still pending
+      session.disconnect(false);
+      resolveCreds({ username: 'alphaUser', password: 'secret' });
+
+      await expect(loginPromise).rejects.toThrow('登入已取消');
+      expect(connectCount).toBe(0);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        status: 'disconnected',
+        isAuthenticated: false,
+        username: null,
+        hasSavedCredentials: false,
+      });
+    });
+
+    it('does not leave stale username populated when non-silent tryAutoLogin fails while unauthenticated', async () => {
+      const env = installNativeEnv({
+        initialStorage: { minptt_bbs_saved_user: 'cmturtle' },
+        onConnect: (c) => {
+          c.emitError('網路暫時中斷');
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        isAuthenticated: false,
+        username: null,
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+      });
+
+      const ok = await session.tryAutoLogin(false);
+      expect(ok).toBe(false);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'error',
+        isAuthenticated: false,
+        username: null,
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+        lastError: '網路暫時中斷',
+      });
+
+      session.disconnect(true);
+    });
+
+    it('recomputes getSnapshot() to clear expired autoLoginBlockedUntil once clock advances past expiry', () => {
+      vi.useFakeTimers();
+      try {
+        const t0 = 1_700_000_000_000;
+        vi.setSystemTime(t0);
+        const expiresAt = t0 + 30_000;
+
+        const env = installNativeEnv({
+          initialStorage: {
+            minptt_bbs_saved_user: 'cmturtle',
+            [AUTO_LOGIN_GUARD_STORAGE_KEY]: JSON.stringify({
+              cmturtle: {
+                attemptTimestamps: [t0],
+                lastAutoAttemptAt: 0,
+                consecutiveFailures: 1,
+                backoffUntil: expiresAt,
+              },
+            }),
+          },
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const snapBefore = session.getSnapshot();
+        expect(snapBefore.autoLoginBlockedUntil).toBe(expiresAt);
+        // Memoized identity holds while still active
+        expect(session.getSnapshot()).toBe(snapBefore);
+
+        // Advance clock past expiry WITHOUT calling emit()
+        vi.setSystemTime(expiresAt + 1);
+        const snapAfter = session.getSnapshot();
+        expect(snapAfter).not.toBe(snapBefore);
+        expect(snapAfter.autoLoginBlockedUntil).toBeNull();
+        // Subsequent call returns the fresh cached snapshot reference (useSyncExternalStore-safe)
+        expect(session.getSnapshot()).toBe(snapAfter);
+
+        session.disconnect(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('P0/P1 concurrency, authEpoch, pre-open WS close, snapshot memoization & push resilience', () => {
@@ -5999,6 +6113,276 @@ describe('PttBbsSession protocol state machine', () => {
         vi.useRealTimers();
         session.disconnect(false);
       }
+    });
+  });
+
+  describe('Hardening regressions: mail LRU bound, page-keyed mail fetch, cross-account mail isolation & resolveBbsAccountState', () => {
+    it('caps cachedMailDetails at 50 LRU entries, touching on read and evicting oldest beyond 50', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'mail_menu' | 'inbox' | 'reading' =
+        'login_user';
+      let selectedMail = 1;
+
+      const renderInbox = (): Record<number, string> => ({
+        0: '【私人信件區】',
+        2: '  編號    日 期  作 者       信 件 標 題',
+        3: '   1    12/27 alice        □ Mail 1',
+        23: ' 閱讀信件',
+      });
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'm\r') {
+          stage = 'mail_menu';
+          ws.emitScreen(MAIL_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'mail_menu' && text === 'r\r') {
+          stage = 'inbox';
+          ws.emitScreen(renderInbox());
+          return;
+        }
+        if (stage === 'inbox') {
+          if (/^\d+\r$/.test(text)) {
+            selectedMail = Number.parseInt(text, 10);
+            ws.emitScreen({ ...renderInbox(), 3: `●  ${selectedMail}    12/27 alice        □ Mail ${selectedMail}` });
+          } else if (text === '\r') {
+            stage = 'reading';
+            ws.emitScreen({
+              0: ` 作者  alice (Alice)`,
+              1: ` 標題  Mail ${selectedMail}`,
+              2: ` 時間  Sun Dec 27 10:00:00 2026`,
+              4: `Body for mail #${selectedMail}`,
+              23: ' 瀏覽 第 1/1 頁 (100%)',
+            });
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'reading' && text.includes('\x1b[D')) {
+          stage = 'inbox';
+          ws.emitScreen(renderInbox());
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      // Seed 50 entries (#1..#50) via internal helper & verify LRU touch + eviction on 51st fetch
+      const internal = session as unknown as {
+        cachedMailOwner: string | null;
+        cachedMailDetails: Map<number, { index: number; author: string; authorId: string; title: string; date: string; lines: string[] }>;
+        setCachedMailDetail: (
+          index: number,
+          detail: { index: number; author: string; authorId: string; title: string; date: string; lines: string[] },
+        ) => void;
+      };
+      internal.cachedMailOwner = 'demo';
+      for (let i = 1; i <= 50; i++) {
+        internal.setCachedMailDetail(i, {
+          index: i,
+          author: 'alice',
+          authorId: 'alice',
+          title: `Mail ${i}`,
+          date: '12/27',
+          lines: [`Body ${i}`],
+        });
+      }
+      expect(internal.cachedMailDetails.size).toBe(50);
+
+      // Touch #1 on read so #2 becomes the oldest LRU entry
+      expect(session.getCachedMailDetail(1)?.title).toBe('Mail 1');
+
+      // Updating an existing entry (#3) must NOT evict #2
+      internal.setCachedMailDetail(3, {
+        index: 3,
+        author: 'alice',
+        authorId: 'alice',
+        title: 'Mail 3 updated',
+        date: '12/27',
+        lines: ['Body 3 updated'],
+      });
+      expect(internal.cachedMailDetails.size).toBe(50);
+      expect(session.getCachedMailDetail(2)?.title).toBe('Mail 2');
+
+      // Now #4 is the oldest entry (since #1, #3, #2 were touched). Fetch #51 via fetchMailDetail:
+      const mail51 = await session.fetchMailDetail(51, { author: 'alice', title: 'Mail 51' });
+      expect(mail51.index).toBe(51);
+      expect(internal.cachedMailDetails.size).toBe(50);
+      expect(session.getCachedMailDetail(4)).toBeNull();
+      expect(session.getCachedMailDetail(1)?.title).toBe('Mail 1');
+      expect(session.getCachedMailDetail(51)?.title).toBe('Mail 51');
+
+      session.disconnect(false);
+    });
+
+    it('keys in-flight fetchMailList by pages and ignores foreign-owner cachedMailList in fetchOlderMails', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'mail_menu' | 'inbox' = 'login_user';
+      let inboxPage = 2; // page 2 = newest (21..22), page 1 = older (1..2)
+      let enterInboxCount = 0;
+
+      const renderNewestInbox = (): Record<number, string> => ({
+        0: '【私人信件區】',
+        2: '  編號    日 期  作 者       信 件 標 題',
+        3: '   21    12/26 bob          □ Newest 21',
+        4: '   22    12/27 carol        □ Newest 22',
+        23: ' 閱讀信件',
+      });
+      const renderOlderInbox = (): Record<number, string> => ({
+        0: '【私人信件區】',
+        2: '  編號    日 期  作 者       信 件 標 題',
+        3: '    1    12/24 alice        □ Older 1',
+        4: '    2    12/25 dave         □ Older 2',
+        23: ' 閱讀信件',
+      });
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'm\r') {
+          stage = 'mail_menu';
+          ws.emitScreen(MAIL_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'mail_menu' && text === 'r\r') {
+          enterInboxCount++;
+          stage = 'inbox';
+          inboxPage = 2;
+          ws.emitScreen(renderNewestInbox());
+          return;
+        }
+        if (stage === 'inbox') {
+          if (text === '$') {
+            inboxPage = 2;
+            ws.emitScreen(renderNewestInbox());
+          } else if (text === '\x1b[5~') {
+            if (inboxPage > 1) {
+              inboxPage = 1;
+              ws.emitScreen(renderOlderInbox());
+            } else {
+              ws.emitScreen(renderOlderInbox());
+            }
+          } else if (/^\d+\r$/.test(text)) {
+            ws.emitScreen(renderOlderInbox());
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      // Concurrent fetchMailList(1) and fetchMailList(5) MUST NOT coalesce onto the 1-page promise!
+      const [onePage, fivePages] = await Promise.all([
+        session.fetchMailList(1),
+        session.fetchMailList(5),
+      ]);
+      expect(enterInboxCount).toBe(2);
+      expect(onePage.map((m) => m.index)).toEqual([22, 21]);
+      expect(fivePages.map((m) => m.index)).toEqual([22, 21, 2, 1]);
+
+      // Seed cachedMailList belonging to a DIFFERENT user and verify fetchOlderMails ignores it!
+      const internal = session as unknown as {
+        cachedMailOwner: string | null;
+        cachedMailList: Array<{ index: number; date: string; author: string; title: string; isUnread: boolean }>;
+      };
+      internal.cachedMailOwner = 'otherUser';
+      internal.cachedMailList = [
+        { index: 99, date: '12/27', author: 'secret', title: 'Foreign private mail', isUnread: true },
+      ];
+
+      // Early-return branch (beforeIndex <= 1) must not leak foreign cachedMailList
+      expect(await session.fetchOlderMails(1)).toEqual([]);
+
+      // Normal branch (beforeIndex > 1) must not merge foreign cachedMailList
+      const older = await session.fetchOlderMails(21);
+      expect(older.map((m) => m.index)).toEqual([2, 1]);
+      expect(older.some((m) => m.index === 99)).toBe(false);
+
+      session.disconnect(false);
+    });
+
+    it('resolves all 4 canonical account states via resolveBbsAccountState', () => {
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: true,
+          status: 'logged_in',
+          hasSavedCredentials: false,
+        }),
+      ).toBe('connected');
+
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: false,
+          status: 'connecting',
+          hasSavedCredentials: true,
+        }),
+      ).toBe('reconnecting');
+
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: false,
+          status: 'disconnected',
+          hasSavedCredentials: true,
+          isReconnecting: true,
+        }),
+      ).toBe('reconnecting');
+
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: false,
+          status: 'disconnected',
+          hasSavedCredentials: true,
+          savedUsername: 'demo',
+          username: null,
+        }),
+      ).toBe('offline_ready');
+
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: false,
+          status: 'disconnected',
+          hasSavedCredentials: false,
+        }),
+      ).toBe('logged_out');
+
+      // Respects explicit snapshot accountState when not authenticated
+      expect(
+        resolveBbsAccountState({
+          isAuthenticated: false,
+          status: 'disconnected',
+          hasSavedCredentials: true,
+          accountState: 'reconnecting',
+        }),
+      ).toBe('reconnecting');
     });
   });
 });

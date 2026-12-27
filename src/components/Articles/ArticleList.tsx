@@ -11,7 +11,6 @@ import {
   Flame,
   Layers,
   Loader2,
-  Menu,
   Pencil,
   PenSquare,
   Pin,
@@ -39,6 +38,7 @@ import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import { useAppStore, type FontSizeScale, type HotFeedLayout } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
@@ -86,7 +86,6 @@ interface ArticleListProps {
   activeQuery: string;
   hasMore: boolean;
   showBackButton?: boolean;
-  showMenuButton?: boolean;
   isHotFeed?: boolean;
   hotMode?: HotArticlesMode;
   hotMeta?: HotFeedMeta | null;
@@ -98,7 +97,6 @@ interface ArticleListProps {
   onHotModeChange?: (mode: HotArticlesMode) => void;
   onApplyPendingHotUpdate?: () => void;
   onScrollTopChange?: (scrollTop: number) => void;
-  onOpenHotFeed?: () => void;
   onOpenBoard?: (board: string) => void;
   onOpenBoardsDrawer?: () => void;
   onSelectArticle: (article: ArticleSummary) => void;
@@ -111,6 +109,89 @@ interface ArticleListProps {
   onJumpToArticle?: (board: string, articleId: string) => void;
   onArticleDeleted?: (board: string, articleId: string) => void;
   onNotify?: (kind: 'ok' | 'err', message: string) => void;
+}
+
+interface ArticleFontScaleConfig {
+  pushBadge: string;
+  reBadge: string;
+  categoryBadge: string;
+  meta: string;
+  boardBadge: string;
+  pinnedBadge: string;
+  pinnedTitle: string;
+  pinnedMeta: string;
+  pinnedPadding: string;
+  groupHeaderTitle: string;
+  groupHeaderSubtitle: string;
+  groupHeaderAction: string;
+  groupToggle: string;
+}
+
+const ARTICLE_FONT_SCALE_CLASSES: Record<FontSizeScale, ArticleFontScaleConfig> = {
+  sm: {
+    pushBadge: 'text-[0.6875rem]',
+    reBadge: 'text-[0.625rem]',
+    categoryBadge: 'text-[0.6875rem]',
+    meta: 'text-[0.6875rem]',
+    boardBadge: 'text-[0.65625rem]',
+    pinnedBadge: 'text-[0.625rem]',
+    pinnedTitle: 'text-[0.75rem]',
+    pinnedMeta: 'text-[0.6875rem]',
+    pinnedPadding: 'py-1.5',
+    groupHeaderTitle: 'text-[0.875rem]',
+    groupHeaderSubtitle: 'text-[0.75rem]',
+    groupHeaderAction: 'text-[0.75rem]',
+    groupToggle: 'text-[0.75rem]',
+  },
+  md: {
+    pushBadge: 'text-[0.6875rem]',
+    reBadge: 'text-[0.625rem]',
+    categoryBadge: 'text-[0.6875rem]',
+    meta: 'text-[0.71875rem]',
+    boardBadge: 'text-[0.6875rem]',
+    pinnedBadge: 'text-[0.65625rem]',
+    pinnedTitle: 'text-[0.8125rem]',
+    pinnedMeta: 'text-[0.71875rem]',
+    pinnedPadding: 'py-2',
+    groupHeaderTitle: 'text-[0.9375rem]',
+    groupHeaderSubtitle: 'text-[0.78125rem]',
+    groupHeaderAction: 'text-[0.75rem]',
+    groupToggle: 'text-[0.75rem]',
+  },
+  lg: {
+    pushBadge: 'text-[0.75rem]',
+    reBadge: 'text-[0.6875rem]',
+    categoryBadge: 'text-[0.75rem]',
+    meta: 'text-[0.78125rem]',
+    boardBadge: 'text-[0.75rem]',
+    pinnedBadge: 'text-[0.71875rem]',
+    pinnedTitle: 'text-[0.90625rem]',
+    pinnedMeta: 'text-[0.78125rem]',
+    pinnedPadding: 'py-2.5',
+    groupHeaderTitle: 'text-[1.03125rem]',
+    groupHeaderSubtitle: 'text-[0.84375rem]',
+    groupHeaderAction: 'text-[0.8125rem]',
+    groupToggle: 'text-[0.8125rem]',
+  },
+  xl: {
+    pushBadge: 'text-[0.8125rem]',
+    reBadge: 'text-[0.75rem]',
+    categoryBadge: 'text-[0.8125rem]',
+    meta: 'text-[0.84375rem]',
+    boardBadge: 'text-[0.78125rem]',
+    pinnedBadge: 'text-[0.75rem]',
+    pinnedTitle: 'text-[1rem]',
+    pinnedMeta: 'text-[0.84375rem]',
+    pinnedPadding: 'py-2.5',
+    groupHeaderTitle: 'text-[1.125rem]',
+    groupHeaderSubtitle: 'text-[0.90625rem]',
+    groupHeaderAction: 'text-[0.875rem]',
+    groupToggle: 'text-[0.875rem]',
+  },
+};
+
+function getArticleFontScale(fontSize: FontSizeScale): ArticleFontScaleConfig {
+  return ARTICLE_FONT_SCALE_CLASSES[fontSize] ?? ARTICLE_FONT_SCALE_CLASSES.md;
 }
 
 function getPushBadgeStyle(pushRaw: string, score: number): string {
@@ -130,16 +211,6 @@ function getPushBadgeStyle(pushRaw: string, score: number): string {
     return 'bg-slate-500/15 text-slate-400 border border-slate-500/20 font-bold';
   }
   return 'text-[var(--text-muted)]';
-}
-
-function clearWindowSelection(): void {
-  try {
-    if (typeof window !== 'undefined') {
-      window.getSelection()?.removeAllRanges();
-    }
-  } catch {
-    // ignore
-  }
 }
 
 function useRowLongPress(
@@ -269,6 +340,7 @@ interface ArticleRowProps {
   bookmarked?: boolean;
   isHotFeed: boolean;
   showBoardBadge?: boolean;
+  disableContentVisibility?: boolean;
   compactList: boolean;
   fontSize: FontSizeScale;
   thumbKey: string;
@@ -286,6 +358,7 @@ const ArticleRow = React.memo(function ArticleRow({
   bookmarked = false,
   isHotFeed,
   showBoardBadge = true,
+  disableContentVisibility = false,
   compactList,
   fontSize,
   thumbKey,
@@ -299,17 +372,17 @@ const ArticleRow = React.memo(function ArticleRow({
     ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
     : art.title;
   const hotItem = isHotFeed ? (art as HotArticleItem) : null;
+  const fontScale = getArticleFontScale(fontSize);
   const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
   const [thumbLoaded, setThumbLoaded] = useState(false);
   const thumbImgRef = useRef<HTMLImageElement | null>(null);
 
-  useEffect(() => {
-    setThumbLoaded(false);
-  }, [thumbUrl]);
-
-  useEffect(() => {
-    if (thumbUrl && thumbImgRef.current?.complete && thumbImgRef.current.naturalWidth > 0) {
+  useLayoutEffect(() => {
+    const img = thumbImgRef.current;
+    if (thumbUrl && img?.complete && img.naturalWidth > 0) {
       setThumbLoaded(true);
+    } else {
+      setThumbLoaded(false);
     }
   }, [thumbUrl]);
 
@@ -319,8 +392,12 @@ const ArticleRow = React.memo(function ArticleRow({
       disabled={art.isDeleted}
       {...pressHandlers}
       style={{
-        contentVisibility: 'auto',
-        containIntrinsicSize: isHotFeed ? 'auto 78px' : compactList ? 'auto 58px' : 'auto 74px',
+        ...(disableContentVisibility
+          ? undefined
+          : {
+              contentVisibility: 'auto',
+              containIntrinsicSize: isHotFeed ? 'auto 78px' : compactList ? 'auto 58px' : 'auto 74px',
+            }),
         WebkitTouchCallout: 'none',
         WebkitUserSelect: 'none',
         userSelect: 'none',
@@ -338,7 +415,7 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Push Count Pill */}
       <div className="mt-0.5 flex w-10 shrink-0 justify-center">
         <span
-          className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 text-[0.6875rem] leading-tight ${getPushBadgeStyle(
+          className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 leading-tight ${fontScale.pushBadge} ${getPushBadgeStyle(
             art.pushRaw,
             art.pushScore,
           )}`}
@@ -373,23 +450,27 @@ const ArticleRow = React.memo(function ArticleRow({
           }`}
         >
           {art.isReply && (
-            <span className="mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle text-[0.625rem] font-semibold text-[var(--text-muted)]">
+            <span
+              className={`mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle font-semibold text-[var(--text-muted)] ${fontScale.reBadge}`}
+            >
               Re
             </span>
           )}
           {art.category && (
-            <span className="mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
+            <span
+              className={`mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle font-semibold text-[var(--accent-strong)] ${fontScale.categoryBadge}`}
+            >
               {art.category}
             </span>
           )}
           <span className="align-middle break-words">{titleWithoutCat}</span>
         </div>
 
-        <div className="mt-1 flex items-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]">
+        <div className={`mt-1 flex items-center gap-1.5 text-[var(--text-muted)] ${fontScale.meta}`}>
           {isHotFeed && showBoardBadge && (
             <span
               data-testid="article-row-board-badge"
-              className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]"
+              className={`shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-semibold text-[var(--accent-strong)] ${fontScale.boardBadge}`}
             >
               {art.board}
             </span>
@@ -441,19 +522,190 @@ const ArticleRow = React.memo(function ArticleRow({
   );
 });
 
+interface HotBoardGroup {
+  key: string;
+  board: string;
+  title?: string;
+  articles: ArticleSummary[];
+  maxHotScore: number;
+}
+
+interface HotGroupedSectionProps {
+  group: HotBoardGroup;
+  isExpanded: boolean;
+  selectedArticleKey: string | null;
+  isRead: (board: string, id: string) => boolean;
+  isBookmarked: (board: string, id: string) => boolean;
+  compactList: boolean;
+  fontSize: FontSizeScale;
+  autoLoadImages: boolean;
+  hotThumbs: Record<string, string>;
+  brokenThumbs: Record<string, true>;
+  onOpenBoard: (board: string) => void;
+  onToggleExpand: (groupKey: string) => void;
+  onSelect: (article: ArticleSummary) => void;
+  onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void;
+  onLongPressTouchEnd: () => void;
+  onThumbError: (thumbKey: string) => void;
+}
+
+function areHotGroupedSectionPropsEqual(
+  prev: HotGroupedSectionProps,
+  next: HotGroupedSectionProps,
+): boolean {
+  if (
+    prev.group !== next.group ||
+    prev.isExpanded !== next.isExpanded ||
+    prev.selectedArticleKey !== next.selectedArticleKey ||
+    prev.isRead !== next.isRead ||
+    prev.isBookmarked !== next.isBookmarked ||
+    prev.compactList !== next.compactList ||
+    prev.fontSize !== next.fontSize ||
+    prev.autoLoadImages !== next.autoLoadImages ||
+    prev.onOpenBoard !== next.onOpenBoard ||
+    prev.onToggleExpand !== next.onToggleExpand ||
+    prev.onSelect !== next.onSelect ||
+    prev.onOpenActions !== next.onOpenActions ||
+    prev.onLongPressTouchEnd !== next.onLongPressTouchEnd ||
+    prev.onThumbError !== next.onThumbError
+  ) {
+    return false;
+  }
+  if (prev.autoLoadImages && (prev.hotThumbs !== next.hotThumbs || prev.brokenThumbs !== next.brokenThumbs)) {
+    const limit = next.isExpanded
+      ? next.group.articles.length
+      : Math.min(HOT_GROUP_INITIAL_LIMIT, next.group.articles.length);
+    for (let i = 0; i < limit; i++) {
+      const art = next.group.articles[i];
+      const thumbKey = getThumbCacheKey(art.board, art.id);
+      if (
+        prev.hotThumbs[thumbKey] !== next.hotThumbs[thumbKey] ||
+        prev.brokenThumbs[thumbKey] !== next.brokenThumbs[thumbKey]
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+const HotGroupedSection = React.memo(function HotGroupedSection({
+  group,
+  isExpanded,
+  selectedArticleKey,
+  isRead,
+  isBookmarked,
+  compactList,
+  fontSize,
+  autoLoadImages,
+  hotThumbs,
+  brokenThumbs,
+  onOpenBoard,
+  onToggleExpand,
+  onSelect,
+  onOpenActions,
+  onLongPressTouchEnd,
+  onThumbError,
+}: HotGroupedSectionProps) {
+  const fontScale = getArticleFontScale(fontSize);
+  const shownArticles = isExpanded
+    ? group.articles
+    : group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT);
+  const remainingCount = group.articles.length - HOT_GROUP_INITIAL_LIMIT;
+
+  return (
+    <section
+      data-testid={`hot-board-section-${group.board}`}
+      className="no-touch-callout select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 px-3.5 py-2">
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h2
+            className={`shrink-0 font-bold tracking-tight text-[var(--text-primary)] ${fontScale.groupHeaderTitle}`}
+          >
+            {group.board}
+          </h2>
+          {group.title && (
+            <span className={`min-w-0 truncate text-[var(--text-muted)] ${fontScale.groupHeaderSubtitle}`}>
+              {group.title}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => onOpenBoard(group.board)}
+          className={`inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-lg px-2 py-1 font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)] ${fontScale.groupHeaderAction}`}
+        >
+          進入看板 →
+        </button>
+      </div>
+
+      <div className="divide-y divide-[var(--border-subtle)]/50">
+        {shownArticles.map((art) => {
+          const rowKey = `${art.board}:${art.id}`;
+          const selected = selectedArticleKey === rowKey;
+          const read = isRead(art.board, art.id);
+          const bookmarked = isBookmarked(art.board, art.id);
+          const thumbKey = getThumbCacheKey(art.board, art.id);
+          const thumbUrl =
+            autoLoadImages && !brokenThumbs[thumbKey] ? hotThumbs[thumbKey] : undefined;
+
+          return (
+            <ArticleRow
+              key={rowKey}
+              article={art}
+              selected={selected}
+              read={read}
+              bookmarked={bookmarked}
+              isHotFeed={true}
+              showBoardBadge={false}
+              compactList={compactList}
+              fontSize={fontSize}
+              thumbKey={thumbKey}
+              thumbUrl={thumbUrl}
+              onSelect={onSelect}
+              onOpenActions={onOpenActions}
+              onLongPressTouchEnd={onLongPressTouchEnd}
+              onThumbError={onThumbError}
+            />
+          );
+        })}
+      </div>
+
+      {remainingCount > 0 && (
+        <button
+          type="button"
+          onClick={() => onToggleExpand(group.key)}
+          className={`flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 py-2 font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${fontScale.groupToggle}`}
+        >
+          <span>{isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}</span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+              isExpanded ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+      )}
+    </section>
+  );
+}, areHotGroupedSectionPropsEqual);
+
 const PinnedArticleRow = React.memo(function PinnedArticleRow({
   article: art,
   selected,
+  fontSize,
   onSelect,
   onOpenActions,
   onLongPressTouchEnd,
 }: {
   article: ArticleSummary;
   selected: boolean;
+  fontSize: FontSizeScale;
   onSelect: (article: ArticleSummary) => void;
   onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void;
   onLongPressTouchEnd: () => void;
 }) {
+  const fontScale = getArticleFontScale(fontSize);
   const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
 
   return (
@@ -466,15 +718,21 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`no-touch-callout flex w-full select-none items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
+      className={`no-touch-callout flex w-full select-none items-center gap-2.5 px-3.5 text-left transition hover:bg-[var(--bg-hover)] ${fontScale.pinnedPadding} ${
         selected ? 'bg-[var(--bg-active)]' : ''
       }`}
     >
-      <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-amber-400">
+      <span
+        className={`shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-bold text-amber-400 ${fontScale.pinnedBadge}`}
+      >
         置底
       </span>
-      <span className="truncate text-xs font-medium text-[var(--text-primary)]">{art.title}</span>
-      <span className="ml-auto shrink-0 text-[0.6875rem] text-[var(--text-muted)]">{art.author}</span>
+      <span className={`truncate font-medium text-[var(--text-primary)] ${fontScale.pinnedTitle}`}>
+        {art.title}
+      </span>
+      <span className={`ml-auto shrink-0 text-[var(--text-muted)] ${fontScale.pinnedMeta}`}>
+        {art.author}
+      </span>
     </button>
   );
 });
@@ -866,7 +1124,6 @@ export function ArticleList({
   activeQuery,
   hasMore,
   showBackButton,
-  showMenuButton,
   isHotFeed = false,
   hotMode = 'favorites',
   hotMeta = null,
@@ -878,7 +1135,6 @@ export function ArticleList({
   onHotModeChange,
   onApplyPendingHotUpdate,
   onScrollTopChange,
-  onOpenHotFeed,
   onOpenBoard,
   onOpenBoardsDrawer,
   onSelectArticle,
@@ -930,76 +1186,40 @@ export function ArticleList({
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionSheetArticleRef = useRef<ArticleSummary | null>(null);
   actionSheetArticleRef.current = actionSheetArticle;
-  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
+  const { arm: armGhostClickGuard } = useGhostClickGuard();
   const hasFavorites = favorites.length > 0;
   const effectiveHotMode: HotArticlesMode = hasFavorites ? hotMode : 'all';
+  const isReversedBoardList = !isHotFeed && Boolean(settings.reverseArticleList);
   const feedKey = `${board}:${effectiveHotMode}:${activeQuery}`;
-  const feedKeyRef = useRef(feedKey);
-  feedKeyRef.current = feedKey;
+  const scrollKey = `${feedKey}:${isReversedBoardList ? 'rev' : 'norm'}`;
+  const scrollKeyRef = useRef(scrollKey);
+  scrollKeyRef.current = scrollKey;
+  const reversedInitialSettledKeyRef = useRef<string | null>(null);
+  const reversedAutoLoadTokenRef = useRef<string | null>(null);
+  const pendingPrependScrollHeightRef = useRef<number | null>(null);
+  const normalScrollStateRef = useRef<{
+    scrollKey: string;
+    wasVisible: boolean;
+  } | null>(null);
+  const reversedLayoutSnapshotRef = useRef<{
+    scrollKey: string;
+    selectedCategory: string;
+    count: number;
+    firstId: string;
+    lastId: string;
+    scrollHeight: number;
+    wasVisible: boolean;
+  } | null>(null);
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
   const onSelectArticleRef = useRef(onSelectArticle);
   onSelectArticleRef.current = onSelectArticle;
 
-  const disarmGhostClickGuard = useCallback(() => {
-    if (ghostClickCleanupRef.current) {
-      ghostClickCleanupRef.current();
-      ghostClickCleanupRef.current = null;
-    }
-  }, []);
-
-  /**
-   * Capture-phase window click suppressor for touch long-press release:
-   * prevents the synthetic `click` synthesized on `touchend` from hitting the newly mounted
-   * bottom-sheet backdrop (immediately dismissing the sheet) or accidentally clicking a sheet
-   * action button under the user's finger. Disarms immediately after swallowing that single
-   * ghost click, upon a new `touchstart` (user's deliberate tap in the sheet), or on timeout.
-   */
-  const armGhostClickGuard = useCallback(
-    (windowMs: number) => {
-      disarmGhostClickGuard();
-      const expiresAt = Date.now() + windowMs;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      const cleanup = () => {
-        window.removeEventListener('click', onCaptureClick, true);
-        window.removeEventListener('touchstart', onNextTouchStart, true);
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        if (ghostClickCleanupRef.current === cleanup) {
-          ghostClickCleanupRef.current = null;
-        }
-      };
-
-      const onCaptureClick = (ev: MouseEvent) => {
-        if (Date.now() <= expiresAt) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          ev.stopImmediatePropagation();
-        }
-        cleanup();
-      };
-
-      const onNextTouchStart = () => {
-        cleanup();
-      };
-
-      window.addEventListener('click', onCaptureClick, true);
-      window.addEventListener('touchstart', onNextTouchStart, true);
-      timer = setTimeout(cleanup, windowMs);
-      ghostClickCleanupRef.current = cleanup;
-    },
-    [disarmGhostClickGuard],
-  );
-
   useEffect(() => {
     return () => {
       if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
-      disarmGhostClickGuard();
     };
-  }, [disarmGhostClickGuard]);
+  }, []);
 
   const notify = useCallback(
     (kind: 'ok' | 'err', text: string) => {
@@ -1018,7 +1238,7 @@ export function ArticleList({
 
   const handleSelectRow = useCallback((art: ArticleSummary) => {
     if (feedScrollElRef.current) {
-      scrollPosMapRef.current.set(feedKeyRef.current, feedScrollElRef.current.scrollTop);
+      scrollPosMapRef.current.set(scrollKeyRef.current, feedScrollElRef.current.scrollTop);
     }
     onSelectArticleRef.current(art);
   }, []);
@@ -1074,7 +1294,11 @@ export function ArticleList({
     target: feedScrollEl,
     onRefresh: handlePtrRefresh,
     refreshing: ptrRefreshing && loading,
-    enabled: isVisible && !requiresOver18 && actionSheetArticle === null,
+    enabled:
+      isVisible &&
+      !requiresOver18 &&
+      actionSheetArticle === null &&
+      !(isReversedBoardList && hasMore),
   });
 
   // Tab order: [0] 我的最愛 | [1] 全站
@@ -1151,26 +1375,31 @@ export function ArticleList({
     }
   }, [isVisible]);
 
-  // Restore saved scroll position when returning from Reader on mobile
-  useLayoutEffect(() => {
-    if (!isVisible || !feedScrollEl) return;
-    const saved = scrollPosMapRef.current.get(feedKey);
-    if (saved !== undefined) {
-      feedScrollEl.scrollTop = saved;
+  const handleTriggerLoadMore = useCallback(() => {
+    if (loadingMore) return;
+    if (isReversedBoardList && feedScrollElRef.current) {
+      pendingPrependScrollHeightRef.current = feedScrollElRef.current.scrollHeight;
     }
-  }, [isVisible, feedKey, feedScrollEl]);
+    onLoadMore();
+  }, [isReversedBoardList, loadingMore, onLoadMore]);
 
-  // Smooth scroll to top when tapping active mobile nav tab or after publishing a post
+  // Smooth scroll to newest end when tapping active mobile nav tab or after publishing a post
   useEffect(() => {
-    if (scrollToTopSignal > 0) {
-      scrollPosMapRef.current.set(feedKeyRef.current, 0);
-      onScrollTopChange?.(0);
-      feedScrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
+    if (scrollToTopSignal > 0 && feedScrollEl) {
+      const targetTop = isReversedBoardList ? feedScrollEl.scrollHeight : 0;
+      scrollPosMapRef.current.set(scrollKeyRef.current, targetTop);
+      onScrollTopChange?.(targetTop);
+      if (typeof feedScrollEl.scrollTo === 'function') {
+        feedScrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+      } else {
+        feedScrollEl.scrollTop = targetTop;
+      }
     }
-  }, [scrollToTopSignal, feedScrollEl, onScrollTopChange]);
+  }, [scrollToTopSignal, feedScrollEl, isReversedBoardList, onScrollTopChange]);
 
-  // Infinite scroll: automatically load older pages when approaching bottom
+  // Infinite scroll (normal order): automatically load older pages when approaching bottom
   useEffect(() => {
+    if (isReversedBoardList) return;
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel || !feedScrollEl || !hasMore || loadingMore || loading || requiresOver18) return;
     const observer = new IntersectionObserver(
@@ -1183,7 +1412,16 @@ export function ArticleList({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loadingMore, loading, requiresOver18, onLoadMore, articles.length, feedScrollEl]);
+  }, [
+    isReversedBoardList,
+    hasMore,
+    loadingMore,
+    loading,
+    requiresOver18,
+    onLoadMore,
+    articles.length,
+    feedScrollEl,
+  ]);
 
   // Keep local input synced if external search (like "同標題串") triggered
   React.useEffect(() => {
@@ -1304,6 +1542,130 @@ export function ArticleList({
     effectiveHotMode,
     favoriteBoardSet,
     localHotFilter,
+  ]);
+
+  const displayedArticles = useMemo(
+    () => (isReversedBoardList ? [...visibleArticles].reverse() : visibleArticles),
+    [isReversedBoardList, visibleArticles],
+  );
+
+  // Reset top auto-load guard once loadingMore finishes or article count / board changes
+  useEffect(() => {
+    if (!loadingMore) {
+      reversedAutoLoadTokenRef.current = null;
+    }
+  }, [loadingMore, scrollKey, visibleArticles.length]);
+
+  // Manage scroll restoration, reversed initial scroll-to-bottom, and prepend scroll preservation
+  useLayoutEffect(() => {
+    if (!isVisible) {
+      if (reversedLayoutSnapshotRef.current) {
+        reversedLayoutSnapshotRef.current.wasVisible = false;
+      }
+      if (normalScrollStateRef.current) {
+        normalScrollStateRef.current.wasVisible = false;
+      }
+      return;
+    }
+    if (!feedScrollEl || requiresOver18) return;
+
+    if (!isReversedBoardList) {
+      reversedInitialSettledKeyRef.current = null;
+      reversedLayoutSnapshotRef.current = null;
+      pendingPrependScrollHeightRef.current = null;
+      const prevNormal = normalScrollStateRef.current;
+      const saved = scrollPosMapRef.current.get(scrollKey);
+      if (prevNormal?.scrollKey !== scrollKey) {
+        feedScrollEl.scrollTop = saved ?? 0;
+      } else if (!prevNormal.wasVisible && saved !== undefined) {
+        feedScrollEl.scrollTop = saved;
+      }
+      normalScrollStateRef.current = {
+        scrollKey,
+        wasVisible: true,
+      };
+      return;
+    }
+
+    normalScrollStateRef.current = null;
+
+    if (displayedArticles.length === 0) {
+      return;
+    }
+
+    const firstId = `${displayedArticles[0].board}:${displayedArticles[0].id}`;
+    const lastId = `${displayedArticles[displayedArticles.length - 1].board}:${displayedArticles[displayedArticles.length - 1].id}`;
+    const prev = reversedLayoutSnapshotRef.current;
+
+    // 1. Prepend preservation: older articles prepended at TOP while reading in reversed mode
+    if (
+      prev &&
+      prev.scrollKey === scrollKey &&
+      prev.selectedCategory === selectedCategory &&
+      displayedArticles.length > prev.count &&
+      firstId !== prev.firstId
+    ) {
+      const baseScrollHeight = pendingPrependScrollHeightRef.current ?? prev.scrollHeight;
+      const delta = feedScrollEl.scrollHeight - baseScrollHeight;
+      const baseScrollTop = !prev.wasVisible
+        ? (scrollPosMapRef.current.get(scrollKey) ?? feedScrollEl.scrollTop)
+        : feedScrollEl.scrollTop;
+      const nextScrollTop = delta > 0 ? baseScrollTop + delta : baseScrollTop;
+      if (delta > 0 || !prev.wasVisible) {
+        feedScrollEl.scrollTop = nextScrollTop;
+        scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+      }
+      pendingPrependScrollHeightRef.current = null;
+      reversedInitialSettledKeyRef.current = scrollKey;
+      reversedLayoutSnapshotRef.current = {
+        scrollKey,
+        selectedCategory,
+        count: displayedArticles.length,
+        firstId,
+        lastId,
+        scrollHeight: feedScrollEl.scrollHeight,
+        wasVisible: true,
+      };
+      return;
+    }
+
+    // 2. Initial entry (auto-scroll to newest articles at bottom) or returning to saved position
+    if (reversedInitialSettledKeyRef.current !== scrollKey || prev?.scrollKey !== scrollKey) {
+      const saved = scrollPosMapRef.current.get(scrollKey);
+      if (saved !== undefined) {
+        feedScrollEl.scrollTop = saved;
+      } else {
+        feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
+      }
+      reversedInitialSettledKeyRef.current = scrollKey;
+    } else if (prev && !prev.wasVisible) {
+      const saved = scrollPosMapRef.current.get(scrollKey);
+      if (saved !== undefined) {
+        feedScrollEl.scrollTop = saved;
+      }
+    }
+
+    if (!loadingMore) {
+      pendingPrependScrollHeightRef.current = null;
+    }
+    reversedLayoutSnapshotRef.current = {
+      scrollKey,
+      selectedCategory,
+      count: displayedArticles.length,
+      firstId,
+      lastId,
+      scrollHeight: feedScrollEl.scrollHeight,
+      wasVisible: true,
+    };
+  }, [
+    isVisible,
+    isReversedBoardList,
+    scrollKey,
+    feedScrollEl,
+    requiresOver18,
+    selectedCategory,
+    displayedArticles,
+    loadingMore,
   ]);
 
   const isGroupedHotView = isHotFeed && settings.hotFeedLayout === 'by-board';
@@ -1434,16 +1796,49 @@ export function ArticleList({
     onSearch(searchInput.trim());
   };
 
-  const handleClearSearch = () => {
+  const handleClearSearch = useCallback(() => {
     if (isHotFeed) {
       setLocalHotFilter('');
       setSearchOpen(false);
       return;
     }
     setSearchInput('');
-    onSearch('');
+    if (activeQueryRef.current) {
+      onSearch('');
+    }
     setSearchOpen(false);
-  };
+  }, [isHotFeed, onSearch]);
+
+  // Escape closes open search input & clears transient filter
+  useEffect(() => {
+    if (!isVisible || !searchOpen || actionSheetArticle !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      handleClearSearch();
+      searchInputRef.current?.blur();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isVisible, searchOpen, actionSheetArticle, handleClearSearch]);
+
+  const handleOpenHotGroupBoard = useCallback(
+    (targetBoard: string) => {
+      if (onOpenBoard) {
+        onOpenBoard(targetBoard);
+      } else {
+        onSearch('', targetBoard);
+      }
+    },
+    [onOpenBoard, onSearch],
+  );
+
+  const handleToggleHotGroupExpand = useCallback((groupKey: string) => {
+    setExpandedHotGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  }, []);
 
   const fav = !isHotFeed && isFavorite(board);
   const hotTimeWindowLabel = hotTimeWindow === '6h' ? '6h' : hotTimeWindow === '24h' ? '24h' : '3天';
@@ -1475,49 +1870,30 @@ export function ArticleList({
       <div className="pt-safe relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {showBackButton ? (
-              !isHotFeed && (
-                <button
-                  type="button"
-                  onClick={onOpenBoardsDrawer}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
-                  title="返回看板列表"
-                  aria-label="返回看板列表"
-                >
-                  <ArrowLeft className="h-4.5 w-4.5" />
-                </button>
-              )
-            ) : (
-              showMenuButton && (
-                <>
-                  {!isHotFeed && (
-                    <button
-                      type="button"
-                      onClick={onOpenBoardsDrawer}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:hidden"
-                      title="返回看板列表"
-                      aria-label="返回看板列表"
-                    >
-                      <ArrowLeft className="h-4.5 w-4.5" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onOpenBoardsDrawer}
-                    className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:flex xl:hidden"
-                    title="切換看板"
-                    aria-label="切換看板"
-                  >
-                    <Menu className="h-4.5 w-4.5" />
-                  </button>
-                </>
-              )
+            {showBackButton && !isHotFeed && (
+              <button
+                type="button"
+                onClick={onOpenBoardsDrawer}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                title="返回看板列表"
+                aria-label="返回看板列表"
+              >
+                <ArrowLeft className="h-4.5 w-4.5" />
+              </button>
             )}
             <button
               type="button"
-              onClick={() => feedScrollEl?.scrollTo({ top: 0, behavior: 'smooth' })}
+              onClick={() => {
+                if (!feedScrollEl) return;
+                const targetTop = isReversedBoardList ? feedScrollEl.scrollHeight : 0;
+                if (typeof feedScrollEl.scrollTo === 'function') {
+                  feedScrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+                } else {
+                  feedScrollEl.scrollTop = targetTop;
+                }
+              }}
               className="min-w-0 flex-1 text-left"
-              title="點擊回到頂部"
+              title={isReversedBoardList ? '點擊回到最新文章' : '點擊回到頂部'}
             >
               <div className="flex items-center gap-1.5">
                 {isHotFeed && <Flame className="h-4 w-4 shrink-0 text-rose-400" />}
@@ -1565,17 +1941,6 @@ export function ArticleList({
                 ))}
               </div>
             )}
-            {!isHotFeed && onOpenHotFeed && (
-              <button
-                type="button"
-                onClick={onOpenHotFeed}
-                title="檢視全站熱門文章"
-                aria-label="檢視全站熱門文章"
-                className="hidden h-9 w-9 items-center justify-center rounded-xl text-rose-400 transition active:scale-95 hover:bg-rose-500/12 md:flex xl:hidden"
-              >
-                <Flame className="h-4 w-4" />
-              </button>
-            )}
             {!isHotFeed && onComposePost && (
               <button
                 type="button"
@@ -1618,7 +1983,9 @@ export function ArticleList({
               onClick={onRefresh}
               title="重新整理文章列表 (r)"
               aria-label="重新整理文章列表"
-              className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
+              className={`${
+                isReversedBoardList ? 'flex' : 'hidden sm:flex'
+              } h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]`}
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -1712,6 +2079,14 @@ export function ArticleList({
                   onChange={(e) =>
                     isHotFeed ? setLocalHotFilter(e.target.value) : setSearchInput(e.target.value)
                   }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleClearSearch();
+                      searchInputRef.current?.blur();
+                    }
+                  }}
                   placeholder={
                     isHotFeed
                       ? '篩選熱門文章，或貼上 #AID (看板) / 網址...'
@@ -1865,13 +2240,35 @@ export function ArticleList({
         )}
         <div
           ref={setFeedScrollEl}
-          style={{ overflowAnchor: 'auto' }}
+          data-testid="article-list-scroll"
+          style={{ overflowAnchor: isReversedBoardList ? 'none' : 'auto' }}
           onScroll={(e) => {
-            const st = e.currentTarget.scrollTop;
-            if (isVisible) {
-              scrollPosMapRef.current.set(feedKey, st);
+            const el = e.currentTarget;
+            const st = el.scrollTop;
+            if (
+              isVisible &&
+              (!isReversedBoardList || reversedInitialSettledKeyRef.current === scrollKey)
+            ) {
+              scrollPosMapRef.current.set(scrollKey, st);
             }
             onScrollTopChange?.(st);
+            if (
+              isReversedBoardList &&
+              isVisible &&
+              hasMore &&
+              !loadingMore &&
+              !loading &&
+              !requiresOver18 &&
+              reversedInitialSettledKeyRef.current === scrollKey &&
+              el.scrollHeight > el.clientHeight + 140 &&
+              st <= 140
+            ) {
+              const token = `${scrollKey}:${visibleArticles.length}`;
+              if (reversedAutoLoadTokenRef.current !== token) {
+                reversedAutoLoadTokenRef.current = token;
+                handleTriggerLoadMore();
+              }
+            }
           }}
           className="flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
         >
@@ -1950,9 +2347,26 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Collapsible Pinned Announcements */}
-        {!requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60">
+        {/* Load Older Pagination Button (TOP in reversed mode) */}
+        {isReversedBoardList && hasMore && articles.length > 0 && (
+          <div data-testid="article-list-load-more" className="p-4 text-center">
+            <button
+              type="button"
+              onClick={handleTriggerLoadMore}
+              disabled={loadingMore}
+              className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
+            >
+              {loadingMore ? '正在載入更舊文章…' : '載入更舊文章'}
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Pinned Announcements (TOP in normal mode) */}
+        {!isReversedBoardList && !requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
+          <div
+            data-testid="pinned-articles-section"
+            className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
+          >
             <button
               type="button"
               onClick={() => setShowPinned((v) => !v)}
@@ -1975,6 +2389,7 @@ export function ArticleList({
                     key={`${art.board}:${art.id}`}
                     article={art}
                     selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    fontSize={settings.fontSize}
                     onSelect={handleSelectRow}
                     onOpenActions={handleOpenActions}
                     onLongPressTouchEnd={handleLongPressTouchEnd}
@@ -2017,103 +2432,39 @@ export function ArticleList({
         {!requiresOver18 && visibleArticles.length > 0 && (
           isGroupedHotView ? (
             <div className="no-touch-callout select-none space-y-3.5 px-3 py-3">
-              {hotBoardGroups.map((group) => {
-                const isExpanded = Boolean(expandedHotGroups[group.key]);
-                const shownArticles = isExpanded
-                  ? group.articles
-                  : group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT);
-                const remainingCount = group.articles.length - HOT_GROUP_INITIAL_LIMIT;
-
-                return (
-                  <section
-                    key={group.key}
-                    data-testid={`hot-board-section-${group.board}`}
-                    className="no-touch-callout select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 px-3.5 py-2">
-                      <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                        <h2 className="shrink-0 text-sm font-bold tracking-tight text-[var(--text-primary)]">
-                          {group.board}
-                        </h2>
-                        {group.title && (
-                          <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
-                            {group.title}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenBoard ? onOpenBoard(group.board) : onSearch('', group.board)
-                        }
-                        className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
-                      >
-                        進入看板 →
-                      </button>
-                    </div>
-
-                    <div className="divide-y divide-[var(--border-subtle)]/50">
-                      {shownArticles.map((art) => {
-                        const rowKey = `${art.board}:${art.id}`;
-                        const selected = selectedArticleKey === rowKey;
-                        const read = isRead(art.board, art.id);
-                        const bookmarked = isBookmarked(art.board, art.id);
-                        const thumbKey = getThumbCacheKey(art.board, art.id);
-                        const thumbUrl =
-                          settings.autoLoadImages && !brokenThumbs[thumbKey]
-                            ? hotThumbs[thumbKey]
-                            : undefined;
-
-                        return (
-                          <ArticleRow
-                            key={rowKey}
-                            article={art}
-                            selected={selected}
-                            read={read}
-                            bookmarked={bookmarked}
-                            isHotFeed={true}
-                            showBoardBadge={false}
-                            compactList={settings.compactList}
-                            fontSize={settings.fontSize}
-                            thumbKey={thumbKey}
-                            thumbUrl={thumbUrl}
-                            onSelect={handleSelectRow}
-                            onOpenActions={handleOpenActions}
-                            onLongPressTouchEnd={handleLongPressTouchEnd}
-                            onThumbError={handleThumbError}
-                          />
-                        );
-                      })}
-                    </div>
-
-                    {remainingCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedHotGroups((prev) => ({
-                            ...prev,
-                            [group.key]: !prev[group.key],
-                          }))
-                        }
-                        className="flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <span>
-                          {isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}
-                        </span>
-                        <ChevronDown
-                          className={`h-3.5 w-3.5 shrink-0 transition-transform ${
-                            isExpanded ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-                    )}
-                  </section>
-                );
-              })}
+              {hotBoardGroups.map((group) => (
+                <HotGroupedSection
+                  key={group.key}
+                  group={group}
+                  isExpanded={Boolean(expandedHotGroups[group.key])}
+                  selectedArticleKey={
+                    selectedArticleKey &&
+                    selectedArticleKey.toLowerCase().startsWith(`${group.key}:`)
+                      ? selectedArticleKey
+                      : null
+                  }
+                  isRead={isRead}
+                  isBookmarked={isBookmarked}
+                  compactList={settings.compactList}
+                  fontSize={settings.fontSize}
+                  autoLoadImages={settings.autoLoadImages}
+                  hotThumbs={hotThumbs}
+                  brokenThumbs={brokenThumbs}
+                  onOpenBoard={handleOpenHotGroupBoard}
+                  onToggleExpand={handleToggleHotGroupExpand}
+                  onSelect={handleSelectRow}
+                  onOpenActions={handleOpenActions}
+                  onLongPressTouchEnd={handleLongPressTouchEnd}
+                  onThumbError={handleThumbError}
+                />
+              ))}
             </div>
           ) : (
-            <div className="no-touch-callout select-none divide-y divide-[var(--border-subtle)]">
-              {visibleArticles.map((art) => {
+            <div
+              data-testid="article-list-items"
+              className="no-touch-callout select-none divide-y divide-[var(--border-subtle)]"
+            >
+              {displayedArticles.map((art) => {
                 const rowKey = `${art.board}:${art.id}`;
                 const selected = selectedArticleKey === rowKey;
                 const read = isRead(art.board, art.id);
@@ -2132,6 +2483,7 @@ export function ArticleList({
                     read={read}
                     bookmarked={bookmarked}
                     isHotFeed={isHotFeed}
+                    disableContentVisibility={isReversedBoardList}
                     compactList={settings.compactList}
                     fontSize={settings.fontSize}
                     thumbKey={thumbKey}
@@ -2198,16 +2550,59 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Load Older Pagination Button + Infinite Scroll Sentinel */}
-        {hasMore && articles.length > 0 && (
-          <div ref={loadMoreSentinelRef} className="p-4 text-center">
+        {/* Collapsible Pinned Announcements (BOTTOM in reversed mode — classic PTT 置底公告) */}
+        {isReversedBoardList && !requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
+          <div
+            data-testid="pinned-articles-section"
+            className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
+          >
             <button
               type="button"
-              onClick={onLoadMore}
+              onClick={() => setShowPinned((v) => !v)}
+              className="flex min-h-[2.5rem] w-full items-center justify-between px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Pin className="h-3.5 w-3.5 text-amber-400" />
+                置底公告（{pinnedArticles.length}）
+              </span>
+              {showPinned ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+            </button>
+            {showPinned && (
+              <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                {pinnedArticles.map((art) => (
+                  <PinnedArticleRow
+                    key={`${art.board}:${art.id}`}
+                    article={art}
+                    selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    fontSize={settings.fontSize}
+                    onSelect={handleSelectRow}
+                    onOpenActions={handleOpenActions}
+                    onLongPressTouchEnd={handleLongPressTouchEnd}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Load Older Pagination Button + Infinite Scroll Sentinel (BOTTOM in normal mode) */}
+        {!isReversedBoardList && hasMore && articles.length > 0 && (
+          <div
+            ref={loadMoreSentinelRef}
+            data-testid="article-list-load-more"
+            className="p-4 text-center"
+          >
+            <button
+              type="button"
+              onClick={handleTriggerLoadMore}
               disabled={loadingMore}
               className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
             >
-              {loadingMore ? '正在載入更早文章...' : '載入更早的文章'}
+              {loadingMore ? '正在載入更舊文章…' : '載入更舊文章'}
             </button>
           </div>
         )}

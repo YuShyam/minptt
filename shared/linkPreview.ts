@@ -131,7 +131,7 @@ export function isBlockedIpAddress(ip: string): boolean {
   }
 
   const v6 = parseIPv6Bytes(trimmed);
-  if (!v6) return false;
+  if (!v6) return true;
 
   // :: (unspecified) and ::1 (loopback)
   let prefixZero15 = true;

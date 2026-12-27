@@ -6,6 +6,7 @@ import type {
   PushItem,
 } from '../../shared/types';
 import { isValidArticleId, isValidBoardName } from '../../shared/aid';
+import { LruTtlCache } from '../../shared/ttlCache';
 import {
   appendCacheBuster,
   appendPushesToArticleDetail,
@@ -77,11 +78,6 @@ export function getStaleHotBoards(): BoardInfo[] {
   return swrRead<BoardInfo[]>(SWR_HOT_BOARDS_KEY) ?? [];
 }
 
-interface CacheEntry<T> {
-  value: T;
-  expiresAt: number;
-}
-
 interface NativeArticlePollingSession {
   pollUrl: string;
   longPollUrl: string;
@@ -93,20 +89,44 @@ interface NativeArticlePollingSession {
   updatedAt: number;
 }
 
-const nativeCache = new Map<string, CacheEntry<unknown>>();
+const nativeCache = new LruTtlCache<string, unknown>({ maxEntries: 120 });
 const nativePollingSessions = new Map<string, NativeArticlePollingSession>();
 const MAX_NATIVE_POLLING_SESSIONS = 120;
+const NATIVE_POLLING_SESSION_IDLE_TTL_MS = 20 * 60_000;
 
 function getNativePollingKey(board: string, cleanId: string): string {
   return `${board.toLowerCase()}:${cleanId}`;
 }
 
-function setNativePollingSession(key: string, session: NativeArticlePollingSession): void {
-  if (nativePollingSessions.size >= MAX_NATIVE_POLLING_SESSIONS && !nativePollingSessions.has(key)) {
-    const oldest = nativePollingSessions.keys().next().value;
-    if (oldest) nativePollingSessions.delete(oldest);
+function pruneNativePollingSessions(now = Date.now()): void {
+  for (const [key, session] of nativePollingSessions) {
+    if (now - session.updatedAt > NATIVE_POLLING_SESSION_IDLE_TTL_MS) {
+      nativePollingSessions.delete(key);
+    }
   }
+}
+
+function getNativePollingSession(key: string): NativeArticlePollingSession | undefined {
+  const session = nativePollingSessions.get(key);
+  if (!session) return undefined;
+  const now = Date.now();
+  if (now - session.updatedAt > NATIVE_POLLING_SESSION_IDLE_TTL_MS) {
+    nativePollingSessions.delete(key);
+    return undefined;
+  }
+  return session;
+}
+
+function setNativePollingSession(key: string, session: NativeArticlePollingSession): void {
+  const now = Date.now();
+  pruneNativePollingSessions(now);
+  nativePollingSessions.delete(key);
   nativePollingSessions.set(key, session);
+  while (nativePollingSessions.size > MAX_NATIVE_POLLING_SESSIONS) {
+    const oldest = nativePollingSessions.keys().next().value;
+    if (!oldest) break;
+    nativePollingSessions.delete(oldest);
+  }
 }
 
 export function clearPttApiCacheForTests(): void {
@@ -116,21 +136,12 @@ export function clearPttApiCacheForTests(): void {
 }
 
 function cacheGet<T>(key: string): T | null {
-  const entry = nativeCache.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    nativeCache.delete(key);
-    return null;
-  }
-  return entry.value as T;
+  const value = nativeCache.get(key);
+  return value === undefined ? null : (value as T);
 }
 
 function cacheSet<T>(key: string, value: T, ttlMs: number): void {
-  if (nativeCache.size >= 120) {
-    const oldest = nativeCache.keys().next().value;
-    if (oldest) nativeCache.delete(oldest);
-  }
-  nativeCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  nativeCache.set(key, value, ttlMs);
 }
 
 function countArticleInlineReplies(detail: ArticleDetail): number {
@@ -170,7 +181,7 @@ export function syncCachedArticleDetail(detail: ArticleDetail, over18: boolean):
   }
 
   const sessionKey = getNativePollingKey(detail.board, cleanId);
-  const session = nativePollingSessions.get(sessionKey);
+  const session = getNativePollingSession(sessionKey);
   if (session && isArticleDetailAtLeastAsFresh(detail, session.hydratedDetail)) {
     session.hydratedDetail = detail;
     session.updatedAt = Date.now();
@@ -487,7 +498,7 @@ export async function fetchArticleDetail(params: {
     if (status === 404) throw new Error('文章不存在或已被刪除');
     if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
 
-    const prevSession = nativePollingSessions.get(sessionKey);
+    const prevSession = getNativePollingSession(sessionKey);
     const preParsed = parseArticleDom(body, board, cleanId, over18);
     if (preParsed.requiresOver18) {
       return preParsed;
@@ -625,10 +636,11 @@ export async function pollArticlePushesOnce(params: {
 
   if (isNativeApp()) {
     const sessionKey = getNativePollingKey(board, cleanId);
-    const session = nativePollingSessions.get(sessionKey);
+    const session = getNativePollingSession(sessionKey);
     if (!session) {
       return { status: 'idle' };
     }
+    session.updatedAt = Date.now();
 
     const useCursor = longPoll && Boolean(session.lastModified);
     let lpRes: { status: number; body: string; lastModified: string | null; etag: string | null };
@@ -756,22 +768,39 @@ export async function pollArticlePushesOnce(params: {
       return { status: 'idle' };
     }
 
+    let addedPushes = pushes;
+    let addedMedia = media;
+    let totalPushes = basePushCount + pushes.length;
+
     if (prevDetail) {
-      const updatedDetail =
-        prevDetail.pushes.length > 0
-          ? mergeBbsTailPushes(prevDetail, pushes).detail
-          : appendPushesToArticleDetail(prevDetail, pushes, media);
+      let updatedDetail: ArticleDetail;
+      let updatedInlineReplies = 0;
+      if (prevDetail.pushes.length > 0) {
+        const merged = mergeBbsTailPushes(prevDetail, pushes);
+        updatedDetail = merged.detail;
+        updatedInlineReplies = merged.updatedInlineReplies;
+        addedPushes = merged.addedCount > 0 ? updatedDetail.pushes.slice(basePushCount) : [];
+        addedMedia = updatedDetail.media.slice(prevDetail.media.length);
+      } else {
+        updatedDetail = appendPushesToArticleDetail(prevDetail, pushes, media);
+        addedPushes = updatedDetail.pushes.slice(basePushCount);
+        addedMedia = updatedDetail.media.slice(prevDetail.media.length);
+      }
       session.hydratedDetail = updatedDetail;
       const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
       cacheSet(`native:article:${path}:over18=${over18 ? 1 : 0}`, updatedDetail, 15_000);
+      totalPushes = updatedDetail.pushes.length;
+      if (addedPushes.length === 0) {
+        return updatedInlineReplies > 0 ? { status: 'refetch' } : { status: 'idle' };
+      }
     }
 
     return {
       status: 'updated',
       basePushCount,
-      pushes,
-      media,
-      totalPushes: basePushCount + pushes.length,
+      pushes: addedPushes,
+      media: addedMedia,
+      totalPushes,
     };
   }
 

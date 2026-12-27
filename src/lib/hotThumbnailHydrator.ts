@@ -1,15 +1,14 @@
 import type { ArticleDetail, ArticleSummary } from '../../shared/types';
+import { LruTtlCache } from '../../shared/ttlCache';
 import { fetchArticlePreviewDetail } from '../api/pttApi';
-
-interface ThumbCacheEntry {
-  url: string | null;
-  expiresAt: number;
-}
 
 const THUMB_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 240;
 const DEFAULT_BATCH_DELAY_MS = 60;
-const thumbCache = new Map<string, ThumbCacheEntry>();
+const thumbCache = new LruTtlCache<string, string | null>({
+  maxEntries: MAX_CACHE_ENTRIES,
+  defaultTtlMs: THUMB_TTL_MS,
+});
 const inFlightFetches = new Map<string, Promise<string | null | undefined>>();
 
 export function clearThumbnailCache(): void {
@@ -22,23 +21,11 @@ export function getThumbCacheKey(board: string, articleId: string): string {
 }
 
 export function getCachedThumbnail(board: string, articleId: string): string | null | undefined {
-  const key = getThumbCacheKey(board, articleId);
-  const entry = thumbCache.get(key);
-  if (!entry) return undefined;
-  if (Date.now() > entry.expiresAt) {
-    thumbCache.delete(key);
-    return undefined;
-  }
-  return entry.url;
+  return thumbCache.get(getThumbCacheKey(board, articleId));
 }
 
 function setCachedThumbnail(board: string, articleId: string, url: string | null): void {
-  const key = getThumbCacheKey(board, articleId);
-  if (thumbCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = thumbCache.keys().next().value;
-    if (oldest) thumbCache.delete(oldest);
-  }
-  thumbCache.set(key, { url, expiresAt: Date.now() + THUMB_TTL_MS });
+  thumbCache.set(getThumbCacheKey(board, articleId), url);
 }
 
 /**

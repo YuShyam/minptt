@@ -421,4 +421,29 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
       commentCount: 0,
     });
   });
+
+  it('matches OP authorId case-insensitively in both full article and delta parses across DOMParser and Cheerio', () => {
+    const html = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">DemoAuthor (OP)</span></div>
+        Body
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">demoauthor</span><span class="push-content">: lower op</span><span class="push-ipdatetime"> 12/27 22:00</span></div>
+        <div class="push"><span class="hl push-tag">→ </span><span class="push-userid">DEMOAUTHOR</span><span class="push-content">: upper op</span><span class="push-ipdatetime"> 12/27 22:01</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">otherUser</span><span class="push-content">: not op</span><span class="push-ipdatetime"> 12/27 22:02</span></div>
+      </div>
+    `;
+    const domArt = parseArticleDom(html, 'Test', 'M.1798372886.A.FE7', true);
+    const serverArt = parseArticle(html, 'Test', 'M.1798372886.A.FE7', true);
+    expect(domArt).toEqual(serverArt);
+    expect(domArt.pushes.map((p) => p.isOp)).toEqual([true, true, false]);
+
+    const deltaHtml = `
+      <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">demoAuthor</span><span class="push-content">: delta mixed case op</span><span class="push-ipdatetime"> 12/27 22:03</span></div>
+      <div class="comment" data-comment-floor="5" data-comment-userid="DEMOAUTHOR"><div class="comment-content">nest op</div></div>
+    `;
+    const domDelta = parsePushDeltaDom(deltaHtml, 'DemoAuthor', 3);
+    const serverDelta = parsePushDelta(deltaHtml, 'DemoAuthor', 3);
+    expect(domDelta).toEqual(serverDelta);
+    expect(domDelta.pushes.map((p) => p.isOp)).toEqual([true, true]);
+  });
 });

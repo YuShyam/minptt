@@ -15,14 +15,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ArticleLine } from '../../../shared/types';
-import { extractShortenableUrls } from '../../../shared/mediaTools';
+import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { fetchArticleDetail } from '../../api/pttApi';
 import { pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
+import { extractEditableBody } from '../../lib/articleEditUtils';
 import { useBackHandler } from '../../lib/backButton';
 import { useKeyboardOpen } from '../../lib/keyboardInset';
 import {
@@ -77,62 +77,88 @@ interface PostComposerModalProps {
 }
 
 const QUICK_CATEGORIES = ['閒聊', '討論', '問題', '心得', '情報', '新聞', '分享'];
-const ORIGIN_META_PREFIXES = ['※ 發信站:', '※ 文章網址:', '※ 編輯:', '※ 轉錄者:'];
 
-function normalizeLineEndings(text: string): string {
-  return text.replace(/\r\n?/g, '\n');
-}
+export { extractEditableBody as extractEditableArticleBody } from '../../lib/articleEditUtils';
 
-function getArticleLinePlainText(line: ArticleLine): string {
-  return line.segments
-    .map((seg) => {
-      if (seg.type === 'text') return seg.text;
-      if (seg.type === 'floorRef') return seg.raw;
-      if (seg.type === 'link') return seg.label;
-      if (seg.type === 'image') return seg.originalUrl || seg.url;
-      return seg.url;
-    })
-    .join('');
-}
+const URL_TOKEN_RE =
+  /https?:\/\/[^\s<>"'\u3000\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]+/gi;
 
-function findOriginFooterStartIndex(plainLines: string[]): number {
-  let idx = plainLines.length - 1;
-  while (idx >= 0 && plainLines[idx].trim() === '') {
-    idx--;
-  }
-  let footerStart = -1;
-  while (idx >= 0) {
-    const trimmed = plainLines[idx].trim();
-    if (ORIGIN_META_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
-      footerStart = idx;
-      idx--;
+function stripTrailingPunct(raw: string): string {
+  let url = raw;
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if ('.,;:!?'.includes(last)) {
+      url = url.slice(0, -1);
       continue;
+    }
+    if (last === ')') {
+      const opens = (url.match(/\(/g) ?? []).length;
+      const closes = (url.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    if (last === ']') {
+      const opens = (url.match(/\[/g) ?? []).length;
+      const closes = (url.match(/\]/g) ?? []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
     }
     break;
   }
-  if (footerStart < 0) return -1;
-  if (footerStart > 0 && plainLines[footerStart - 1].trim() === '--') {
-    footerStart--;
-  }
-  return footerStart;
+  return url;
 }
 
-/**
- * Extracts editable body text from parsed `ArticleLine[]`, stripping only PTT's
- * trailing origin footer (`--` + `※ 發信站:` / `※ 文章網址:` / `※ 編輯:`) so editing
- * preserves existing origin metadata and pushes cleanly without duplicating them.
- */
-export function extractEditableArticleBody(lines: ArticleLine[]): string {
-  const plainLines = lines.map(getArticleLinePlainText);
-  const footerStart = findOriginFooterStartIndex(plainLines);
-  if (footerStart < 0) {
-    return plainLines.join('\n');
+function deriveUrlReplacements(sourceText: string, shortenedText: string): Map<string, string> {
+  const replacements = new Map<string, string>();
+  if (!sourceText || !shortenedText || sourceText === shortenedText) {
+    return replacements;
   }
-  const bodyLines = plainLines.slice(0, footerStart);
-  while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
-    bodyLines.pop();
+  const srcMatches: Array<{ start: number; end: number; clean: string }> = [];
+  URL_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = URL_TOKEN_RE.exec(sourceText)) !== null) {
+    const clean = stripTrailingPunct(m[0]);
+    if (!clean) continue;
+    srcMatches.push({ start: m.index, end: m.index + clean.length, clean });
   }
-  return bodyLines.join('\n');
+  if (srcMatches.length === 0) return replacements;
+
+  let srcPos = 0;
+  let resPos = 0;
+  for (const item of srcMatches) {
+    const gap = sourceText.slice(srcPos, item.start);
+    if (!shortenedText.startsWith(gap, resPos)) {
+      return new Map();
+    }
+    resPos += gap.length;
+    URL_TOKEN_RE.lastIndex = resPos;
+    const resMatch = URL_TOKEN_RE.exec(shortenedText);
+    if (!resMatch || resMatch.index !== resPos) {
+      return new Map();
+    }
+    const resClean = stripTrailingPunct(resMatch[0]);
+    if (!resClean) {
+      return new Map();
+    }
+    if (resClean !== item.clean) {
+      replacements.set(item.clean, resClean);
+    }
+    srcPos = item.end;
+    resPos += resClean.length;
+  }
+  const tail = sourceText.slice(srcPos);
+  if (shortenedText.slice(resPos) !== tail) {
+    return new Map();
+  }
+  return replacements;
+}
+
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
 }
 
 interface DraftPayload {
@@ -383,7 +409,7 @@ export function PostComposerModal({
     })
       .then((detail) => {
         if (controller.signal.aborted) return;
-        const extracted = normalizeLineEndings(extractEditableArticleBody(detail.lines));
+        const extracted = normalizeLineEndings(extractEditableBody(detail.lines));
         setLoadedOriginalBody(extracted);
         if (!restoredEditDraftBodyRef.current) {
           setBody(extracted);
@@ -766,17 +792,46 @@ export function PostComposerModal({
       const result = await shortenUrlsInText(sourceText);
       if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
       if (result.shortenedCount > 0) {
-        skipFlushOnUnmountRef.current = false;
-        bodyRef.current = result.text;
-        setBody(result.text);
-        if (result.failedCount > 0) {
-          showMediaFeedback(
-            'info',
-            `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
-            4000,
-          );
+        const liveBody = bodyRef.current;
+        if (liveBody === sourceText) {
+          skipFlushOnUnmountRef.current = false;
+          bodyRef.current = result.text;
+          setBody(result.text);
+          if (result.failedCount > 0) {
+            showMediaFeedback(
+              'info',
+              `已縮短 ${result.shortenedCount} 個網址（${result.failedCount} 個失敗）`,
+              4000,
+            );
+          } else {
+            showMediaFeedback('success', `已縮短 ${result.shortenedCount} 個網址`, 3000);
+          }
         } else {
-          showMediaFeedback('success', `已縮短 ${result.shortenedCount} 個網址`, 3000);
+          const replacements = deriveUrlReplacements(sourceText, result.text);
+          const mergedText = replaceUrlsInText(liveBody, replacements);
+          if (mergedText !== liveBody) {
+            let appliedCount = 0;
+            for (const [origUrl, shortUrl] of replacements) {
+              if (replaceUrlsInText(liveBody, new Map([[origUrl, shortUrl]])) !== liveBody) {
+                appliedCount += 1;
+              }
+            }
+            const displayCount = appliedCount > 0 ? appliedCount : result.shortenedCount;
+            skipFlushOnUnmountRef.current = false;
+            bodyRef.current = mergedText;
+            setBody(mergedText);
+            if (result.failedCount > 0) {
+              showMediaFeedback(
+                'info',
+                `已縮短 ${displayCount} 個網址（${result.failedCount} 個失敗）`,
+                4000,
+              );
+            } else {
+              showMediaFeedback('success', `已縮短 ${displayCount} 個網址`, 3000);
+            }
+          } else {
+            showMediaFeedback('info', '內文已變更，略過套用縮網址', 3500);
+          }
         }
       } else if (result.failedCount > 0) {
         showMediaFeedback('error', `縮網址失敗（${result.failedCount} 個網址無法縮短）`);
@@ -830,22 +885,25 @@ export function PostComposerModal({
       >
         {/* Sticky Top Header Wrapper (keeps Top Bar pinned right below Dynamic Island / status bar) */}
         <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] sm:pt-0">
-          {/* Mobile Swipe-Down Grabber (hidden while software keyboard is open) */}
-          {!keyboardOpen && (
-            <div
-              {...sheetSwipe.handleProps}
-              data-sheet-grabber="true"
-              className="flex w-full shrink-0 cursor-grab items-center justify-center pt-2.5 pb-1.5 touch-none active:cursor-grabbing sm:hidden"
-            >
-              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-            </div>
-          )}
+          {/* Mobile Swipe-Down Grabber (kept mounted with fixed height so keyboard open never shifts header) */}
+          <div
+            {...(keyboardOpen ? {} : sheetSwipe.handleProps)}
+            data-sheet-grabber={keyboardOpen ? undefined : 'true'}
+            aria-hidden={keyboardOpen ? 'true' : undefined}
+            className={`flex w-full shrink-0 items-center justify-center pt-2.5 pb-1.5 sm:hidden ${
+              keyboardOpen
+                ? 'pointer-events-none opacity-0'
+                : 'cursor-grab touch-none active:cursor-grabbing'
+            }`}
+          >
+            <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+          </div>
 
           {/* Top Bar */}
           <div
             {...(keyboardOpen ? {} : sheetSwipe.handleProps)}
-            className={`flex shrink-0 items-center justify-between gap-2 px-3.5 select-none sm:py-2.5 ${
-              keyboardOpen ? 'py-2' : 'cursor-grab pt-0.5 pb-2.5 active:cursor-grabbing'
+            className={`flex shrink-0 items-center justify-between gap-2 px-3.5 pt-0.5 pb-2.5 select-none sm:py-2.5 ${
+              keyboardOpen ? '' : 'cursor-grab active:cursor-grabbing'
             }`}
           >
           <div className="flex min-w-0 items-center gap-2">

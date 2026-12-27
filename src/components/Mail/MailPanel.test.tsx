@@ -474,3 +474,308 @@ describe('MailPanel strict on-demand connection (no implicit background auto-rec
     view.unmount();
   });
 });
+
+function setNativeControlValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error handling', () => {
+  beforeEach(() => {
+    const mem = createMemoryStorage();
+    vi.stubGlobal('localStorage', mem);
+    Object.defineProperty(window, 'localStorage', { value: mem, configurable: true });
+    clearAllBackHandlers();
+    mocks.cachedMails = [];
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.fetchMailList.mockReset();
+    mocks.fetchMailList.mockResolvedValue([]);
+    mocks.fetchOlderMails.mockReset();
+    mocks.fetchOlderMails.mockResolvedValue([]);
+    mocks.fetchMailDetail.mockReset();
+    mocks.sendMail.mockReset();
+    mocks.sendMail.mockResolvedValue(undefined);
+    mocks.deleteMail.mockReset();
+    mocks.deleteMail.mockResolvedValue(undefined);
+    mocks.reconnectNow.mockReset();
+    mocks.reconnectNow.mockResolvedValue(true);
+    mocks.bbsSnapshot = {
+      status: 'logged_in',
+      statusMessage: '已登入',
+      username: 'cmturtle',
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['cmturtle'],
+      isBusy: false,
+      lastError: null,
+    };
+  });
+
+  afterEach(() => {
+    clearAllBackHandlers();
+    vi.unstubAllGlobals();
+  });
+
+  it('adds no-touch-callout select-none on inbox rows and uses keyboard-inset-overlay on compose modal', async () => {
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(10, '問候信件', true)]);
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const mailRow = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('問候信件'),
+    ) as HTMLButtonElement;
+    expect(mailRow).toBeTruthy();
+    expect(mailRow.className).toContain('no-touch-callout');
+    expect(mailRow.className).toContain('select-none');
+
+    // Open compose sheet -> uses fixed inset-x-0 top-0 keyboard-inset-overlay (never fixed inset-0)
+    const composeBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => composeBtn.click());
+
+    const dialog = view.container.querySelector(
+      '[role="dialog"][aria-label="撰寫站內信"]',
+    ) as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.className).toContain('fixed');
+    expect(dialog.className).toContain('inset-x-0');
+    expect(dialog.className).toContain('top-0');
+    expect(dialog.className).toContain('keyboard-inset-overlay');
+    expect(dialog.className).not.toContain('inset-0');
+
+    view.unmount();
+  });
+
+  it('handleReplyCurrent prefills authorId and Re: subject without doubling Re:, and sends reply', async () => {
+    mocks.fetchMailList.mockResolvedValueOnce([
+      makeMail(12, '週末聚餐邀約', false),
+      makeMail(11, 'Re: 已經回覆過的主旨', false),
+    ]);
+    mocks.fetchMailDetail
+      .mockResolvedValueOnce({
+        index: 12,
+        author: 'alice (愛麗絲)',
+        authorId: 'alice',
+        title: '週末聚餐邀約',
+        date: '12/27',
+        lines: ['週六晚上七點見！'],
+      })
+      .mockResolvedValueOnce({
+        index: 11,
+        author: 'bob (鮑伯)',
+        authorId: 'bob',
+        title: 'Re: 已經回覆過的主旨',
+        date: '12/27',
+        lines: ['收到，沒問題'],
+      });
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Open mail #12 -> click 回覆 -> prefills to='alice' and subject='Re: 週末聚餐邀約'
+    const row12 = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('週末聚餐邀約'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      row12.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const replyBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '回覆',
+    ) as HTMLButtonElement;
+    act(() => replyBtn.click());
+
+    const dialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    const toInput = dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement;
+    const subjectInput = dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement;
+    const bodyInput = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    expect(toInput.value).toBe('alice');
+    expect(subjectInput.value).toBe('Re: 週末聚餐邀約');
+
+    act(() => setNativeControlValue(bodyInput, '好喔，準時到！'));
+    await act(async () => {
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.sendMail).toHaveBeenCalledWith({
+      to: 'alice',
+      subject: 'Re: 週末聚餐邀約',
+      body: '好喔，準時到！',
+      saveCopy: false,
+    });
+    // Compose sheet closes cleanly after successful send
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    // 2. Back to inbox -> open mail #11 (already Re:) -> click 回覆 -> does NOT double Re:
+    const backBtn = view.container.querySelector('button[aria-label="返回收件匣"]') as HTMLButtonElement;
+    act(() => backBtn.click());
+
+    const row11 = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('已經回覆過的主旨'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      row11.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const replyBtn2 = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '回覆',
+    ) as HTMLButtonElement;
+    act(() => replyBtn2.click());
+
+    const dialog2 = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    const toInput2 = dialog2.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement;
+    const subjectInput2 = dialog2.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement;
+    expect(toInput2.value).toBe('bob');
+    expect(subjectInput2.value).toBe('Re: 已經回覆過的主旨');
+
+    view.unmount();
+  });
+
+  it('handles composePrefill handoff when signed in and redirects to login when logged out', async () => {
+    const onOpenLogin = vi.fn();
+    const onConsumePrefill = vi.fn();
+
+    // 1. Signed-in handoff opens compose dialog prefilled & consumes prefill
+    const view = renderMailPanel(
+      <MailPanel
+        onOpenLogin={onOpenLogin}
+        composePrefill={{ to: 'pushUser', subject: '關於推文', nonce: 1 }}
+        onConsumePrefill={onConsumePrefill}
+      />,
+    );
+
+    const dialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    expect(dialog).not.toBeNull();
+    expect((dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('pushUser');
+    expect((dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement).value).toBe('關於推文');
+    expect(onConsumePrefill).toHaveBeenCalledTimes(1);
+    expect(onOpenLogin).not.toHaveBeenCalled();
+    view.unmount();
+
+    // 2. Logged-out handoff consumes prefill and opens login modal instead of compose
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    const onOpenLogin2 = vi.fn();
+    const onConsumePrefill2 = vi.fn();
+    const view2 = renderMailPanel(
+      <MailPanel
+        onOpenLogin={onOpenLogin2}
+        composePrefill={{ to: 'pushUser', subject: '測試', nonce: 2 }}
+        onConsumePrefill={onConsumePrefill2}
+      />,
+    );
+
+    expect(view2.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+    expect(onConsumePrefill2).toHaveBeenCalledTimes(1);
+    expect(onOpenLogin2).toHaveBeenCalledTimes(1);
+    view2.unmount();
+  });
+
+  it('displays sendMail and deleteMail errors cleanly without losing draft or inbox state', async () => {
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(20, '重要站內信', false)]);
+    mocks.fetchMailDetail.mockResolvedValueOnce({
+      index: 20,
+      author: 'sender1',
+      authorId: 'sender1',
+      title: '重要站內信',
+      date: '12/27',
+      lines: ['重要內容'],
+    });
+    mocks.sendMail.mockRejectedValueOnce(new Error('查無此收件人'));
+    mocks.deleteMail.mockRejectedValueOnce(new Error('刪除逾時，請重試'));
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. sendMail failure keeps compose dialog open with error banner & preserves body
+    const composeBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => composeBtn.click());
+
+    const dialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    act(() => {
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement, 'ghostUser');
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement, '測試主旨');
+      setNativeControlValue(dialog.querySelector('textarea') as HTMLTextAreaElement, '保留的草稿內文');
+    });
+
+    await act(async () => {
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).not.toBeNull();
+    expect(dialog.textContent).toContain('查無此收件人');
+    expect((dialog.querySelector('textarea') as HTMLTextAreaElement).value).toBe('保留的草稿內文');
+
+    // Discard draft to close compose
+    const closeComposeBtn = dialog.querySelector('button[aria-label="關閉撰寫站內信"]') as HTMLButtonElement;
+    act(() => closeComposeBtn.click());
+    const discardBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('放棄草稿'),
+    ) as HTMLButtonElement;
+    act(() => discardBtn.click());
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    // 2. deleteMail failure displays error inside mail reader and keeps mail in inbox
+    const mailRow = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重要站內信'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      mailRow.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const delBtn = view.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement;
+    act(() => delBtn.click());
+    const confirmDelBtn = view.container.querySelector('button[aria-label="確認刪除此封信件"]') as HTMLButtonElement;
+    await act(async () => {
+      confirmDelBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(view.container.textContent).toContain('刪除逾時，請重試');
+
+    // Returning to inbox still shows the mail (was NOT optimistically dropped on failure)
+    const backBtn = view.container.querySelector('button[aria-label="返回收件匣"]') as HTMLButtonElement;
+    act(() => backBtn.click());
+    expect(view.container.textContent).toContain('重要站內信');
+
+    view.unmount();
+  });
+});

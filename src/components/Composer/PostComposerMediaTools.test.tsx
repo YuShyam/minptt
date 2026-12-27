@@ -376,4 +376,108 @@ describe('PostComposerModal media tools (Image Upload & URL Shortener)', () => {
 
     unmount();
   });
+
+  it('preserves newly typed text when user keeps typing while URL shortening is in flight', async () => {
+    const longUrl = 'https://example.com/very/long/article/path?ref=concurrent-edit-12345';
+    const shortUrl = 'https://is.gd/live99';
+    let resolveShorten!: (res: {
+      text: string;
+      shortenedCount: number;
+      failedCount: number;
+    }) => void;
+    mocks.shortenUrlsInText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveShorten = resolve;
+        }),
+    );
+
+    const { container, unmount } = renderComposer();
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    const shortenBtn = container.querySelector(
+      '[data-testid="composer-shorten-url-btn"]',
+    ) as HTMLButtonElement;
+
+    act(() => {
+      setNativeTextareaValue(textarea, `原始草稿 ${longUrl}`);
+    });
+
+    // Start shortening while keeping textarea editable
+    act(() => {
+      shortenBtn.click();
+    });
+    expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
+
+    // User continues typing before shortening resolves
+    act(() => {
+      setNativeTextareaValue(textarea, `原始草稿 ${longUrl}\n這段是後來補打的重要內容`);
+    });
+
+    await act(async () => {
+      resolveShorten({
+        text: `原始草稿 ${shortUrl}`,
+        shortenedCount: 1,
+        failedCount: 0,
+      });
+      await Promise.resolve();
+    });
+
+    expect(textarea.value).toBe(`原始草稿 ${shortUrl}\n這段是後來補打的重要內容`);
+    expect(
+      container.querySelector('[data-testid="composer-media-feedback"]')?.textContent,
+    ).toContain('已縮短 1 個網址');
+
+    unmount();
+  });
+
+  it('skips overwriting and shows honest info notice if user edits away the URL while shortening is in flight', async () => {
+    const longUrl = 'https://example.com/very/long/article/path?ref=removed-mid-flight-12345';
+    const shortUrl = 'https://is.gd/gone99';
+    let resolveShorten!: (res: {
+      text: string;
+      shortenedCount: number;
+      failedCount: number;
+    }) => void;
+    mocks.shortenUrlsInText.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveShorten = resolve;
+        }),
+    );
+
+    const { container, unmount } = renderComposer();
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    const shortenBtn = container.querySelector(
+      '[data-testid="composer-shorten-url-btn"]',
+    ) as HTMLButtonElement;
+
+    act(() => {
+      setNativeTextareaValue(textarea, `先貼連結 ${longUrl}`);
+    });
+
+    act(() => {
+      shortenBtn.click();
+    });
+
+    // User deletes the URL and writes brand new text before shortening resolves
+    act(() => {
+      setNativeTextareaValue(textarea, '改寫成完全不同的內容，不要被舊結果蓋掉');
+    });
+
+    await act(async () => {
+      resolveShorten({
+        text: `先貼連結 ${shortUrl}`,
+        shortenedCount: 1,
+        failedCount: 0,
+      });
+      await Promise.resolve();
+    });
+
+    expect(textarea.value).toBe('改寫成完全不同的內容，不要被舊結果蓋掉');
+    const feedback = container.querySelector('[data-testid="composer-media-feedback"]');
+    expect(feedback?.textContent).toContain('內文已變更，略過套用縮網址');
+    expect(feedback?.textContent).not.toContain('已縮短');
+
+    unmount();
+  });
 });

@@ -745,7 +745,13 @@ public class PttNativePlugin extends Plugin {
             if (c <= 0x20 || c == 0x7f) return false;
         }
         HttpUrl parsed = HttpUrl.parse(trimmed);
-        return parsed != null && "https".equalsIgnoreCase(parsed.scheme()) && !parsed.host().isEmpty();
+        if (parsed == null || !"https".equalsIgnoreCase(parsed.scheme())) {
+            return false;
+        }
+        if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) {
+            return false;
+        }
+        return isAllowedLinkPreviewUrl(parsed);
     }
 
     private static String sanitizeUploadFilename(@Nullable String raw, @NonNull String ext) {
@@ -1445,8 +1451,6 @@ public class PttNativePlugin extends Plugin {
             return;
         }
 
-        closeSocketInternal();
-
         Request request = new Request.Builder()
             .url(url)
             .header("Origin", origin != null ? origin : "https://term.ptt.cc")
@@ -1455,73 +1459,86 @@ public class PttNativePlugin extends Plugin {
 
         final long token;
         final boolean[] terminated = new boolean[] { false };
-        synchronized (wsLock) {
-            token = ++connectionToken;
-            WebSocket ws = WS_CLIENT.newWebSocket(request, new WebSocketListener() {
-                @Override
-                public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
+        WebSocket oldSocket = null;
+        try {
+            synchronized (wsLock) {
+                oldSocket = activeSocket;
+                activeSocket = null;
+                token = ++connectionToken;
+                WebSocket ws = WS_CLIENT.newWebSocket(request, new WebSocketListener() {
+                    @Override
+                    public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                        }
+                        notifyListeners("wsOpen", new JSObject());
                     }
-                    notifyListeners("wsOpen", new JSObject());
-                }
 
-                @Override
-                public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
+                    @Override
+                    public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                        }
+                        JSObject ev = new JSObject();
+                        ev.put("dataBase64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+                        notifyListeners("wsMessage", ev);
                     }
-                    JSObject ev = new JSObject();
-                    ev.put("dataBase64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
-                    notifyListeners("wsMessage", ev);
-                }
 
-                @Override
-                public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
+                    @Override
+                    public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                        }
+                        JSObject ev = new JSObject();
+                        ev.put("dataBase64", Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+                        notifyListeners("wsMessage", ev);
                     }
-                    JSObject ev = new JSObject();
-                    ev.put("dataBase64", Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
-                    notifyListeners("wsMessage", ev);
-                }
 
-                @Override
-                public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
+                    @Override
+                    public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                        }
+                        webSocket.close(1000, null);
                     }
-                    webSocket.close(1000, null);
-                }
 
-                @Override
-                public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
-                        terminated[0] = true;
-                        activeSocket = null;
+                    @Override
+                    public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                            terminated[0] = true;
+                            activeSocket = null;
+                        }
+                        JSObject ev = new JSObject();
+                        ev.put("code", code);
+                        ev.put("reason", reason);
+                        notifyListeners("wsClose", ev);
                     }
-                    JSObject ev = new JSObject();
-                    ev.put("code", code);
-                    ev.put("reason", reason);
-                    notifyListeners("wsClose", ev);
-                }
 
-                @Override
-                public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
-                    synchronized (wsLock) {
-                        if (connectionToken != token || terminated[0]) return;
-                        terminated[0] = true;
-                        activeSocket = null;
+                    @Override
+                    public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
+                        synchronized (wsLock) {
+                            if (connectionToken != token || terminated[0]) return;
+                            terminated[0] = true;
+                            activeSocket = null;
+                        }
+                        JSObject ev = new JSObject();
+                        String errMsg = t.getMessage();
+                        ev.put("message", (errMsg != null && !errMsg.isEmpty()) ? errMsg : t.getClass().getSimpleName());
+                        notifyListeners("wsError", ev);
                     }
-                    JSObject ev = new JSObject();
-                    String errMsg = t.getMessage();
-                    ev.put("message", (errMsg != null && !errMsg.isEmpty()) ? errMsg : t.getClass().getSimpleName());
-                    notifyListeners("wsError", ev);
+                });
+                if (!terminated[0] && connectionToken == token) {
+                    activeSocket = ws;
                 }
-            });
-            if (!terminated[0] && connectionToken == token) {
-                activeSocket = ws;
+            }
+        } finally {
+            if (oldSocket != null) {
+                try {
+                    oldSocket.close(1000, "Client reconnected");
+                } catch (Exception ignored) {
+                    oldSocket.cancel();
+                }
             }
         }
         call.resolve();

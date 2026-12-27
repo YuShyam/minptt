@@ -979,6 +979,7 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     expect(stillSynced.pushes).toHaveLength(1);
 
     // Subsequent Live poll containing both the already-synced push and a brand-new push deduplicates cleanly
+    // and returns ONLY the newly added push and accurate totalPushes
     const pollRes = await pollArticlePushesOnce({
       board: 'Test',
       articleId: 'M.1798303652.A.D8E',
@@ -986,6 +987,15 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
       longPoll: true,
     });
     expect(pollRes.status).toBe('updated');
+    expect(pollRes.basePushCount).toBe(1);
+    expect(pollRes.pushes).toHaveLength(1);
+    expect(pollRes.pushes?.[0]).toMatchObject({
+      floor: 2,
+      userId: 'liveUser',
+      content: '全新 Live 推文',
+    });
+    expect(pollRes.totalPushes).toBe(2);
+
     const afterPoll = await fetchArticleDetail({
       board: 'Test',
       articleId: 'M.1798303652.A.D8E',

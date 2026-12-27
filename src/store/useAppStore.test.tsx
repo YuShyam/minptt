@@ -47,7 +47,9 @@ import {
   AppStoreProvider,
   DEFAULT_FAVORITES,
   useAppStore,
+  useFavoriteSyncState,
   type FavoriteSyncDelegate,
+  type FavoriteSyncState,
 } from './useAppStore';
 import {
   BoardsPanel,
@@ -64,11 +66,19 @@ type StoreApi = ReturnType<typeof useAppStore>;
 
 function mountStore(favoriteSync?: FavoriteSyncDelegate | null) {
   let latest!: StoreApi;
+  let latestSync!: FavoriteSyncState;
   let renderCount = 0;
+  let syncRenderCount = 0;
 
   function Probe() {
     latest = useAppStore();
     renderCount++;
+    return null;
+  }
+
+  function SyncProbe() {
+    latestSync = useFavoriteSyncState();
+    syncRenderCount++;
     return null;
   }
 
@@ -80,6 +90,7 @@ function mountStore(favoriteSync?: FavoriteSyncDelegate | null) {
     root.render(
       <AppStoreProvider favoriteSync={favoriteSync}>
         <Probe />
+        <SyncProbe />
       </AppStoreProvider>,
     );
   });
@@ -88,8 +99,14 @@ function mountStore(favoriteSync?: FavoriteSyncDelegate | null) {
     get store() {
       return latest;
     },
+    get favoriteSyncState() {
+      return latestSync;
+    },
     get renders() {
       return renderCount;
+    },
+    get syncRenders() {
+      return syncRenderCount;
     },
     unmount() {
       act(() => {
@@ -321,15 +338,24 @@ describe('useAppStore', () => {
       expect(mounted.store.isRead('Gossiping', 'M.500.A.1')).toBe(true);
       expect(mounted.store.history[0]?.id).toBe('M.500.A.1');
 
+      const rendersBeforeFloor = mounted.renders;
       act(() => {
         mounted.store.setLastReadFloor('Gossiping', 'M.500.A.1', 35);
       });
 
+      // Zero-jitter guarantee: setLastReadFloor MUST trigger 0 React re-renders
+      expect(mounted.renders).toBe(rendersBeforeFloor);
       expect(mounted.store.getLastReadFloor).toBe(initialGetFloor);
       expect(mounted.store.getLastReadFloor('Gossiping', 'M.500.A.1')).toBe(35);
     } finally {
       mounted.unmount();
     }
+
+    // Flush on unmount persisted the ref-backed lastReadFloor to localStorage
+    const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as {
+      lastReadFloors?: Record<string, number>;
+    };
+    expect(persisted.lastReadFloors?.['gossiping:M.500.A.1']).toBe(35);
   });
 
   it('syncs Capacitor SystemBars style on native theme changes and flushes on visibilitychange hidden', () => {
@@ -1158,7 +1184,7 @@ describe('useAppStore', () => {
         });
 
         try {
-          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
           expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat', 'Stock', 'NBA']);
 
           // 1. Drag reorder while reconnecting/offline_ready -> 0ms optimistic + waiting_reconnect
@@ -1166,7 +1192,7 @@ describe('useAppStore', () => {
             mounted.store.reorderFavorite(0, 2);
           });
           expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
-          expect(mounted.store.favoriteSyncState).toEqual({
+          expect(mounted.favoriteSyncState).toEqual({
             phase: 'waiting_reconnect',
             action: 'move',
             message: '等待自動重連，連線後自動儲存至 PTT…',
@@ -1179,7 +1205,7 @@ describe('useAppStore', () => {
             mounted.store.toggleFavorite('iOS');
           });
           expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
-          expect(mounted.store.favoriteSyncState).toMatchObject({
+          expect(mounted.favoriteSyncState).toMatchObject({
             phase: 'waiting_reconnect',
             pendingCount: 2,
           });
@@ -1191,15 +1217,17 @@ describe('useAppStore', () => {
           });
           expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
 
-          // 4. Socket reconnect completes -> immediately transitions to 'saving'!
+          // 4. Socket reconnect completes -> immediately transitions to 'saving' with 0 AppStore re-renders!
+          const rendersBeforeSyncTransitions = mounted.renders;
           act(() => {
             connected = true;
             notifyConn();
           });
-          expect(mounted.store.favoriteSyncState).toMatchObject({
+          expect(mounted.favoriteSyncState).toMatchObject({
             phase: 'saving',
             pendingCount: 2,
           });
+          expect(mounted.renders).toBe(rendersBeforeSyncTransitions);
 
           // 5. First op (move) resolves -> pendingCount=1, stays 'saving'
           await act(async () => {
@@ -1207,7 +1235,7 @@ describe('useAppStore', () => {
             await Promise.resolve();
           });
           expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
-          expect(mounted.store.favoriteSyncState).toMatchObject({
+          expect(mounted.favoriteSyncState).toMatchObject({
             phase: 'saving',
             pendingCount: 1,
           });
@@ -1217,18 +1245,20 @@ describe('useAppStore', () => {
             resolveAdd();
             await Promise.resolve();
           });
-          expect(mounted.store.favoriteSyncState).toEqual({
+          expect(mounted.favoriteSyncState).toEqual({
             phase: 'saved',
             action: 'add',
             message: '已同步至 PTT',
             pendingCount: 0,
           });
+          expect(mounted.renders).toBe(rendersBeforeSyncTransitions);
 
-          // 7. Auto-resets to 'idle' after 2000ms
+          // 7. Auto-resets to 'idle' after 2000ms without re-rendering AppStore consumers
           act(() => {
             vi.advanceTimersByTime(2_000);
           });
-          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.renders).toBe(rendersBeforeSyncTransitions);
         } finally {
           mounted.unmount();
         }
@@ -1267,14 +1297,14 @@ describe('useAppStore', () => {
             mounted.store.reorderFavorite(0, 2);
           });
           expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
-          expect(mounted.store.favoriteSyncState.phase).toBe('waiting_reconnect');
+          expect(mounted.favoriteSyncState.phase).toBe('waiting_reconnect');
 
           // Fallback polling transitions waiting_reconnect -> saving once connected becomes true
           connected = true;
           act(() => {
             vi.advanceTimersByTime(150);
           });
-          expect(mounted.store.favoriteSyncState).toEqual({
+          expect(mounted.favoriteSyncState).toEqual({
             phase: 'saving',
             action: 'move',
             message: '正在儲存最愛排序至 PTT…',
@@ -1287,7 +1317,7 @@ describe('useAppStore', () => {
             await Promise.resolve();
           });
           expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat', 'Stock', 'NBA']);
-          expect(mounted.store.favoriteSyncState).toEqual({
+          expect(mounted.favoriteSyncState).toEqual({
             phase: 'error',
             action: 'move',
             message: '同步最愛排序至 PTT 失敗：自動重連失敗',
@@ -1299,17 +1329,17 @@ describe('useAppStore', () => {
           act(() => {
             vi.advanceTimersByTime(4_000);
           });
-          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
 
           // Logout mid-save resets favoriteSyncState to idle immediately
           act(() => {
             mounted.store.reorderFavorite(1, 0);
           });
-          expect(mounted.store.favoriteSyncState.phase).toBe('saving');
+          expect(mounted.favoriteSyncState.phase).toBe('saving');
           act(() => {
             mounted.store.clearPttFavorites();
           });
-          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
         } finally {
           mounted.unmount();
         }
@@ -1378,7 +1408,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.syncPttFavorites('bob', ['NBA', 'Baseball', 'iOS']);
         });
-        expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+        expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
 
         // Bob's reorder MUST pump immediately even though alice's old promise is still pending!
         act(() => {
@@ -1393,7 +1423,7 @@ describe('useAppStore', () => {
           await Promise.resolve();
         });
         expect(mounted.store.favorites).toEqual(['Baseball', 'iOS', 'NBA']);
-        expect(mounted.store.favoriteSyncState.phase).toBe('saved');
+        expect(mounted.favoriteSyncState.phase).toBe('saved');
 
         // Late resolution of alice's abandoned promise must NOT corrupt bob's state
         await act(async () => {
@@ -1408,7 +1438,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.syncPttFavorites('charlie', ['Tech_Job']);
         });
-        expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+        expect(mounted.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
       } finally {
         mounted.unmount();
       }
@@ -1457,7 +1487,7 @@ describe('useAppStore', () => {
           resolveAdd();
           await Promise.resolve();
         });
-        expect(mounted.store.favoriteSyncState.phase).not.toBe('saved');
+        expect(mounted.favoriteSyncState.phase).not.toBe('saved');
       } finally {
         mounted.unmount();
       }

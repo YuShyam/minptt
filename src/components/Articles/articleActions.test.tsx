@@ -1306,7 +1306,7 @@ describe('Mobile navigation chrome, hot feed stability, and zero-shift media', (
       <ArticleList
         board="__HOT__"
         isHotFeed={true}
-        showMenuButton={true}
+        showBackButton={true}
         articles={[hotArt]}
         pinnedArticles={[]}
         selectedArticleKey={null}
@@ -1327,11 +1327,8 @@ describe('Mobile navigation chrome, hot feed stability, and zero-shift media', (
       />,
     );
 
-    // Hot Feed has NO mobile back arrow, only tablet Menu button (hidden md:flex xl:hidden)
+    // Hot Feed never shows a back arrow even when showBackButton is true
     expect(hotRender.container.querySelector('button[aria-label="返回看板列表"]')).toBeNull();
-    const tabletMenuBtn = hotRender.container.querySelector('button[aria-label="切換看板"]');
-    expect(tabletMenuBtn?.className).toContain('hidden');
-    expect(tabletMenuBtn?.className).toContain('md:flex');
 
     // Hot Feed defaults to 我的最愛 first, followed by 全站
     const filterStrip = hotRender.container.querySelector('[data-testid="hot-filter-strip"]');
@@ -1361,12 +1358,12 @@ describe('Mobile navigation chrome, hot feed stability, and zero-shift media', (
     expect(onApplyPendingHotUpdate).toHaveBeenCalledTimes(1);
     hotRender.unmount();
 
-    // Regular board shows mobile Back arrow (md:hidden)
+    // Regular board shows Back arrow when showBackButton is true
     const boardRender = renderWithStore(
       <ArticleList
         board="Test"
         isHotFeed={false}
-        showMenuButton={true}
+        showBackButton={true}
         articles={[makeSummary()]}
         pinnedArticles={[]}
         selectedArticleKey={null}
@@ -1389,7 +1386,6 @@ describe('Mobile navigation chrome, hot feed stability, and zero-shift media', (
       'button[aria-label="返回看板列表"]',
     ) as HTMLButtonElement;
     expect(backBtn).toBeTruthy();
-    expect(backBtn.className).toContain('md:hidden');
     act(() => {
       backBtn.click();
     });

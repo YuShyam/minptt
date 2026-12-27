@@ -415,7 +415,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
   function renderSettings(appUpdate?: SettingsAppUpdateOption) {
     return mount(
       <AppStoreProvider>
-        <SettingsPanel open={true} asModal={false} appUpdate={appUpdate} />
+        <SettingsPanel open={true} appUpdate={appUpdate} />
       </AppStoreProvider>,
     );
   }
@@ -478,7 +478,6 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
         <AppStoreProvider>
           <SettingsPanel
             open={true}
-            asModal={false}
             appUpdate={{
               enabled: true,
               status: 'checking',
@@ -501,7 +500,6 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
         <AppStoreProvider>
           <SettingsPanel
             open={true}
-            asModal={false}
             appUpdate={{
               enabled: true,
               status: 'up-to-date',
@@ -526,7 +524,6 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
         <AppStoreProvider>
           <SettingsPanel
             open={true}
-            asModal={false}
             appUpdate={{
               enabled: true,
               status: 'available',
@@ -560,7 +557,6 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
         <AppStoreProvider>
           <SettingsPanel
             open={true}
-            asModal={false}
             appUpdate={{
               enabled: true,
               status: 'error',

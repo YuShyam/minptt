@@ -4,6 +4,7 @@ import {
   DEFAULT_SHORTEN_MIN_LENGTH,
   extractShortenableUrls,
   inferImageMimeFromFilename,
+  isSafeHttpsUrl,
   isShortenableUrl,
   isValidShortenTargetUrl,
   MAX_IMAGE_UPLOAD_BYTES,
@@ -142,6 +143,38 @@ describe('shared/mediaTools', () => {
         new Map([[longUrl, 'https://is.gd/a$&b']]),
       );
       expect(result).toBe('link: https://is.gd/a$&b');
+    });
+  });
+
+  describe('isSafeHttpsUrl', () => {
+    it('accepts public https:// URLs and rejects http, credentials, localhost, and private hosts', () => {
+      expect(isSafeHttpsUrl('https://is.gd/AbCd12')).toBe(true);
+      expect(isSafeHttpsUrl('https://iili.io/3aBcDeF.jpg')).toBe(true);
+      expect(isSafeHttpsUrl('https://files.catbox.moe/sample.png')).toBe(true);
+
+      const rejected = [
+        '',
+        'http://is.gd/AbCd12',
+        'HTTPS://is.gd/AbCd12',
+        'https://user:pass@is.gd/AbCd12',
+        'https://user@is.gd/AbCd12',
+        'https://localhost/abc',
+        'https://sub.localhost/abc',
+        'https://printer.local/abc',
+        'https://metadata.internal/abc',
+        'https://intranet/abc',
+        'https://127.0.0.1/abc',
+        'https://127.1/abc',
+        'https://169.254.169.254/latest/meta-data/',
+        'https://10.0.0.1/abc',
+        'https://192.168.1.1/abc',
+        'https://[::1]/abc',
+        'https://is.gd/has space',
+        'https://is.gd/bad\nline',
+      ];
+      for (const u of rejected) {
+        expect(isSafeHttpsUrl(u), u).toBe(false);
+      }
     });
   });
 

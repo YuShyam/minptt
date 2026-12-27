@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { detectPttLoginBlock } from './prompts';
@@ -120,13 +120,6 @@ export function readLiveCooldownState(filePath?: string): LiveCooldownState | nu
 export function writeLiveCooldownState(state: LiveCooldownState, filePath?: string): void {
   const target = getLiveCooldownFilePath(filePath);
   writeFileSync(target, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-}
-
-export function clearLiveCooldownState(filePath?: string): void {
-  const target = getLiveCooldownFilePath(filePath);
-  if (existsSync(target)) {
-    unlinkSync(target);
-  }
 }
 
 export function checkLiveCooldown(opts?: {

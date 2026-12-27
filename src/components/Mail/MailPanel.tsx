@@ -43,7 +43,6 @@ interface MailPanelProps {
   onOpenLogin: () => void;
   onUnreadCountChange?: (count: number) => void;
   onClose?: () => void;
-  asModal?: boolean;
   composePrefill?: MailComposePrefill | null;
   onConsumePrefill?: () => void;
 }
@@ -92,7 +91,6 @@ export function MailPanel({
   onOpenLogin,
   onUnreadCountChange,
   onClose,
-  asModal = false,
   composePrefill = null,
   onConsumePrefill,
 }: MailPanelProps) {
@@ -356,7 +354,7 @@ export function MailPanel({
   });
 
   useEffect(() => {
-    if (!composeOpen && !selectedMail && !(asModal && onClose)) return;
+    if (!composeOpen && !selectedMail) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (composeOpen) {
@@ -366,16 +364,11 @@ export function MailPanel({
       } else if (selectedMail) {
         if (deleting) return;
         handleCloseReader();
-      } else if (asModal && onClose) {
-        if (deleting || sending) return;
-        onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    asModal,
-    onClose,
     composeOpen,
     confirmDiscardMail,
     selectedMail,
@@ -571,9 +564,7 @@ export function MailPanel({
           >
             {/* Mail Reader Header */}
             <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
-              <div
-                className={`${!asModal ? 'mx-auto w-full max-w-4xl ' : ''}flex items-center justify-between gap-2`}
-              >
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
@@ -708,9 +699,7 @@ export function MailPanel({
         /* Inbox List View */
         <>
           <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
-            <div
-              className={`${!asModal ? 'mx-auto w-full max-w-4xl ' : ''}flex items-center justify-between gap-2`}
-            >
+            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
               <div className="min-w-0">
@@ -868,7 +857,7 @@ export function MailPanel({
                 isDragging={ptr.isDragging}
               />
 
-              <div className={!asModal ? 'mx-auto w-full max-w-4xl' : undefined}>
+              <div className="mx-auto w-full max-w-4xl">
               {isReconnecting && (
                 <div
                   role="status"
@@ -935,7 +924,7 @@ export function MailPanel({
                         key={mail.index}
                         type="button"
                         onClick={() => void handleOpenMail(mail)}
-                        className="flex w-full items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                        className="no-touch-callout flex w-full select-none items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
                       >
                         <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
                           {mail.isUnread && (
@@ -1000,7 +989,7 @@ export function MailPanel({
       {/* Compose / Reply Modal */}
       {composeOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay z-50 flex items-end justify-center sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="撰寫站內信"
@@ -1161,24 +1150,5 @@ export function MailPanel({
     </div>
   );
 
-  if (!asModal) return panelBody;
-
-  return (
-    <div
-      className="minptt-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label="PTT 站內信"
-      onClick={() => {
-        if (!deleting && !sending) onClose?.();
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up flex h-[82dvh] max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
-      >
-        {panelBody}
-      </div>
-    </div>
-  );
+  return panelBody;
 }

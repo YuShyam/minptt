@@ -10,6 +10,7 @@ import {
   sanitizeUploadFilename,
   type AllowedImageMimeType,
 } from '../../shared/mediaTools';
+import { LruTtlCache } from '../../shared/ttlCache';
 import { isDemoMode } from '../lib/demoMode';
 import { bytesToBase64, isNativeApp, PttNative } from '../native/pttNative';
 
@@ -21,6 +22,7 @@ const JPEG_FALLBACK_QUALITY = 0.72;
 const SMALL_PNG_MAX_BYTES = 2 * 1024 * 1024;
 
 const MAX_SHORTEN_CACHE_ENTRIES = 200;
+const SHORTEN_CACHE_TTL_MS = 6 * 60 * 60_000;
 const SHORTEN_CONCURRENCY = 3;
 const SHORTEN_FETCH_TIMEOUT_MS = 14_000;
 const UPLOAD_FETCH_TIMEOUT_MS = 45_000;
@@ -49,25 +51,18 @@ export interface UploadImageResult {
   provider: string;
 }
 
-const shortenCache = new Map<string, ShortenUrlResult>();
+const shortenCache = new LruTtlCache<string, ShortenUrlResult>({
+  maxEntries: MAX_SHORTEN_CACHE_ENTRIES,
+  defaultTtlMs: SHORTEN_CACHE_TTL_MS,
+});
 const shortenInflight = new Map<string, Promise<ShortenUrlResult>>();
 
 function getCachedShorten(key: string): ShortenUrlResult | undefined {
-  const existing = shortenCache.get(key);
-  if (!existing) return undefined;
-  shortenCache.delete(key);
-  shortenCache.set(key, existing);
-  return existing;
+  return shortenCache.get(key);
 }
 
 function setCachedShorten(key: string, value: ShortenUrlResult): void {
-  shortenCache.delete(key);
   shortenCache.set(key, value);
-  while (shortenCache.size > MAX_SHORTEN_CACHE_ENTRIES) {
-    const oldestKey = shortenCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    shortenCache.delete(oldestKey);
-  }
 }
 
 export function clearMediaToolsCache(): void {

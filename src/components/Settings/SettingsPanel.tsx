@@ -51,7 +51,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.25';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.26';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -73,7 +73,6 @@ interface SettingsPanelProps {
   onClose?: () => void;
   onOpenLogin?: () => void;
   onAddAccount?: () => void;
-  asModal?: boolean;
   appUpdate?: SettingsAppUpdateOption;
 }
 
@@ -82,7 +81,6 @@ export function SettingsPanel({
   onClose,
   onOpenLogin,
   onAddAccount,
-  asModal = true,
   appUpdate,
 }: SettingsPanelProps) {
   const bbs = useBbsSession();
@@ -164,15 +162,6 @@ export function SettingsPanel({
       active = false;
     };
   }, [open]);
-
-  React.useEffect(() => {
-    if (!open || !asModal || !onClose) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, asModal, onClose]);
 
   if (!open) return null;
 
@@ -274,9 +263,7 @@ export function SettingsPanel({
       className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]"
     >
       <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-md sm:px-5">
-        <div
-          className={`${!asModal ? 'mx-auto w-full max-w-2xl ' : ''}flex items-center justify-between`}
-        >
+        <div className="mx-auto flex w-full max-w-2xl items-center justify-between">
           <div>
             <h2 className="text-base font-bold">個人化設定</h2>
             <p className="text-[0.6875rem] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
@@ -298,7 +285,7 @@ export function SettingsPanel({
         data-testid="settings-panel-scroll"
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5"
       >
-        <div className={`${!asModal ? 'mx-auto w-full max-w-2xl ' : ''}space-y-6`}>
+        <div className="mx-auto w-full max-w-2xl space-y-6">
         {/* PTT Account Card (integrated cleanly inside Settings) */}
         <section>
           <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -542,7 +529,7 @@ export function SettingsPanel({
                                 disabled={accountOpBusy}
                                 aria-label={`移除帳號 ${acc}`}
                                 onClick={() => void handleRemoveSavedAccount(acc)}
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
                               >
                                 {isRemovingAcc ? (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -617,7 +604,7 @@ export function SettingsPanel({
                                     disabled={accountOpBusy}
                                     aria-label={`移除帳號 ${acc}`}
                                     onClick={() => void handleRemoveSavedAccount(acc)}
-                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
                                   >
                                     {isRemovingAcc ? (
                                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -695,10 +682,13 @@ export function SettingsPanel({
 
         {/* Font Size */}
         <section>
-          <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+          <h3 className="mb-1 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             <Type className="h-3.5 w-3.5" />
             介面與閱讀字體大小
           </h3>
+          <p className="mb-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+            同步調整看板列表、文章列表與內文字體大小
+          </p>
           <div className="grid grid-cols-4 gap-2">
             {(
               [
@@ -745,6 +735,13 @@ export function SettingsPanel({
               onChange: (v: boolean) => updateSettings({ compactList: v }),
             },
             {
+              title: '文章列表反轉（新文章在下方）',
+              desc: '經典 PTT 方向：最新文章顯示於列表底部，置底公告排在最下方',
+              testId: 'settings-reverse-article-list',
+              checked: settings.reverseArticleList,
+              onChange: (v: boolean) => updateSettings({ reverseArticleList: v }),
+            },
+            {
               title: '已年滿 18 歲（自動通過分級看板）',
               desc: '進入八卦板、西洽板等看板及熱門文章時自動納入',
               checked: settings.over18Confirmed,
@@ -765,6 +762,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 role="switch"
+                data-testid={item.testId}
                 aria-checked={item.checked}
                 aria-label={item.title}
                 onClick={(e) => {
@@ -885,7 +883,7 @@ export function SettingsPanel({
                     type="button"
                     aria-label={`解除封鎖 ${a}`}
                     onClick={() => removeBlockedAuthor(a)}
-                    className="flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 hover:bg-rose-500/20"
+                    className="flex h-10 w-10 items-center justify-center rounded-full transition active:scale-95 hover:bg-rose-500/20 md:h-8 md:w-8"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -931,7 +929,7 @@ export function SettingsPanel({
                     type="button"
                     aria-label={`移除過濾詞 ${kw}`}
                     onClick={() => removeBlockedKeyword(kw)}
-                    className="flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 hover:bg-amber-500/20"
+                    className="flex h-10 w-10 items-center justify-center rounded-full transition active:scale-95 hover:bg-amber-500/20 md:h-8 md:w-8"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1252,22 +1250,5 @@ export function SettingsPanel({
     </div>
   );
 
-  if (!asModal) return content;
-
-  return (
-    <div
-      className="minptt-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label="個人化設定"
-      onClick={() => onClose?.()}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up flex h-[88dvh] max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
-      >
-        {content}
-      </div>
-    </div>
-  );
+  return content;
 }
