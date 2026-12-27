@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUpToLine,
   Bookmark,
   Check,
@@ -344,6 +345,7 @@ export function BoardsPanel({
   const {
     favorites,
     isPttFavorites,
+    favoriteSyncState,
     bookmarks,
     history,
     toggleFavorite,
@@ -355,6 +357,15 @@ export function BoardsPanel({
     clearHistory,
   } = useAppStore();
   const bbs = useBbsSession();
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const isSignedIn = accountState !== 'logged_out';
   const favoritesRef = useRef(favorites);
   favoritesRef.current = favorites;
   const reorderFavoriteRef = useRef(reorderFavorite);
@@ -944,14 +955,14 @@ export function BoardsPanel({
   const handleCombinedRefresh = useCallback(async () => {
     if (tab === 'favorites') {
       const tasks: Array<Promise<unknown>> = [Promise.resolve(onRefreshHot())];
-      if (bbs.isAuthenticated && onRefreshFavorites) {
+      if (isSignedIn && onRefreshFavorites) {
         tasks.push(Promise.resolve(onRefreshFavorites({ force: true })));
       }
       await Promise.allSettled(tasks);
     } else {
       await Promise.resolve(onRefreshHot());
     }
-  }, [tab, onRefreshHot, onRefreshFavorites, bbs.isAuthenticated]);
+  }, [tab, onRefreshHot, onRefreshFavorites, isSignedIn]);
 
   const handlePullRefresh = useCallback(async () => {
     setPtrRefreshing(true);
@@ -1170,7 +1181,11 @@ export function BoardsPanel({
     }
   }, [tab, isBoardSearchMode, favorites.length, cancelAllDrag]);
 
-  const headerRefreshSpinning = loadingHot || (tab === 'favorites' && syncingFavorites);
+  const isFavoriteSyncActive =
+    syncingFavorites ||
+    favoriteSyncState.phase === 'waiting_reconnect' ||
+    favoriteSyncState.phase === 'saving';
+  const headerRefreshSpinning = loadingHot || (tab === 'favorites' && isFavoriteSyncActive);
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)]">
@@ -1191,12 +1206,12 @@ export function BoardsPanel({
           type="button"
           onClick={() => void handleCombinedRefresh()}
           title={
-            tab === 'favorites' && bbs.isAuthenticated
+            tab === 'favorites' && isSignedIn
               ? '重新整理最愛與熱門看板'
               : '重新整理熱門看板'
           }
           aria-label={
-            tab === 'favorites' && bbs.isAuthenticated
+            tab === 'favorites' && isSignedIn
               ? '重新整理最愛與熱門看板'
               : '重新整理熱門看板'
           }
@@ -1367,8 +1382,56 @@ export function BoardsPanel({
           )}
         </form>
 
+        {/* Compact Favorite Sync / Saving Status Banner (directly under search input) */}
+        {tab === 'favorites' &&
+          (favoriteSyncState.phase !== 'idle' ||
+            (syncingFavorites && accountState === 'reconnecting')) && (() => {
+            const phase =
+              favoriteSyncState.phase !== 'idle'
+                ? favoriteSyncState.phase
+                : ('waiting_reconnect' as const);
+            const label =
+              phase === 'waiting_reconnect'
+                ? favoriteSyncState.phase === 'waiting_reconnect'
+                  ? '等待自動重連，連線後自動儲存至 PTT…'
+                  : '等待自動重連，連線後同步最愛看板…'
+                : phase === 'saving'
+                  ? favoriteSyncState.action === 'move'
+                    ? '正在儲存最愛排序至 PTT…'
+                    : '正在同步最愛變更至 PTT…'
+                  : phase === 'saved'
+                    ? '已同步至 PTT'
+                    : favoriteSyncState.message || '最愛同步失敗，已還原變更';
+            const toneCls =
+              phase === 'waiting_reconnect'
+                ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                : phase === 'error'
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400';
+
+            return (
+              <div className="px-3 pb-2">
+                <div
+                  role="status"
+                  data-testid="favorite-sync-status"
+                  data-sync-phase={phase}
+                  className={`minptt-fade-in flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[0.71875rem] font-medium transition-colors ${toneCls}`}
+                >
+                  {phase === 'waiting_reconnect' || phase === 'saving' ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : phase === 'saved' ? (
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="min-w-0 truncate">{label}</span>
+                </div>
+              </div>
+            );
+          })()}
+
         {/* Zero-shift hairline indeterminate progress bar while syncing PTT favorites in background */}
-        {tab === 'favorites' && syncingFavorites && (
+        {tab === 'favorites' && isFavoriteSyncActive && (
           <div
             aria-label="正在同步 PTT 我的最愛"
             className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
@@ -1667,7 +1730,7 @@ export function BoardsPanel({
                 <div className="px-4 py-12 text-center">
                   <Star className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
                   <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    {bbs.isAuthenticated || isPttFavorites
+                    {isSignedIn || isPttFavorites
                       ? 'PTT 我的最愛目前沒有看板'
                       : '尚未加入最愛看板'}
                   </p>

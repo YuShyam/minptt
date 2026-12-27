@@ -77,12 +77,72 @@ interface PersistedState {
   settings: AppSettings;
 }
 
+export type FavoriteSyncPhase = 'idle' | 'waiting_reconnect' | 'saving' | 'saved' | 'error';
+
+export interface FavoriteSyncState {
+  phase: FavoriteSyncPhase;
+  action?: 'add' | 'remove' | 'move';
+  message?: string;
+  pendingCount: number;
+}
+
 export interface FavoriteSyncDelegate {
-  getAuthenticatedUser: () => string | null;
+  /**
+   * Returns the signed-in username whenever the user has an active or saved/reconnecting account
+   * (`accountState !== 'logged_out'`, i.e. `connected | reconnecting | offline_ready`).
+   * Falls back to `getAuthenticatedUser` if omitted for backwards compatibility.
+   */
+  getSignedInUser?: () => string | null;
+  /** Legacy getter kept for backwards compatibility with existing callers/tests. */
+  getAuthenticatedUser?: () => string | null;
+  /**
+   * Returns true ONLY when the live BBS socket is currently connected & authenticated,
+   * so the store can distinguish `'waiting_reconnect'` from `'saving'`.
+   */
+  isConnected?: () => boolean;
+  /**
+   * Optional subscription callback (e.g. `pttBbsSession.subscribe`) for 0ms transitions
+   * from `'waiting_reconnect'` -> `'saving'` as soon as auto-reconnect succeeds.
+   */
+  subscribeConnection?: (listener: () => void) => () => void;
   addFavoriteBoard?: (board: string) => Promise<void>;
   removeFavoriteBoard?: (board: string) => Promise<void>;
   moveBoard?: (board: string, toIndex: number) => Promise<string[] | void>;
   onError?: (message: string, board: string, action: 'add' | 'remove' | 'move') => void;
+}
+
+const IDLE_FAVORITE_SYNC_STATE: FavoriteSyncState = {
+  phase: 'idle',
+  pendingCount: 0,
+};
+
+const FAVORITE_SYNC_SAVED_RESET_MS = 2_000;
+const FAVORITE_SYNC_ERROR_RESET_MS = 4_000;
+
+function resolveSignedInUser(delegate: FavoriteSyncDelegate | null): string | null {
+  if (!delegate) return null;
+  if (typeof delegate.getSignedInUser === 'function') {
+    return delegate.getSignedInUser()?.trim() || null;
+  }
+  return delegate.getAuthenticatedUser?.()?.trim() || null;
+}
+
+function resolveIsConnected(delegate: FavoriteSyncDelegate | null): boolean {
+  if (!delegate) return false;
+  if (typeof delegate.isConnected === 'function') {
+    return Boolean(delegate.isConnected());
+  }
+  return Boolean(delegate.getAuthenticatedUser?.()?.trim());
+}
+
+function getSyncInProgressMessage(
+  connected: boolean,
+  action?: 'add' | 'remove' | 'move',
+): string {
+  if (!connected) {
+    return '等待自動重連，連線後自動儲存至 PTT…';
+  }
+  return action === 'move' ? '正在儲存最愛排序至 PTT…' : '正在同步最愛變更至 PTT…';
 }
 
 interface PendingFavoriteOp {
@@ -265,6 +325,7 @@ function loadState(): PersistedState {
 interface AppStoreValue extends PersistedState {
   guestFavorites: string[];
   isPttFavorites: boolean;
+  favoriteSyncState: FavoriteSyncState;
   toggleFavorite: (board: string) => void;
   syncPttFavorites: (username: string, boards: string[]) => void;
   clearPttFavorites: () => void;
@@ -320,6 +381,9 @@ export function AppStoreProvider({
     };
   }, []);
 
+  const [favoriteSyncState, setFavoriteSyncState] = useState<FavoriteSyncState>(
+    IDLE_FAVORITE_SYNC_STATE,
+  );
   const favoriteSyncRef = useRef<FavoriteSyncDelegate | null>(favoriteSync ?? null);
   if (favoriteSync !== undefined) {
     favoriteSyncRef.current = favoriteSync;
@@ -331,6 +395,149 @@ export function AppStoreProvider({
   const moveQueueEpochRef = useRef(0);
   const pendingMoveOpsRef = useRef<PendingMoveOp[]>([]);
   const isMoveQueueRunningRef = useRef(false);
+  const inFlightToggleCountRef = useRef(0);
+  const lastSyncActionRef = useRef<'add' | 'remove' | 'move' | undefined>(undefined);
+  const favoriteSyncResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectionUnsubRef = useRef<(() => void) | null>(null);
+
+  const clearFavoriteSyncResetTimer = useCallback(() => {
+    if (favoriteSyncResetTimerRef.current) {
+      clearTimeout(favoriteSyncResetTimerRef.current);
+      favoriteSyncResetTimerRef.current = null;
+    }
+  }, []);
+
+  const getActivePendingCount = useCallback(
+    () => inFlightToggleCountRef.current + pendingMoveOpsRef.current.length,
+    [],
+  );
+
+  const updateInProgressSyncState = useCallback(
+    (action?: 'add' | 'remove' | 'move') => {
+      if (!mountedRef.current) return;
+      const pendingCount = getActivePendingCount();
+      if (pendingCount <= 0) return;
+      if (action) {
+        lastSyncActionRef.current = action;
+      }
+      const effectiveAction = action ?? lastSyncActionRef.current;
+      clearFavoriteSyncResetTimer();
+      const connected = resolveIsConnected(favoriteSyncRef.current);
+      const phase: FavoriteSyncPhase = connected ? 'saving' : 'waiting_reconnect';
+      const message = getSyncInProgressMessage(connected, effectiveAction);
+      setFavoriteSyncState((prev) => {
+        if (
+          prev.phase === phase &&
+          prev.action === effectiveAction &&
+          prev.message === message &&
+          prev.pendingCount === pendingCount
+        ) {
+          return prev;
+        }
+        return {
+          phase,
+          action: effectiveAction,
+          message,
+          pendingCount,
+        };
+      });
+    },
+    [clearFavoriteSyncResetTimer, getActivePendingCount],
+  );
+
+  const markSyncSavedIfIdle = useCallback(
+    (action?: 'add' | 'remove' | 'move') => {
+      if (!mountedRef.current) return;
+      const pendingCount = getActivePendingCount();
+      if (pendingCount > 0) {
+        updateInProgressSyncState();
+        return;
+      }
+      clearFavoriteSyncResetTimer();
+      const effectiveAction = action ?? lastSyncActionRef.current;
+      setFavoriteSyncState({
+        phase: 'saved',
+        action: effectiveAction,
+        message: '已同步至 PTT',
+        pendingCount: 0,
+      });
+      favoriteSyncResetTimerRef.current = setTimeout(() => {
+        favoriteSyncResetTimerRef.current = null;
+        if (!mountedRef.current) return;
+        if (getActivePendingCount() === 0) {
+          setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
+        }
+      }, FAVORITE_SYNC_SAVED_RESET_MS);
+    },
+    [clearFavoriteSyncResetTimer, getActivePendingCount, updateInProgressSyncState],
+  );
+
+  const markSyncError = useCallback(
+    (action: 'add' | 'remove' | 'move', errorMessage: string) => {
+      if (!mountedRef.current) return;
+      const pendingCount = getActivePendingCount();
+      if (pendingCount > 0) {
+        updateInProgressSyncState();
+        return;
+      }
+      clearFavoriteSyncResetTimer();
+      setFavoriteSyncState({
+        phase: 'error',
+        action,
+        message: errorMessage,
+        pendingCount: 0,
+      });
+      favoriteSyncResetTimerRef.current = setTimeout(() => {
+        favoriteSyncResetTimerRef.current = null;
+        if (!mountedRef.current) return;
+        if (getActivePendingCount() === 0) {
+          setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
+        }
+      }, FAVORITE_SYNC_ERROR_RESET_MS);
+    },
+    [clearFavoriteSyncResetTimer, getActivePendingCount, updateInProgressSyncState],
+  );
+
+  const attachConnectionSubscription = useCallback(
+    (delegate: FavoriteSyncDelegate | null) => {
+      connectionUnsubRef.current?.();
+      connectionUnsubRef.current = null;
+      if (delegate?.subscribeConnection) {
+        connectionUnsubRef.current = delegate.subscribeConnection(() => {
+          updateInProgressSyncState();
+        });
+      }
+    },
+    [updateInProgressSyncState],
+  );
+
+  useEffect(() => {
+    if (favoriteSync !== undefined) {
+      attachConnectionSubscription(favoriteSync);
+    }
+    return () => {
+      connectionUnsubRef.current?.();
+      connectionUnsubRef.current = null;
+    };
+  }, [favoriteSync, attachConnectionSubscription]);
+
+  useEffect(() => {
+    return () => {
+      clearFavoriteSyncResetTimer();
+      connectionUnsubRef.current?.();
+      connectionUnsubRef.current = null;
+    };
+  }, [clearFavoriteSyncResetTimer]);
+
+  // Fallback transition watcher when a delegate provides isConnected() without subscribeConnection()
+  useEffect(() => {
+    if (favoriteSyncState.phase !== 'waiting_reconnect') return;
+    if (favoriteSyncRef.current?.subscribeConnection) return;
+    const timer = setInterval(() => {
+      updateInProgressSyncState();
+    }, 120);
+    return () => clearInterval(timer);
+  }, [favoriteSyncState.phase, updateInProgressSyncState]);
 
   const commitFavSlice = useCallback((next: FavSlice) => {
     favSliceRef.current = next;
@@ -351,9 +558,13 @@ export function AppStoreProvider({
     });
   }, []);
 
-  const setFavoriteSyncDelegate = useCallback((delegate: FavoriteSyncDelegate | null) => {
-    favoriteSyncRef.current = delegate;
-  }, []);
+  const setFavoriteSyncDelegate = useCallback(
+    (delegate: FavoriteSyncDelegate | null) => {
+      favoriteSyncRef.current = delegate;
+      attachConnectionSubscription(delegate);
+    },
+    [attachConnectionSubscription],
+  );
 
   // Debounced localStorage persistence (avoids main-thread jank on rapid navigation)
   useEffect(() => {
@@ -429,7 +640,7 @@ export function AppStoreProvider({
       if (!cleanBoard) return;
       const lower = cleanBoard.toLowerCase();
       const delegate = favoriteSyncRef.current;
-      const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+      const authUser = resolveSignedInUser(delegate);
       const cur = favSliceRef.current!;
 
       if (!authUser) {
@@ -466,6 +677,7 @@ export function AppStoreProvider({
         }
       }
 
+      const opEpoch = moveQueueEpochRef.current;
       const remoteFn =
         action === 'add' ? delegate?.addFavoriteBoard : delegate?.removeFavoriteBoard;
       if (remoteFn) {
@@ -492,20 +704,38 @@ export function AppStoreProvider({
 
       if (!remoteFn) return;
 
+      inFlightToggleCountRef.current += 1;
+      updateInProgressSyncState(action);
+
       void remoteFn(targetBoard).then(
         () => {
+          if (opEpoch === moveQueueEpochRef.current) {
+            inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
+          }
           const activePending = pendingFavoriteOpsRef.current.get(lower);
           if (activePending && activePending.seq === seq) {
             pendingFavoriteOpsRef.current.delete(lower);
+          }
+          if (opEpoch === moveQueueEpochRef.current) {
+            markSyncSavedIfIdle(action);
           }
         },
         (err: unknown) => {
+          if (opEpoch === moveQueueEpochRef.current) {
+            inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
+          }
           const activePending = pendingFavoriteOpsRef.current.get(lower);
           if (activePending && activePending.seq === seq) {
             pendingFavoriteOpsRef.current.delete(lower);
           }
+          if (opEpoch !== moveQueueEpochRef.current) return;
           // Ignore rollback if a newer toggle superseded this op
-          if (favoriteOpSeqRef.current.get(lower) !== seq) return;
+          if (favoriteOpSeqRef.current.get(lower) !== seq) {
+            if (getActivePendingCount() > 0) {
+              updateInProgressSyncState();
+            }
+            return;
+          }
           if (!mountedRef.current) return;
 
           const latest = favSliceRef.current!;
@@ -535,11 +765,18 @@ export function AppStoreProvider({
             action === 'add'
               ? `無法加入「${targetBoard}」至 PTT 最愛：${reason}`
               : `無法從 PTT 最愛移除「${targetBoard}」：${reason}`;
+          markSyncError(action, toastMsg);
           delegate?.onError?.(toastMsg, targetBoard, action);
         },
       );
     },
-    [commitFavSlice],
+    [
+      commitFavSlice,
+      getActivePendingCount,
+      markSyncError,
+      markSyncSavedIfIdle,
+      updateInProgressSyncState,
+    ],
   );
 
   const syncPttFavorites = useCallback(
@@ -556,9 +793,16 @@ export function AppStoreProvider({
         cur.pttFavoritesOwner.toLowerCase() === ownerLower;
 
       // Account switch: discard stale pending moves belonging to a previous account
-      if (!sameOwner && pendingMoveOpsRef.current.length > 0) {
+      const switchedFromAnotherOwner = cur.pttFavoritesOwner !== null && !sameOwner;
+      if (switchedFromAnotherOwner && (pendingMoveOpsRef.current.length > 0 || inFlightToggleCountRef.current > 0)) {
+        clearFavoriteSyncResetTimer();
         moveQueueEpochRef.current += 1;
         pendingMoveOpsRef.current = [];
+        inFlightToggleCountRef.current = 0;
+        lastSyncActionRef.current = undefined;
+        if (mountedRef.current) {
+          setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
+        }
       }
 
       // Do not clobber an in-flight drag reorder with an overlapping background sync
@@ -582,11 +826,17 @@ export function AppStoreProvider({
   );
 
   const clearPttFavorites = useCallback(() => {
+    clearFavoriteSyncResetTimer();
     pendingFavoriteOpsRef.current.clear();
     favoriteOpSeqRef.current.clear();
     pendingMoveOpsRef.current = [];
+    inFlightToggleCountRef.current = 0;
+    lastSyncActionRef.current = undefined;
     moveQueueEpochRef.current += 1;
     favoriteMutationVersionRef.current += 1;
+    if (mountedRef.current) {
+      setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
+    }
     const cur = favSliceRef.current!;
     if (cur.pttFavorites === null && cur.pttFavoritesOwner === null) {
       return;
@@ -596,7 +846,7 @@ export function AppStoreProvider({
       pttFavorites: null,
       pttFavoritesOwner: null,
     });
-  }, [commitFavSlice]);
+  }, [clearFavoriteSyncResetTimer, commitFavSlice]);
 
   const pumpMoveQueue = useCallback(() => {
     if (isMoveQueueRunningRef.current) return;
@@ -616,12 +866,17 @@ export function AppStoreProvider({
           }
 
           const delegate = favoriteSyncRef.current;
-          const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+          const authUser = resolveSignedInUser(delegate);
           const moveBoardFn = delegate?.moveBoard;
           if (!authUser || authUser.toLowerCase() !== op.owner || !moveBoardFn) {
             pendingMoveOpsRef.current.shift();
+            if (mountedRef.current && getActivePendingCount() === 0) {
+              setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
+            }
             continue;
           }
+
+          updateInProgressSyncState('move');
 
           try {
             const canonical = await moveBoardFn(op.board, op.toIndex);
@@ -639,6 +894,7 @@ export function AppStoreProvider({
               !cur.pttFavoritesOwner ||
               cur.pttFavoritesOwner.toLowerCase() !== op.owner
             ) {
+              markSyncSavedIfIdle('move');
               continue;
             }
 
@@ -665,6 +921,7 @@ export function AppStoreProvider({
                 });
               }
             }
+            markSyncSavedIfIdle('move');
           } catch (err: unknown) {
             if (pendingMoveOpsRef.current[0]?.id === op.id) {
               pendingMoveOpsRef.current.shift();
@@ -713,6 +970,7 @@ export function AppStoreProvider({
 
             const reason = err instanceof Error && err.message ? err.message : '請稍後重試';
             const toastMsg = `同步最愛排序至 PTT 失敗：${reason}`;
+            markSyncError('move', toastMsg);
             favoriteSyncRef.current?.onError?.(toastMsg, op.board, 'move');
           }
         }
@@ -725,7 +983,13 @@ export function AppStoreProvider({
     };
 
     void runLoop();
-  }, [commitFavSlice]);
+  }, [
+    commitFavSlice,
+    getActivePendingCount,
+    markSyncError,
+    markSyncSavedIfIdle,
+    updateInProgressSyncState,
+  ]);
 
   // Optimistically reorder favorites with 0ms UI lag. When signed in with synced PTT favorites
   // and a moveBoard delegate, serialize background PTT `(M)移動位置` writes in order, protect
@@ -772,7 +1036,7 @@ export function AppStoreProvider({
       });
 
       const delegate = favoriteSyncRef.current;
-      const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+      const authUser = resolveSignedInUser(delegate);
       const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
       if (!authUser || authUser.toLowerCase() !== ownerLower || !delegate?.moveBoard) {
         return;
@@ -791,9 +1055,10 @@ export function AppStoreProvider({
         prevOrder,
         hadToggleAfter: false,
       });
+      updateInProgressSyncState('move');
       pumpMoveQueue();
     },
-    [commitFavSlice, pumpMoveQueue],
+    [commitFavSlice, pumpMoveQueue, updateInProgressSyncState],
   );
 
   const reorderFavorite = useCallback(
@@ -1003,6 +1268,7 @@ export function AppStoreProvider({
       favorites: activeFavorites,
       guestFavorites: state.favorites,
       isPttFavorites,
+      favoriteSyncState,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,
@@ -1033,6 +1299,7 @@ export function AppStoreProvider({
       state,
       activeFavorites,
       isPttFavorites,
+      favoriteSyncState,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,

@@ -684,13 +684,23 @@ const QuickPushBar = React.memo(function QuickPushBar({
 
   useEffect(() => clearFeedbackTimer, [clearFeedbackTimer]);
 
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const isSignedIn = accountState !== 'logged_out';
+  const displayUser = bbs.effectiveUsername || bbs.username;
   const byteLimit = 34;
   const pushBytes = getBig5ByteLength(pushText);
   const splitLineCount = pushText.trim() ? splitPushText(pushText, byteLimit).length : 1;
 
   const handlePushSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isDemoMode() || (!bbs.isAuthenticated && !bbs.hasSavedCredentials)) {
+    if (isDemoMode() || !isSignedIn) {
       onOpenLogin();
       return;
     }
@@ -719,8 +729,9 @@ const QuickPushBar = React.memo(function QuickPushBar({
       );
       setPushText('');
       pushInputRef.current?.blur();
+      const snap = pttBbsSession.getSnapshot();
       const resolvedUser =
-        pttBbsSession.getSnapshot().username || bbs.username || '';
+        snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
       const isOp = Boolean(
         authorId && resolvedUser && authorId.toLowerCase() === resolvedUser.toLowerCase(),
       );
@@ -762,7 +773,28 @@ const QuickPushBar = React.memo(function QuickPushBar({
 
   return (
     <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
-      {pushFeedback && (
+      {pushing && (
+        <div
+          role="status"
+          data-testid="quick-push-progress"
+          className={`mb-2 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+            !bbs.isAuthenticated
+              ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+              : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+          }`}
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <span>
+            {!bbs.isAuthenticated
+              ? '等待自動重連 PTT…'
+              : pushProgress
+                ? `送出推文中（${pushProgress}）…`
+                : '送出推文中…'}
+          </span>
+        </div>
+      )}
+
+      {!pushing && pushFeedback && (
         <div
           className={`mb-2 flex items-center justify-between gap-2 rounded-lg pl-2.5 pr-1 py-1 text-xs ${
             pushFeedback.kind === 'ok'
@@ -863,9 +895,15 @@ const QuickPushBar = React.memo(function QuickPushBar({
                   value={pushText}
                   onChange={(e) => setPushText(e.target.value)}
                   placeholder={
-                    bbs.isAuthenticated && bbs.username
-                      ? `以 ${bbs.username} 推文...`
-                      : '輸入推文...'
+                    accountState === 'connected' && displayUser
+                      ? `以 ${displayUser} 推文...`
+                      : accountState === 'reconnecting'
+                        ? '自動重連中，可先輸入推文…'
+                        : accountState === 'offline_ready'
+                          ? displayUser
+                            ? `以 ${displayUser} 推文（送出時自動重連）…`
+                            : '輸入推文（送出時自動重連）…'
+                          : '輸入推文...'
                   }
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
@@ -886,11 +924,17 @@ const QuickPushBar = React.memo(function QuickPushBar({
               <button
                 type="submit"
                 aria-label="送出推文"
-                disabled={pushing || (bbs.isAuthenticated && !pushText.trim())}
+                disabled={pushing || (isSignedIn && !pushText.trim())}
                 className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
               >
-                <Send className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">{pushing ? '送出中' : '送出'}</span>
+                {pushing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden lg:inline">
+                  {pushing ? (!bbs.isAuthenticated ? '重連中' : '送出中') : '送出'}
+                </span>
               </button>
             </form>
           </>
@@ -1650,13 +1694,25 @@ export function ArticleReader({
   const articleOwnerId = article
     ? (article.authorId || article.author.split(/\s+/)[0] || '').trim()
     : '';
+  const readerAccountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const readerEffectiveUser = bbs.effectiveUsername || bbs.username || '';
+  const signedInUserLower =
+    readerAccountState !== 'logged_out' && readerEffectiveUser
+      ? readerEffectiveUser.trim().toLowerCase()
+      : '';
   const canDeleteCurrentArticle = Boolean(
     article &&
       article.aid &&
-      bbs.isAuthenticated &&
-      bbs.username &&
+      signedInUserLower &&
       articleOwnerId &&
-      articleOwnerId.toLowerCase() === bbs.username.trim().toLowerCase(),
+      articleOwnerId.toLowerCase() === signedInUserLower,
   );
 
   const handleConfirmDeleteArticle = async () => {
@@ -2509,7 +2565,7 @@ export function ArticleReader({
                           {deletingArticle ? (
                             <>
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              刪除中
+                              {!bbs.isAuthenticated ? '等待自動重連…' : '刪除文章中…'}
                             </>
                           ) : (
                             '確認刪除'
@@ -2621,9 +2677,8 @@ export function ArticleReader({
                 </button>
               )}
               {!(
-                bbs.isAuthenticated &&
-                bbs.username &&
-                article.authorId.toLowerCase() === bbs.username.trim().toLowerCase()
+                signedInUserLower &&
+                article.authorId.toLowerCase() === signedInUserLower
               ) && (
                 <button
                   type="button"
@@ -2763,9 +2818,8 @@ export function ArticleReader({
               )}
 
               {!(
-                bbs.isAuthenticated &&
-                bbs.username &&
-                pushUserSheet.userId.toLowerCase() === bbs.username.trim().toLowerCase()
+                signedInUserLower &&
+                pushUserSheet.userId.toLowerCase() === signedInUserLower
               ) && (
                 <button
                   type="button"

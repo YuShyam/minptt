@@ -1,5 +1,50 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const nativeBridge = vi.hoisted(() => ({
+  isNative: false,
+  storedCreds: { username: null as string | null, password: null as string | null },
+  loadCredentials: vi.fn<() => Promise<{ username: string | null; password: string | null }>>(),
+  saveCredentials: vi.fn<(opts: { username: string; password: string }) => Promise<void>>(),
+  clearCredentials: vi.fn<() => Promise<void>>(),
+  wsConnect: vi.fn<(opts: { url: string; origin: string }) => Promise<void>>(),
+  wsSend: vi.fn<(opts: { dataBase64: string }) => Promise<void>>(),
+  wsClose: vi.fn<() => Promise<void>>(),
+  listeners: new Map<string, Set<(ev?: unknown) => void>>(),
+}));
+
+vi.mock('../native/pttNative', async () => {
+  const actual = await vi.importActual<typeof import('../native/pttNative')>('../native/pttNative');
+  return {
+    ...actual,
+    isNativeApp: () => nativeBridge.isNative,
+    PttNative: {
+      ...actual.PttNative,
+      loadCredentials: () => nativeBridge.loadCredentials(),
+      saveCredentials: (opts: { username: string; password: string }) =>
+        nativeBridge.saveCredentials(opts),
+      clearCredentials: () => nativeBridge.clearCredentials(),
+      wsConnect: (opts: { url: string; origin: string }) => nativeBridge.wsConnect(opts),
+      wsSend: (opts: { dataBase64: string }) => nativeBridge.wsSend(opts),
+      wsClose: () => nativeBridge.wsClose(),
+      addListener: async (eventName: string, fn: (ev?: unknown) => void) => {
+        let set = nativeBridge.listeners.get(eventName);
+        if (!set) {
+          set = new Set();
+          nativeBridge.listeners.set(eventName, set);
+        }
+        set.add(fn);
+        return {
+          remove: async () => {
+            set?.delete(fn);
+          },
+        };
+      },
+    },
+  };
+});
+
 import { PttBbsSession } from './session';
+import { base64ToBytes, bytesToBase64 } from '../native/pttNative';
 
 class FakePttWebSocket {
   static readonly CONNECTING = 0;
@@ -125,6 +170,9 @@ describe('PttBbsSession protocol state machine', () => {
   afterEach(() => {
     cleanup?.();
     cleanup = null;
+    nativeBridge.isNative = false;
+    nativeBridge.storedCreds = { username: null, password: null };
+    nativeBridge.listeners.clear();
     vi.restoreAllMocks();
   });
 
@@ -1677,5 +1725,413 @@ describe('PttBbsSession protocol state machine', () => {
       expect((session as unknown as { screenWaiters: unknown[] }).screenWaiters).toHaveLength(0);
       session.disconnect(false);
     }
+  });
+
+  describe('4-state accountState model, savedUsername persistence & auto-reconnect queue', () => {
+    function installNativeEnv(opts: {
+      initialStorage?: Record<string, string>;
+      onSend?: (text: string, emitScreen: (lines: Record<number, string>) => void) => void;
+      onConnect?: (controls: {
+        emitOpen: () => void;
+        emitScreen: (lines: Record<number, string>) => void;
+        emitError: (message: string) => void;
+        emitClose: () => void;
+      }) => void;
+    }) {
+      const OriginalWindow = globalThis.window;
+      const storageMap = new Map<string, string>(Object.entries(opts.initialStorage ?? {}));
+      storageMap.set('minptt_analytics_opt_out', '1');
+
+      (globalThis as unknown as Record<string, unknown>).window = {
+        location: { protocol: 'https:', host: 'localhost' },
+        localStorage: {
+          getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+          setItem: (k: string, v: string) => {
+            storageMap.set(k, String(v));
+          },
+          removeItem: (k: string) => {
+            storageMap.delete(k);
+          },
+        },
+      };
+
+      const fire = (eventName: string, ev?: unknown) => {
+        const set = nativeBridge.listeners.get(eventName);
+        if (!set) return;
+        for (const fn of Array.from(set)) {
+          fn(ev);
+        }
+      };
+
+      const emitScreen = (lines: Record<number, string>) => {
+        const chunks = ['\x1b[2J'];
+        for (const [rowStr, text] of Object.entries(lines)) {
+          chunks.push(`\x1b[${Number(rowStr) + 1};1H${text}`);
+        }
+        const bytes = new TextEncoder().encode(chunks.join(''));
+        fire('wsMessage', { dataBase64: bytesToBase64(bytes) });
+      };
+
+      const controls = {
+        emitOpen: () => fire('wsOpen', {}),
+        emitScreen,
+        emitError: (message: string) => fire('wsError', { message }),
+        emitClose: () => fire('wsClose', { code: 1006, reason: 'network drop' }),
+      };
+
+      nativeBridge.isNative = true;
+      nativeBridge.listeners.clear();
+      nativeBridge.loadCredentials.mockImplementation(async () => ({
+        ...nativeBridge.storedCreds,
+      }));
+      nativeBridge.saveCredentials.mockImplementation(async ({ username, password }) => {
+        nativeBridge.storedCreds = { username, password };
+      });
+      nativeBridge.clearCredentials.mockImplementation(async () => {
+        nativeBridge.storedCreds = { username: null, password: null };
+      });
+      nativeBridge.wsClose.mockImplementation(async () => {});
+      nativeBridge.wsConnect.mockImplementation(async () => {
+        queueMicrotask(() => {
+          if (opts.onConnect) {
+            opts.onConnect(controls);
+          } else {
+            controls.emitOpen();
+            controls.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+          }
+        });
+      });
+      nativeBridge.wsSend.mockImplementation(async ({ dataBase64 }) => {
+        const text = new TextDecoder('utf-8').decode(base64ToBytes(dataBase64));
+        queueMicrotask(() => opts.onSend?.(text, emitScreen));
+      });
+
+      return {
+        storageMap,
+        controls,
+        restore: () => {
+          (globalThis as unknown as Record<string, unknown>).window = OriginalWindow;
+        },
+      };
+    }
+
+    it('transitions cleanly across all 4 accountStates, hydrates savedUsername safely, and wipes on wrong password or explicit logout', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' = 'login_user';
+      let failNextConnect = false;
+      let wrongPasswordMode = false;
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          if (failNextConnect) {
+            c.emitError('網路暫時中斷');
+            return;
+          }
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass') {
+            if (wrongPasswordMode) {
+              emitScreen({ 20: '密碼不對或無此帳號。請檢查大小寫及有無輸入錯誤。' });
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+
+      // 1. Fresh logged-out state
+      const session = new PttBbsSession();
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        savedUsername: null,
+        effectiveUsername: null,
+        isReconnecting: false,
+        hasSavedCredentials: false,
+      });
+
+      // 2. Login with remember=true -> connected + persists ONLY username in localStorage
+      await session.login('cmturtle', 'super-secret-pw', { remember: true });
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        isAuthenticated: true,
+        username: 'cmturtle',
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+        isReconnecting: false,
+        hasSavedCredentials: true,
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBe('cmturtle');
+      // Never leak password into localStorage
+      for (const value of env.storageMap.values()) {
+        expect(value).not.toContain('super-secret-pw');
+      }
+
+      // 3. Passive socket drop (elevator / network switch) -> offline_ready (never logged_out!)
+      env.controls.emitClose();
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        isAuthenticated: false,
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+        isReconnecting: false,
+        hasSavedCredentials: true,
+      });
+
+      // 4. Explicit reconnectNow() fails on network error -> enters reconnecting, surfaces lastError, returns to offline_ready WITHOUT wiping saved credentials
+      failNextConnect = true;
+      const seenDuringFailedReconnect: Array<{ state: string; reconnecting: boolean; msg: string }> =
+        [];
+      const unsub1 = session.subscribe((s) => {
+        seenDuringFailedReconnect.push({
+          state: s.accountState,
+          reconnecting: s.isReconnecting,
+          msg: s.statusMessage,
+        });
+      });
+      const failedOk = await session.reconnectNow();
+      unsub1();
+
+      expect(failedOk).toBe(false);
+      expect(seenDuringFailedReconnect.some((e) => e.state === 'reconnecting' && e.reconnecting)).toBe(
+        true,
+      );
+      expect(seenDuringFailedReconnect.some((e) => e.msg === '正在自動重連 PTT…')).toBe(true);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        isAuthenticated: false,
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+        isReconnecting: false,
+        hasSavedCredentials: true,
+        lastError: '網路暫時中斷',
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBe('cmturtle');
+
+      // 5. Explicit reconnectNow() succeeds -> offline_ready -> reconnecting -> connected
+      failNextConnect = false;
+      const statesToConnected: string[] = [];
+      const unsub2 = session.subscribe((s) => statesToConnected.push(s.accountState));
+      const ok = await session.reconnectNow();
+      unsub2();
+
+      expect(ok).toBe(true);
+      expect(statesToConnected).toContain('reconnecting');
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        isAuthenticated: true,
+        effectiveUsername: 'cmturtle',
+        isReconnecting: false,
+      });
+
+      // 6. Cold launch hydration: brand-new PttBbsSession immediately knows savedUsername BEFORE Keychain resolves
+      session.disconnect(false);
+      let resolveCreds!: (v: { username: string | null; password: string | null }) => void;
+      nativeBridge.loadCredentials.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCreds = resolve;
+          }),
+      );
+      const coldSession = new PttBbsSession();
+      expect(coldSession.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+        hasSavedCredentials: true,
+        isReconnecting: false,
+      });
+
+      // Calling tryAutoLogin immediately enters 'reconnecting' even while Keychain read is pending
+      const coldAutoPromise = coldSession.tryAutoLogin(true);
+      expect(coldSession.getSnapshot()).toMatchObject({
+        accountState: 'reconnecting',
+        isReconnecting: true,
+        effectiveUsername: 'cmturtle',
+        statusMessage: '正在自動重連 PTT…',
+      });
+      resolveCreds({ username: 'cmturtle', password: 'super-secret-pw' });
+      expect(await coldAutoPromise).toBe(true);
+      expect(coldSession.getSnapshot().accountState).toBe('connected');
+      coldSession.disconnect(false);
+
+      // 7. Keychain fallback when localStorage missed minptt_bbs_saved_user
+      env.storageMap.delete('minptt_bbs_saved_user');
+      const upgradeSession = new PttBbsSession();
+      expect(upgradeSession.getSnapshot().accountState).toBe('logged_out');
+      expect(await upgradeSession.tryAutoLogin(true)).toBe(true);
+      expect(upgradeSession.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        savedUsername: 'cmturtle',
+        effectiveUsername: 'cmturtle',
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBe('cmturtle');
+
+      // 8. Wrong password wipes saved credentials & savedUsername -> logged_out
+      env.controls.emitClose();
+      expect(upgradeSession.getSnapshot().accountState).toBe('offline_ready');
+      wrongPasswordMode = true;
+      expect(await upgradeSession.reconnectNow()).toBe(false);
+      expect(upgradeSession.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        hasSavedCredentials: false,
+        savedUsername: null,
+        effectiveUsername: null,
+        lastError: '密碼不對或帳號無法登入',
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBeUndefined();
+      upgradeSession.disconnect(false);
+
+      // 9. Explicit disconnect(true) clears savedUsername & transitions to logged_out immediately
+      wrongPasswordMode = false;
+      const logoutSession = new PttBbsSession();
+      await logoutSession.login('cmturtle', 'super-secret-pw', { remember: true });
+      env.controls.emitClose();
+      expect(logoutSession.getSnapshot().accountState).toBe('offline_ready');
+      logoutSession.disconnect(true);
+      expect(logoutSession.getSnapshot()).toMatchObject({
+        accountState: 'logged_out',
+        hasSavedCredentials: false,
+        savedUsername: null,
+        effectiveUsername: null,
+        isReconnecting: false,
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBeUndefined();
+    });
+
+    it('auto-waits for reconnect on favorite mutations and BBS actions (moveFavoriteBoard & fetchMailList) with clear statusMessage phases', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'move_prompt' | 'mail_menu' | 'inbox' =
+        'login_user';
+      const favBoards = ['Gossiping', 'C_Chat', 'Stock'];
+      let cursorIdx = 0;
+
+      const renderFav = (movePrompt = false): Record<number, string> => {
+        const s: Record<number, string> = {
+          0: '【看板列表】                     批踢踢實業坊',
+          1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+          2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+          23: movePrompt
+            ? '請輸入新次序: '
+            : ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+        };
+        favBoards.forEach((b, i) => {
+          s[3 + i] = `${i === cursorIdx ? '●' : ' '}  ${String(i + 1).padStart(3, ' ')} ˇ ${b.padEnd(12, ' ')} 綜合 ◎說明`;
+        });
+        return s;
+      };
+
+      const env = installNativeEnv({
+        initialStorage: { minptt_bbs_saved_user: 'cmturtle' },
+        onConnect: (c) => {
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass') {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'main' && text === 'f\r') {
+            stage = 'fav';
+            cursorIdx = 0;
+            emitScreen(renderFav());
+            return;
+          }
+          if (stage === 'fav') {
+            if (text === 'M') {
+              stage = 'move_prompt';
+              emitScreen(renderFav(true));
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              emitScreen(MAIN_MENU_SCREEN);
+            }
+            return;
+          }
+          if (stage === 'move_prompt' && text === '3\r') {
+            const [moved] = favBoards.splice(0, 1);
+            favBoards.splice(2, 0, moved);
+            cursorIdx = 2;
+            stage = 'fav';
+            emitScreen(renderFav());
+            return;
+          }
+          if (stage === 'main' && text === 'm\r') {
+            stage = 'mail_menu';
+            emitScreen(MAIL_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'mail_menu' && text === 'r\r') {
+            stage = 'inbox';
+            emitScreen({
+              0: '【私人信件區】',
+              2: '  編號    日 期  作 者       信 件 標 題',
+              3: '●   1    12/27 alice        □ Hello after reconnect',
+              23: ' 閱讀信件',
+            });
+            return;
+          }
+          if (stage === 'inbox') {
+            if (text === '$') {
+              emitScreen({
+                0: '【私人信件區】',
+                2: '  編號    日 期  作 者       信 件 標 題',
+                3: '●   1    12/27 alice        □ Hello after reconnect',
+                23: ' 閱讀信件',
+              });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              emitScreen(MAIN_MENU_SCREEN);
+            }
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      expect(session.getSnapshot().accountState).toBe('offline_ready');
+
+      // Trigger moveFavoriteBoard directly from offline_ready -> auto-reconnects then executes move!
+      const phases: Array<{ state: string; msg: string }> = [];
+      const unsub = session.subscribe((s) =>
+        phases.push({ state: s.accountState, msg: s.statusMessage }),
+      );
+
+      const moved = await session.moveFavoriteBoard('Gossiping', 2);
+      unsub();
+
+      expect(moved).toEqual(['C_Chat', 'Stock', 'Gossiping']);
+      expect(phases.some((p) => p.state === 'reconnecting' && p.msg === '正在自動重連 PTT…')).toBe(
+        true,
+      );
+      expect(phases.some((p) => p.msg.includes('正在調整最愛看板「Gossiping」順序'))).toBe(true);
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      // Drop socket again -> fetchMailList from offline_ready auto-reconnects & fetches inbox cleanly!
+      env.controls.emitClose();
+      expect(session.getSnapshot().accountState).toBe('offline_ready');
+
+      const mails = await session.fetchMailList(1);
+      expect(mails).toHaveLength(1);
+      expect(mails[0]?.title).toBe('Hello after reconnect');
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      session.disconnect(false);
+    });
   });
 });

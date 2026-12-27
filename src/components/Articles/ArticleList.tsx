@@ -2165,8 +2165,18 @@ export function ArticleList({
         const art = actionSheetArticle;
         const bookmarked = isBookmarked(art.board, art.id);
         const authorClean = art.author.trim();
+        const accountState = bbs.isAuthenticated
+          ? 'connected'
+          : (bbs.accountState ??
+            (bbs.hasSavedCredentials
+              ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+                ? 'reconnecting'
+                : 'offline_ready'
+              : 'logged_out'));
+        const effectiveUser = bbs.effectiveUsername || bbs.username || null;
+        const isSignedIn = accountState !== 'logged_out';
         const currentUserLower =
-          bbs.isAuthenticated && bbs.username ? bbs.username.trim().toLowerCase() : '';
+          isSignedIn && effectiveUser ? effectiveUser.trim().toLowerCase() : '';
         const isSelfAuthor = Boolean(
           currentUserLower && authorClean && authorClean.toLowerCase() === currentUserLower,
         );
@@ -2175,8 +2185,8 @@ export function ArticleList({
         const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
         const deletableAid = resolveDeletableArticleAid(
           art,
-          bbs.isAuthenticated,
-          bbs.username,
+          isSignedIn,
+          effectiveUser,
         );
         const shareUrl =
           art.url ||
@@ -2423,7 +2433,7 @@ export function ArticleList({
                             {deletingArticle ? (
                               <>
                                 <Loader2 className="h-4 w-4 animate-spin" />
-                                刪除中…
+                                {!bbs.isAuthenticated ? '等待自動重連…' : '刪除文章中…'}
                               </>
                             ) : (
                               '確認刪除'

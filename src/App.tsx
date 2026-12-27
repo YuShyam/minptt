@@ -1307,7 +1307,7 @@ function MinPttAppShell() {
   }, []);
 
   const syncedFavUserRef = useRef<string | null>(null);
-  const wasAuthenticatedRef = useRef(false);
+  const wasSignedInRef = useRef(false);
   const favSyncInFlightRef = useRef(0);
   const pttFavoritesOwnerRef = useRef(pttFavoritesOwner);
   pttFavoritesOwnerRef.current = pttFavoritesOwner;
@@ -1315,10 +1315,19 @@ function MinPttAppShell() {
   // Wire two-way optimistic PTT favorites sync (add/remove/move) into the app store
   useEffect(() => {
     setFavoriteSyncDelegate({
+      getSignedInUser: () => {
+        const snap = pttBbsSession.getSnapshot();
+        const state = snap.isAuthenticated
+          ? 'connected'
+          : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
+        return state !== 'logged_out' ? snap.effectiveUsername || snap.username || null : null;
+      },
       getAuthenticatedUser: () => {
         const snap = pttBbsSession.getSnapshot();
         return snap.isAuthenticated && snap.username ? snap.username : null;
       },
+      isConnected: () => pttBbsSession.getSnapshot().isAuthenticated,
+      subscribeConnection: (listener) => pttBbsSession.subscribe(() => listener()),
       addFavoriteBoard: async (board: string) => {
         await pttBbsSession.addFavoriteBoard(board);
         const cached = pttBbsSession.getCachedFavorites();
@@ -1342,23 +1351,28 @@ function MinPttAppShell() {
   const refreshFavorites = useCallback(
     async (opts: { force?: boolean } = {}) => {
       const snap = pttBbsSession.getSnapshot();
-      if (!snap.isAuthenticated || !snap.username) return;
-      const targetUser = snap.username;
-      const targetLower = targetUser.toLowerCase();
+      const snapState = snap.isAuthenticated
+        ? 'connected'
+        : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
+      if (snapState === 'logged_out') return;
+      const expectedLower = (snap.effectiveUsername || snap.username || '').trim().toLowerCase();
 
       favSyncInFlightRef.current++;
       setSyncingFavorites(true);
       try {
+        if (snapState === 'offline_ready') {
+          const ok = await pttBbsSession.reconnectNow();
+          if (!ok) return;
+        }
         const synced = await pttBbsSession.fetchFavorites({ force: Boolean(opts.force) });
         const afterSnap = pttBbsSession.getSnapshot();
-        if (
-          !afterSnap.isAuthenticated ||
-          !afterSnap.username ||
-          afterSnap.username.toLowerCase() !== targetLower
-        ) {
+        if (!afterSnap.isAuthenticated || !afterSnap.username) {
           return;
         }
-        syncPttFavorites(targetUser, synced);
+        if (expectedLower && afterSnap.username.trim().toLowerCase() !== expectedLower) {
+          return;
+        }
+        syncPttFavorites(afterSnap.username, synced);
       } catch {
         // Keep previous/cached favorites intact; never flash a jarring red banner on background sync
       } finally {
@@ -1372,10 +1386,13 @@ function MinPttAppShell() {
   );
 
   // Auto-sync PTT favorites once per authenticated session (both manual login & silent auto-login),
-  // and cleanly reset/fallback on logout so re-login or account switch syncs immediately.
+  // and cleanly reset/fallback strictly on explicit logged_out (NEVER during reconnecting/offline_ready).
   useEffect(() => {
+    if (bbs.accountState !== 'logged_out') {
+      wasSignedInRef.current = true;
+    }
+
     if (bbs.isAuthenticated && bbs.username) {
-      wasAuthenticatedRef.current = true;
       const userLower = bbs.username.trim().toLowerCase();
       const cachedOwner = pttFavoritesOwnerRef.current;
       const switchedAccount = Boolean(
@@ -1400,18 +1417,25 @@ function MinPttAppShell() {
     }
 
     syncedFavUserRef.current = null;
-    if (wasAuthenticatedRef.current && !bbs.username) {
-      wasAuthenticatedRef.current = false;
+    if (bbs.accountState === 'logged_out' && wasSignedInRef.current) {
+      wasSignedInRef.current = false;
       clearPttFavorites();
     }
-  }, [bbs.isAuthenticated, bbs.username, clearPttFavorites, syncPttFavorites, refreshFavorites]);
+  }, [
+    bbs.isAuthenticated,
+    bbs.username,
+    bbs.accountState,
+    clearPttFavorites,
+    syncPttFavorites,
+    refreshFavorites,
+  ]);
 
   // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume.
   // Also send coarse anonymous heartbeat telemetry on mount & foreground resume.
   useEffect(() => {
     void trackHeartbeat();
     if (!isNativeApp()) {
-      if (!pttBbsSession.getSnapshot().isAuthenticated) {
+      if (pttBbsSession.getSnapshot().accountState === 'logged_out') {
         clearPttFavorites();
       }
       return;
@@ -1419,7 +1443,7 @@ function MinPttAppShell() {
     void pttBbsSession.tryAutoLogin(true).then((ok) => {
       if (!ok) {
         const snap = pttBbsSession.getSnapshot();
-        if (!snap.isAuthenticated && !snap.hasSavedCredentials && !snap.username) {
+        if (snap.accountState === 'logged_out') {
           clearPttFavorites();
         }
       }
@@ -1635,17 +1659,31 @@ function MinPttAppShell() {
               onClick={() => setLoginOpen(true)}
               className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-2.5 py-2 text-left text-xs transition hover:bg-[var(--bg-hover)]"
             >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  bbs.isAuthenticated ? 'bg-emerald-400' : 'bg-slate-500'
-                }`}
-              />
+              {!demoMode && bbs.accountState === 'reconnecting' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
+              ) : (
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    demoMode
+                      ? 'bg-slate-500'
+                      : bbs.accountState === 'connected'
+                        ? 'bg-emerald-400'
+                        : bbs.accountState === 'offline_ready'
+                          ? 'bg-amber-400'
+                          : 'bg-slate-500'
+                  }`}
+                />
+              )}
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {demoMode
                   ? '試用版 · 下載 App'
-                  : bbs.isAuthenticated && bbs.username
-                    ? bbs.username
-                    : '登入 PTT 帳號'}
+                  : bbs.accountState === 'connected'
+                    ? bbs.effectiveUsername || 'PTT 帳號'
+                    : bbs.accountState === 'reconnecting'
+                      ? '自動重連中…'
+                      : bbs.accountState === 'offline_ready'
+                        ? `${bbs.effectiveUsername || 'PTT'} · 待機`
+                        : '登入 PTT 帳號'}
               </span>
             </button>
             <button
@@ -1701,14 +1739,28 @@ function MinPttAppShell() {
                     setTabletDrawerOpen(false);
                     setLoginOpen(true);
                   }}
-                  className="flex min-h-[2.5rem] flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
+                  className="flex min-h-[2.5rem] min-w-0 flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
                 >
-                  <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  {demoMode
-                    ? '試用版 · 下載 App'
-                    : bbs.isAuthenticated && bbs.username
-                      ? bbs.username
-                      : '登入 PTT'}
+                  {!demoMode && bbs.accountState === 'reconnecting' ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
+                  ) : !demoMode && bbs.accountState === 'connected' ? (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                  ) : !demoMode && bbs.accountState === 'offline_ready' ? (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+                  ) : (
+                    <User className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                  )}
+                  <span className="truncate">
+                    {demoMode
+                      ? '試用版 · 下載 App'
+                      : bbs.accountState === 'connected'
+                        ? bbs.effectiveUsername || 'PTT 帳號'
+                        : bbs.accountState === 'reconnecting'
+                          ? '自動重連中…'
+                          : bbs.accountState === 'offline_ready'
+                            ? `${bbs.effectiveUsername || 'PTT'} · 待機`
+                            : '登入 PTT 帳號'}
+                  </span>
                 </button>
                 <button
                   type="button"

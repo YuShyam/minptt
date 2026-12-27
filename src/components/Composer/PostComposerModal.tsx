@@ -228,7 +228,18 @@ export function PostComposerModal({
   const titleBytes = getBig5ByteLength(effectiveTitle);
   const titleTooLong = titleBytes > 44;
   const demoMode = isDemoMode();
-  const needsLogin = !demoMode && !bbs.isAuthenticated && !bbs.hasSavedCredentials;
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const isSignedIn = !demoMode && accountState !== 'logged_out';
+  const needsLogin = !demoMode && accountState === 'logged_out';
+  const effectiveUser = bbs.effectiveUsername || bbs.username;
+  const displayUser = effectiveUser || 'PTT 帳號';
 
   const handleClearDraft = () => {
     try {
@@ -299,7 +310,9 @@ export function PostComposerModal({
           : undefined;
       const resolvedArticleId =
         rawArticleId || (resolvedAid ? aidToArticleId(resolvedAid) ?? undefined : undefined);
-      const resolvedAuthor = pttBbsSession.getSnapshot().username || bbs.username || '';
+      const snap = pttBbsSession.getSnapshot();
+      const resolvedAuthor =
+        snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
       onPublished({
         board: target.board,
         title: finalTitle,
@@ -378,9 +391,15 @@ export function PostComposerModal({
                   {isReply ? `回覆文章 · ${target.board}` : `發表文章 · ${target.board}`}
                 </h2>
               </div>
-              {bbs.isAuthenticated && bbs.username && (
+              {isSignedIn && (
                 <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
-                  以 {bbs.username} 身份送出
+                  {accountState === 'reconnecting'
+                    ? `以 ${displayUser} 身份送出（自動重連中）`
+                    : accountState === 'offline_ready'
+                      ? `以 ${displayUser} 身份送出（送出時將自動重連）`
+                      : effectiveUser
+                        ? `以 ${effectiveUser} 身份送出`
+                        : null}
                 </p>
               )}
             </div>
@@ -408,7 +427,7 @@ export function PostComposerModal({
               {submitting ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  送出中
+                  {!bbs.isAuthenticated ? '等待自動重連…' : isReply ? '回文中…' : '發表中…'}
                 </>
               ) : (
                 <>
@@ -485,6 +504,27 @@ export function PostComposerModal({
                 <LogIn className="h-3.5 w-3.5" />
                 登入
               </button>
+            </div>
+          )}
+
+          {submitting && (
+            <div
+              role="status"
+              data-testid="composer-submitting-status"
+              className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                !bbs.isAuthenticated
+                  ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                  : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+              }`}
+            >
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              <span>
+                {!bbs.isAuthenticated
+                  ? '等待自動重連 PTT，連線後自動送出…'
+                  : isReply
+                    ? '正在送出回文至 PTT…'
+                    : '正在發表文章至 PTT…'}
+              </span>
             </div>
           )}
 

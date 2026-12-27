@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Loader2,
   LogIn,
   LogOut,
   Moon,
@@ -45,7 +46,7 @@ import {
   resolveDeviceSignatureLine,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.9';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.10';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -199,77 +200,163 @@ export function SettingsPanel({
             <User className="h-3.5 w-3.5" />
             PTT 帳號
           </h3>
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  bbs.isAuthenticated
-                    ? 'bg-emerald-500/15 text-emerald-400'
-                    : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
-                }`}
-              >
-                <User className="h-4.5 w-4.5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
-                    {isDemoMode()
-                      ? getDemoChannel() === 'nightly'
-                        ? 'Nightly 試用版（純瀏覽）'
-                        : '網頁試用版（純瀏覽）'
-                      : bbs.isAuthenticated && bbs.username
-                        ? bbs.username
-                        : '尚未登入 PTT'}
-                  </span>
-                  {bbs.isAuthenticated && !isDemoMode() && (
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                  )}
-                </div>
-                <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
-                  {isDemoMode()
-                    ? DEMO_READONLY_NOTICE
-                    : bbs.isAuthenticated
-                      ? bbs.hasSavedCredentials
-                        ? '已連線 · 已啟用本機加密自動登入'
-                        : '已連線 · 可推文、收發信箱與同步最愛'
-                      : '登入後可使用推文、信箱與同步最愛'}
-                </div>
-              </div>
-            </div>
+          {(() => {
+            const demoMode = isDemoMode();
+            const accountState = bbs.isAuthenticated
+              ? 'connected'
+              : (bbs.accountState ??
+                (bbs.hasSavedCredentials
+                  ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+                    ? 'reconnecting'
+                    : 'offline_ready'
+                  : 'logged_out'));
+            const displayUser = bbs.effectiveUsername || bbs.username || 'PTT 帳號';
+            const isConnected = !demoMode && accountState === 'connected';
+            const isReconnecting = !demoMode && accountState === 'reconnecting';
+            const isOfflineReady = !demoMode && accountState === 'offline_ready';
 
-            {isDemoMode() ? (
-              <a
-                href={DEMO_APP_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+            return (
+              <div
+                data-testid="settings-ptt-account-card"
+                data-account-state={demoMode ? 'demo' : accountState}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-3"
               >
-                <Download className="h-3.5 w-3.5" />
-                下載 App
-              </a>
-            ) : bbs.isAuthenticated ? (
-              <button
-                type="button"
-                onClick={() => pttBbsSession.disconnect(true)}
-                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                登出
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose?.();
-                  onOpenLogin?.();
-                }}
-                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                登入
-              </button>
-            )}
-          </div>
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      isConnected
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : isReconnecting
+                          ? 'animate-pulse bg-[var(--accent-soft)] text-[var(--accent-strong)]'
+                          : isOfflineReady
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    <User className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
+                        {demoMode
+                          ? getDemoChannel() === 'nightly'
+                            ? 'Nightly 試用版（純瀏覽）'
+                            : '網頁試用版（純瀏覽）'
+                          : isConnected || isReconnecting || isOfflineReady
+                            ? displayUser
+                            : '尚未登入 PTT'}
+                      </span>
+                      {isConnected && (
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                        />
+                      )}
+                      {isOfflineReady && (
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
+                        />
+                      )}
+                    </div>
+                    <div
+                      title={isOfflineReady && bbs.lastError ? bbs.lastError : undefined}
+                      className={`mt-0.5 flex items-center gap-1.5 text-[0.6875rem] leading-snug ${
+                        isReconnecting
+                          ? 'font-medium text-[var(--accent-strong)]'
+                          : isOfflineReady && bbs.lastError
+                            ? 'text-amber-300'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {demoMode ? (
+                        <span className="truncate">{DEMO_READONLY_NOTICE}</span>
+                      ) : isConnected ? (
+                        <span className="truncate">
+                          {bbs.hasSavedCredentials
+                            ? '已連線 · 支援背景自動重連'
+                            : '已連線 · 可推文、收發信箱與同步最愛'}
+                        </span>
+                      ) : isReconnecting ? (
+                        <>
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                          <span className="truncate">正在自動重連 PTT…</span>
+                        </>
+                      ) : isOfflineReady ? (
+                        <span className="line-clamp-2">
+                          {bbs.lastError
+                            ? `已離線 · ${bbs.lastError}`
+                            : '已離線 · 操作時自動重連'}
+                        </span>
+                      ) : (
+                        <span className="truncate">登入後可使用推文、信箱與同步最愛</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {demoMode ? (
+                  <a
+                    href={DEMO_APP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下載 App
+                  </a>
+                ) : isConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => pttBbsSession.disconnect(true)}
+                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    登出
+                  </button>
+                ) : isReconnecting ? (
+                  <button
+                    type="button"
+                    onClick={() => pttBbsSession.disconnect(true)}
+                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    登出
+                  </button>
+                ) : isOfflineReady ? (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void pttBbsSession.reconnectNow()}
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      立即重連
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pttBbsSession.disconnect(true)}
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400"
+                    >
+                      登出
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose?.();
+                      onOpenLogin?.();
+                    }}
+                    className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    登入
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </section>
 
         {/* Theme Selector */}

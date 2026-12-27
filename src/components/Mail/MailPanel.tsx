@@ -93,9 +93,19 @@ export function MailPanel({
 }: MailPanelProps) {
   const bbs = useBbsSession();
   const { settings } = useAppStore();
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
   const isAuthenticated = bbs.isAuthenticated;
-  const isConnecting =
-    bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.status === 'connected_guest';
+  const isSignedIn = accountState !== 'logged_out';
+  const isReconnecting = accountState === 'reconnecting';
+  const isOfflineReady = accountState === 'offline_ready';
+  const displayUsername = bbs.effectiveUsername || bbs.username;
 
   // Hydrate immediately from session cache so tab switch is 0ms with zero flash!
   const initialCache = pttBbsSession.getCachedMailList();
@@ -128,6 +138,7 @@ export function MailPanel({
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
   const inboxReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
+  const autoReconnectTriggeredRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -145,10 +156,18 @@ export function MailPanel({
   const loadInbox = useCallback(
     async (force = false) => {
       const snap = pttBbsSession.getSnapshot();
-      if (!snap.isAuthenticated && !snap.hasSavedCredentials) return;
+      const snapState = snap.isAuthenticated
+        ? 'connected'
+        : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
+      if (snapState === 'logged_out') return;
 
       const cached = pttBbsSession.getCachedMailList();
-      if (!force && cached.mails.length > 0 && Date.now() - cached.updatedAt < MAIL_STALE_MS) {
+      if (
+        !force &&
+        snap.isAuthenticated &&
+        cached.mails.length > 0 &&
+        Date.now() - cached.updatedAt < MAIL_STALE_MS
+      ) {
         setMails(cached.mails);
         setListError(null);
         onUnreadCountChange?.(cached.mails.filter((m) => m.isUnread).length);
@@ -159,6 +178,16 @@ export function MailPanel({
       setLoadingList(true);
       setListError(null);
       try {
+        if (snapState === 'offline_ready') {
+          const ok = await pttBbsSession.reconnectNow();
+          if (!ok) {
+            if (seq === inboxReqSeqRef.current) {
+              const latest = pttBbsSession.getSnapshot();
+              setListError(latest.lastError || '自動重連失敗，請稍後再試');
+            }
+            return;
+          }
+        }
         // Fast 1-page fetch (~350ms for latest 20 mails); deduplicated & queued inside session
         const items = await pttBbsSession.fetchMailList(1);
         if (seq !== inboxReqSeqRef.current) return;
@@ -193,11 +222,11 @@ export function MailPanel({
     }
   };
 
-  const isDisconnected = bbs.status === 'disconnected';
-
-  // Load inbox once authenticated (does NOT re-trigger when status toggles logged_in <-> busy)
+  // Load inbox once authenticated, auto-trigger reconnect when idle offline_ready without error,
+  // and clear mail state strictly on explicit logged_out (NEVER during reconnecting/offline_ready).
   useEffect(() => {
-    if (isAuthenticated) {
+    if (accountState === 'connected') {
+      autoReconnectTriggeredRef.current = false;
       const cached = pttBbsSession.getCachedMailList();
       if (cached.mails.length > 0) {
         setMails(cached.mails);
@@ -207,9 +236,13 @@ export function MailPanel({
       if (cached.mails.length === 0 || Date.now() - cached.updatedAt >= MAIL_STALE_MS) {
         void loadInbox(false);
       }
-    } else if (bbs.hasSavedCredentials && isDisconnected) {
-      void pttBbsSession.tryAutoLogin(true);
-    } else if (!isConnecting && isDisconnected && !bbs.hasSavedCredentials) {
+    } else if (accountState === 'offline_ready') {
+      if (!bbs.lastError && !autoReconnectTriggeredRef.current) {
+        autoReconnectTriggeredRef.current = true;
+        void pttBbsSession.tryAutoLogin(true);
+      }
+    } else if (accountState === 'logged_out') {
+      autoReconnectTriggeredRef.current = false;
       detailReqSeqRef.current++;
       setMails([]);
       setSelectedMail(null);
@@ -217,12 +250,12 @@ export function MailPanel({
       setLoadingDetail(false);
       onUnreadCountChange?.(0);
     }
-  }, [isAuthenticated, isConnecting, isDisconnected, bbs.hasSavedCredentials, loadInbox, onUnreadCountChange]);
+  }, [accountState, bbs.lastError, loadInbox, onUnreadCountChange]);
 
   // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
   useEffect(() => {
     if (!composePrefill) return;
-    if (!isAuthenticated && !bbs.hasSavedCredentials) {
+    if (!isSignedIn) {
       onConsumePrefill?.();
       onOpenLogin();
       return;
@@ -240,13 +273,13 @@ export function MailPanel({
     setComposeError(null);
     setComposeOpen(true);
     onConsumePrefill?.();
-  }, [composePrefill, isAuthenticated, bbs.hasSavedCredentials, onConsumePrefill, onOpenLogin]);
+  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
     onRefresh: () => loadInbox(true),
     refreshing: loadingList,
-    enabled: isAuthenticated && !selectedMail && !composeOpen,
+    enabled: isSignedIn && !selectedMail && !composeOpen,
   });
 
   const handleCloseReader = useCallback(() => {
@@ -528,17 +561,22 @@ export function MailPanel({
                   aria-label={confirmDelete ? '確認刪除此封信件' : '刪除信件'}
                   title={confirmDelete ? '確認刪除' : '刪除信件'}
                   className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition active:scale-95 ${
-                    confirmDelete
+                    confirmDelete || deleting
                       ? 'bg-rose-500 text-white'
                       : 'text-[var(--text-secondary)] hover:bg-rose-500/12 hover:text-rose-400'
                   }`}
                 >
                   {deleting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>{!isAuthenticated ? '等待自動重連…' : '刪除中…'}</span>
+                    </>
                   ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <>
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {confirmDelete && <span>確認刪除</span>}
+                    </>
                   )}
-                  {confirmDelete && <span>確認刪除</span>}
                 </button>
               </div>
             </div>
@@ -547,6 +585,18 @@ export function MailPanel({
             <div className="flex-1 overflow-y-auto overscroll-y-contain px-4 py-5 sm:px-6">
               {loadingDetail ? (
                 <div className="mx-auto max-w-2xl space-y-3">
+                  <div
+                    role="status"
+                    data-testid="mail-detail-loading-status"
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium ${
+                      !isAuthenticated
+                        ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                        : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                    }`}
+                  >
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    <span>{!isAuthenticated ? '等待自動重連並讀取信件…' : '讀取信件內容中…'}</span>
+                  </div>
                   <div className="h-6 w-3/4 animate-pulse rounded bg-[var(--bg-elevated)]" />
                   <div className="h-4 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
                   <div className="mt-5 space-y-2">
@@ -617,14 +667,17 @@ export function MailPanel({
                     </span>
                   )}
                 </div>
-                {(isAuthenticated || isConnecting) && bbs.username && (
-                  <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">{bbs.username}</p>
+                {isSignedIn && displayUsername && (
+                  <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                    {displayUsername}
+                    {isReconnecting ? ' · 自動重連中…' : isOfflineReady ? ' · 已離線' : ''}
+                  </p>
                 )}
               </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              {isAuthenticated && (
+              {isSignedIn && (
                 <>
                   <button
                     type="button"
@@ -638,12 +691,12 @@ export function MailPanel({
                   <button
                     type="button"
                     onClick={() => void loadInbox(true)}
-                    disabled={loadingList}
+                    disabled={loadingList || isReconnecting}
                     title="重新整理信箱"
                     aria-label="重新整理信箱"
                     className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
                   >
-                    <RefreshCw className={`h-4 w-4 ${loadingList ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-4 w-4 ${loadingList || isReconnecting ? 'animate-spin' : ''}`} />
                   </button>
                 </>
               )}
@@ -660,12 +713,7 @@ export function MailPanel({
             </div>
           </div>
 
-          {!isAuthenticated && (isConnecting || (bbs.hasSavedCredentials && isDisconnected)) ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--text-secondary)]">
-              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent-strong)]" />
-              <span>正在連線至 PTT 信箱…</span>
-            </div>
-          ) : !isAuthenticated ? (
+          {!isSignedIn ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="w-full max-w-xs rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-lg">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
@@ -703,6 +751,46 @@ export function MailPanel({
                 )}
               </div>
             </div>
+          ) : isReconnecting && mails.length === 0 ? (
+            <div
+              role="status"
+              data-testid="mail-reconnecting-state"
+              className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-xs text-[var(--text-secondary)]"
+            >
+              <Loader2 className="h-6 w-6 animate-spin text-[var(--accent-strong)]" />
+              <span className="font-medium text-[var(--text-primary)]">正在自動重連 PTT 信箱…</span>
+              {displayUsername && (
+                <span className="text-[0.6875rem] text-[var(--text-muted)]">{displayUsername}</span>
+              )}
+            </div>
+          ) : isOfflineReady && mails.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div
+                data-testid="mail-offline-ready-state"
+                className="w-full max-w-xs rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-lg"
+              >
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+                  <Mail className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">
+                  已離線 · 點擊立即重連
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {bbs.lastError ||
+                    (displayUsername
+                      ? `帳號 ${displayUsername} 已就緒，重連後即可讀取站內信。`
+                      : '點擊立即重連即可讀取站內信。')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void pttBbsSession.reconnectNow()}
+                  className="mt-5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  立即重連
+                </button>
+              </div>
+            </div>
           ) : (
             <div ref={setListScrollEl} className="flex-1 overflow-y-auto overscroll-y-contain">
               <PullToRefreshIndicator
@@ -710,6 +798,37 @@ export function MailPanel({
                 state={ptr.state}
                 isDragging={ptr.isDragging}
               />
+
+              {isReconnecting && (
+                <div
+                  role="status"
+                  data-testid="mail-reconnecting-banner"
+                  className="mx-3 mt-2.5 flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300"
+                >
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span className="min-w-0 truncate">正在自動重連 PTT 信箱…</span>
+                </div>
+              )}
+
+              {isOfflineReady && (
+                <div
+                  role="status"
+                  data-testid="mail-offline-ready-banner"
+                  className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-300"
+                >
+                  <span className="min-w-0 truncate font-medium">
+                    {bbs.lastError ? `已離線 · ${bbs.lastError}` : '已離線 · 點擊立即重連'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void pttBbsSession.reconnectNow()}
+                    className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.75rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    立即重連
+                  </button>
+                </div>
+              )}
 
               {listError && (
                 <div className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300">
@@ -839,7 +958,20 @@ export function MailPanel({
               {...composeSwipe.handleProps}
               className="flex shrink-0 cursor-grab items-center justify-between border-b border-[var(--border-subtle)] px-4 pt-0.5 pb-3 select-none active:cursor-grabbing sm:py-3"
             >
-              <h2 className="text-sm font-bold text-[var(--text-primary)]">撰寫站內信</h2>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[var(--text-primary)]">撰寫站內信</h2>
+                {isSignedIn && (
+                  <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                    {isReconnecting
+                      ? `以 ${displayUsername || 'PTT 帳號'} 身份寄送（自動重連中）`
+                      : isOfflineReady
+                        ? `以 ${displayUsername || 'PTT 帳號'} 身份寄送（送出時將自動重連）`
+                        : displayUsername
+                          ? `以 ${displayUsername} 身份寄送`
+                          : ''}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={sending}
@@ -948,7 +1080,7 @@ export function MailPanel({
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  {sending ? '寄出中...' : '送出信件'}
+                  {sending ? (!isAuthenticated ? '等待自動重連…' : '寄送中…') : '送出信件'}
                 </button>
               </div>
             </form>

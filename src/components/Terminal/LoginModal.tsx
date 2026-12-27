@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Eye, EyeOff, KeyRound, Loader2, LogOut, ShieldCheck, Sparkles, User, X } from 'lucide-react';
+import { Download, Eye, EyeOff, KeyRound, Loader2, LogOut, RefreshCw, ShieldCheck, Sparkles, User, X } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
@@ -26,15 +26,26 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const [localError, setLocalError] = useState<string | null>(null);
   const [submittingKick, setSubmittingKick] = useState<'kick' | 'keep' | null>(null);
   const [submitting2fa, setSubmitting2fa] = useState(false);
+  const [reconnectingManual, setReconnectingManual] = useState(false);
   const wasAuthWhenOpenedRef = useRef(false);
+
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
 
   // Track whether modal was opened while already logged in (account view) vs logging in
   useEffect(() => {
     if (open) {
-      wasAuthWhenOpenedRef.current = bbs.isAuthenticated;
+      wasAuthWhenOpenedRef.current = accountState === 'connected';
       setLocalError(null);
       setSubmittingKick(null);
       setSubmitting2fa(false);
+      setReconnectingManual(false);
       if (!username) {
         const last = pttBbsSession.getLastUsername();
         if (last) setUsername(last);
@@ -56,7 +67,8 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
       bbs.status === 'logging_in' ||
       bbs.isBusy ||
       submittingKick !== null ||
-      submitting2fa);
+      submitting2fa ||
+      reconnectingManual);
 
   const sheetSwipe = useSheetSwipeDismiss({
     enabled: open && !isBusy,
@@ -201,6 +213,25 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     }
   };
 
+  const handleReconnectNow = async () => {
+    if (reconnectingManual || isBusy) return;
+    setLocalError(null);
+    setReconnectingManual(true);
+    try {
+      const ok = await pttBbsSession.reconnectNow();
+      if (!ok) {
+        const latest = pttBbsSession.getSnapshot();
+        if (latest.lastError) setLocalError(latest.lastError);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '重新連線失敗');
+    } finally {
+      setReconnectingManual(false);
+    }
+  };
+
+  const displayUser = bbs.effectiveUsername || bbs.username || 'PTT 帳號';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
@@ -242,7 +273,13 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             <div>
               <h2 className="text-sm font-bold text-[var(--text-primary)]">PTT 帳號</h2>
               <p className="text-[0.6875rem] text-[var(--text-muted)]">
-                {bbs.isAuthenticated ? '目前連線中' : '登入後即可推文與收發站內信'}
+                {accountState === 'connected'
+                  ? '目前連線中'
+                  : accountState === 'reconnecting'
+                    ? '正在自動重連 PTT…'
+                    : accountState === 'offline_ready'
+                      ? '已離線 · 操作時自動重連'
+                      : '登入後即可推文與收發站內信'}
               </p>
             </div>
           </div>
@@ -257,16 +294,16 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
         </div>
 
         <div ref={sheetSwipe.scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5">
-          {bbs.isAuthenticated ? (
+          {accountState === 'connected' ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
                 <div className="text-xs text-[var(--text-muted)]">已登入 PTT 帳號</div>
                 <div className="mt-1 text-lg font-bold text-[var(--accent-strong)]">
-                  {bbs.username}
+                  {displayUser}
                 </div>
                 {bbs.hasSavedCredentials && (
                   <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                    已啟用本機加密自動登入
+                    已連線 · 支援背景自動重連
                   </div>
                 )}
               </div>
@@ -342,6 +379,76 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 {submitting2fa ? '驗證中...' : '提交驗證碼'}
               </button>
             </form>
+          ) : accountState === 'reconnecting' ? (
+            <div
+              data-testid="login-reconnecting-state"
+              className="flex flex-col items-center justify-center space-y-4 py-6 text-center"
+            >
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
+                <Loader2 className="h-6 w-6 animate-spin" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  正在自動重連 {displayUser}…
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {bbs.statusMessage || '請稍候，正在等待 PTT 伺服器回應'}
+                </p>
+              </div>
+              {(localError || bbs.lastError) && (
+                <div className="w-full rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => pttBbsSession.disconnect(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                登出並切換帳號
+              </button>
+            </div>
+          ) : accountState === 'offline_ready' ? (
+            <div data-testid="login-offline-ready-state" className="space-y-4">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
+                <div className="inline-flex items-center gap-1.5 text-xs text-amber-300">
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span>已離線 · 操作時自動重連</span>
+                </div>
+                <div className="mt-1.5 text-lg font-bold text-[var(--text-primary)]">
+                  {displayUser}
+                </div>
+                <div className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                  已保留本機加密登入狀態，點擊下方即可立即重連
+                </div>
+              </div>
+              {(localError || bbs.lastError) && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {localError || bbs.lastError}
+                </div>
+              )}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleReconnectNow()}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-4 w-4 ${reconnectingManual ? 'animate-spin' : ''}`} />
+                  {reconnectingManual ? '正在重連…' : '立即重連'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => pttBbsSession.disconnect(true)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/12 py-2.5 text-xs font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  登出並清除密碼
+                </button>
+              </div>
+            </div>
           ) : bbs.status === 'logging_in' ? (
             <div
               data-testid="login-loading-state"

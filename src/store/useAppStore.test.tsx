@@ -8,10 +8,14 @@ const mockState = vi.hoisted(() => ({
   platform: 'web',
   setStyle: vi.fn<(opts: { style: string }) => Promise<void>>(async () => {}),
   bbsSnapshot: {
-    status: 'disconnected' as const,
+    status: 'disconnected' as 'disconnected' | 'logged_in',
     isAuthenticated: false,
     isBusy: false,
     username: null as string | null,
+    savedUsername: null as string | null,
+    effectiveUsername: null as string | null,
+    isReconnecting: false,
+    accountState: 'logged_out' as 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected',
     statusMessage: '尚未連線至 PTT',
     lastError: null as string | null,
     hasSavedCredentials: false,
@@ -134,6 +138,10 @@ describe('useAppStore', () => {
       isAuthenticated: false,
       isBusy: false,
       username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isReconnecting: false,
+      accountState: 'logged_out',
       statusMessage: '尚未連線至 PTT',
       lastError: null,
       hasSavedCredentials: false,
@@ -1091,6 +1099,211 @@ describe('useAppStore', () => {
         mounted.unmount();
       }
     });
+
+    it('tracks waiting_reconnect -> saving -> saved -> idle for favorite drag-reorder & star toggles during auto-reconnect without clobbering on initial sync', async () => {
+      vi.useFakeTimers();
+      try {
+        // Cold launch: hydrated cached PTT favorites from localStorage before live socket connects
+        window.localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            pttFavoritesOwner: 'alice',
+            pttFavorites: ['Gossiping', 'C_Chat', 'Stock', 'NBA'],
+          }),
+        );
+
+        let connected = false;
+        const connListeners = new Set<() => void>();
+        const notifyConn = () => {
+          for (const cb of connListeners) cb();
+        };
+
+        let resolveMove!: (boards: string[]) => void;
+        let resolveAdd!: () => void;
+        const moveBoard = vi.fn(
+          () =>
+            new Promise<string[]>((resolve) => {
+              resolveMove = resolve;
+            }),
+        );
+        const addFavoriteBoard = vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveAdd = resolve;
+            }),
+        );
+
+        const mounted = mountStore({
+          getSignedInUser: () => 'alice',
+          isConnected: () => connected,
+          subscribeConnection: (cb) => {
+            connListeners.add(cb);
+            return () => connListeners.delete(cb);
+          },
+          moveBoard,
+          addFavoriteBoard,
+        });
+
+        try {
+          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+          expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+
+          // 1. Drag reorder while reconnecting/offline_ready -> 0ms optimistic + waiting_reconnect
+          act(() => {
+            mounted.store.reorderFavorite(0, 2);
+          });
+          expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+          expect(mounted.store.favoriteSyncState).toEqual({
+            phase: 'waiting_reconnect',
+            action: 'move',
+            message: '等待自動重連，連線後自動儲存至 PTT…',
+            pendingCount: 1,
+          });
+          expect(moveBoard).toHaveBeenCalledWith('Gossiping', 2);
+
+          // 2. Star toggle while still reconnecting -> 0ms optimistic + pendingCount=2
+          act(() => {
+            mounted.store.toggleFavorite('iOS');
+          });
+          expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
+          expect(mounted.store.favoriteSyncState).toMatchObject({
+            phase: 'waiting_reconnect',
+            pendingCount: 2,
+          });
+          expect(addFavoriteBoard).toHaveBeenCalledWith('iOS');
+
+          // 3. Initial post-login syncPttFavorites arrives with pre-edit PTT list -> MUST NOT clobber!
+          act(() => {
+            mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+          });
+          expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
+
+          // 4. Socket reconnect completes -> immediately transitions to 'saving'!
+          act(() => {
+            connected = true;
+            notifyConn();
+          });
+          expect(mounted.store.favoriteSyncState).toMatchObject({
+            phase: 'saving',
+            pendingCount: 2,
+          });
+
+          // 5. First op (move) resolves -> pendingCount=1, stays 'saving'
+          await act(async () => {
+            resolveMove(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+            await Promise.resolve();
+          });
+          expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA', 'iOS']);
+          expect(mounted.store.favoriteSyncState).toMatchObject({
+            phase: 'saving',
+            pendingCount: 1,
+          });
+
+          // 6. Second op (add) resolves -> pendingCount=0, transitions to 'saved'
+          await act(async () => {
+            resolveAdd();
+            await Promise.resolve();
+          });
+          expect(mounted.store.favoriteSyncState).toEqual({
+            phase: 'saved',
+            action: 'add',
+            message: '已同步至 PTT',
+            pendingCount: 0,
+          });
+
+          // 7. Auto-resets to 'idle' after 2000ms
+          act(() => {
+            vi.advanceTimersByTime(2_000);
+          });
+          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+        } finally {
+          mounted.unmount();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('transitions favoriteSyncState to error on failure rollback and auto-resets after 4000ms (and resets immediately on clearPttFavorites)', async () => {
+      vi.useFakeTimers();
+      try {
+        let connected = false;
+        let rejectMove!: (err: Error) => void;
+        const moveBoard = vi.fn(
+          () =>
+            new Promise<string[]>((_resolve, reject) => {
+              rejectMove = reject;
+            }),
+        );
+        const onError = vi.fn();
+
+        // Delegate WITHOUT subscribeConnection to also verify fallback polling watcher
+        const mounted = mountStore({
+          getSignedInUser: () => 'alice',
+          isConnected: () => connected,
+          moveBoard,
+          onError,
+        });
+
+        try {
+          act(() => {
+            mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+          });
+
+          act(() => {
+            mounted.store.reorderFavorite(0, 2);
+          });
+          expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+          expect(mounted.store.favoriteSyncState.phase).toBe('waiting_reconnect');
+
+          // Fallback polling transitions waiting_reconnect -> saving once connected becomes true
+          connected = true;
+          act(() => {
+            vi.advanceTimersByTime(150);
+          });
+          expect(mounted.store.favoriteSyncState).toEqual({
+            phase: 'saving',
+            action: 'move',
+            message: '正在儲存最愛排序至 PTT…',
+            pendingCount: 1,
+          });
+
+          // Rejection rolls back previous order, enters 'error', and invokes onError
+          await act(async () => {
+            rejectMove(new Error('自動重連失敗'));
+            await Promise.resolve();
+          });
+          expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+          expect(mounted.store.favoriteSyncState).toEqual({
+            phase: 'error',
+            action: 'move',
+            message: '同步最愛排序至 PTT 失敗：自動重連失敗',
+            pendingCount: 0,
+          });
+          expect(onError).toHaveBeenCalledTimes(1);
+
+          // Auto-resets after 4000ms
+          act(() => {
+            vi.advanceTimersByTime(4_000);
+          });
+          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+
+          // Logout mid-save resets favoriteSyncState to idle immediately
+          act(() => {
+            mounted.store.reorderFavorite(1, 0);
+          });
+          expect(mounted.store.favoriteSyncState.phase).toBe('saving');
+          act(() => {
+            mounted.store.clearPttFavorites();
+          });
+          expect(mounted.store.favoriteSyncState).toEqual({ phase: 'idle', pendingCount: 0 });
+        } finally {
+          mounted.unmount();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('BoardsPanel favorites UX, pull-to-refresh & horizontal swipe', () => {
@@ -1218,8 +1431,11 @@ describe('useAppStore', () => {
       );
       mockState.bbsSnapshot = {
         ...mockState.bbsSnapshot,
+        status: 'logged_in',
         isAuthenticated: true,
         username: 'emptyAccount',
+        effectiveUsername: 'emptyAccount',
+        accountState: 'connected',
       };
 
       const mounted = mountBoardsPanel();
@@ -1235,8 +1451,11 @@ describe('useAppStore', () => {
     it('pulls down on favorites tab to refresh both hotboards and force-refresh PTT favorites via Promise.allSettled', async () => {
       mockState.bbsSnapshot = {
         ...mockState.bbsSnapshot,
+        status: 'logged_in',
         isAuthenticated: true,
         username: 'alice',
+        effectiveUsername: 'alice',
+        accountState: 'connected',
       };
       let resolveHot!: () => void;
       let resolveFav!: () => void;

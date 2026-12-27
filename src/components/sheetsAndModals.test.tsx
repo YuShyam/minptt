@@ -9,22 +9,46 @@ import { SHEET_DISMISS_OUT_MS } from '../hooks/useSheetSwipeDismiss';
 
 const mocks = vi.hoisted(() => ({
   bbsSnapshot: {
-    status: 'logged_in' as 'disconnected' | 'connecting' | 'logging_in' | 'logged_in' | 'busy' | 'needs_kick_confirm' | 'needs_2fa',
+    status: 'logged_in' as
+      | 'disconnected'
+      | 'connecting'
+      | 'logging_in'
+      | 'logged_in'
+      | 'busy'
+      | 'needs_kick_confirm'
+      | 'needs_2fa',
     statusMessage: '已登入',
     username: 'myuser' as string | null,
+    savedUsername: 'myuser' as string | null,
+    effectiveUsername: 'myuser' as string | null,
     isAuthenticated: true,
+    isReconnecting: false,
+    accountState: 'connected' as 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected',
     hasSavedCredentials: true,
     isBusy: false,
     lastError: null as string | null,
   },
   cachedMails: [] as MailSummary[],
   fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
+  fetchMailDetail: vi.fn<(index: number, fallback?: unknown) => Promise<{ index: number; author: string; authorId: string; title: string; date: string; lines: string[] }>>(
+    async (index) => ({
+      index,
+      author: 'friend1',
+      authorId: 'friend1',
+      title: '測試站內信',
+      date: '12/27',
+      lines: ['信件內容'],
+    }),
+  ),
   sendMail: vi.fn<(opts: unknown) => Promise<void>>(async () => {}),
+  deleteMail: vi.fn<(index: number) => Promise<void>>(async () => {}),
   login: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  reconnectNow: vi.fn<() => Promise<boolean>>(async () => true),
   respondKickDuplicate: vi.fn<(kick: boolean) => Promise<void>>(async () => {}),
   submit2faCode: vi.fn<(code: string) => Promise<void>>(async () => {}),
   disconnect: vi.fn<(...args: unknown[]) => void>(),
   deleteArticle: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  pushArticle: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
   postArticle: vi.fn<(opts: { board: string; category?: string; title: string; body: string }) => Promise<{ aid: string; articleId: string }>>(
     async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' }),
   ),
@@ -64,10 +88,11 @@ vi.mock('../bbs/session', () => ({
     getCachedMailDetail: () => null,
     fetchMailList: () => mocks.fetchMailList(),
     fetchOlderMails: vi.fn(async () => []),
-    fetchMailDetail: vi.fn(),
+    fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
     sendMail: (opts: unknown) => mocks.sendMail(opts),
-    deleteMail: vi.fn(async () => {}),
+    deleteMail: (index: number) => mocks.deleteMail(index),
     login: (...args: unknown[]) => mocks.login(...args),
+    reconnectNow: () => mocks.reconnectNow(),
     respondKickDuplicate: (kick: boolean) => mocks.respondKickDuplicate(kick),
     submit2faCode: (code: string) => mocks.submit2faCode(code),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
@@ -76,7 +101,7 @@ vi.mock('../bbs/session', () => ({
       mocks.postArticle(opts),
     replyArticle: (opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) =>
       mocks.replyArticle(opts),
-    pushArticle: vi.fn(async () => 1),
+    pushArticle: (...args: unknown[]) => mocks.pushArticle(...args),
     tryAutoLogin: vi.fn(async () => false),
     handleAppResume: vi.fn(async () => {}),
   },
@@ -262,7 +287,11 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       status: 'logged_in',
       statusMessage: '已登入',
       username: 'myuser',
+      savedUsername: 'myuser',
+      effectiveUsername: 'myuser',
       isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
       hasSavedCredentials: true,
       isBusy: false,
       lastError: null,
@@ -281,6 +310,26 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     ];
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    mocks.fetchMailDetail.mockReset();
+    mocks.fetchMailDetail.mockResolvedValue({
+      index: 1,
+      author: 'friend1',
+      authorId: 'friend1',
+      title: '測試站內信',
+      date: '12/27',
+      lines: ['信件內容'],
+    });
+    mocks.sendMail.mockReset();
+    mocks.sendMail.mockResolvedValue(undefined);
+    mocks.deleteMail.mockReset();
+    mocks.deleteMail.mockResolvedValue(undefined);
+    mocks.reconnectNow.mockReset();
+    mocks.reconnectNow.mockResolvedValue(true);
+    mocks.disconnect.mockReset();
+    mocks.deleteArticle.mockReset();
+    mocks.deleteArticle.mockResolvedValue(undefined);
+    mocks.pushArticle.mockReset();
+    mocks.pushArticle.mockResolvedValue(1);
     mocks.respondKickDuplicate.mockReset();
     mocks.respondKickDuplicate.mockResolvedValue(undefined);
     mocks.submit2faCode.mockReset();
@@ -639,7 +688,13 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     mocks.bbsSnapshot = {
       ...mocks.bbsSnapshot,
       status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
       isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
       isBusy: false,
     };
 
@@ -681,6 +736,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       ...mocks.bbsSnapshot,
       status: 'connecting',
       isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
       isBusy: true,
     };
     rerender(<LoginModal open onClose={onCloseLogin} />);
@@ -706,7 +764,13 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       ...mocks.bbsSnapshot,
       status: 'needs_kick_confirm',
       statusMessage: '偵測到其他重複登入連線，是否刪除？',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
       isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
       isBusy: false,
       lastError: null,
     };
@@ -742,7 +806,13 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       ...mocks.bbsSnapshot,
       status: 'logging_in',
       statusMessage: '正在剔除其他重複登入...',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
       isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
       isBusy: false,
       lastError: null,
     };
@@ -766,7 +836,13 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       ...mocks.bbsSnapshot,
       status: 'needs_kick_confirm',
       statusMessage: '偵測到其他重複登入連線，是否刪除？',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
       isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
       isBusy: false,
       lastError: null,
     };
@@ -1152,5 +1228,629 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(mocks.postArticle).toHaveBeenCalledTimes(1);
     expect(mocks.postArticle.mock.calls[0]?.[0].body).toBe('無簽名內文');
     fourth.unmount();
+  });
+
+  it('SettingsPanel renders all 4 accountStates clearly and never shows 尚未登入 PTT during reconnecting or offline_ready', () => {
+    // 1. logged_out
+    mocks.bbsSnapshot = {
+      status: 'disconnected',
+      statusMessage: '尚未連線至 PTT',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+      isBusy: false,
+      lastError: null,
+    };
+    const onOpenLogin = vi.fn();
+    const { container, rerender, unmount } = renderWithStore(
+      <SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />,
+    );
+    const getCard = () =>
+      container.querySelector('[data-testid="settings-ptt-account-card"]') as HTMLElement;
+
+    expect(getCard().dataset.accountState).toBe('logged_out');
+    expect(getCard().textContent).toContain('尚未登入 PTT');
+    expect(getCard().textContent).toContain('登入後可使用推文、信箱與同步最愛');
+    expect(getCard().textContent).toContain('登入');
+
+    // 2. reconnecting -> shows username + spinner, NEVER 尚未登入 PTT or green 登入 button
+    mocks.bbsSnapshot = {
+      status: 'connecting',
+      statusMessage: '正在自動重連 PTT…',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    expect(getCard().dataset.accountState).toBe('reconnecting');
+    expect(getCard().textContent).toContain('cmturtle');
+    expect(getCard().textContent).toContain('正在自動重連 PTT…');
+    expect(getCard().textContent).toContain('登出');
+    expect(getCard().textContent).not.toContain('尚未登入 PTT');
+
+    // 3. offline_ready -> shows username + 已離線 + 立即重連 button calling reconnectNow()
+    mocks.bbsSnapshot = {
+      status: 'disconnected',
+      statusMessage: '已離線，操作時將自動重連',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    expect(getCard().dataset.accountState).toBe('offline_ready');
+    expect(getCard().textContent).toContain('cmturtle');
+    expect(getCard().textContent).toContain('已離線 · 操作時自動重連');
+    expect(getCard().textContent).not.toContain('尚未登入 PTT');
+    const reconnectBtn = Array.from(getCard().querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('立即重連'),
+    ) as HTMLButtonElement;
+    expect(reconnectBtn).toBeTruthy();
+    act(() => reconnectBtn.click());
+    expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
+
+    // 4. connected -> shows username + 已連線 · 支援背景自動重連 + 登出
+    mocks.bbsSnapshot = {
+      status: 'logged_in',
+      statusMessage: '已登入',
+      username: 'cmturtle',
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+    rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
+    expect(getCard().dataset.accountState).toBe('connected');
+    expect(getCard().textContent).toContain('cmturtle');
+    expect(getCard().textContent).toContain('已連線 · 支援背景自動重連');
+    expect(getCard().textContent).toContain('登出');
+
+    unmount();
+  });
+
+  it('BoardsPanel displays waiting_reconnect, saving (move & toggle), saved, and error favoriteSyncState banners', async () => {
+    let connected = false;
+    const listeners = new Set<() => void>();
+    let resolveMove!: () => void;
+    let rejectToggle!: (err: Error) => void;
+    let storeApi!: ReturnType<typeof useAppStore>;
+
+    function WiredBoardsPanel() {
+      const store = useAppStore();
+      storeApi = store;
+      React.useEffect(() => {
+        store.syncPttFavorites('cmturtle', ['Gossiping', 'NBA', 'Stock']);
+        store.setFavoriteSyncDelegate({
+          getSignedInUser: () => 'cmturtle',
+          isConnected: () => connected,
+          subscribeConnection: (cb) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+          moveBoard: () =>
+            new Promise<void>((resolve) => {
+              resolveMove = resolve;
+            }),
+          addFavoriteBoard: () =>
+            new Promise<void>((_, reject) => {
+              rejectToggle = reject;
+            }),
+        });
+        return () => store.setFavoriteSyncDelegate(null);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+
+      return (
+        <BoardsPanel
+          hotBoards={[]}
+          loadingHot={false}
+          hotError={null}
+          selectedBoard="Gossiping"
+          onSelectBoard={() => {}}
+          onSelectBookmark={() => {}}
+          onRefreshHot={() => {}}
+        />
+      );
+    }
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'connecting',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+    };
+
+    const { container, unmount } = renderWithStore(<WiredBoardsPanel />);
+
+    // 1. Reorder while disconnected -> waiting_reconnect banner!
+    act(() => {
+      storeApi.reorderFavorite(0, 2);
+    });
+    let statusEl = container.querySelector('[data-testid="favorite-sync-status"]') as HTMLElement;
+    expect(statusEl).not.toBeNull();
+    expect(statusEl.dataset.syncPhase).toBe('waiting_reconnect');
+    expect(statusEl.textContent).toContain('等待自動重連，連線後自動儲存至 PTT…');
+
+    // 2. Auto-reconnect succeeds -> transitions cleanly to saving (move)!
+    act(() => {
+      connected = true;
+      for (const cb of listeners) cb();
+    });
+    statusEl = container.querySelector('[data-testid="favorite-sync-status"]') as HTMLElement;
+    expect(statusEl.dataset.syncPhase).toBe('saving');
+    expect(statusEl.textContent).toContain('正在儲存最愛排序至 PTT…');
+
+    // 3. Move resolves -> transitions cleanly to saved!
+    await act(async () => {
+      resolveMove();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    statusEl = container.querySelector('[data-testid="favorite-sync-status"]') as HTMLElement;
+    expect(statusEl.dataset.syncPhase).toBe('saved');
+    expect(statusEl.textContent).toContain('已同步至 PTT');
+
+    // 4. Toggle favorite while connected -> saving (add), then reject -> error banner!
+    act(() => {
+      storeApi.toggleFavorite('C_Chat');
+    });
+    statusEl = container.querySelector('[data-testid="favorite-sync-status"]') as HTMLElement;
+    expect(statusEl.dataset.syncPhase).toBe('saving');
+    expect(statusEl.textContent).toContain('正在同步最愛變更至 PTT…');
+
+    await act(async () => {
+      rejectToggle(new Error('PTT 最愛寫入失敗'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    statusEl = container.querySelector('[data-testid="favorite-sync-status"]') as HTMLElement;
+    expect(statusEl.dataset.syncPhase).toBe('error');
+    expect(statusEl.textContent).toContain('PTT 最愛寫入失敗');
+
+    unmount();
+  });
+
+  it('MailPanel handles reconnecting & offline_ready without flashing guest login, and shows reconnect progress for detail, send & delete', async () => {
+    mocks.cachedMails = [];
+    mocks.bbsSnapshot = {
+      status: 'connecting',
+      statusMessage: '正在自動重連 PTT…',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+
+    const onOpenLogin = vi.fn();
+    const { container, rerender, unmount } = renderWithStore(
+      <MailPanel onOpenLogin={onOpenLogin} />,
+    );
+
+    // 1. Reconnecting with no cache -> centered spinner, NEVER guest login!
+    expect(container.querySelector('[data-testid="mail-reconnecting-state"]')).not.toBeNull();
+    expect(container.textContent).toContain('正在自動重連 PTT 信箱…');
+    expect(container.textContent).not.toContain('登入 PTT 帳號');
+
+    // 2. Offline-ready with no cache -> offline card with 立即重連, NEVER guest login!
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      isReconnecting: false,
+      accountState: 'offline_ready',
+      lastError: '連線逾時',
+    };
+    rerender(<MailPanel onOpenLogin={onOpenLogin} />);
+    expect(container.querySelector('[data-testid="mail-offline-ready-state"]')).not.toBeNull();
+    expect(container.textContent).toContain('已離線 · 點擊立即重連');
+    expect(container.textContent).not.toContain('登入 PTT 帳號');
+    const reconnectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('立即重連'),
+    ) as HTMLButtonElement;
+    act(() => reconnectBtn.click());
+    expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
+
+    // 3. Compose mail while offline_ready -> opens freely, shows reconnect status on submit!
+    let resolveSend!: () => void;
+    mocks.sendMail.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    const composeBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    expect(composeBtn).toBeTruthy();
+    act(() => composeBtn.click());
+    const composeDialog = container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    expect(composeDialog.textContent).toContain('送出時將自動重連');
+    act(() => {
+      setNativeInputValue(
+        composeDialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement,
+        'friend1',
+      );
+      setNativeInputValue(
+        composeDialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement,
+        '哈囉',
+      );
+    });
+    const composeForm = composeDialog.querySelector('form') as HTMLFormElement;
+    act(() => {
+      composeForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(composeDialog.textContent).toContain('等待自動重連…');
+
+    // Transition to connected while sendMail is still in flight -> shows 寄送中…
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'busy',
+      username: 'cmturtle',
+      isAuthenticated: true,
+      accountState: 'connected',
+      lastError: null,
+    };
+    rerender(<MailPanel onOpenLogin={onOpenLogin} />);
+    expect(composeDialog.textContent).toContain('寄送中…');
+    await act(async () => {
+      resolveSend();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    unmount();
+
+    // 4. Cached mail list while offline_ready: open detail & delete show 等待自動重連…
+    mocks.cachedMails = [
+      {
+        index: 1,
+        date: '12/27',
+        author: 'friend1',
+        title: '快取站內信',
+        isUnread: false,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    mocks.bbsSnapshot = {
+      status: 'disconnected',
+      statusMessage: '已離線，操作時將自動重連',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: '網路中斷',
+    };
+    let resolveDetail!: (d: { index: number; author: string; authorId: string; title: string; date: string; lines: string[] }) => void;
+    mocks.fetchMailDetail.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetail = resolve;
+        }),
+    );
+    let resolveDelete!: () => void;
+    mocks.deleteMail.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    const cachedView = renderWithStore(<MailPanel onOpenLogin={onOpenLogin} />);
+    expect(cachedView.container.querySelector('[data-testid="mail-offline-ready-banner"]')).not.toBeNull();
+    const mailRow = Array.from(cachedView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('快取站內信'),
+    ) as HTMLButtonElement;
+    act(() => mailRow.click());
+    expect(cachedView.container.textContent).toContain('等待自動重連並讀取信件…');
+
+    await act(async () => {
+      resolveDetail({
+        index: 1,
+        author: 'friend1',
+        authorId: 'friend1',
+        title: '快取站內信',
+        date: '12/27',
+        lines: ['測試內文'],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 2-step delete mail while offline_ready -> shows 等待自動重連…
+    const delBtn = cachedView.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement;
+    act(() => delBtn.click());
+    const confirmDelBtn = cachedView.container.querySelector('button[aria-label="確認刪除此封信件"]') as HTMLButtonElement;
+    act(() => confirmDelBtn.click());
+    expect(cachedView.container.textContent).toContain('等待自動重連…');
+
+    await act(async () => {
+      resolveDelete();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    cachedView.unmount();
+  });
+
+  it('LoginModal renders dedicated reconnecting & offline_ready views without empty credential form', () => {
+    mocks.bbsSnapshot = {
+      status: 'connecting',
+      statusMessage: '正在自動重連 PTT…',
+      username: null,
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+
+    const { container, rerender, unmount } = renderWithStore(
+      <LoginModal open onClose={() => {}} />,
+    );
+    expect(container.querySelector('[data-testid="login-reconnecting-state"]')).not.toBeNull();
+    expect(container.textContent).toContain('正在自動重連 cmturtle…');
+    expect(container.textContent).toContain('登出並切換帳號');
+    expect(container.querySelector('input[placeholder="輸入密碼"]')).toBeNull();
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      isReconnecting: false,
+      accountState: 'offline_ready',
+    };
+    rerender(<LoginModal open onClose={() => {}} />);
+    expect(container.querySelector('[data-testid="login-offline-ready-state"]')).not.toBeNull();
+    expect(container.textContent).toContain('cmturtle');
+    expect(container.textContent).toContain('立即重連');
+    expect(container.textContent).toContain('登出並清除密碼');
+    expect(container.querySelector('input[placeholder="輸入密碼"]')).toBeNull();
+
+    const reconnectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('立即重連'),
+    ) as HTMLButtonElement;
+    act(() => reconnectBtn.click());
+    expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it('QuickPushBar, PostComposerModal, ArticleReader MoreMenu & ArticleList ActionSheet support actions & live reconnect progress during reconnecting/offline_ready', async () => {
+    mocks.bbsSnapshot = {
+      status: 'connecting',
+      statusMessage: '正在自動重連 PTT…',
+      username: null,
+      savedUsername: 'myuser',
+      effectiveUsername: 'myuser',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+
+    // 1. QuickPushBar + ArticleReader MoreMenu delete during reconnecting
+    let resolvePush!: (lines: number) => void;
+    mocks.pushArticle.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+    let resolveDelReader!: () => void;
+    mocks.deleteArticle.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelReader = resolve;
+        }),
+    );
+    const onOpenLogin = vi.fn();
+    const reader = renderWithStore(
+      <ArticleReader
+        article={makeDetail({ author: 'myuser (我)', authorId: 'myuser' })}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onOpenLogin={onOpenLogin}
+      />,
+    );
+
+    const pushInput = reader.container.querySelector('input[placeholder="自動重連中，可先輸入推文…"]') as HTMLInputElement;
+    expect(pushInput).not.toBeNull();
+    act(() => setNativeInputValue(pushInput, '加油！'));
+    act(() => {
+      pushInput.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(onOpenLogin).not.toHaveBeenCalled();
+    expect(reader.container.querySelector('[data-testid="quick-push-progress"]')?.textContent).toContain(
+      '等待自動重連 PTT…',
+    );
+
+    // Reader MoreMenu keeps 刪除文章 visible for own article during reconnecting!
+    const moreBtn = reader.container.querySelector('button[aria-label="更多功能"]') as HTMLButtonElement;
+    act(() => moreBtn.click());
+    const moreDeleteBtn = Array.from(reader.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '刪除文章',
+    ) as HTMLButtonElement;
+    expect(moreDeleteBtn).toBeTruthy();
+    act(() => moreDeleteBtn.click());
+    const moreConfirmBtn = Array.from(reader.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '確認刪除',
+    ) as HTMLButtonElement;
+    act(() => moreConfirmBtn.click());
+    expect(reader.container.textContent).toContain('等待自動重連…');
+
+    await act(async () => {
+      resolvePush(1);
+      resolveDelReader();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    reader.unmount();
+
+    // 2. PostComposerModal during reconnecting -> header shows 自動重連中, submit shows 等待自動重連… -> 發表中…
+    let resolvePost!: (res: { aid: string; articleId: string }) => void;
+    mocks.postArticle.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+    const postTarget = { kind: 'post', board: 'Test' } as const;
+    const composer = renderWithStore(
+      <PostComposerModal
+        target={postTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    const compDialog = composer.container.querySelector('[role="dialog"]') as HTMLElement;
+    expect(compDialog.textContent).toContain('以 myuser 身份送出（自動重連中）');
+    expect(compDialog.textContent).not.toContain('需要先登入 PTT 帳號');
+    act(() => {
+      setNativeInputValue(compDialog.querySelector('input[type="text"]') as HTMLInputElement, '重連發文測試');
+      setNativeInputValue(compDialog.querySelector('textarea') as HTMLTextAreaElement, '測試內容');
+    });
+    await act(async () => {
+      compDialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onOpenLogin).not.toHaveBeenCalled();
+    expect(compDialog.textContent).toContain('等待自動重連…');
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'busy',
+      username: 'myuser',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+    };
+    composer.rerender(
+      <PostComposerModal
+        target={postTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    expect(compDialog.textContent).toContain('發表中…');
+
+    await act(async () => {
+      resolvePost({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    composer.unmount();
+
+    // 3. ArticleList ArticleActionSheet during offline_ready -> keeps 刪除文章 visible & shows 等待自動重連…
+    mocks.bbsSnapshot = {
+      status: 'disconnected',
+      statusMessage: '已離線，操作時將自動重連',
+      username: null,
+      savedUsername: 'myuser',
+      effectiveUsername: 'myuser',
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+    let resolveListDelete!: () => void;
+    mocks.deleteArticle.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveListDelete = resolve;
+        }),
+    );
+    const ownArt = makeHotArticle({
+      id: 'M.1419434423.A.DF0',
+      board: 'Test',
+      author: 'myuser',
+      title: '[測試] 我自己的文',
+    });
+    const listView = renderWithStore(
+      <ArticleList
+        board="Test"
+        articles={[ownArt]}
+        pinnedArticles={[]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+      />,
+    );
+    const rowBtn = Array.from(listView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('我自己的文'),
+    )!;
+    act(() => {
+      rowBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const sheet = listView.container.querySelector('[role="dialog"][aria-label="文章快捷選單"]') as HTMLElement;
+    expect(sheet.textContent).toContain('刪除文章');
+    expect(sheet.textContent).not.toContain('封鎖作者');
+    const delSheetBtn = Array.from(sheet.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '刪除文章',
+    ) as HTMLButtonElement;
+    act(() => delSheetBtn.click());
+    const confirmSheetBtn = Array.from(sheet.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '確認刪除',
+    ) as HTMLButtonElement;
+    act(() => confirmSheetBtn.click());
+    expect(sheet.textContent).toContain('等待自動重連…');
+
+    await act(async () => {
+      resolveListDelete();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    listView.unmount();
   });
 });

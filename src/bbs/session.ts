@@ -49,6 +49,8 @@ import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
 import { classifyBbsError, trackBbsAction } from '../lib/analytics';
 
+export type BbsAccountState = 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected';
+
 export interface BbsSnapshot {
   status: BbsAuthStatus;
   /** True whenever the user has an active session (remains true while busy fetching mail/pushing) */
@@ -56,11 +58,21 @@ export interface BbsSnapshot {
   /** True while an interactive BBS operation (mail, push, favorites sync) is running */
   isBusy: boolean;
   username: string | null;
+  /** Persisted username (username ONLY — never password) when saved credentials are active */
+  savedUsername: string | null;
+  /** Active username if connected, otherwise savedUsername */
+  effectiveUsername: string | null;
+  /** True while auto-reconnecting with saved credentials */
+  isReconnecting: boolean;
+  /** Unambiguous 4-state account & connection model */
+  accountState: BbsAccountState;
   statusMessage: string;
   lastError: string | null;
   hasSavedCredentials: boolean;
   version: number;
 }
+
+export type BbsSessionSnapshot = BbsSnapshot;
 
 export interface PublishArticleResult {
   aid?: string;
@@ -83,6 +95,7 @@ const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
 const LAST_USER_STORAGE_KEY = 'minptt_last_username';
+const SAVED_USER_STORAGE_KEY = 'minptt_bbs_saved_user';
 const KEEPALIVE_INTERVAL_MS = 120_000;
 
 export class PttBbsSession {
@@ -94,10 +107,15 @@ export class PttBbsSession {
   private status: BbsAuthStatus = 'disconnected';
   private authenticated = false;
   private username: string | null = null;
+  private savedUsername: string | null = null;
   private statusMessage = '尚未連線至 PTT';
   private lastError: string | null = null;
   private hasSavedCredentials = false;
   private autoLoginSuppressed = false;
+  private autoLoginSilent = true;
+  private authEpoch = 0;
+  private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
+    null;
   private version = 0;
   private screenRevision = 0;
   private listeners = new Set<Listener>();
@@ -126,14 +144,65 @@ export class PttBbsSession {
     this.decoder = new PttStreamDecoder({
       onSendRaw: (bytes) => this.sendBytes(bytes),
     });
+    if (isNativeApp()) {
+      const hydrated = this.readSavedUsername();
+      if (hydrated) {
+        this.savedUsername = hydrated;
+        this.hasSavedCredentials = true;
+        this.statusMessage = '已離線，操作時將自動重連';
+      }
+    }
+  }
+
+  private readSavedUsername(): string | null {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return null;
+      const raw = window.localStorage.getItem(SAVED_USER_STORAGE_KEY);
+      const trimmed = raw?.trim() || '';
+      return trimmed || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private persistSavedUsername(username: string | null): void {
+    const clean = username?.trim() || null;
+    this.savedUsername = clean;
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      if (clean) {
+        window.localStorage.setItem(SAVED_USER_STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(SAVED_USER_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }
 
   getSnapshot(): BbsSnapshot {
+    const isReconnecting =
+      this.hasSavedCredentials &&
+      !this.authenticated &&
+      (this.status === 'connecting' ||
+        this.status === 'logging_in' ||
+        this.autoLoginPromise !== null);
+    const accountState: BbsAccountState = this.authenticated
+      ? 'connected'
+      : !this.hasSavedCredentials
+        ? 'logged_out'
+        : isReconnecting
+          ? 'reconnecting'
+          : 'offline_ready';
     return {
       status: this.status,
       isAuthenticated: this.authenticated,
       isBusy: this.status === 'busy',
       username: this.username,
+      savedUsername: this.savedUsername,
+      effectiveUsername: this.username || this.savedUsername,
+      isReconnecting,
+      accountState,
       statusMessage: this.statusMessage,
       lastError: this.lastError,
       hasSavedCredentials: this.hasSavedCredentials,
@@ -156,10 +225,16 @@ export class PttBbsSession {
     }
   }
 
+  private getEffectiveUser(): string | null {
+    return this.username || this.savedUsername;
+  }
+
   getCachedFavorites(): string[] | null {
+    const owner = this.getEffectiveUser();
     if (
-      !this.username ||
-      this.cachedFavoritesOwner !== this.username ||
+      !owner ||
+      !this.cachedFavoritesOwner ||
+      this.cachedFavoritesOwner.toLowerCase() !== owner.toLowerCase() ||
       this.cachedFavorites === null
     ) {
       return null;
@@ -174,14 +249,26 @@ export class PttBbsSession {
   }
 
   getCachedMailList(): { mails: MailSummary[]; updatedAt: number } {
-    if (!this.username || this.cachedMailOwner !== this.username) {
+    const owner = this.getEffectiveUser();
+    if (
+      !owner ||
+      !this.cachedMailOwner ||
+      this.cachedMailOwner.toLowerCase() !== owner.toLowerCase()
+    ) {
       return { mails: [], updatedAt: 0 };
     }
     return { mails: this.cachedMailList, updatedAt: this.cachedMailUpdatedAt };
   }
 
   getCachedMailDetail(index: number): MailDetail | null {
-    if (!this.username || this.cachedMailOwner !== this.username) return null;
+    const owner = this.getEffectiveUser();
+    if (
+      !owner ||
+      !this.cachedMailOwner ||
+      this.cachedMailOwner.toLowerCase() !== owner.toLowerCase()
+    ) {
+      return null;
+    }
     return this.cachedMailDetails.get(index) ?? null;
   }
 
@@ -335,38 +422,97 @@ export class PttBbsSession {
   async tryAutoLogin(silent = true): Promise<boolean> {
     if (!isNativeApp() || this.autoLoginSuppressed) return false;
     if (this.authenticated && this.isTransportOpen()) return true;
-    if (this.autoLoginPromise) return this.autoLoginPromise;
+    if (this.autoLoginPromise) {
+      if (!silent) {
+        this.autoLoginSilent = false;
+      }
+      return this.autoLoginPromise;
+    }
 
-    this.autoLoginPromise = (async () => {
+    const epoch = this.authEpoch;
+    this.autoLoginSilent = silent;
+    let currentPromise!: Promise<boolean>;
+    currentPromise = (async () => {
       try {
         const creds = await PttNative.loadCredentials();
+        if (epoch !== this.authEpoch || this.autoLoginSuppressed) {
+          return false;
+        }
         const savedUser = creds?.username?.trim() || '';
         const savedPass = creds?.password || '';
         const hasCreds = Boolean(savedUser && savedPass);
-        if (this.hasSavedCredentials !== hasCreds) {
-          this.hasSavedCredentials = hasCreds;
+        if (!hasCreds) {
+          const hadSaved = this.hasSavedCredentials || this.savedUsername !== null;
+          this.hasSavedCredentials = false;
+          this.persistSavedUsername(null);
+          if (hadSaved) {
+            this.setStatus('disconnected', '尚未連線至 PTT');
+            this.emit();
+          }
+          return false;
+        }
+
+        const credsChanged =
+          !this.hasSavedCredentials ||
+          this.savedUsername !== savedUser ||
+          this.username !== savedUser ||
+          this.statusMessage !== '正在自動重連 PTT…';
+        this.hasSavedCredentials = true;
+        this.persistSavedUsername(savedUser);
+        this.username = savedUser;
+        this.statusMessage = '正在自動重連 PTT…';
+        this.lastError = null;
+        if (credsChanged) {
           this.emit();
         }
-        if (!hasCreds) return false;
 
-        this.username = savedUser;
         await this.login(savedUser, savedPass, {
           remember: true,
           autoKeepDuplicate: true,
           isAutoLogin: true,
         });
         return this.authenticated;
-      } catch {
-        if (silent && this.status === 'error') {
-          this.setStatus('disconnected', '尚未連線至 PTT');
+      } catch (err) {
+        if (epoch !== this.authEpoch || this.autoLoginSuppressed) {
+          return false;
+        }
+        if (this.autoLoginSilent && this.status === 'error') {
+          this.setStatus(
+            'disconnected',
+            this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
+          );
+        } else if (!this.autoLoginSilent && this.status !== 'error') {
+          const msg =
+            err instanceof Error && err.message ? err.message : '自動重連失敗，請稍後再試';
+          this.setStatus('error', '重連失敗', msg);
         }
         return false;
       } finally {
-        this.autoLoginPromise = null;
+        if (this.autoLoginPromise === currentPromise) {
+          this.autoLoginPromise = null;
+          this.emit();
+        }
       }
     })();
 
-    return this.autoLoginPromise;
+    this.autoLoginPromise = currentPromise;
+    if (this.hasSavedCredentials) {
+      this.statusMessage = '正在自動重連 PTT…';
+      this.lastError = null;
+      this.emit();
+    }
+    return currentPromise;
+  }
+
+  /**
+   * Explicitly reconnects using saved credentials and surfaces errors on `lastError`
+   * without clearing saved credentials unless PTT rejects the password.
+   */
+  async reconnectNow(): Promise<boolean> {
+    if (this.authenticated && this.isTransportOpen()) return true;
+    if (!isNativeApp()) return false;
+    this.autoLoginSuppressed = false;
+    return this.tryAutoLogin(false);
   }
 
   /**
@@ -378,9 +524,19 @@ export class PttBbsSession {
       this.sendBytes(TELNET_NOP);
       return;
     }
-    if (this.hasSavedCredentials || this.username) {
+    if (this.hasSavedCredentials || this.savedUsername || this.username) {
       await this.tryAutoLogin(true);
     }
+  }
+
+  private getInteractiveAuthPromptError(): string | null {
+    if (this.status === 'needs_2fa') {
+      return '請先完成 PTT 兩步驟驗證';
+    }
+    if (this.status === 'needs_kick_confirm') {
+      return '請先確認是否剔除重複登入連線';
+    }
+    return null;
   }
 
   async ensureAuthenticated(): Promise<void> {
@@ -389,9 +545,20 @@ export class PttBbsSession {
       const ok = await this.autoLoginPromise;
       if (ok && this.authenticated && this.isTransportOpen()) return;
     }
+    const promptErrBefore = this.getInteractiveAuthPromptError();
+    if (promptErrBefore) {
+      throw new Error(promptErrBefore);
+    }
     if (isNativeApp() && !this.autoLoginSuppressed) {
       const ok = await this.tryAutoLogin(false);
       if (ok && this.authenticated && this.isTransportOpen()) return;
+      const promptErrAfter = this.getInteractiveAuthPromptError();
+      if (promptErrAfter) {
+        throw new Error(promptErrAfter);
+      }
+    }
+    if (this.hasSavedCredentials) {
+      throw new Error(this.lastError || '無法自動重連 PTT，請檢查網路後重試');
     }
     throw new Error('請先登入 PTT 帳號');
   }
@@ -464,7 +631,10 @@ export class PttBbsSession {
     await this.clearNativeListeners();
     this.screen.reset();
     this.decoder.reset();
-    this.setStatus('connecting', '正在連線至 PTT...');
+    this.setStatus(
+      'connecting',
+      this.autoLoginPromise ? '正在自動重連 PTT…' : '正在連線至 PTT...',
+    );
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -481,7 +651,10 @@ export class PttBbsSession {
         PttNative.addListener('wsOpen', () => {
           clearTimeout(timeout);
           this.nativeConnected = true;
-          this.setStatus('connected_guest', '已連線，等待登入畫面...');
+          this.setStatus(
+            'connected_guest',
+            this.autoLoginPromise ? '正在自動重連 PTT…' : '已連線，等待登入畫面...',
+          );
           if (!settled) {
             settled = true;
             resolve();
@@ -502,7 +675,10 @@ export class PttBbsSession {
             this.setStatus('error', '連線失敗', msg);
             reject(new Error(msg));
           } else {
-            this.setStatus('disconnected', '連線中斷，將於操作時自動重連');
+            this.setStatus(
+              'disconnected',
+              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '連線中斷，將於操作時自動重連',
+            );
           }
           this.abortWaiters(msg);
         }),
@@ -515,7 +691,10 @@ export class PttBbsSession {
             this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線');
             reject(new Error('連線已關閉'));
           } else if (this.status !== 'error') {
-            this.setStatus('disconnected', '已中斷與 PTT 的連線');
+            this.setStatus(
+              'disconnected',
+              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '已中斷與 PTT 的連線',
+            );
           }
           this.abortWaiters('與 PTT 的連線已中斷');
         }),
@@ -558,16 +737,34 @@ export class PttBbsSession {
   }
 
   disconnect(clearSavedCredentials = true): void {
+    const versionBefore = this.version;
+    const hadIdentityOrPending =
+      this.hasSavedCredentials ||
+      this.savedUsername !== null ||
+      this.username !== null ||
+      this.autoLoginPromise !== null;
+    this.authEpoch++;
     this.autoLoginSuppressed = true;
+    this.autoLoginPromise = null;
+    this.pendingRememberCreds = null;
     this.username = null;
     this.opLock = false;
     this.clearMailCache();
     this.clearFavoritesCache();
-    if (clearSavedCredentials && isNativeApp()) {
+    if (clearSavedCredentials) {
       this.hasSavedCredentials = false;
-      PttNative.clearCredentials().catch(() => {});
+      this.persistSavedUsername(null);
+      if (isNativeApp()) {
+        PttNative.clearCredentials().catch(() => {});
+      }
     }
-    this.setStatus('disconnected', '尚未連線至 PTT');
+    this.setStatus(
+      'disconnected',
+      this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
+    );
+    if (hadIdentityOrPending && this.version === versionBefore) {
+      this.emit();
+    }
     this.teardownTransportOnly();
   }
 
@@ -664,6 +861,26 @@ export class PttBbsSession {
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  private async finalizeSavedCredentials(): Promise<void> {
+    const pending = this.pendingRememberCreds;
+    this.pendingRememberCreds = null;
+    if (!pending || !this.authenticated || !isNativeApp()) return;
+    if (pending.remember) {
+      await PttNative.saveCredentials({
+        username: pending.username,
+        password: pending.password,
+      }).catch(() => {});
+      this.hasSavedCredentials = true;
+      this.persistSavedUsername(pending.username);
+      this.emit();
+    } else {
+      await PttNative.clearCredentials().catch(() => {});
+      this.hasSavedCredentials = false;
+      this.persistSavedUsername(null);
+      this.emit();
+    }
+  }
+
   async login(
     username: string,
     password: string,
@@ -677,17 +894,26 @@ export class PttBbsSession {
 
     this.autoLoginSuppressed = false;
     const remember = opts.remember ?? true;
+    this.pendingRememberCreds = isNativeApp()
+      ? { username: cleanId, password, remember }
+      : null;
 
     try {
       await this.connect();
-      this.setStatus('logging_in', '等待 PTT 帳號提示...');
+      this.setStatus(
+        'logging_in',
+        opts.isAutoLogin ? '正在自動重連 PTT…' : '等待 PTT 帳號提示...',
+      );
 
       await this.waitForCondition((t) => t.includes('請輸入代號') || t.includes('guest'), 10_000);
 
       // Trailing comma instructs PTT to switch output stream to UTF-8
       this.decoder.armAutoUtf8Switch();
       this.sendRaw(`${cleanId},\r`);
-      this.setStatus('logging_in', '驗證密碼中...');
+      this.setStatus(
+        'logging_in',
+        opts.isAutoLogin ? '正在自動重連 PTT…' : '驗證密碼中...',
+      );
 
       const afterUser = await this.waitForCondition(
         (t) => t.includes('請輸入您的密碼') || t.includes('無此帳號') || t.includes('系統過載'),
@@ -695,10 +921,19 @@ export class PttBbsSession {
       );
 
       if (afterUser.includes('無此帳號')) {
+        this.pendingRememberCreds = null;
+        if (opts.isAutoLogin) {
+          this.hasSavedCredentials = false;
+          this.persistSavedUsername(null);
+          if (isNativeApp()) {
+            PttNative.clearCredentials().catch(() => {});
+          }
+        }
         this.setStatus('error', '登入失敗', 'PTT 回報：無此帳號');
         throw new Error('無此帳號');
       }
       if (afterUser.includes('系統過載')) {
+        this.pendingRememberCreds = null;
         this.setStatus('error', '登入失敗', 'PTT 目前系統過載，請稍後再試');
         throw new Error('系統過載');
       }
@@ -722,24 +957,14 @@ export class PttBbsSession {
         // ignore
       }
 
-      if (this.authenticated && isNativeApp()) {
-        if (remember) {
-          await PttNative.saveCredentials({ username: cleanId, password }).catch(() => {});
-          this.hasSavedCredentials = true;
-          this.emit();
-        } else {
-          await PttNative.clearCredentials().catch(() => {});
-          this.hasSavedCredentials = false;
-          this.emit();
-        }
-      }
-
       if (this.authenticated) {
+        await this.finalizeSavedCredentials();
         void trackBbsAction(action, 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction(action, 'error', 'needs_2fa');
       }
     } catch (err) {
+      this.pendingRememberCreds = null;
       this.failIfStillLoggingIn(err, '登入失敗，請稍後重試');
       void trackBbsAction(action, 'error', classifyBbsError(err));
       throw err;
@@ -763,9 +988,11 @@ export class PttBbsSession {
       await this.waitForScreenUpdate(before, 4_000, beforeRev);
       await this.continuePostLoginFlow(false, { initialSentDuplicate: true });
       if (this.authenticated) {
+        await this.finalizeSavedCredentials();
         void trackBbsAction('login', 'ok');
       }
     } catch (err) {
+      this.pendingRememberCreds = null;
       this.failIfStillLoggingIn(err, '處理重複登入失敗，請稍後重試');
       void trackBbsAction('login', 'error', classifyBbsError(err));
       throw err;
@@ -789,11 +1016,13 @@ export class PttBbsSession {
         submitted2faCode: trimmed,
       });
       if (this.authenticated) {
+        await this.finalizeSavedCredentials();
         void trackBbsAction('login', 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction('login', 'error', 'needs_2fa');
       }
     } catch (err) {
+      this.pendingRememberCreds = null;
       this.failIfStillLoggingIn(err, '兩步驟驗證失敗，請稍後重試');
       void trackBbsAction('login', 'error', classifyBbsError(err));
       throw err;
@@ -902,9 +1131,11 @@ export class PttBbsSession {
 
       if (text.includes('密碼不對')) {
         this.username = null;
+        this.pendingRememberCreds = null;
+        this.hasSavedCredentials = false;
+        this.persistSavedUsername(null);
         if (isNativeApp()) {
           PttNative.clearCredentials().catch(() => {});
-          this.hasSavedCredentials = false;
         }
         this.setStatus('error', '登入失敗', '密碼不對或帳號無法登入');
         throw new Error('密碼不對');
