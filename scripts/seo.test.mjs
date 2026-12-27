@@ -124,7 +124,7 @@ function assertLandingPageSeo(html, { expectedCanonical, expectedLang, expectedL
   }
 
   const imgs = [...visibleBody.matchAll(/<img\b([^>]*)>/gi)];
-  expect(imgs.length).toBeGreaterThanOrEqual(8);
+  expect(imgs.length).toBeGreaterThanOrEqual(7);
   for (const [, attrs] of imgs) {
     const altMatch = /\balt="([^"]+)"/i.exec(attrs);
     expect(altMatch, `img missing descriptive alt: ${attrs}`).not.toBeNull();

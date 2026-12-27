@@ -600,11 +600,13 @@
           var(--card);
         padding: clamp(24px, 4vw, 42px);
         display: grid;
-        grid-template-columns: 1.05fr 0.95fr;
+        grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
         gap: clamp(24px, 4vw, 40px);
         align-items: center;
       }
-      @media (max-width: 860px) { .spotlight-box { grid-template-columns: 1fr; } }
+      .spotlight-box > * { min-width: 0; }
+      @media (max-width: 920px) { .spotlight-box { grid-template-columns: 1fr; } }
+      @media (max-width: 600px) { .spotlight-box { padding: 20px 16px; border-radius: 22px; } }
       .chips { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
       .chip {
         display: inline-flex;
@@ -618,24 +620,354 @@
         background: color-mix(in srgb, var(--c, var(--emerald)) 14%, transparent);
         color: var(--c, var(--emerald));
       }
-      .term-preview {
-        border-radius: 16px;
+
+      /* Bespoke Roaming / Split-Transport Architecture Diagram */
+      .roam-card {
+        --rc-bg: linear-gradient(180deg, rgba(15, 19, 28, 0.96), rgba(9, 12, 19, 0.99));
+        --rc-head-bg: rgba(255, 255, 255, 0.03);
+        --rc-border: rgba(255, 255, 255, 0.11);
+        --rc-divider: rgba(255, 255, 255, 0.08);
+        --rc-text: #f4f4f5;
+        --rc-muted: #94a3b8;
+        --rc-lane-bg: rgba(255, 255, 255, 0.025);
+        --rc-arrow: rgba(148, 163, 184, 0.55);
+        --rc-pill-bg: rgba(6, 78, 59, 0.92);
+        --rc-pill-text: #a7f3d0;
+        border-radius: 18px;
         overflow: hidden;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: #05070a;
-        box-shadow: var(--shadow);
+        border: 1px solid var(--rc-border);
+        background:
+          radial-gradient(300px 180px at 12% 0%, rgba(52, 211, 153, 0.12), transparent 70%),
+          radial-gradient(280px 170px at 90% 100%, rgba(56, 189, 248, 0.12), transparent 70%),
+          var(--rc-bg);
+        box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        color: var(--rc-text);
+        min-width: 0;
       }
-      .term-preview img { width: 100%; display: block; }
-      .term-bar {
+      [data-theme='light'] .roam-card {
+        --rc-bg: linear-gradient(180deg, #ffffff, #f8fafc);
+        --rc-head-bg: rgba(15, 23, 42, 0.03);
+        --rc-border: rgba(15, 23, 42, 0.12);
+        --rc-divider: rgba(15, 23, 42, 0.08);
+        --rc-text: #0f172a;
+        --rc-muted: #475569;
+        --rc-lane-bg: rgba(15, 23, 42, 0.02);
+        --rc-arrow: rgba(100, 116, 139, 0.6);
+        --rc-pill-bg: #047857;
+        --rc-pill-text: #ecfdf5;
+        box-shadow: 0 22px 50px -30px rgba(15, 23, 42, 0.24);
+      }
+      .roam-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 9px 13px;
-        background: #111520;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        gap: 8px 12px;
+        flex-wrap: wrap;
+        padding: 11px 15px;
+        background: var(--rc-head-bg);
+        border-bottom: 1px solid var(--rc-divider);
+      }
+      .roam-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: var(--rc-text);
+      }
+      .roam-title svg { width: 15px; height: 15px; color: var(--emerald); flex: none; }
+      .roam-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        white-space: nowrap;
+        color: var(--emerald);
+        background: color-mix(in srgb, var(--emerald) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--emerald) 34%, transparent);
+      }
+      .roam-status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--emerald);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--emerald) 24%, transparent);
+        flex: none;
+      }
+      .roam-body {
+        padding: 15px;
+        display: grid;
+        gap: 12px;
+      }
+      .roam-stages {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        padding: 2px 0 4px;
+      }
+      .roam-arrow {
+        position: absolute;
+        top: 17px;
+        transform: translate(-50%, -50%);
+        width: 26px;
+        height: 12px;
+        color: var(--rc-arrow);
+        pointer-events: none;
+      }
+      .roam-arrow.a1 { left: 33.333%; }
+      .roam-arrow.a2 { left: 66.666%; }
+      .roam-stage {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        text-align: center;
+        min-width: 0;
+      }
+      .roam-stage-ic {
+        width: 32px;
+        height: 32px;
+        border-radius: 10px;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+      .roam-stage-ic svg { width: 16px; height: 16px; }
+      .roam-stage.is-wifi .roam-stage-ic {
+        color: var(--emerald);
+        background: color-mix(in srgb, var(--emerald) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--emerald) 34%, transparent);
+      }
+      .roam-stage.is-drop .roam-stage-ic {
+        color: var(--amber);
+        background: color-mix(in srgb, var(--amber) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--amber) 36%, transparent);
+      }
+      .roam-stage.is-restored .roam-stage-ic {
+        color: var(--cyan);
+        background: color-mix(in srgb, var(--cyan) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--cyan) 34%, transparent);
+      }
+      .roam-stage-label {
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.3;
+        color: var(--rc-text);
+      }
+      .roam-lane {
+        border-radius: 13px;
+        padding: 11px 12px;
+        border: 1px solid var(--rc-divider);
+        background: var(--rc-lane-bg);
+        min-width: 0;
+      }
+      .roam-lane.is-https {
+        border-color: color-mix(in srgb, var(--emerald) 30%, transparent);
+        background: linear-gradient(
+          135deg,
+          color-mix(in srgb, var(--emerald) 9%, transparent),
+          color-mix(in srgb, var(--cyan) 4%, transparent)
+        );
+      }
+      .roam-lane.is-wss {
+        border-color: color-mix(in srgb, var(--cyan) 24%, transparent);
+      }
+      .roam-lane-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 4px 10px;
+        flex-wrap: wrap;
+      }
+      .roam-lane-name {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--rc-text);
+      }
+      .roam-lane-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+      }
+      .roam-lane.is-https .roam-lane-dot {
+        background: var(--emerald);
+        box-shadow: 0 0 8px color-mix(in srgb, var(--emerald) 65%, transparent);
+      }
+      .roam-lane.is-wss .roam-lane-dot {
+        background: var(--cyan);
+        box-shadow: 0 0 8px color-mix(in srgb, var(--cyan) 60%, transparent);
+      }
+      .roam-lane-scope {
+        font-size: 11px;
+        color: var(--rc-muted);
+      }
+      .roam-https-track {
+        position: relative;
+        margin-top: 10px;
+        border-radius: 10px;
+        padding: 9px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(
+          90deg,
+          color-mix(in srgb, var(--emerald) 16%, transparent) 0%,
+          color-mix(in srgb, var(--emerald) 24%, transparent) 50%,
+          color-mix(in srgb, var(--cyan) 18%, transparent) 100%
+        );
+        border: 1px solid color-mix(in srgb, var(--emerald) 44%, transparent);
+        box-shadow: 0 0 22px -12px color-mix(in srgb, var(--emerald) 80%, transparent);
+      }
+      .roam-https-rail {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        top: 50%;
+        height: 2px;
+        transform: translateY(-50%);
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--emerald), #2dd4bf, var(--cyan));
+        opacity: 0.72;
+      }
+      .roam-https-rail::before,
+      .roam-https-rail::after {
+        content: '';
+        position: absolute;
+        top: 50%;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        transform: translateY(-50%);
+      }
+      .roam-https-rail::before {
+        left: -2px;
+        background: var(--emerald);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--emerald) 25%, transparent);
+      }
+      .roam-https-rail::after {
+        right: -2px;
+        background: var(--cyan);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 25%, transparent);
+      }
+      .roam-https-pill {
+        position: relative;
+        z-index: 1;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 11px;
+        border-radius: 999px;
         font-size: 11.5px;
-        color: #94a3b8;
-        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        font-weight: 700;
+        background: var(--rc-pill-bg);
+        color: var(--rc-pill-text);
+        border: 1px solid color-mix(in srgb, var(--emerald) 55%, transparent);
+        box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.55);
+      }
+      .roam-https-pill svg { width: 13px; height: 13px; flex: none; }
+      .roam-wss-grid {
+        margin-top: 10px;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .roam-seg {
+        border-radius: 10px;
+        padding: 8px 7px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        text-align: center;
+        gap: 5px;
+        min-width: 0;
+      }
+      .roam-seg-bar {
+        width: 100%;
+        height: 3px;
+        border-radius: 999px;
+      }
+      .roam-seg.is-live {
+        background: color-mix(in srgb, var(--emerald) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--emerald) 28%, transparent);
+      }
+      .roam-seg.is-live .roam-seg-bar { background: var(--emerald); }
+      .roam-seg.is-live .roam-seg-main { color: var(--emerald); }
+      .roam-seg.is-paused {
+        background: color-mix(in srgb, var(--amber) 8%, transparent);
+        border: 1px dashed color-mix(in srgb, var(--amber) 42%, transparent);
+      }
+      .roam-seg.is-paused .roam-seg-bar {
+        height: 2.5px;
+        border-radius: 0;
+        background: repeating-linear-gradient(
+          90deg,
+          var(--amber) 0 6px,
+          transparent 6px 11px
+        );
+      }
+      .roam-seg.is-paused .roam-seg-main { color: var(--amber); }
+      .roam-seg.is-reconnect {
+        background: linear-gradient(
+          135deg,
+          color-mix(in srgb, var(--cyan) 12%, transparent),
+          color-mix(in srgb, var(--emerald) 10%, transparent)
+        );
+        border: 1px solid color-mix(in srgb, var(--cyan) 34%, transparent);
+      }
+      .roam-seg.is-reconnect .roam-seg-bar {
+        background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      }
+      .roam-seg.is-reconnect .roam-seg-main { color: var(--cyan); }
+      .roam-seg-main {
+        font-size: 11.5px;
+        font-weight: 700;
+        line-height: 1.28;
+      }
+      .roam-seg-sub {
+        font-size: 10.5px;
+        line-height: 1.28;
+        color: var(--rc-muted);
+      }
+      .roam-foot {
+        padding: 10px 14px;
+        border-top: 1px solid var(--rc-divider);
+        background: var(--rc-head-bg);
+        text-align: center;
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: var(--rc-muted);
+      }
+      .roam-foot svg {
+        width: 13px;
+        height: 13px;
+        color: var(--emerald);
+        display: inline-block;
+        vertical-align: -2px;
+        margin-right: 5px;
+      }
+      @media (max-width: 520px) {
+        .roam-head { padding: 10px 11px; gap: 6px; }
+        .roam-title { font-size: 12px; gap: 6px; }
+        .roam-status { font-size: 10.5px; padding: 3px 8px; }
+        .roam-body { padding: 12px; gap: 10px; }
+        .roam-lane { padding: 10px; }
+        .roam-stage-label { font-size: 11px; }
+        .roam-https-pill { font-size: 11px; padding: 4px 9px; }
+        .roam-wss-grid { gap: 5px; }
+        .roam-seg { padding: 7px 4px; gap: 4px; }
+        .roam-seg-main { font-size: 10.5px; }
+        .roam-seg-sub { font-size: 9.5px; }
+        .roam-foot { padding: 9px 10px; font-size: 11px; }
       }
 
       /* 4-Phone Gallery */
@@ -1311,25 +1643,147 @@
               <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">無狀態 HTTPS 不斷線</span><span lang="en">Stateless HTTPS Reading</span></span>
               <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">WSS 背景靜默重連</span><span lang="en">Silent WSS Reconnect</span></span>
               <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">不踢電腦版下線</span><span lang="en">Keeps Desktop Login</span></span>
-              <span class="chip" style="--c:var(--indigo)">48-bit #AID</span>
+              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">防頻連退避保護</span><span lang="en">Backoff Guard</span></span>
             </div>
             <div style="margin-top:20px;">
               <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/PTT-Protocol-and-Engine" target="_blank" rel="noopener">
-                <span lang="zh-TW">閱讀 PTT 協議與引擎技術文件 (Wiki) →</span>
-                <span lang="en">Read PTT Protocol &amp; Engine Docs (Wiki) →</span>
+                <span lang="zh-TW">閱讀 PTT 協議與引擎技術文件 (Wiki)&#160;→</span>
+                <span lang="en">Read PTT Protocol &amp; Engine Docs (Wiki)&#160;→</span>
               </a>
             </div>
           </div>
 
-          <div class="term-preview" style="background:#f4f6fa;">
-            <div class="term-bar" style="background:#ffffff;color:#475569;border-bottom:1px solid rgba(15,23,42,0.1);">
-              <span><span lang="zh-TW">MinPtt · 日間高對比淺色三欄</span><span lang="en">MinPtt · High-Contrast Light 3-Pane</span></span>
-              <span style="color:#047857;flex:none;">● Auto-Reconnect</span>
+          <div class="roam-card" aria-label="MinPtt Split-Transport Roaming Flow">
+            <div class="roam-head">
+              <span class="roam-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                <span lang="zh-TW">Roaming 網路切換示意</span>
+                <span lang="en">Seamless Roaming Flow</span>
+              </span>
+              <span class="roam-status">
+                <span class="roam-status-dot" aria-hidden="true"></span>
+                <span lang="zh-TW">0 斷線彈窗</span>
+                <span lang="en">Zero Interruptions</span>
+              </span>
             </div>
-            <picture>
-              <source srcset="./screenshots/desktop-light.webp" type="image/webp" />
-              <img src="./screenshots/desktop-light.png" alt="MinPtt 日間高對比淺色主題三欄式 PTT 閱讀介面" />
-            </picture>
+
+            <div class="roam-body">
+              <!-- 3-Stage Horizontal Timeline -->
+              <div class="roam-stages">
+                <svg class="roam-arrow a1" viewBox="0 0 28 12" fill="none" aria-hidden="true">
+                  <path d="M1 6h22m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <svg class="roam-arrow a2" viewBox="0 0 28 12" fill="none" aria-hidden="true">
+                  <path d="M1 6h22m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+
+                <div class="roam-stage is-wifi">
+                  <span class="roam-stage-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                  </span>
+                  <span class="roam-stage-label">Wi-Fi</span>
+                </div>
+
+                <div class="roam-stage is-drop">
+                  <span class="roam-stage-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="m17 14 5-5"/><path d="m17 9 5 5"/></svg>
+                  </span>
+                  <span class="roam-stage-label">
+                    <span lang="zh-TW">進電梯 / 切 5G</span>
+                    <span lang="en">Elevator / 5G Switch</span>
+                  </span>
+                </div>
+
+                <div class="roam-stage is-restored">
+                  <span class="roam-stage-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20v-6"/><path d="m15 7 2 2 4-4"/></svg>
+                  </span>
+                  <span class="roam-stage-label">
+                    <span lang="zh-TW">訊號恢復</span>
+                    <span lang="en">Signal Restored</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- Lane 1: Reading Layer (Stateless HTTPS) -->
+              <div class="roam-lane is-https">
+                <div class="roam-lane-head">
+                  <span class="roam-lane-name">
+                    <span class="roam-lane-dot" aria-hidden="true"></span>
+                    <span lang="zh-TW">瀏覽層 · 無狀態 HTTPS</span>
+                    <span lang="en">Reading · Stateless HTTPS</span>
+                  </span>
+                  <span class="roam-lane-scope">
+                    <span lang="zh-TW">看板 / 文章 / 即時推文</span>
+                    <span lang="en">Boards / Articles / Live Pushes</span>
+                  </span>
+                </div>
+                <div class="roam-https-track">
+                  <span class="roam-https-rail" aria-hidden="true"></span>
+                  <span class="roam-https-pill">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                    <span lang="zh-TW">全程不斷線 · 0 彈窗</span>
+                    <span lang="en">Always Connected · 0 Popups</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- Lane 2: Interactive Layer (WSS Smart Keepalive) -->
+              <div class="roam-lane is-wss">
+                <div class="roam-lane-head">
+                  <span class="roam-lane-name">
+                    <span class="roam-lane-dot" aria-hidden="true"></span>
+                    <span lang="zh-TW">互動層 · WSS 智慧保活</span>
+                    <span lang="en">Interactive · Smart WSS</span>
+                  </span>
+                  <span class="roam-lane-scope">
+                    <span lang="zh-TW">推文 / 發文 / 信箱 / 最愛</span>
+                    <span lang="en">Push / Post / Mail / Favorites</span>
+                  </span>
+                </div>
+                <div class="roam-wss-grid">
+                  <div class="roam-seg is-live">
+                    <span class="roam-seg-bar" aria-hidden="true"></span>
+                    <span class="roam-seg-main">
+                      <span lang="zh-TW">在線保活</span>
+                      <span lang="en">Live Keepalive</span>
+                    </span>
+                    <span class="roam-seg-sub">
+                      <span lang="zh-TW">心跳維持</span>
+                      <span lang="en">Heartbeat</span>
+                    </span>
+                  </div>
+                  <div class="roam-seg is-paused">
+                    <span class="roam-seg-bar" aria-hidden="true"></span>
+                    <span class="roam-seg-main">
+                      <span lang="zh-TW">暫時離線</span>
+                      <span lang="en">Paused</span>
+                    </span>
+                    <span class="roam-seg-sub">
+                      <span lang="zh-TW">不干擾閱讀</span>
+                      <span lang="en">Reading intact</span>
+                    </span>
+                  </div>
+                  <div class="roam-seg is-reconnect">
+                    <span class="roam-seg-bar" aria-hidden="true"></span>
+                    <span class="roam-seg-main">
+                      <span lang="zh-TW">背景靜默重連</span>
+                      <span lang="en">Silent Reconnect</span>
+                    </span>
+                    <span class="roam-seg-sub">
+                      <span lang="zh-TW">不踢電腦版</span>
+                      <span lang="en">Keeps desktop</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="roam-foot">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span lang="zh-TW">操作時自動補連 · Keychain 加密 · 防頻連退避保護</span>
+              <span lang="en">On-Demand Reconnect · Keychain Encrypted · Backoff Guard</span>
+            </div>
           </div>
         </div>
       </div>
