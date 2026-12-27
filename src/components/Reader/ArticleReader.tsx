@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Mail,
   MessageSquare,
   Monitor,
@@ -21,6 +22,7 @@ import {
   Search,
   Send,
   Share2,
+  Trash2,
   User,
   X,
   ZoomIn,
@@ -150,6 +152,8 @@ interface ArticleReaderProps {
   onSelectBoard?: (board: string) => void;
   onComposeReply?: (article: ArticleDetail) => void;
   onSendMailToUser?: (userId: string, subjectHint?: string) => void;
+  onArticleDeleted?: (board: string, articleId: string) => void;
+  onNotify?: (kind: 'ok' | 'err', message: string) => void;
   onOpenLogin: () => void;
 }
 
@@ -871,8 +875,11 @@ export function ArticleReader({
   onSelectBoard,
   onComposeReply,
   onSendMailToUser,
+  onArticleDeleted,
+  onNotify,
   onOpenLogin,
 }: ArticleReaderProps) {
+  const bbs = useBbsSession();
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const pushSectionRef = useRef<HTMLDivElement | null>(null);
@@ -886,11 +893,15 @@ export function ArticleReader({
   const [pushUserSheet, setPushUserSheet] = useState<PushUserSheetTarget | null>(null);
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [confirmDeleteArticle, setConfirmDeleteArticle] = useState(false);
+  const [deletingArticle, setDeletingArticle] = useState(false);
+  const [deleteArticleError, setDeleteArticleError] = useState<string | null>(null);
   const [inPushZone, setInPushZone] = useState(false);
   const [pushInputFocused, setPushInputFocused] = useState(false);
   const [pushFeedbackVisible, setPushFeedbackVisible] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const [boardModeZoomed, setBoardModeZoomed] = useState(false);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
 
   // Incremental push rendering + Live 15s mode + New Push floor divider + Optimistic pushes
   const [visiblePushLimit, setVisiblePushLimit] = useState(INITIAL_PUSH_BATCH);
@@ -923,10 +934,23 @@ export function ArticleReader({
     setLastReadFloor,
   } = useAppStore();
 
+  const handlePtrRefresh = useCallback(() => {
+    setPtrRefreshing(true);
+    onRefresh();
+  }, [onRefresh]);
+
+  useEffect(() => {
+    if (!ptrRefreshing) return;
+    if (!loading) {
+      const t = setTimeout(() => setPtrRefreshing(false), 120);
+      return () => clearTimeout(t);
+    }
+  }, [ptrRefreshing, loading]);
+
   const ptr = usePullToRefresh({
     target: scrollEl,
-    onRefresh,
-    refreshing: loading,
+    onRefresh: handlePtrRefresh,
+    refreshing: ptrRefreshing && loading,
     enabled: isVisible && Boolean(article) && lightboxIdx === null && !pushUserSheet,
   });
 
@@ -946,7 +970,14 @@ export function ArticleReader({
     setShowAuthorMenu(false);
   });
   useBackHandler(isVisible && showMoreMenu, () => {
-    setShowMoreMenu(false);
+    if (deletingArticle) return;
+    if (confirmDeleteArticle) {
+      setConfirmDeleteArticle(false);
+      setDeleteArticleError(null);
+    } else {
+      setShowMoreMenu(false);
+      setDeleteArticleError(null);
+    }
   });
   useBackHandler(isVisible && pushUserSheet !== null, () => {
     setPushUserSheet(null);
@@ -956,13 +987,22 @@ export function ArticleReader({
   });
 
   useEffect(() => {
-    if (!pushUserSheet) return;
+    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPushUserSheet(null);
+      if (e.key !== 'Escape') return;
+      if (pushUserSheet) {
+        setPushUserSheet(null);
+      } else if (showMoreMenu && !deletingArticle) {
+        setShowMoreMenu(false);
+        setConfirmDeleteArticle(false);
+        setDeleteArticleError(null);
+      } else if (showAuthorMenu) {
+        setShowAuthorMenu(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pushUserSheet]);
+  }, [pushUserSheet, showMoreMenu, showAuthorMenu, deletingArticle]);
 
   const articleKey = article ? `${article.board.toLowerCase()}:${article.id}` : '';
 
@@ -981,6 +1021,9 @@ export function ArticleReader({
       setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
+      setConfirmDeleteArticle(false);
+      setDeletingArticle(false);
+      setDeleteArticleError(null);
       setLiveMode(false);
       setInPushZone(false);
       setPushInputFocused(false);
@@ -1286,6 +1329,43 @@ export function ArticleReader({
   }
 
   const bookmarked = article ? isBookmarked(article.board, article.id) : false;
+  const articleOwnerId = article
+    ? (article.authorId || article.author.split(/\s+/)[0] || '').trim()
+    : '';
+  const canDeleteCurrentArticle = Boolean(
+    article &&
+      article.aid &&
+      bbs.isAuthenticated &&
+      bbs.username &&
+      articleOwnerId &&
+      articleOwnerId.toLowerCase() === bbs.username.trim().toLowerCase(),
+  );
+
+  const closeMoreMenu = () => {
+    if (deletingArticle) return;
+    setShowMoreMenu(false);
+    setConfirmDeleteArticle(false);
+    setDeleteArticleError(null);
+  };
+
+  const handleConfirmDeleteArticle = async () => {
+    if (!article || !article.aid || deletingArticle) return;
+    setDeletingArticle(true);
+    setDeleteArticleError(null);
+    try {
+      await pttBbsSession.deleteArticle(article.board, article.aid);
+      setShowMoreMenu(false);
+      setConfirmDeleteArticle(false);
+      setDeleteArticleError(null);
+      onArticleDeleted?.(article.board, article.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '刪除文章失敗，請稍後重試';
+      setDeleteArticleError(msg);
+      onNotify?.('err', msg);
+    } finally {
+      setDeletingArticle(false);
+    }
+  };
 
   return (
     <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
@@ -1311,7 +1391,11 @@ export function ArticleReader({
           <div
             className="absolute inset-0 z-20"
             onClick={() => {
-              setShowMoreMenu(false);
+              if (!deletingArticle) {
+                setShowMoreMenu(false);
+                setConfirmDeleteArticle(false);
+                setDeleteArticleError(null);
+              }
               setShowAuthorMenu(false);
             }}
             aria-hidden="true"
@@ -1319,7 +1403,16 @@ export function ArticleReader({
         )}
 
         {/* Sticky Top Reader Bar */}
-        <div className="pt-safe z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
+        <div className="pt-safe relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
+          {/* Zero-shift hairline indeterminate progress bar during in-place refresh */}
+          {loading && article && (
+            <div
+              aria-label="載入文章中"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
+            >
+              <div className="minptt-indeterminate h-full w-2/5 rounded-full bg-[var(--accent)]" />
+            </div>
+          )}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {showBackButton && (
               <button
@@ -1404,7 +1497,15 @@ export function ArticleReader({
               </button>
               <button
                 type="button"
-                onClick={() => setShowMoreMenu((v) => !v)}
+                onClick={() => {
+                  if (showMoreMenu) {
+                    closeMoreMenu();
+                  } else {
+                    setConfirmDeleteArticle(false);
+                    setDeleteArticleError(null);
+                    setShowMoreMenu(true);
+                  }
+                }}
                 title="更多功能"
                 aria-label="更多功能"
                 aria-expanded={showMoreMenu}
@@ -1418,15 +1519,16 @@ export function ArticleReader({
               </button>
 
               {showMoreMenu && (
-                <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
+                <div className="minptt-fade-in absolute right-0 top-full z-40 mt-1.5 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
                   {onComposeReply && article.aid && (
                     <button
                       type="button"
+                      disabled={deletingArticle}
                       onClick={() => {
-                        setShowMoreMenu(false);
+                        closeMoreMenu();
                         onComposeReply(article);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--bg-hover)]"
+                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                     >
                       <Reply className="h-4 w-4" />
                       回覆此篇文章
@@ -1435,11 +1537,12 @@ export function ArticleReader({
                   {article.cleanTitle && (
                     <button
                       type="button"
+                      disabled={deletingArticle}
                       onClick={() => {
-                        setShowMoreMenu(false);
+                        closeMoreMenu();
                         onSearchInBoard(`thread:${article.cleanTitle}`, article.board);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                     >
                       <Layers className="h-4 w-4 text-[var(--accent-strong)]" />
                       搜尋同標題串
@@ -1448,11 +1551,12 @@ export function ArticleReader({
                   {article.media.length > 0 && (
                     <button
                       type="button"
+                      disabled={deletingArticle}
                       onClick={() => {
-                        setShowMoreMenu(false);
+                        closeMoreMenu();
                         setLightboxIdx(0);
                       }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      className="flex min-h-[36px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                     >
                       <span className="flex items-center gap-2.5">
                         <ImageIcon className="h-4 w-4 text-sky-400" />
@@ -1465,22 +1569,24 @@ export function ArticleReader({
                   )}
                   <button
                     type="button"
+                    disabled={deletingArticle}
                     onClick={() => {
-                      setShowMoreMenu(false);
+                      closeMoreMenu();
                       handleToggleBoardMode();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <Monitor className="h-4 w-4 text-emerald-400" />
                     {boardMode ? '切換純淨閱讀模式' : '看板模式（80 欄）'}
                   </button>
                   <button
                     type="button"
+                    disabled={deletingArticle}
                     onClick={() => {
-                      setShowMoreMenu(false);
+                      closeMoreMenu();
                       onRefresh();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <RefreshCw
                       className={`h-4 w-4 text-[var(--text-secondary)] ${loading ? 'animate-spin' : ''}`}
@@ -1489,11 +1595,12 @@ export function ArticleReader({
                   </button>
                   <button
                     type="button"
+                    disabled={deletingArticle}
                     onClick={() => {
-                      setShowMoreMenu(false);
+                      closeMoreMenu();
                       void openExternalUrl(article.url);
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <ExternalLink className="h-4 w-4 text-[var(--text-secondary)]" />
                     在瀏覽器開啟原文
@@ -1501,15 +1608,72 @@ export function ArticleReader({
                   {article.aid && (
                     <button
                       type="button"
+                      disabled={deletingArticle}
                       onClick={() => {
                         void handleCopyAid();
-                        setShowMoreMenu(false);
+                        closeMoreMenu();
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                     >
                       <Copy className="h-4 w-4 text-[var(--text-secondary)]" />
                       複製代碼 ({article.aid})
                     </button>
+                  )}
+                  {canDeleteCurrentArticle && article.aid && (
+                    <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+                      {!confirmDeleteArticle ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteArticle(true);
+                            setDeleteArticleError(null);
+                          }}
+                          className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" />
+                          刪除文章
+                        </button>
+                      ) : (
+                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5">
+                          <p className="text-xs font-semibold text-rose-300">
+                            確定要永久刪除這篇文章？
+                          </p>
+                          {deleteArticleError && (
+                            <p className="mt-1 text-[0.6875rem] leading-snug text-rose-300">
+                              {deleteArticleError}
+                            </p>
+                          )}
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingArticle}
+                              onClick={() => {
+                                setConfirmDeleteArticle(false);
+                                setDeleteArticleError(null);
+                              }}
+                              className="flex h-9 flex-1 items-center justify-center rounded-lg bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingArticle}
+                              onClick={() => void handleConfirmDeleteArticle()}
+                              className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-lg bg-rose-500 px-2 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-60"
+                            >
+                              {deletingArticle ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  刪除中
+                                </>
+                              ) : (
+                                '確認刪除'
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -1517,17 +1681,10 @@ export function ArticleReader({
           )}
         </div>
 
-        {/* Inline loading indicator when refreshing or transitioning while previous article is visible */}
-        {loading && article && (
-          <div
-            aria-label="載入文章中"
-            className="h-0.5 w-full shrink-0 animate-pulse bg-[var(--accent)]"
-          />
-        )}
-
         {/* Scrollable Content (Pull-to-Refresh for pushes) */}
         <div
           ref={setScrollEl}
+          style={{ overflowAnchor: 'auto' }}
           onScroll={(e) => {
             const scroller = e.currentTarget;
             const pushEl = pushSectionRef.current;
@@ -1918,12 +2075,12 @@ export function ArticleReader({
       {/* Push User Action Bottom Sheet */}
       {article && pushUserSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+          className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
           onClick={() => setPushUserSheet(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
+            className="minptt-sheet-up pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
 

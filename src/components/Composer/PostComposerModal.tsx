@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
-import { getBig5ByteLength } from '../../../shared/aid';
+import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useBackHandler } from '../../lib/backButton';
 
@@ -18,11 +18,19 @@ export type PostComposerTarget =
   | { kind: 'post'; board: string }
   | { kind: 'reply'; board: string; aid: string; originalTitle: string };
 
+export interface PublishedArticleInfo {
+  board: string;
+  title: string;
+  author: string;
+  aid?: string;
+  articleId?: string;
+}
+
 interface PostComposerModalProps {
   target: PostComposerTarget | null;
   onClose: () => void;
   onOpenLogin: () => void;
-  onPublished: (board: string) => void;
+  onPublished: (info: PublishedArticleInfo) => void;
 }
 
 const QUICK_CATEGORIES = ['閒聊', '討論', '問題', '心得', '情報', '新聞', '分享'];
@@ -165,11 +173,14 @@ export function PostComposerModal({
     setError(null);
     setSubmitting(true);
     try {
+      let publishedMeta: { aid?: string; articleId?: string } | undefined;
+      let finalTitle: string;
       if (isReply) {
         const cleanTitle = title.trim();
         const customTitle =
           cleanTitle && cleanTitle !== defaultReplyTitle.trim() ? cleanTitle : undefined;
-        await pttBbsSession.replyArticle({
+        finalTitle = cleanTitle || defaultReplyTitle.trim();
+        publishedMeta = await pttBbsSession.replyArticle({
           board: target.board,
           aid: target.aid,
           title: customTitle,
@@ -177,7 +188,8 @@ export function PostComposerModal({
           quoteOriginal,
         });
       } else {
-        await pttBbsSession.postArticle({
+        finalTitle = effectiveTitle;
+        publishedMeta = await pttBbsSession.postArticle({
           board: target.board,
           category,
           title,
@@ -189,7 +201,25 @@ export function PostComposerModal({
       } catch {
         // ignore
       }
-      onPublished(target.board);
+      const rawAid = publishedMeta?.aid?.trim();
+      const rawArticleId = publishedMeta?.articleId?.trim();
+      const resolvedAid = rawAid
+        ? rawAid.startsWith('#')
+          ? rawAid
+          : `#${rawAid}`
+        : rawArticleId
+          ? articleIdToAid(rawArticleId) ?? undefined
+          : undefined;
+      const resolvedArticleId =
+        rawArticleId || (resolvedAid ? aidToArticleId(resolvedAid) ?? undefined : undefined);
+      const resolvedAuthor = pttBbsSession.getSnapshot().username || bbs.username || '';
+      onPublished({
+        board: target.board,
+        title: finalTitle,
+        author: resolvedAuthor,
+        ...(resolvedAid ? { aid: resolvedAid } : {}),
+        ...(resolvedArticleId ? { articleId: resolvedArticleId } : {}),
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : isReply ? '回文失敗，請稍後再試' : '發文失敗，請稍後再試');

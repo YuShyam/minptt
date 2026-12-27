@@ -28,7 +28,7 @@ import {
   setAnalyticsOptOut,
 } from '../../lib/analytics';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.3';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.4';
 
 interface SettingsPanelProps {
   open: boolean;

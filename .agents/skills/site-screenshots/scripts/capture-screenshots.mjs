@@ -744,6 +744,12 @@ async function main() {
       20_000,
     );
     await sleep(1400);
+    await waitUntil(
+      cdp,
+      `Array.from(document.querySelectorAll('img')).every(i => i.complete)`,
+      6_000,
+    ).catch(() => {});
+    await sleep(350);
     saveShot('mobile-list', await screenshotPng(cdp));
 
     // 5. Mobile Boards Dark (4-tab Favorites / Hot / Bookmarks / History)

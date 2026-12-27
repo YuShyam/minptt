@@ -356,4 +356,210 @@ describe('PttBbsSession protocol state machine', () => {
 
     session.disconnect(false);
   });
+
+  it('returns newly published { aid, articleId } past pinned ★ notices via $ -> k -> Q', async () => {
+    let stage = 'login_user';
+    const seenCommands: string[] = [];
+
+    const boardAfterPostPinnedCursor: Record<number, string> = {
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      1: '[→]閱讀 [z]精華區 [s]選擇看板 [b]進板 [i]看板設定',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      18: '   708    12/27 demo         □ [測試] New Published Post',
+      19: '    ★  !   1/19 mtdas        □ [公告] 每週六清除',
+      20: '●   ★  !   9/10 hank2579     □ [公告] 板規',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    };
+    const boardCursorOnPost: Record<number, string> = {
+      ...boardAfterPostPinnedCursor,
+      18: '●  708    12/27 demo         □ [測試] New Published Post',
+      20: '    ★  !   9/10 hank2579     □ [公告] 板規',
+    };
+
+    const env = installMockWs((text, ws) => {
+      seenCommands.push(text);
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        stage = 'main';
+        ws.emitScreen(MAIN_MENU_SCREEN);
+        return;
+      }
+      if (stage === 'main' && text === 's') {
+        stage = 'select_board';
+        ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+        return;
+      }
+      if (stage === 'select_board' && text === 'Test\r') {
+        stage = 'board';
+        ws.emitScreen(BOARD_LIST_SCREEN);
+        return;
+      }
+      if (stage === 'board') {
+        if (text === '\x10') {
+          stage = 'post_cat';
+          ws.emitScreen({
+            19: '發表文章於【 Test 】 看板',
+            21: '種類：1.閒聊 2.測試 (1-2或不選)',
+          });
+        } else if (text === '$') {
+          ws.emitScreen(boardAfterPostPinnedCursor);
+        } else if (text === 'kk') {
+          ws.emitScreen(boardCursorOnPost);
+        } else if (text === 'Q') {
+          stage = 'q_info';
+          ws.emitScreen({
+            ...boardCursorOnPost,
+            13: '┌─────────────────────────────────────┐',
+            14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] New Published Post   │',
+            15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
+            16: '└─────────────────────────────────────┘',
+          });
+        } else if (text.includes('\x1b[D')) {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+        return;
+      }
+      if (stage === 'q_info' && text === ' ') {
+        stage = 'board';
+        ws.emitScreen(boardCursorOnPost);
+        return;
+      }
+      if (stage === 'post_cat' && text === '\r') {
+        stage = 'post_title';
+        ws.emitScreen({ 19: '發表文章於【 Test 】 看板', 22: '標題：' });
+        return;
+      }
+      if (stage === 'post_title' && text.endsWith('\r')) {
+        stage = 'editor';
+        ws.emitScreen({ 0: '編輯文章', 23: '編輯文章 (^X)存檔 輔助說明' });
+        return;
+      }
+      if (stage === 'editor' && text === '\x18') {
+        stage = 'save_menu';
+        ws.emitScreen({ 0: '檔案處理', 23: '確定要儲存檔案嗎 [S]儲存' });
+        return;
+      }
+      if (stage === 'save_menu' && text === 's\r') {
+        stage = 'board';
+        ws.emitScreen(BOARD_LIST_SCREEN);
+      }
+    });
+    cleanup = env.restore;
+
+    const session = new PttBbsSession();
+    const loginPromise = session.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await loginPromise;
+
+    const result = await session.postArticle({
+      board: 'Test',
+      category: '測試',
+      title: 'New Published Post',
+      body: 'Body text',
+    });
+
+    expect(result).toEqual({
+      aid: '#1Kd-77xF',
+      articleId: 'M.1419764167.A.ECF',
+    });
+    expect(seenCommands).toContain('$');
+    expect(seenCommands).toContain('kk');
+    expect(seenCommands).toContain('Q');
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    session.disconnect(false);
+  });
+
+  it('deletes own article via 2026 full-screen form + pressanykey and handles m-marked rejection cleanly', async () => {
+    let stage = 'login_user';
+    let mode: 'ok_2026' | 'marked_reject' = 'ok_2026';
+    const seenCommands: string[] = [];
+
+    const env = installMockWs((text, ws) => {
+      seenCommands.push(text);
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        stage = 'main';
+        ws.emitScreen(MAIN_MENU_SCREEN);
+        return;
+      }
+      if (stage === 'main' && text === 's') {
+        stage = 'select_board';
+        ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+        return;
+      }
+      if (stage === 'select_board' && text === 'Test\r') {
+        stage = 'board';
+        ws.emitScreen(BOARD_LIST_SCREEN);
+        return;
+      }
+      if (stage === 'board') {
+        if (text.startsWith('#')) {
+          ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
+          setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+        } else if (text === 'd') {
+          if (mode === 'marked_reject') {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '文章被標記，無法刪除，請洽板主' });
+          } else {
+            stage = 'del_confirm';
+            ws.emitScreen({
+              0: '【刪除文章】 看板《Test》',
+              2: '   707   12/27 demo         □ [測試] Hello',
+              4: '請確定刪除(Y/N)?[N] ',
+            });
+          }
+        } else if (text === ' ') {
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        } else if (text.includes('\x1b[D')) {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+        return;
+      }
+      if (stage === 'del_confirm' && text === 'y\r') {
+        stage = 'del_done_notice';
+        ws.emitScreen({
+          0: '【刪除文章】 看板《Test》',
+          4: '已刪除文章。',
+          23: '請按任意鍵繼續',
+        });
+        return;
+      }
+      if (stage === 'del_done_notice' && text === ' ') {
+        stage = 'board';
+        ws.emitScreen(BOARD_LIST_SCREEN);
+      }
+    });
+    cleanup = env.restore;
+
+    const session = new PttBbsSession();
+    const loginPromise = session.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await loginPromise;
+
+    // 1. Successful deletion on 2026 full-screen form
+    await session.deleteArticle('Test', '#1Kd-77xF');
+    expect(seenCommands).toContain('#1Kd-77xF\r');
+    expect(seenCommands).toContain('d');
+    expect(seenCommands).toContain('y\r');
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    // 2. Rejection when article is m-marked
+    mode = 'marked_reject';
+    await expect(session.deleteArticle('Test', '#1Kd-77xF')).rejects.toThrow('標記保留');
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    session.disconnect(false);
+  });
 });

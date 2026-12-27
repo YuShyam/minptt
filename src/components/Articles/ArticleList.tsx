@@ -1,17 +1,26 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowUp,
+  Ban,
+  Bookmark,
   ChevronDown,
   ChevronRight,
   CornerDownRight,
   EyeOff,
   Flame,
+  Layers,
+  Loader2,
   Menu,
   PenSquare,
   Pin,
   RefreshCw,
   Search,
+  Share2,
   ShieldAlert,
   Star,
+  Trash2,
+  User,
   X,
 } from 'lucide-react';
 import type {
@@ -21,16 +30,35 @@ import type {
   HotTimeWindow,
 } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
-import { parseArticleJumpTarget } from '../../../shared/aid';
+import { articleIdToAid, isValidArticleId, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { useBackHandler } from '../../lib/backButton';
 import { useAppStore, type FontSizeScale } from '../../store/useAppStore';
+import { useBbsSession } from '../../hooks/useBbsSession';
+import { pttBbsSession } from '../../bbs/session';
+import { shareArticleNative } from '../../native/pttNative';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
 } from '../Layout/PullToRefreshIndicator';
+
+export const LONG_PRESS_DELAY_MS = 450;
+export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
+
+export function resolveDeletableArticleAid(
+  article: Pick<ArticleSummary, 'id' | 'aid' | 'author' | 'isDeleted'>,
+  isAuthenticated: boolean,
+  username: string | null,
+): string | null {
+  if (article.isDeleted || !isAuthenticated || !username) return null;
+  const userLower = username.trim().toLowerCase();
+  const authorLower = article.author.trim().toLowerCase();
+  if (!userLower || !authorLower || authorLower !== userLower) return null;
+  const aid = article.aid?.trim() || articleIdToAid(article.id);
+  return aid || null;
+}
 
 export interface HotFeedMeta {
   scannedCount: number;
@@ -54,18 +82,23 @@ interface ArticleListProps {
   isHotFeed?: boolean;
   hotMode?: HotArticlesMode;
   hotMeta?: HotFeedMeta | null;
+  hasPendingHotUpdate?: boolean;
   isVisible?: boolean;
   scrollToTopSignal?: number;
   onHotModeChange?: (mode: HotArticlesMode) => void;
+  onApplyPendingHotUpdate?: () => void;
+  onScrollTopChange?: (scrollTop: number) => void;
   onOpenHotFeed?: () => void;
   onOpenBoardsDrawer?: () => void;
   onSelectArticle: (article: ArticleSummary) => void;
   onRefresh: () => void;
   onLoadMore: () => void;
-  onSearch: (q: string) => void;
+  onSearch: (q: string, targetBoard?: string) => void;
   onConfirmOver18: () => void;
   onComposePost?: (board: string) => void;
   onJumpToArticle?: (board: string, articleId: string) => void;
+  onArticleDeleted?: (board: string, articleId: string) => void;
+  onNotify?: (kind: 'ok' | 'err', message: string) => void;
 }
 
 function getPushBadgeStyle(pushRaw: string, score: number): string {
@@ -87,6 +120,123 @@ function getPushBadgeStyle(pushRaw: string, score: number): string {
   return 'text-[var(--text-muted)]';
 }
 
+function useRowLongPress(
+  article: ArticleSummary,
+  onSelect: (article: ArticleSummary) => void,
+  onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void,
+  onLongPressTouchEnd: () => void,
+) {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  const onTouchStart = useCallback(
+    (e: React.TouchEvent) => {
+      if (article.isDeleted || e.touches.length !== 1) {
+        clearTimer();
+        startPosRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      startPosRef.current = { x: touch.clientX, y: touch.clientY };
+      longPressFiredRef.current = false;
+      clearTimer();
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        longPressFiredRef.current = true;
+        suppressClickUntilRef.current = Date.now() + 700;
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(12);
+          }
+        } catch {
+          // ignore unsupported haptics
+        }
+        onOpenActions(article, 'touch');
+      }, LONG_PRESS_DELAY_MS);
+    },
+    [article, clearTimer, onOpenActions],
+  );
+
+  const onTouchMove = useCallback(
+    (e: React.TouchEvent) => {
+      if (!timerRef.current || !startPosRef.current) return;
+      if (e.touches.length !== 1) {
+        clearTimer();
+        startPosRef.current = null;
+        return;
+      }
+      const dx = e.touches[0].clientX - startPosRef.current.x;
+      const dy = e.touches[0].clientY - startPosRef.current.y;
+      if (dx * dx + dy * dy > LONG_PRESS_MOVE_THRESHOLD_PX * LONG_PRESS_MOVE_THRESHOLD_PX) {
+        clearTimer();
+        startPosRef.current = null;
+      }
+    },
+    [clearTimer],
+  );
+
+  const onTouchEndOrCancel = useCallback(
+    (e: React.TouchEvent) => {
+      clearTimer();
+      startPosRef.current = null;
+      if (longPressFiredRef.current) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        suppressClickUntilRef.current = Date.now() + 500;
+        longPressFiredRef.current = false;
+        onLongPressTouchEnd();
+      }
+    },
+    [clearTimer, onLongPressTouchEnd],
+  );
+
+  const onClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (longPressFiredRef.current || Date.now() < suppressClickUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        longPressFiredRef.current = false;
+        suppressClickUntilRef.current = 0;
+        return;
+      }
+      onSelect(article);
+    },
+    [article, onSelect],
+  );
+
+  const onContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      if (article.isDeleted) return;
+      e.preventDefault();
+      clearTimer();
+      startPosRef.current = null;
+      onOpenActions(article, 'contextmenu');
+    },
+    [article, clearTimer, onOpenActions],
+  );
+
+  return {
+    onTouchStart,
+    onTouchMove,
+    onTouchEnd: onTouchEndOrCancel,
+    onTouchCancel: onTouchEndOrCancel,
+    onClick,
+    onContextMenu,
+  };
+}
+
 interface ArticleRowProps {
   article: ArticleSummary;
   selected: boolean;
@@ -97,6 +247,8 @@ interface ArticleRowProps {
   thumbKey: string;
   thumbUrl?: string;
   onSelect: (article: ArticleSummary) => void;
+  onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void;
+  onLongPressTouchEnd: () => void;
   onThumbError: (thumbKey: string) => void;
 }
 
@@ -110,24 +262,42 @@ const ArticleRow = React.memo(function ArticleRow({
   thumbKey,
   thumbUrl,
   onSelect,
+  onOpenActions,
+  onLongPressTouchEnd,
   onThumbError,
 }: ArticleRowProps) {
   const titleWithoutCat = art.category
     ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
     : art.title;
   const hotItem = isHotFeed ? (art as HotArticleItem) : null;
+  const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
+  const [thumbLoaded, setThumbLoaded] = useState(false);
+  const thumbImgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setThumbLoaded(false);
+  }, [thumbUrl]);
+
+  useEffect(() => {
+    if (thumbUrl && thumbImgRef.current?.complete && thumbImgRef.current.naturalWidth > 0) {
+      setThumbLoaded(true);
+    }
+  }, [thumbUrl]);
 
   return (
     <button
       type="button"
       disabled={art.isDeleted}
-      onClick={() => onSelect(art)}
+      {...pressHandlers}
       style={{
         contentVisibility: 'auto',
-        containIntrinsicSize: compactList ? 'auto 58px' : 'auto 74px',
+        containIntrinsicSize: isHotFeed ? 'auto 78px' : compactList ? 'auto 58px' : 'auto 74px',
+        WebkitTouchCallout: 'none',
+        WebkitUserSelect: 'none',
+        userSelect: 'none',
       }}
-      className={`group flex w-full items-start gap-2.5 px-3 text-left transition ${
-        compactList ? 'py-2' : 'py-3'
+      className={`group flex w-full select-none items-start gap-2.5 px-3 text-left transition ${
+        isHotFeed ? 'min-h-[4.875rem] py-2' : compactList ? 'py-2' : 'py-3'
       } ${
         art.isDeleted
           ? 'cursor-default opacity-45'
@@ -151,7 +321,7 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Title + Meta */}
       <div className="min-w-0 flex-1">
         <div
-          className={`leading-snug ${
+          className={`leading-snug ${isHotFeed ? 'line-clamp-2' : ''} ${
             compactList
               ? fontSize === 'xl'
                 ? 'text-[0.96875rem]'
@@ -206,17 +376,63 @@ const ArticleRow = React.memo(function ArticleRow({
 
       {/* Right-side thumbnail preview for Hot Articles */}
       {thumbUrl && (
-        <div className="mt-0.5 h-[56px] w-[74px] shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+        <div
+          className={`mt-0.5 h-[3.75rem] w-[4.75rem] shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
+            thumbLoaded
+              ? 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-100'
+              : 'opacity-0'
+          }`}
+        >
           <img
+            ref={thumbImgRef}
             src={thumbUrl}
             alt=""
-            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
+            onLoad={() => setThumbLoaded(true)}
             onError={() => onThumbError(thumbKey)}
             className="h-full w-full object-cover"
           />
         </div>
       )}
+    </button>
+  );
+});
+
+const PinnedArticleRow = React.memo(function PinnedArticleRow({
+  article: art,
+  selected,
+  onSelect,
+  onOpenActions,
+  onLongPressTouchEnd,
+}: {
+  article: ArticleSummary;
+  selected: boolean;
+  onSelect: (article: ArticleSummary) => void;
+  onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void;
+  onLongPressTouchEnd: () => void;
+}) {
+  const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
+
+  return (
+    <button
+      type="button"
+      disabled={art.isDeleted}
+      {...pressHandlers}
+      style={{
+        WebkitTouchCallout: 'none',
+        WebkitUserSelect: 'none',
+        userSelect: 'none',
+      }}
+      className={`flex w-full select-none items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
+        selected ? 'bg-[var(--bg-active)]' : ''
+      }`}
+    >
+      <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-amber-400">
+        置底
+      </span>
+      <span className="truncate text-xs font-medium text-[var(--text-primary)]">{art.title}</span>
+      <span className="ml-auto shrink-0 text-[0.6875rem] text-[var(--text-muted)]">{art.author}</span>
     </button>
   );
 });
@@ -237,9 +453,12 @@ export function ArticleList({
   isHotFeed = false,
   hotMode = 'all',
   hotMeta = null,
+  hasPendingHotUpdate = false,
   isVisible = true,
   scrollToTopSignal = 0,
   onHotModeChange,
+  onApplyPendingHotUpdate,
+  onScrollTopChange,
   onOpenHotFeed,
   onOpenBoardsDrawer,
   onSelectArticle,
@@ -249,7 +468,10 @@ export function ArticleList({
   onConfirmOver18,
   onComposePost,
   onJumpToArticle,
+  onArticleDeleted,
+  onNotify,
 }: ArticleListProps) {
+  const bbs = useBbsSession();
   const [searchOpen, setSearchOpen] = useState(Boolean(activeQuery));
   const [searchInput, setSearchInput] = useState(activeQuery);
   const [localHotFilter, setLocalHotFilter] = useState('');
@@ -259,6 +481,12 @@ export function ArticleList({
   const [showPinned, setShowPinned] = useState(false);
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
+  const [actionSheetArticle, setActionSheetArticle] = useState<ArticleSummary | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingArticle, setDeletingArticle] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [localToast, setLocalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
 
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
   const [feedScrollEl, setFeedScrollEl] = useState<HTMLDivElement | null>(null);
@@ -266,11 +494,90 @@ export function ArticleList({
   feedScrollElRef.current = feedScrollEl;
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
+  const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const actionSheetArticleRef = useRef<ArticleSummary | null>(null);
+  actionSheetArticleRef.current = actionSheetArticle;
+  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
   const feedKey = `${board}:${hotMode}:${activeQuery}`;
   const feedKeyRef = useRef(feedKey);
   feedKeyRef.current = feedKey;
   const onSelectArticleRef = useRef(onSelectArticle);
   onSelectArticleRef.current = onSelectArticle;
+
+  const disarmGhostClickGuard = useCallback(() => {
+    if (ghostClickCleanupRef.current) {
+      ghostClickCleanupRef.current();
+      ghostClickCleanupRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Capture-phase window click suppressor for touch long-press release:
+   * prevents the synthetic `click` synthesized on `touchend` from hitting the newly mounted
+   * bottom-sheet backdrop (immediately dismissing the sheet) or accidentally clicking a sheet
+   * action button under the user's finger. Disarms immediately after swallowing that single
+   * ghost click, upon a new `touchstart` (user's deliberate tap in the sheet), or on timeout.
+   */
+  const armGhostClickGuard = useCallback(
+    (windowMs: number) => {
+      disarmGhostClickGuard();
+      const expiresAt = Date.now() + windowMs;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        window.removeEventListener('click', onCaptureClick, true);
+        window.removeEventListener('touchstart', onNextTouchStart, true);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (ghostClickCleanupRef.current === cleanup) {
+          ghostClickCleanupRef.current = null;
+        }
+      };
+
+      const onCaptureClick = (ev: MouseEvent) => {
+        if (Date.now() <= expiresAt) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+        }
+        cleanup();
+      };
+
+      const onNextTouchStart = () => {
+        cleanup();
+      };
+
+      window.addEventListener('click', onCaptureClick, true);
+      window.addEventListener('touchstart', onNextTouchStart, true);
+      timer = setTimeout(cleanup, windowMs);
+      ghostClickCleanupRef.current = cleanup;
+    },
+    [disarmGhostClickGuard],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
+      disarmGhostClickGuard();
+    };
+  }, [disarmGhostClickGuard]);
+
+  const notify = useCallback(
+    (kind: 'ok' | 'err', text: string) => {
+      if (onNotify) {
+        onNotify(kind, text);
+        return;
+      }
+      setLocalToast({ kind, text });
+      if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
+      localToastTimerRef.current = setTimeout(() => {
+        setLocalToast((cur) => (cur?.text === text ? null : cur));
+      }, 3000);
+    },
+    [onNotify],
+  );
 
   const handleSelectRow = useCallback((art: ArticleSummary) => {
     if (feedScrollElRef.current) {
@@ -279,21 +586,60 @@ export function ArticleList({
     onSelectArticleRef.current(art);
   }, []);
 
+  const handleOpenActions = useCallback(
+    (art: ArticleSummary, source: 'touch' | 'contextmenu') => {
+      if (art.isDeleted) return;
+      if (source === 'touch') {
+        armGhostClickGuard(2_000);
+      }
+      const cur = actionSheetArticleRef.current;
+      if (cur && cur.board === art.board && cur.id === art.id) return;
+      setConfirmDelete(false);
+      setDeleteError(null);
+      setActionSheetArticle(art);
+    },
+    [armGhostClickGuard],
+  );
+
+  const handleLongPressTouchEnd = useCallback(() => {
+    armGhostClickGuard(500);
+  }, [armGhostClickGuard]);
+
+  const closeActionSheet = useCallback(() => {
+    if (deletingArticle) return;
+    setActionSheetArticle(null);
+    setConfirmDelete(false);
+    setDeleteError(null);
+  }, [deletingArticle]);
+
   const handleThumbError = useCallback((thumbKey: string) => {
     setBrokenThumbs((prev) => (prev[thumbKey] ? prev : { ...prev, [thumbKey]: true }));
   }, []);
 
+  const handlePtrRefresh = useCallback(() => {
+    setPtrRefreshing(true);
+    onRefresh();
+  }, [onRefresh]);
+
+  useEffect(() => {
+    if (!ptrRefreshing) return;
+    if (!loading) {
+      const t = setTimeout(() => setPtrRefreshing(false), 120);
+      return () => clearTimeout(t);
+    }
+  }, [ptrRefreshing, loading]);
+
   const ptr = usePullToRefresh({
     target: feedScrollEl,
-    onRefresh,
-    refreshing: loading,
-    enabled: !requiresOver18,
+    onRefresh: handlePtrRefresh,
+    refreshing: ptrRefreshing && loading,
+    enabled: !requiresOver18 && actionSheetArticle === null,
   });
 
   const edgeSwipe = useSwipeBack({
     target: rootEl,
     onBack: () => onOpenBoardsDrawer?.(),
-    enabled: Boolean(onOpenBoardsDrawer),
+    enabled: Boolean(onOpenBoardsDrawer) && !isHotFeed && actionSheetArticle === null,
     edgeOnly: true,
   });
 
@@ -308,21 +654,48 @@ export function ArticleList({
     }
   });
 
+  // LIFO priority: Android back dismisses Article Action Bottom Sheet before search bar
+  useBackHandler(isVisible && actionSheetArticle !== null, () => {
+    if (deletingArticle) return;
+    if (confirmDelete) {
+      setConfirmDelete(false);
+      setDeleteError(null);
+    } else {
+      setActionSheetArticle(null);
+      setDeleteError(null);
+    }
+  });
+
+  useEffect(() => {
+    if (!actionSheetArticle) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingArticle) {
+        setActionSheetArticle(null);
+        setConfirmDelete(false);
+        setDeleteError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actionSheetArticle, deletingArticle]);
+
   // Restore saved scroll position when returning from Reader on mobile
   useLayoutEffect(() => {
     if (!isVisible || !feedScrollEl) return;
     const saved = scrollPosMapRef.current.get(feedKey);
-    if (saved !== undefined && saved > 0) {
+    if (saved !== undefined) {
       feedScrollEl.scrollTop = saved;
     }
   }, [isVisible, feedKey, feedScrollEl]);
 
-  // Smooth scroll to top when tapping active mobile nav tab
+  // Smooth scroll to top when tapping active mobile nav tab or after publishing a post
   useEffect(() => {
     if (scrollToTopSignal > 0) {
+      scrollPosMapRef.current.set(feedKeyRef.current, 0);
+      onScrollTopChange?.(0);
       feedScrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, [scrollToTopSignal, feedScrollEl]);
+  }, [scrollToTopSignal, feedScrollEl, onScrollTopChange]);
 
   // Infinite scroll: automatically load older pages when approaching bottom
   useEffect(() => {
@@ -343,9 +716,14 @@ export function ArticleList({
   const {
     isFavorite,
     toggleFavorite,
+    isBookmarked,
+    toggleBookmark,
     isRead,
     blockedAuthors,
     blockedKeywords,
+    addBlockedAuthor,
+    removeBlockedAuthor,
+    isBlockedAuthor,
     settings,
   } = useAppStore();
 
@@ -360,6 +738,9 @@ export function ArticleList({
     setSelectedCategory('__all__');
     setSelectedHotBoard('__all__');
     setLocalHotFilter('');
+    setActionSheetArticle(null);
+    setConfirmDelete(false);
+    setDeleteError(null);
     if (board === HOT_ARTICLES_BOARD) {
       setSearchOpen(false);
     }
@@ -543,19 +924,32 @@ export function ArticleList({
     >
       <SwipeBackEdgeBadge offsetX={edgeSwipe.offsetX} progress={edgeSwipe.progress} label="看板" />
       {/* Sticky Top Header */}
-      <div className="pt-safe border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
+      <div className="pt-safe relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {showMenuButton && (
-              <button
-                type="button"
-                onClick={onOpenBoardsDrawer}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] xl:hidden"
-                title="切換看板"
-                aria-label="切換看板"
-              >
-                <Menu className="h-4.5 w-4.5" />
-              </button>
+              <>
+                {!isHotFeed && (
+                  <button
+                    type="button"
+                    onClick={onOpenBoardsDrawer}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:hidden"
+                    title="返回看板列表"
+                    aria-label="返回看板列表"
+                  >
+                    <ArrowLeft className="h-4.5 w-4.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenBoardsDrawer}
+                  className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:flex xl:hidden"
+                  title="切換看板"
+                  aria-label="切換看板"
+                >
+                  <Menu className="h-4.5 w-4.5" />
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -859,18 +1253,44 @@ export function ArticleList({
             ))}
           </div>
         )}
+
+        {/* Zero-shift hairline indeterminate progress bar while refreshing existing list in background */}
+        {loading && articles.length > 0 && (
+          <div
+            aria-label="正在更新列表"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
+          >
+            <div className="minptt-indeterminate h-full w-2/5 rounded-full bg-[var(--accent)]" />
+          </div>
+        )}
       </div>
 
       {/* Main Scrollable Feed (Pull-to-Refresh + Scroll Preservation + Infinite Scroll) */}
-      <div
-        ref={setFeedScrollEl}
-        onScroll={(e) => {
-          if (isVisible) {
-            scrollPosMapRef.current.set(feedKey, e.currentTarget.scrollTop);
-          }
-        }}
-        className="flex-1 overflow-y-auto overscroll-y-contain"
-      >
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {isHotFeed && hasPendingHotUpdate && onApplyPendingHotUpdate && (
+          <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center px-3">
+            <button
+              type="button"
+              onClick={onApplyPendingHotUpdate}
+              className="minptt-fade-in pointer-events-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] shadow-lg transition active:scale-95 hover:brightness-110"
+            >
+              <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+              <span>有最新熱門文章 · 點擊更新</span>
+            </button>
+          </div>
+        )}
+        <div
+          ref={setFeedScrollEl}
+          style={{ overflowAnchor: 'auto' }}
+          onScroll={(e) => {
+            const st = e.currentTarget.scrollTop;
+            if (isVisible) {
+              scrollPosMapRef.current.set(feedKey, st);
+            }
+            onScrollTopChange?.(st);
+          }}
+          className="flex-1 overflow-y-auto overscroll-y-contain"
+        >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}
           state={ptr.state}
@@ -950,25 +1370,14 @@ export function ArticleList({
             {showPinned && (
               <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                 {pinnedArticles.map((art) => (
-                  <button
+                  <PinnedArticleRow
                     key={`${art.board}:${art.id}`}
-                    type="button"
-                    disabled={art.isDeleted}
-                    onClick={() => onSelectArticle(art)}
-                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition hover:bg-[var(--bg-hover)] ${
-                      selectedArticleKey === `${art.board}:${art.id}` ? 'bg-[var(--bg-active)]' : ''
-                    }`}
-                  >
-                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-amber-400">
-                      置底
-                    </span>
-                    <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                      {art.title}
-                    </span>
-                    <span className="ml-auto shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
-                      {art.author}
-                    </span>
-                  </button>
+                    article={art}
+                    selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    onSelect={handleSelectRow}
+                    onOpenActions={handleOpenActions}
+                    onLongPressTouchEnd={handleLongPressTouchEnd}
+                  />
                 ))}
               </div>
             )}
@@ -1028,6 +1437,8 @@ export function ArticleList({
                   thumbKey={thumbKey}
                   thumbUrl={thumbUrl}
                   onSelect={handleSelectRow}
+                  onOpenActions={handleOpenActions}
+                  onLongPressTouchEnd={handleLongPressTouchEnd}
                   onThumbError={handleThumbError}
                 />
               );
@@ -1067,7 +1478,283 @@ export function ArticleList({
             </button>
           </div>
         )}
+        </div>
       </div>
+
+      {/* Standalone Toast Feedback Banner (used when parent does not provide onNotify) */}
+      {localToast && (
+        <div
+          role="status"
+          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+            localToast.kind === 'err'
+              ? 'border-rose-500/30 text-rose-300'
+              : 'border-emerald-500/35 text-emerald-300'
+          }`}
+        >
+          {localToast.text}
+        </div>
+      )}
+
+      {/* Long-Press / Right-Click Article Action Bottom Sheet */}
+      {actionSheetArticle && (() => {
+        const art = actionSheetArticle;
+        const bookmarked = isBookmarked(art.board, art.id);
+        const authorClean = art.author.trim();
+        const currentUserLower =
+          bbs.isAuthenticated && bbs.username ? bbs.username.trim().toLowerCase() : '';
+        const isSelfAuthor = Boolean(
+          currentUserLower && authorClean && authorClean.toLowerCase() === currentUserLower,
+        );
+        const canBlockAuthor = Boolean(authorClean && authorClean !== '-' && !isSelfAuthor);
+        const authorBlocked = canBlockAuthor && isBlockedAuthor(authorClean);
+        const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+        const deletableAid = resolveDeletableArticleAid(
+          art,
+          bbs.isAuthenticated,
+          bbs.username,
+        );
+        const shareUrl =
+          art.url ||
+          (isValidArticleId(art.id)
+            ? `https://www.ptt.cc/bbs/${encodeURIComponent(art.board)}/${encodeURIComponent(art.id)}.html`
+            : '');
+
+        const handleConfirmDelete = async () => {
+          if (!deletableAid || deletingArticle) return;
+          setDeletingArticle(true);
+          setDeleteError(null);
+          try {
+            await pttBbsSession.deleteArticle(art.board, deletableAid);
+            setActionSheetArticle(null);
+            setConfirmDelete(false);
+            setDeleteError(null);
+            if (onArticleDeleted) {
+              onArticleDeleted(art.board, art.id);
+            } else {
+              notify('ok', '已刪除文章');
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '刪除文章失敗，請稍後重試';
+            setDeleteError(msg);
+            notify('err', msg);
+          } finally {
+            setDeletingArticle(false);
+          }
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="文章快捷選單"
+            className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+            onClick={closeActionSheet}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="minptt-sheet-up pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
+            >
+              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+
+              <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="line-clamp-2 text-sm font-bold leading-snug text-[var(--text-primary)]">
+                    {art.title}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
+                    <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]">
+                      {art.board}
+                    </span>
+                    {authorClean && (
+                      <span className="truncate font-medium text-[var(--text-secondary)]">
+                        {authorClean}
+                      </span>
+                    )}
+                    {art.date && <span className="font-mono-num shrink-0">{art.date}</span>}
+                    {resolvedAid && (
+                      <span className="font-mono-num shrink-0 opacity-75">{resolvedAid}</span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={closeActionSheet}
+                  aria-label="關閉文章選單"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-2.5 space-y-1">
+                {!art.id.startsWith('optimistic-') && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={() => {
+                      toggleBookmark({
+                        id: art.id,
+                        board: art.board,
+                        title: art.title,
+                        author: art.author,
+                        date: art.date,
+                      });
+                      closeActionSheet();
+                      notify('ok', bookmarked ? '已取消收藏' : '已收藏文章');
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <Bookmark
+                      className={`h-4 w-4 shrink-0 ${
+                        bookmarked ? 'fill-current text-amber-400' : 'text-amber-400'
+                      }`}
+                    />
+                    {bookmarked ? '取消收藏' : '收藏文章'}
+                  </button>
+                )}
+
+                {art.cleanTitle && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={() => {
+                      closeActionSheet();
+                      onSearch(`thread:${art.cleanTitle}`, isHotFeed ? art.board : undefined);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                    {isHotFeed ? `在 ${art.board} 搜尋同標題討論串` : '搜尋同標題討論串'}
+                  </button>
+                )}
+
+                {authorClean && authorClean !== '-' && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={() => {
+                      closeActionSheet();
+                      onSearch(`author:${authorClean}`, isHotFeed ? art.board : undefined);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <User className="h-4 w-4 shrink-0 text-sky-400" />
+                    {isHotFeed
+                      ? `在 ${art.board} 搜尋 ${authorClean} 的文章`
+                      : `搜尋作者文章 (${authorClean})`}
+                  </button>
+                )}
+
+                {shareUrl && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={async () => {
+                      closeActionSheet();
+                      const res = await shareArticleNative({
+                        title: `${art.title} - ${art.board} | PTT`,
+                        text: `[${art.board}] ${art.title}${resolvedAid ? ` (${resolvedAid})` : ''}`,
+                        url: shareUrl,
+                      });
+                      if (res === 'copied') {
+                        notify('ok', '已複製文章連結');
+                      }
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    分享／複製文章網址
+                  </button>
+                )}
+
+                {canBlockAuthor && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={() => {
+                      if (authorBlocked) {
+                        removeBlockedAuthor(authorClean);
+                        notify('ok', `已將 ${authorClean} 移出黑名單`);
+                      } else {
+                        addBlockedAuthor(authorClean);
+                        notify('ok', `已封鎖作者 ${authorClean}`);
+                      }
+                      closeActionSheet();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
+                  >
+                    <Ban className="h-4 w-4 shrink-0" />
+                    {authorBlocked
+                      ? `將 ${authorClean} 移出黑名單`
+                      : `封鎖作者 (${authorClean})`}
+                  </button>
+                )}
+
+                {deletableAid && (
+                  <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                    {!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDelete(true);
+                          setDeleteError(null);
+                        }}
+                        className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" />
+                        刪除文章
+                      </button>
+                    ) : (
+                      <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3">
+                        <p className="text-sm font-semibold text-rose-300">
+                          確定要永久刪除這篇文章？
+                        </p>
+                        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                          刪除後無法復原（{art.board} · {deletableAid}）
+                        </p>
+                        {deleteError && (
+                          <p className="mt-2 rounded-lg bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-300">
+                            {deleteError}
+                          </p>
+                        )}
+                        <div className="mt-3 flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={deletingArticle}
+                            onClick={() => {
+                              setConfirmDelete(false);
+                              setDeleteError(null);
+                            }}
+                            className="flex h-10 flex-1 items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-3 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingArticle}
+                            onClick={() => void handleConfirmDelete()}
+                            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
+                          >
+                            {deletingArticle ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                刪除中…
+                              </>
+                            ) : (
+                              '確認刪除'
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

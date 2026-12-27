@@ -454,3 +454,54 @@ html[data-platform="ios"] .pb-safe-nav {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Subtle micro-animations for sheets, toasts, and zero-shift hairline progress bars */
+@keyframes minptt-sheet-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes minptt-indeterminate {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(360%, 0, 0);
+  }
+}
+
+.minptt-sheet-up {
+  animation: minptt-sheet-up 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.minptt-fade-in {
+  animation: minptt-fade-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.minptt-indeterminate {
+  animation: minptt-indeterminate 1.25s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .minptt-sheet-up,
+  .minptt-fade-in,
+  .minptt-indeterminate {
+    animation: none;
+  }
+}

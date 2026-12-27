@@ -19,7 +19,7 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
   - `screen.ts`: 24×80 double-width CJK ANSI screen emulator.
   - `prompts.ts`: Pure bottom-line prompt & restriction detectors (strictly tested).
   - `mailParser.ts`: PTT mailbox list, pager merge, and letter content parser.
-  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, foreground reconnect, keepalive, FIFO serialized operation queue (`runQueuedOp`), in-flight mail list deduplication, classic & 2026 multiline push, post/reply (`Ctrl-P` / `y`), favorites sync, and mailbox CRUD.
+  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, foreground reconnect, keepalive, FIFO serialized operation queue (`runQueuedOp`), in-flight mail list deduplication, classic & 2026 multiline push, post/reply (`Ctrl-P` / `y` returning `{ aid, articleId }`), delete article (`d`), favorites sync, and mailbox CRUD.
 - **Shared Core (`shared/`)**:
   - `aid.ts`: Deterministic 48-bit `pttbbs` `#AID` ↔ `M./G.` conversion, Big5 byte budgeting (`splitPushText`), and `#AID` / PTT URL direct-jump parser (`parseArticleJumpTarget`).
   - `hotRank.ts`: Time-decay + per-board diversity ranking for Hot Articles.
@@ -55,7 +55,7 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 
 ### PTT BBS 24×80 Protocol Invariants (`src/bbs/prompts.ts`, `src/bbs/session.ts`)
 1. **Never match prompts on board article titles**: Lines `3..21` of a board screen contain user article titles (which frequently contain words like `水桶`, `確定`, `分類`, `禁止推薦`). Prompt/error detection must inspect **only bottom prompt lines (`22..23`)** or official non-board markers (`發表文章於【`, `無法發文: 未達看板要求權限`, `請輸入留言 (可多行`).
-2. **Serialized FIFO Queue**: All interactive BBS operations (`fetchFavorites`, `pushArticle`, `postArticle`, `replyArticle`, `fetchMailList`, `fetchOlderMails`, `fetchMailDetail`, `sendMail`, `deleteMail`) must execute inside `runQueuedOp(...)` instead of rejecting concurrent callers with a busy error. Concurrent `fetchMailList` calls share `inFlightMailList`.
+2. **Serialized FIFO Queue**: All interactive BBS operations (`fetchFavorites`, `pushArticle`, `postArticle`, `replyArticle`, `deleteArticle`, `fetchMailList`, `fetchOlderMails`, `fetchMailDetail`, `sendMail`, `deleteMail`) must execute inside `runQueuedOp(...)` instead of rejecting concurrent callers with a busy error. Concurrent `fetchMailList` calls share `inFlightMailList`.
 3. **Auth State Stability**: `BbsSnapshot.isAuthenticated` remains `true` while `status === 'busy'`. Never emit snapshots on raw incoming WebSocket bytes — only on state/auth transitions.
 4. **PTT Byte Limits**:
    - Post/reply titles: max **44 Big5 bytes** (`mbbsd/bbs.c` `DISP_TTLEN=46` minus 2 bytes to avoid `vkey_purge`).
@@ -66,7 +66,8 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 1. **Use `rem` (never hardcoded `text-[Npx]`)**: Android WebView applies OS font scaling automatically while iOS `WKWebView` does not. Keep `html { font-size: 16px }` for Android/Web and `html[data-platform="ios"] { font-size: var(--ios-root-font-size, 18.5px) }` (synced live with `UIFont.preferredFont(forTextStyle: .body)` in `AppBridgeViewController.swift`).
 2. **WCAG AA/AAA Light Theme**: Always use `text-[var(--accent-fg)]` on solid `bg-[var(--accent)]` buttons (white in Light Mode, dark ink in Dark/OLED). Mark intentionally dark full-screen overlays (e.g., `ImageLightbox`) with `data-surface="dark"` so the `[data-theme="light"]` contrast remap in `src/index.css` does not alter them.
 3. **Keep Mobile Chrome Clean**:
-   - 4-tab mobile bottom nav: `看板` | `熱門文章` | `信箱` | `設定`. Do **not** add a permanent badge dot to `設定` (only `信箱` shows a dot for unread mails).
+   - Fixed 4-tab mobile bottom nav (never morphing): `熱門` | `看板` | `信箱` | `設定`. `熱門` is a dedicated top-level tab (`HOT_ARTICLES_BOARD`); `看板` remains active across the boards list and drilled-in boards; only `信箱` shows an unread badge dot (never add a permanent dot to `設定`).
+   - Top-left icon in `ArticleList`: **no left icon** on mobile `熱門` feed, **`←` Back arrow** (`md:hidden`) when drilled into a specific board on mobile, and **`☰` drawer menu** (`hidden md:flex xl:hidden`) on tablet only.
    - Keep Article Reader top-right bar minimal (3 icons: Bookmark, Share, `⋯` More menu).
    - Do **not** re-introduce a raw BBS Terminal UI or a `跳樓層` input box.
    - Settings footer stays clean and minimal (`© 2026 cmwang.dev · GitHub` / `MinPtt · vX.Y.Z`) without internal architecture jargon.

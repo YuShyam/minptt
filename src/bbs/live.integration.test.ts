@@ -211,11 +211,13 @@ async function pollForPushOnArticle(
 const creds = RUN_LIVE ? loadPttCredentials() : null;
 
 describe.skipIf(!RUN_LIVE || !creds)(
-  'Live PTT Test-board BBS E2E (post, single/multi push, reply, favorites, mail)',
+  'Live PTT Test-board BBS E2E (post, single/multi push, reply, delete, favorites, mail)',
   () => {
     let restoreShim: (() => void) | null = null;
     let session: PttBbsSession;
     let createdArticle: { id: string; aid: string; title: string; elapsedMs: number } | null = null;
+    let createdReply: { id: string; aid: string; title: string; elapsedMs: number } | null = null;
+    const pendingCleanupAids = new Set<string>();
     const runToken = `e2e${Date.now().toString(36).slice(-5)}`;
 
     beforeAll(async () => {
@@ -227,27 +229,47 @@ describe.skipIf(!RUN_LIVE || !creds)(
       });
     }, 30_000);
 
-    afterAll(() => {
+    afterAll(async () => {
+      // Best-effort cleanup so partial failures never leave orphan test posts on Test board
+      for (const aid of Array.from(pendingCleanupAids)) {
+        try {
+          await session.deleteArticle('Test', aid);
+          pendingCleanupAids.delete(aid);
+        } catch {
+          // ignore cleanup failure during teardown
+        }
+      }
       session?.disconnect(false);
       restoreShim?.();
-    });
+    }, 45_000);
 
     it(
-      'posts a new article to Test board and verifies it appears on www.ptt.cc',
+      'posts a new article to Test board, returns its #AID/articleId, and verifies it appears on www.ptt.cc',
       async () => {
-        await session.postArticle({
+        const published = await session.postArticle({
           board: 'Test',
           category: '測試',
           title: `MinPtt ${runToken}`,
-          body: `MinPtt automated live E2E test (${runToken}).\nTesting post + single/multi push + reply + favorites + mail.`,
+          body: `MinPtt automated live E2E test (${runToken}).\nTesting post + single/multi push + reply + delete + favorites + mail.`,
         });
+        if (published.aid) {
+          pendingCleanupAids.add(published.aid);
+        }
+        console.log(
+          `[live-e2e] postArticle returned aid=${published.aid ?? 'none'} articleId=${published.articleId ?? 'none'}`,
+        );
 
         createdArticle = await pollForArticleOnBoard('Test', runToken, 75_000);
+        if (createdArticle.aid) {
+          pendingCleanupAids.add(createdArticle.aid);
+        }
         console.log(
           `[live-e2e] Post ${createdArticle.id} (${createdArticle.aid}) appeared in ${createdArticle.elapsedMs}ms`,
         );
         expect(createdArticle.id).toMatch(/^M\.\d+\.A\.[0-9A-F]{3}$/);
         expect(createdArticle.aid).toMatch(/^#[A-Za-z0-9_-]{8}$/);
+        expect(published.aid).toBe(createdArticle.aid);
+        expect(published.articleId).toBe(createdArticle.id);
       },
       95_000,
     );
@@ -305,23 +327,36 @@ describe.skipIf(!RUN_LIVE || !creds)(
     );
 
     it(
-      'replies to the Test article and verifies the reply appears on Test board',
+      'replies to the Test article, returns its #AID/articleId, and verifies the reply appears on Test board',
       async () => {
         expect(createdArticle).not.toBeNull();
         const replyToken = `r${runToken}`;
-        await session.replyArticle({
+        const replyPublished = await session.replyArticle({
           board: 'Test',
           aid: createdArticle!.aid,
           title: `Re: [測試] MinPtt ${replyToken}`,
           body: `MinPtt reply E2E (${replyToken}).`,
           quoteOriginal: false,
         });
+        if (replyPublished.aid) {
+          pendingCleanupAids.add(replyPublished.aid);
+        }
+        console.log(
+          `[live-e2e] replyArticle returned aid=${replyPublished.aid ?? 'none'} articleId=${replyPublished.articleId ?? 'none'}`,
+        );
 
         const replyArt = await pollForArticleOnBoard('Test', replyToken, 75_000);
+        if (replyArt.aid) {
+          pendingCleanupAids.add(replyArt.aid);
+        }
+        createdReply = replyArt;
         console.log(
-          `[live-e2e] Reply ${replyArt.id} appeared in ${replyArt.elapsedMs}ms`,
+          `[live-e2e] Reply ${replyArt.id} (${replyArt.aid}) "${replyArt.title}" appeared in ${replyArt.elapsedMs}ms`,
         );
         expect(replyArt.id).not.toBe(createdArticle!.id);
+        expect(replyPublished.aid).toBe(replyArt.aid);
+        expect(replyPublished.articleId).toBe(replyArt.id);
+        expect(replyArt.title).toBe(`Re: [測試] MinPtt ${replyToken}`);
       },
       95_000,
     );
@@ -344,6 +379,42 @@ describe.skipIf(!RUN_LIVE || !creds)(
         console.log(`[live-e2e] Mailbox loaded: ${mails.length} mails on page 1`);
       },
       30_000,
+    );
+
+    it(
+      'deletes both the created post and reply on Test board cleanly via deleteArticle',
+      async () => {
+        expect(createdArticle).not.toBeNull();
+        expect(createdReply).not.toBeNull();
+
+        await session.deleteArticle('Test', createdReply!.aid);
+        pendingCleanupAids.delete(createdReply!.aid);
+        console.log(`[live-e2e] Deleted reply ${createdReply!.id} (${createdReply!.aid})`);
+
+        await session.deleteArticle('Test', createdArticle!.aid);
+        pendingCleanupAids.delete(createdArticle!.aid);
+        console.log(`[live-e2e] Deleted post ${createdArticle!.id} (${createdArticle!.aid})`);
+
+        // Verify via cache-busted Test/index.html that neither deleted article remains listed
+        const verifyDeadline = Date.now() + 15_000;
+        let leftovers: string[] = [];
+        while (Date.now() < verifyDeadline) {
+          const boardPage = await getBoardArticles({ board: 'Test', over18: true, refresh: true });
+          const deletedIds = new Set([createdArticle!.id, createdReply!.id]);
+          leftovers = boardPage.articles
+            .filter((a) => !a.isDeleted && deletedIds.has(a.id))
+            .map((a) => a.id);
+          if (leftovers.length === 0) break;
+          await new Promise((r) => setTimeout(r, 1_000));
+        }
+        expect(leftovers).toHaveLength(0);
+
+        // Verify on live PTT BBS itself that the deleted #AID can no longer be deleted/found
+        await expect(session.deleteArticle('Test', createdArticle!.aid)).rejects.toThrow(
+          /找不到文章代碼|無權刪除/,
+        );
+      },
+      60_000,
     );
   },
 );

@@ -121,6 +121,7 @@ async function fetchPttHtml(
       headers,
       redirect: 'follow',
       signal: controller.signal,
+      ...(noCache ? { cache: 'no-store' as const } : {}),
     });
     const html = await readBoundedResponseText(res, controller);
     return { status: res.status, html };

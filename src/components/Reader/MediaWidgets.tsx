@@ -30,11 +30,19 @@ export function AutoImage({
   const [expanded, setExpanded] = useState(autoLoad);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setExpanded(autoLoad);
     setFailed(false);
+    setLoaded(false);
   }, [autoLoad, url]);
+
+  useEffect(() => {
+    if (expanded && !failed && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [expanded, failed, url]);
 
   if (failed) {
     return (
@@ -72,22 +80,32 @@ export function AutoImage({
       <button
         type="button"
         onClick={() => onOpenLightbox(url)}
-        className="group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left"
+        className={`group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left ${
+          !loaded
+            ? compact
+              ? 'min-h-[8rem] w-60 max-w-full'
+              : 'min-h-[10rem] w-72 max-w-full'
+            : ''
+        }`}
       >
         {!loaded && (
-          <div className="flex h-36 w-60 animate-pulse items-center justify-center text-xs text-[var(--text-muted)]">
-            載入圖片中...
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 flex animate-pulse items-center justify-center bg-[var(--bg-elevated)] text-xs text-[var(--text-muted)]"
+          >
+            載入圖片中…
           </div>
         )}
         <img
+          ref={imgRef}
           src={url}
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
-          className={`block h-auto object-contain transition duration-200 group-hover:brightness-105 ${
-            loaded ? 'opacity-100' : 'h-0 w-0 opacity-0'
+          className={`block h-auto object-contain transition-opacity duration-200 group-hover:brightness-105 ${
+            loaded ? 'opacity-100' : 'opacity-0'
           } ${compact ? 'max-h-56 max-w-full' : 'max-h-[520px] max-w-full'}`}
         />
       </button>

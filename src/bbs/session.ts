@@ -16,11 +16,15 @@ import {
 import {
   choosePushOptionKey,
   detectBbsRestriction,
+  detectDeleteRejection,
+  findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
   getBottomPromptText,
   isBoardListScreen,
+  isDeleteConfirmPrompt,
   isEditorScreen,
   isMainMenuScreen,
+  isModRemovalFormScreen,
   isNewMultilineCommentScreen,
   isPagerScreen,
   isPostCategoryPrompt,
@@ -31,6 +35,7 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  parseArticleInfoFromScreen,
 } from './prompts';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
@@ -49,6 +54,11 @@ export interface BbsSnapshot {
   version: number;
 }
 
+export interface PublishArticleResult {
+  aid?: string;
+  articleId?: string;
+}
+
 type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
@@ -57,6 +67,7 @@ const KEY_CTRL_C = '\x03';
 const KEY_CTRL_L = '\x0c';
 const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
+const KEY_CTRL_Y = '\x19';
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
@@ -791,6 +802,10 @@ export class PttBbsSession {
         this.sendRaw(`${KEY_CTRL_X}a\r`);
       } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
         this.sendRaw(KEY_CTRL_C);
+      } else if (isDeleteConfirmPrompt(lines)) {
+        this.sendRaw('n\r');
+      } else if (isModRemovalFormScreen(lines)) {
+        this.sendRaw(KEY_CTRL_C);
       } else if (isPushConfirmPrompt(lines)) {
         this.sendRaw('n\r');
       } else if (isPushTextInputPrompt(lines)) {
@@ -949,7 +964,69 @@ export class PttBbsSession {
     }
   }
 
-  private async writeEditorAndPublish(body: string): Promise<void> {
+  /**
+   * Best-effort lookup of the newly published article's `#AID` and `articleId` while still
+   * on the board list immediately after saving. Strictly bounded to <= 1.5s so publishing
+   * never fails or stalls on metadata capture.
+   */
+  private async captureLatestPublishedMeta(timeoutMs = 1_500): Promise<PublishArticleResult> {
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => deadline - Date.now();
+
+    try {
+      if (!isBoardListScreen(this.getScreenLines()) || remaining() < 120) {
+        return {};
+      }
+
+      const snapBeforeEnd = this.screen.getPlainText();
+      this.sendRaw('$');
+      await this.waitForScreenUpdate(snapBeforeEnd, Math.min(350, Math.max(80, remaining())));
+      if (remaining() < 120) return {};
+
+      const afterEndLines = this.getScreenLines();
+      if (!isBoardListScreen(afterEndLines)) return {};
+
+      // On boards with pinned (★) notices, `$` lands on the last pinned notice.
+      // Move cursor up to the newest regular numbered article (preferring our own username) before pressing `Q`.
+      const target = findLatestRegularBoardArticle(afterEndLines, this.username);
+      if (target && !target.isCursorOnTarget && remaining() > 180) {
+        const snapBeforeJump = this.screen.getPlainText();
+        if (target.cursorRow !== null && target.cursorRow > target.row) {
+          this.sendRaw('k'.repeat(target.cursorRow - target.row));
+        } else {
+          this.sendRaw(`${target.articleNum}\r`);
+        }
+        await this.waitForScreenUpdate(snapBeforeJump, Math.min(350, Math.max(80, remaining())));
+      }
+      if (remaining() < 100) return {};
+
+      this.sendRaw('Q');
+      const infoLines = await this.waitForLines(
+        (l) => parseArticleInfoFromScreen(l) !== null,
+        Math.min(600, Math.max(100, remaining())),
+      ).catch(() => this.getScreenLines());
+
+      const parsed = parseArticleInfoFromScreen(infoLines);
+      if (parsed) {
+        const qSnap = this.screen.getPlainText();
+        this.sendRaw(' ');
+        if (remaining() > 100) {
+          await this.waitForScreenUpdate(qSnap, Math.min(250, Math.max(60, remaining())));
+        }
+        return { aid: parsed.aid, articleId: parsed.articleId };
+      }
+
+      // Dismiss any partial Q overlay before leaving board
+      if (!isBoardListScreen(this.getScreenLines())) {
+        this.sendRaw(' ');
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeEditorAndPublish(body: string): Promise<PublishArticleResult> {
     await this.waitForLines((lines) => isEditorScreen(lines), 6_000);
     await this.delay(150);
 
@@ -1030,7 +1107,12 @@ export class PttBbsSession {
       await this.delay(240);
     }
 
+    const publishedMeta = isBoardListScreen(this.getScreenLines())
+      ? await this.captureLatestPublishedMeta(1_500)
+      : {};
+
     await this.ensureMainMenu().catch(() => {});
+    return publishedMeta;
   }
 
   /**
@@ -1041,7 +1123,7 @@ export class PttBbsSession {
     category?: string;
     title: string;
     body: string;
-  }): Promise<void> {
+  }): Promise<PublishArticleResult> {
     const board = params.board.trim();
     const rawTitle = params.title.replace(/\r?\n/g, ' ').trim();
     const category = (params.category || '').replace(/[[\]\r\n]/g, '').trim();
@@ -1131,9 +1213,10 @@ export class PttBbsSession {
           await this.delay(200);
         }
 
-        await this.writeEditorAndPublish(body);
+        const published = await this.writeEditorAndPublish(body);
         this.setStatus('logged_in', `已發表文章至 ${board}`);
         void trackBbsAction('post', 'ok');
+        return published;
       } catch (err) {
         if (isEditorScreen(this.getScreenLines())) {
           this.sendRaw(`${KEY_CTRL_X}a\r`);
@@ -1194,7 +1277,7 @@ export class PttBbsSession {
     title?: string;
     body: string;
     quoteOriginal?: boolean;
-  }): Promise<void> {
+  }): Promise<PublishArticleResult> {
     const board = params.board.trim();
     const aid = params.aid.trim();
     const customTitle = (params.title || '').replace(/\r?\n/g, ' ').trim();
@@ -1272,6 +1355,9 @@ export class PttBbsSession {
               this.sendRaw('n\r');
               await this.waitForLines((l) => isPostTitlePrompt(l), 4_000);
               const snapTitle = this.screen.getPlainText();
+              // pttbbs do_reply_title() calls getdata_str(..., default=currtitle) which pre-fills
+              // the original title; Ctrl-Y clears the input line before entering customTitle.
+              this.sendRaw(KEY_CTRL_Y);
               this.sendRaw(`${customTitle}\r`);
               respondedTitle = true;
               await this.waitForScreenUpdate(snapTitle, 1_000);
@@ -1298,9 +1384,10 @@ export class PttBbsSession {
           await this.delay(200);
         }
 
-        await this.writeEditorAndPublish(body);
+        const published = await this.writeEditorAndPublish(body);
         this.setStatus('logged_in', `已回文至 ${board}`);
         void trackBbsAction('reply', 'ok');
+        return published;
       } catch (err) {
         if (isEditorScreen(this.getScreenLines())) {
           this.sendRaw(`${KEY_CTRL_X}a\r`);
@@ -1308,6 +1395,161 @@ export class PttBbsSession {
         }
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('reply', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Delete an article authored by the logged-in user via `#AID` + `d` + `y\r`.
+   * Handles both 2026 pttbbs full-screen `刪除文章` confirmation forms and classic
+   * bottom-line `請確定刪除(Y/N)?[N]` prompts, plus all `del_post` rejection states.
+   */
+  async deleteArticle(board: string, aid: string): Promise<void> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法刪除文章');
+    }
+
+    return this.runQueuedOp(`正在刪除 ${cleanBoard} 板文章...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        const beforeDelete = this.screen.getPlainText();
+        this.sendRaw('d');
+
+        // Wait for confirmation prompt, rejection banner, or non-board form.
+        // Note: pttbbs del_post() silently returns DONOTHING (no screen change) if the post
+        // is not owned by the current user, already deleted, or the board is read-only.
+        const afterD = await this.waitForLines(
+          (l) =>
+            isDeleteConfirmPrompt(l) ||
+            isModRemovalFormScreen(l) ||
+            Boolean(detectDeleteRejection(l)) ||
+            Boolean(detectBbsRestriction(l)) ||
+            !isBoardListScreen(l) ||
+            this.screen.getPlainText() !== beforeDelete,
+          2_500,
+        ).catch(() => this.getScreenLines());
+
+        const rejection = detectDeleteRejection(afterD);
+        if (rejection) {
+          this.sendRaw(' ');
+          throw new Error(rejection);
+        }
+
+        const restriction = detectBbsRestriction(afterD);
+        if (restriction && restriction !== 'RATE_LIMIT') {
+          this.sendRaw(' ');
+          throw new Error(restriction);
+        }
+
+        if (isModRemovalFormScreen(afterD)) {
+          this.sendRaw(KEY_CTRL_C);
+          throw new Error('無權刪除此文章（僅能刪除本人發表的文章）');
+        }
+
+        if (!isDeleteConfirmPrompt(afterD)) {
+          // If the board screen did not change at all after 2.5s, pttbbs del_post() returned DONOTHING
+          if (isBoardListScreen(afterD) && this.screen.getPlainText() === beforeDelete) {
+            throw new Error('無權刪除此文章（非本人文章、文章已被刪除或看板未開放）');
+          }
+          // Otherwise give one brief settle pass in case the full-screen form just started drawing
+          const settled = await this.waitForLines(
+            (l) =>
+              isDeleteConfirmPrompt(l) ||
+              isModRemovalFormScreen(l) ||
+              Boolean(detectDeleteRejection(l)),
+            1_000,
+          ).catch(() => this.getScreenLines());
+
+          const settledRejection = detectDeleteRejection(settled);
+          if (settledRejection) {
+            this.sendRaw(' ');
+            throw new Error(settledRejection);
+          }
+          if (isModRemovalFormScreen(settled)) {
+            this.sendRaw(KEY_CTRL_C);
+            throw new Error('無權刪除此文章（僅能刪除本人發表的文章）');
+          }
+          if (!isDeleteConfirmPrompt(settled)) {
+            if (isBoardListScreen(settled)) {
+              throw new Error('無權刪除此文章（非本人文章、文章已被刪除或看板未開放）');
+            }
+            throw new Error(`無法進入刪除確認畫面（${formatScreenDebugSnippet(settled)}）`);
+          }
+        }
+
+        const beforeConfirm = this.screen.getPlainText();
+        this.sendRaw('y\r');
+
+        let returnedToBoard = false;
+        for (let step = 0; step < 10; step++) {
+          const lines = await this.waitForLines(
+            (l) => {
+              const full = l.join('\n');
+              const bottom = getBottomPromptText(l);
+              return (
+                isBoardListScreen(l) ||
+                isMainMenuScreen(l) ||
+                Boolean(detectDeleteRejection(l)) ||
+                bottom.includes('任意鍵') ||
+                full.includes('請按任意鍵') ||
+                full.includes('已刪除文章') ||
+                full.includes('刪除完畢') ||
+                (!isDeleteConfirmPrompt(l) && this.screen.getPlainText() !== beforeConfirm)
+              );
+            },
+            5_000,
+          ).catch(() => this.getScreenLines());
+
+          const postRejection = detectDeleteRejection(lines);
+          if (postRejection) {
+            this.sendRaw(' ');
+            throw new Error(postRejection);
+          }
+
+          if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
+            returnedToBoard = true;
+            break;
+          }
+
+          const full = lines.join('\n');
+          const bottom = getBottomPromptText(lines);
+          if (
+            bottom.includes('任意鍵') ||
+            full.includes('請按任意鍵') ||
+            full.includes('已刪除文章') ||
+            full.includes('刪除完畢')
+          ) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 1_500);
+            continue;
+          }
+
+          await this.delay(200);
+        }
+
+        if (!returnedToBoard && !isBoardListScreen(this.getScreenLines()) && !isMainMenuScreen(this.getScreenLines())) {
+          throw new Error('刪除文章後未收到看板更新回應，請重新確認');
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已刪除 ${cleanBoard} 板文章`);
+        void trackBbsAction('delete_post', 'ok');
+      } catch (err) {
+        if (isDeleteConfirmPrompt(this.getScreenLines())) {
+          this.sendRaw('n\r');
+          await this.delay(150);
+        } else if (isModRemovalFormScreen(this.getScreenLines())) {
+          this.sendRaw(KEY_CTRL_C);
+          await this.delay(150);
+        }
+        await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('delete_post', 'error', classifyBbsError(err));
         throw err;
       }
     });

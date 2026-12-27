@@ -35,6 +35,7 @@ export type BbsTelemetryAction =
   | 'push'
   | 'post'
   | 'reply'
+  | 'delete_post'
   | 'favorites_sync'
   | 'mail_list'
   | 'mail_read'
@@ -63,6 +64,7 @@ const ALLOWED_BBS_ACTIONS = new Set<string>([
   'push',
   'post',
   'reply',
+  'delete_post',
   'favorites_sync',
   'mail_list',
   'mail_read',
@@ -191,11 +193,13 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
     msg.includes('未達') ||
     msg.includes('無法推文') ||
     msg.includes('無法發文') ||
-    msg.includes('鎖定')
+    msg.includes('鎖定') ||
+    msg.includes('標記保留') ||
+    msg.includes('置底')
   ) {
     return 'board_restricted';
   }
-  if (msg.includes('權限') || msg.includes('permission')) {
+  if (msg.includes('權限') || msg.includes('無權') || msg.includes('permission')) {
     return 'permission_denied';
   }
   if (msg.includes('找不到') || msg.includes('不存在') || msg.includes('已刪除') || msg.includes('404')) {

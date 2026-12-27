@@ -23,6 +23,7 @@ vi.mock('../native/pttNative', async (importOriginal) => {
 import {
   extractArticlePollingMeta,
   fetchArticleDetail,
+  fetchBoardPage,
   splicePollingContentHtml,
 } from './pttApi';
 import {
@@ -153,6 +154,64 @@ describe('PTT live push polling hydration & cache-busting', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/refresh=1&_t=\d+/);
     expect(init?.cache).toBe('no-store');
+  });
+
+  it('cache-busts fetchBoardPage on native and web when refresh: true', async () => {
+    const sampleBoardHtml = `
+      <div class="r-list-container action-bar-margin bbs-screen">
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f2">1</span></div>
+          <div class="title"><a href="/bbs/Test/M.1798305753.A.C7F.html">[測試] Fresh Post</a></div>
+          <div class="meta"><div class="author">demo</div><div class="date">12/27</div></div>
+        </div>
+      </div>
+    `;
+
+    // Native path: refresh: true bypasses 10s nativeCache and sends no-cache + _t
+    mockNativeState.isNative = true;
+    const httpGetMock = mockNativeState.httpGet.mockResolvedValue({
+      status: 200,
+      body: sampleBoardHtml,
+      url: 'https://www.ptt.cc/bbs/Test/index.html',
+    });
+
+    await fetchBoardPage({ board: 'Test', over18: true, refresh: false });
+    await fetchBoardPage({ board: 'Test', over18: true, refresh: false });
+    expect(httpGetMock).toHaveBeenCalledTimes(1);
+
+    const refreshed = await fetchBoardPage({ board: 'Test', over18: true, refresh: true });
+    expect(httpGetMock).toHaveBeenCalledTimes(2);
+    expect(refreshed.articles).toHaveLength(1);
+    const refreshOpts = httpGetMock.mock.calls[1][0];
+    expect(refreshOpts.url).toMatch(/\/bbs\/Test\/index\.html\?_t=\d+/);
+    expect(refreshOpts.headers?.['Cache-Control']).toBe('no-cache');
+    expect(refreshOpts.headers?.Pragma).toBe('no-cache');
+
+    // Web path: refresh: true sends refresh=1&_t=... + cache: no-store + no-cache headers
+    mockNativeState.isNative = false;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          board: 'Test',
+          page: null,
+          prevPage: null,
+          nextPage: null,
+          query: null,
+          requiresOver18: false,
+          articles: [],
+          pinnedArticles: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    await fetchBoardPage({ board: 'Test', over18: true, refresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [webUrl, webInit] = fetchMock.mock.calls[0];
+    expect(String(webUrl)).toMatch(/\/api\/boards\/Test\/articles\?.*refresh=1&_t=\d+/);
+    expect(webInit?.cache).toBe('no-store');
+    expect((webInit?.headers as Record<string, string>)?.['Cache-Control']).toBe('no-cache');
+    expect((webInit?.headers as Record<string, string>)?.Pragma).toBe('no-cache');
   });
 });
 

@@ -458,9 +458,22 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
     expect(JSON.stringify(req2)).not.toContain('secret_username');
 
     expect(classifyBbsError(new Error('您目前被水桶中無法推文'))).toBe('board_restricted');
+    expect(classifyBbsError(new Error('此文章已被標記保留（m），無法刪除'))).toBe('board_restricted');
+    expect(classifyBbsError(new Error('無權刪除此文章（僅能刪除本人發表的文章）'))).toBe('permission_denied');
     expect(classifyBbsError(new Error('推文速度過快，請稍後再試'))).toBe('rate_limited');
     expect(classifyBbsError(new Error('操作逾時'))).toBe('timeout');
     expect(classifyBbsError(new Error('密碼不對或無此帳號'))).toBe('auth_failed');
+
+    const delOk = await trackBbsAction('delete_post', 'ok', undefined, {
+      platform: 'ios',
+      appVersion: '0.3.3',
+    });
+    expect(delOk).toBe(true);
+    const delReq = parseCall(fetchMock.mock.calls[fetchMock.mock.calls.length - 1]);
+    expect(delReq.body.payload.data).toMatchObject({
+      action: 'delete_post',
+      status: 'ok',
+    });
   });
 
   it('binds globalThis.fetch safely for WKWebView Illegal Invocation protection', async () => {

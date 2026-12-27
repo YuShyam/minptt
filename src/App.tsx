@@ -2,7 +2,6 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import {
   Compass,
   Flame,
-  List,
   Loader2,
   Mail,
   Settings,
@@ -16,6 +15,12 @@ import type {
   HotArticlesMode,
 } from '../shared/types';
 import { HOT_ARTICLES_BOARD } from '../shared/types';
+import {
+  aidToArticleId,
+  articleIdToAid,
+  extractTitleParts,
+  isValidArticleId,
+} from '../shared/aid';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
 import { dispatchBackButton, useBackHandler } from './lib/backButton';
@@ -35,7 +40,10 @@ import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import { ArticleReader } from './components/Reader/ArticleReader';
 import type { MailComposePrefill } from './components/Mail/MailPanel';
-import type { PostComposerTarget } from './components/Composer/PostComposerModal';
+import type {
+  PostComposerTarget,
+  PublishedArticleInfo,
+} from './components/Composer/PostComposerModal';
 import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
 
 const LoginModal = React.lazy(() =>
@@ -82,6 +90,171 @@ interface ArticleMetaHint {
   title?: string;
   author?: string;
   date?: string;
+}
+
+export interface OptimisticPublishedArticle {
+  summary: ArticleSummary;
+  createdAt: number;
+}
+
+const OPTIMISTIC_ARTICLE_TTL_MS = 120_000;
+const RECENTLY_DELETED_TTL_MS = 20_000;
+export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
+
+export function shouldDeferHotFeedUpdate(
+  hadExistingArticles: boolean,
+  scrollTop: number,
+  currentArticles: ArticleSummary[],
+  nextArticles: ArticleSummary[],
+): boolean {
+  if (!hadExistingArticles || scrollTop < HOT_UPDATE_SCROLL_DEFER_THRESHOLD) {
+    return false;
+  }
+  if (nextArticles.length === 0) return false;
+  const sig = (list: ArticleSummary[]) =>
+    list
+      .slice(0, 40)
+      .map((a) => `${a.board}:${a.id}:${a.pushRaw}`)
+      .join('|');
+  return sig(currentArticles) !== sig(nextArticles);
+}
+
+export function formatOptimisticArticleDate(now = new Date()): string {
+  const month = now.getMonth() + 1;
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${month}/${day}`;
+}
+
+export function createOptimisticArticle(
+  info: PublishedArticleInfo,
+  now = new Date(),
+): ArticleSummary {
+  const board = info.board.trim();
+  const title = info.title.trim();
+  const author = info.author.trim();
+  const { category, cleanTitle, isReply } = extractTitleParts(title);
+
+  const rawAid = info.aid?.trim();
+  const normalizedAid = rawAid ? (rawAid.startsWith('#') ? rawAid : `#${rawAid}`) : null;
+  const rawArticleId = info.articleId?.trim();
+  const resolvedArticleId =
+    (rawArticleId && isValidArticleId(rawArticleId) ? rawArticleId : null) ||
+    (normalizedAid ? aidToArticleId(normalizedAid) : null) ||
+    `optimistic-${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`;
+  const resolvedAid =
+    normalizedAid ||
+    (isValidArticleId(resolvedArticleId) ? articleIdToAid(resolvedArticleId) : null);
+  const url = isValidArticleId(resolvedArticleId)
+    ? `https://www.ptt.cc/bbs/${encodeURIComponent(board)}/${encodeURIComponent(resolvedArticleId)}.html`
+    : '';
+
+  return {
+    id: resolvedArticleId,
+    board,
+    title,
+    category,
+    cleanTitle,
+    isReply,
+    author,
+    date: formatOptimisticArticleDate(now),
+    pushRaw: '',
+    pushScore: 0,
+    url,
+    aid: resolvedAid,
+    isPinned: false,
+    isDeleted: false,
+  };
+}
+
+function normalizeArticleTitleForMatch(title: string): string {
+  return title.replace(/\s+/g, '').trim().toLowerCase();
+}
+
+/**
+ * Reconciles optimistically prepended published posts with refreshed board articles from www.ptt.cc:
+ * - Retains pending optimistic rows for the target board until www.ptt.cc returns the real article
+ * - Deduplicates immediately once matched by exact articleId, #AID, or author + normalized title
+ * - Preserves pending optimistic rows belonging to other boards untouched
+ */
+export function reconcileOptimisticArticles(
+  realArticles: ArticleSummary[],
+  optimistic: OptimisticPublishedArticle[],
+  board: string,
+  nowMs = Date.now(),
+): {
+  mergedArticles: ArticleSummary[];
+  remainingOptimistic: OptimisticPublishedArticle[];
+} {
+  if (optimistic.length === 0) {
+    return { mergedArticles: realArticles, remainingOptimistic: [] };
+  }
+
+  const boardLower = board.toLowerCase();
+  const usedRealIndices = new Set<number>();
+  const remainingOptimistic: OptimisticPublishedArticle[] = [];
+  const prependForBoard: ArticleSummary[] = [];
+
+  for (const entry of optimistic) {
+    if (nowMs - entry.createdAt > OPTIMISTIC_ARTICLE_TTL_MS) {
+      continue;
+    }
+    if (entry.summary.board.toLowerCase() !== boardLower) {
+      remainingOptimistic.push(entry);
+      continue;
+    }
+
+    const opt = entry.summary;
+    const optHasRealId = isValidArticleId(opt.id);
+    const optAuthorLower = opt.author.trim().toLowerCase();
+    const optTitleNorm = normalizeArticleTitleForMatch(opt.title);
+
+    let matchedIdx = -1;
+    for (let i = 0; i < realArticles.length; i++) {
+      if (usedRealIndices.has(i)) continue;
+      const real = realArticles[i];
+      if (real.board.toLowerCase() !== boardLower) continue;
+
+      if (optHasRealId && real.id === opt.id) {
+        matchedIdx = i;
+        break;
+      }
+      if (opt.aid && real.aid && real.aid === opt.aid) {
+        matchedIdx = i;
+        break;
+      }
+      if (
+        !real.isDeleted &&
+        optAuthorLower &&
+        real.author.trim().toLowerCase() === optAuthorLower &&
+        optTitleNorm &&
+        normalizeArticleTitleForMatch(real.title) === optTitleNorm
+      ) {
+        matchedIdx = i;
+        break;
+      }
+    }
+
+    if (matchedIdx >= 0) {
+      usedRealIndices.add(matchedIdx);
+    } else {
+      remainingOptimistic.push(entry);
+      prependForBoard.push(opt);
+    }
+  }
+
+  if (prependForBoard.length === 0) {
+    return { mergedArticles: realArticles, remainingOptimistic };
+  }
+
+  const prependIds = new Set(prependForBoard.map((a) => `${a.board.toLowerCase()}:${a.id}`));
+  const dedupedReal = realArticles.filter(
+    (a) => !prependIds.has(`${a.board.toLowerCase()}:${a.id}`),
+  );
+
+  return {
+    mergedArticles: [...prependForBoard, ...dedupedReal],
+    remainingOptimistic,
+  };
 }
 
 function safeDecodeURIComponent(raw: string): string {
@@ -152,6 +325,12 @@ function MinPttAppShell() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [boardError, setBoardError] = useState<string | null>(null);
   const [requiresOver18, setRequiresOver18] = useState(false);
+  const [pendingHotUpdate, setPendingHotUpdate] = useState<{
+    articles: ArticleSummary[];
+    meta: HotFeedMeta;
+  } | null>(null);
+  const pendingHotUpdateRef = useRef(pendingHotUpdate);
+  pendingHotUpdateRef.current = pendingHotUpdate;
 
   // Active article reader
   const [selectedArticle, setSelectedArticle] = useState<SelectedArticleRef | null>(
@@ -172,7 +351,7 @@ function MinPttAppShell() {
   const [unreadMailCount, setUnreadMailCount] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
-  const [globalToast, setGlobalToast] = useState<string | null>(null);
+  const [globalToast, setGlobalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -190,22 +369,46 @@ function MinPttAppShell() {
   }, []);
 
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const publishReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
+  const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
+  const skipNextBoardEffectRef = useRef(false);
+  const feedScrollTopRef = useRef(0);
+  const mobileBoardsContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleFeedScrollTopChange = useCallback((scrollTop: number) => {
+    feedScrollTopRef.current = scrollTop;
+  }, []);
+
+  const clearPublishReloadTimers = useCallback(() => {
+    for (const timer of publishReloadTimersRef.current) {
+      clearTimeout(timer);
+    }
+    publishReloadTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     return () => {
       if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
-      if (publishReloadTimerRef.current) clearTimeout(publishReloadTimerRef.current);
+      clearPublishReloadTimers();
     };
-  }, []);
+  }, [clearPublishReloadTimers]);
 
-  const showGlobalToast = useCallback((msg: string) => {
-    setGlobalToast(msg);
+  const showGlobalToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
+    setGlobalToast({ kind, text: msg });
     if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
     globalToastTimerRef.current = setTimeout(
-      () => setGlobalToast((cur) => (cur === msg ? null : cur)),
-      3000,
+      () => setGlobalToast((cur) => (cur?.text === msg ? null : cur)),
+      kind === 'err' ? 4200 : 3000,
     );
   }, []);
+
+  const handleNotify = useCallback(
+    (kind: 'ok' | 'err', msg: string) => {
+      showGlobalToast(msg, kind);
+    },
+    [showGlobalToast],
+  );
 
   const isHotFeed = selectedBoard === HOT_ARTICLES_BOARD;
   const selectedArticleKey = selectedArticle
@@ -230,6 +433,10 @@ function MinPttAppShell() {
   selectedBoardRef.current = selectedBoard;
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
+  const selectedArticleRef = useRef(selectedArticle);
+  selectedArticleRef.current = selectedArticle;
+  const mobileScreenRef = useRef(mobileScreen);
+  mobileScreenRef.current = mobileScreen;
   const articleMetaMapRef = useRef<Map<string, ArticleMetaHint>>(new Map());
   const favoritesKey = useMemo(() => favorites.join(','), [favorites]);
 
@@ -390,12 +597,26 @@ function MinPttAppShell() {
   const pendingOver18BoardRefreshRef = useRef(false);
   const pendingOver18ArticleRefreshRef = useRef(false);
 
+  const filterRecentlyDeleted = useCallback((items: ArticleSummary[]): ArticleSummary[] => {
+    const map = recentlyDeletedRef.current;
+    if (map.size === 0) return items;
+    const now = Date.now();
+    for (const [k, deletedAt] of map.entries()) {
+      if (now - deletedAt > RECENTLY_DELETED_TTL_MS) {
+        map.delete(k);
+      }
+    }
+    if (map.size === 0) return items;
+    return items.filter((a) => !map.has(`${a.board.toLowerCase()}:${a.id}`));
+  }, []);
+
   const loadBoard = useCallback(
     async (
       board: string,
       opts: {
         query?: string;
         refresh?: boolean;
+        silent?: boolean;
         over18Override?: boolean;
         hotModeOverride?: HotArticlesMode;
       } = {},
@@ -403,13 +624,17 @@ function MinPttAppShell() {
       const seq = ++boardReqSeqRef.current;
       const query = opts.query ?? '';
       const over18 = opts.over18Override ?? settings.over18Confirmed;
-      setLoadingBoard(true);
-      setLoadingMore(false);
-      setBoardError(null);
-      setRequiresOver18(false);
+      if (!opts.silent) {
+        setLoadingBoard(true);
+        setLoadingMore(false);
+        setBoardError(null);
+        setRequiresOver18(false);
+      }
       try {
         if (board === HOT_ARTICLES_BOARD) {
           const mode = opts.hotModeOverride ?? hotMode;
+          const hadExistingHot =
+            articlesRef.current.length > 0 && selectedBoardRef.current === HOT_ARTICLES_BOARD;
           const res = await fetchHotArticles({
             mode,
             hotBoards: hotBoardsRef.current,
@@ -418,9 +643,13 @@ function MinPttAppShell() {
             refresh: Boolean(opts.refresh),
             onProgress: (partial) => {
               if (seq !== boardReqSeqRef.current) return;
-              setArticles(partial.articles);
-              setPinnedArticles([]);
-              setPrevPage(null);
+              // Only progressively populate rows on a true empty cold start so existing
+              // Hot Articles never reshuffle under the user's eyes during background refresh.
+              if (!hadExistingHot) {
+                setArticles(filterRecentlyDeleted(partial.articles));
+                setPinnedArticles([]);
+                setPrevPage(null);
+              }
               setHotMeta({
                 scannedCount: partial.scannedBoards.length,
                 skippedOver18Boards: partial.skippedOver18Boards,
@@ -429,17 +658,32 @@ function MinPttAppShell() {
             },
           });
           if (seq !== boardReqSeqRef.current) return;
-          setArticles(res.articles);
-          setPinnedArticles([]);
-          setPrevPage(null);
-          setHotMeta({
+          const nextArticles = filterRecentlyDeleted(res.articles);
+          const nextMeta: HotFeedMeta = {
             scannedCount: res.scannedBoards.length,
             skippedOver18Boards: res.skippedOver18Boards,
             updatedAt: res.updatedAt,
-          });
+          };
+          if (
+            shouldDeferHotFeedUpdate(
+              hadExistingHot,
+              feedScrollTopRef.current,
+              articlesRef.current,
+              nextArticles,
+            )
+          ) {
+            setPendingHotUpdate({ articles: nextArticles, meta: nextMeta });
+          } else {
+            setPendingHotUpdate(null);
+            setArticles(nextArticles);
+            setPinnedArticles([]);
+            setPrevPage(null);
+            setHotMeta(nextMeta);
+          }
           return;
         }
 
+        setPendingHotUpdate(null);
         setHotMeta(null);
         const res = await fetchBoardPage({
           board,
@@ -448,6 +692,7 @@ function MinPttAppShell() {
           refresh: Boolean(opts.refresh),
         });
         if (seq !== boardReqSeqRef.current) return;
+        if (opts.silent && selectedBoardRef.current.toLowerCase() !== board.toLowerCase()) return;
         if (res.requiresOver18) {
           setRequiresOver18(true);
           setArticles([]);
@@ -455,22 +700,41 @@ function MinPttAppShell() {
           setPrevPage(null);
           return;
         }
-        setArticles(res.articles);
-        setPinnedArticles(res.pinnedArticles);
+        const filteredArticles = filterRecentlyDeleted(res.articles);
+        const filteredPinned = filterRecentlyDeleted(res.pinnedArticles);
+        if (!query) {
+          const { mergedArticles, remainingOptimistic } = reconcileOptimisticArticles(
+            filteredArticles,
+            optimisticArticlesRef.current,
+            board,
+          );
+          optimisticArticlesRef.current = remainingOptimistic;
+          setArticles(mergedArticles);
+        } else {
+          setArticles(filteredArticles);
+        }
+        setPinnedArticles(filteredPinned);
         setPrevPage(res.prevPage);
       } catch (err) {
         if (seq !== boardReqSeqRef.current) return;
-        setBoardError(err instanceof Error ? err.message : '無法載入文章列表');
+        if (!opts.silent) {
+          setBoardError(err instanceof Error ? err.message : '無法載入文章列表');
+        }
       } finally {
         if (seq === boardReqSeqRef.current) {
           setLoadingBoard(false);
+          setLoadingMore(false);
         }
       }
     },
-    [settings.over18Confirmed, hotMode],
+    [settings.over18Confirmed, hotMode, filterRecentlyDeleted],
   );
 
   useEffect(() => {
+    if (skipNextBoardEffectRef.current) {
+      skipNextBoardEffectRef.current = false;
+      return;
+    }
     const refresh = pendingOver18BoardRefreshRef.current;
     pendingOver18BoardRefreshRef.current = false;
     void loadBoard(selectedBoard, { query: activeQuery, refresh });
@@ -500,7 +764,9 @@ function MinPttAppShell() {
       if (seq !== boardReqSeqRef.current) return;
       setArticles((prev) => {
         const seen = new Set(prev.map((a) => `${a.board}:${a.id}`));
-        const next = res.articles.filter((a) => !seen.has(`${a.board}:${a.id}`));
+        const next = filterRecentlyDeleted(res.articles).filter(
+          (a) => !seen.has(`${a.board}:${a.id}`),
+        );
         return [...prev, ...next];
       });
       setPrevPage(res.prevPage);
@@ -511,7 +777,7 @@ function MinPttAppShell() {
         setLoadingMore(false);
       }
     }
-  }, [prevPage, loadingMore, selectedBoard, activeQuery, settings.over18Confirmed]);
+  }, [prevPage, loadingMore, selectedBoard, activeQuery, settings.over18Confirmed, filterRecentlyDeleted]);
 
   const loadArticle = useCallback(
     async (
@@ -677,11 +943,27 @@ function MinPttAppShell() {
 
   const handleSelectBoard = (board: string) => {
     if (board.toLowerCase() !== selectedBoard.toLowerCase()) {
-      setArticles([]);
+      setPendingHotUpdate(null);
+      feedScrollTopRef.current = 0;
+      if (board === HOT_ARTICLES_BOARD) {
+        const staleHot = getStaleHotArticles(hotMode, settings.over18Confirmed);
+        setArticles(staleHot ? filterRecentlyDeleted(staleHot.articles) : []);
+        setHotMeta(
+          staleHot
+            ? {
+                scannedCount: staleHot.scannedBoards.length,
+                skippedOver18Boards: staleHot.skippedOver18Boards,
+                updatedAt: staleHot.updatedAt,
+              }
+            : null,
+        );
+      } else {
+        setArticles([]);
+        setHotMeta(null);
+      }
       setPinnedArticles([]);
       setPrevPage(null);
       setRequiresOver18(false);
-      setHotMeta(null);
     }
     articleReqSeqRef.current++;
     setSelectedBoard(board);
@@ -696,12 +978,37 @@ function MinPttAppShell() {
 
   const handleHotModeChange = (nextMode: HotArticlesMode) => {
     if (nextMode === hotMode) return;
-    setArticles([]);
-    setHotMeta(null);
+    setPendingHotUpdate(null);
+    feedScrollTopRef.current = 0;
+    const stale = getStaleHotArticles(nextMode, settings.over18Confirmed);
+    setArticles(stale ? filterRecentlyDeleted(stale.articles) : []);
+    setHotMeta(
+      stale
+        ? {
+            scannedCount: stale.scannedBoards.length,
+            skippedOver18Boards: stale.skippedOver18Boards,
+            updatedAt: stale.updatedAt,
+          }
+        : null,
+    );
     setHotMode(nextMode);
   };
 
+  const handleApplyPendingHotUpdate = useCallback(() => {
+    const pending = pendingHotUpdateRef.current;
+    if (!pending) return;
+    setArticles(filterRecentlyDeleted(pending.articles));
+    setHotMeta(pending.meta);
+    setPendingHotUpdate(null);
+    setListScrollTopTick((n) => n + 1);
+  }, [filterRecentlyDeleted]);
+
   const handleSelectArticle = (article: ArticleSummary) => {
+    if (article.id.startsWith('optimistic-') && !isValidArticleId(article.id)) {
+      showGlobalToast('文章剛發表，正在同步文章編號，請稍候再開啟', 'ok');
+      void loadBoard(article.board, { query: '', refresh: true, silent: true });
+      return;
+    }
     rememberArticleMeta(article.board, article.id, {
       title: article.title,
       author: article.author,
@@ -718,6 +1025,118 @@ function MinPttAppShell() {
     setSelectedArticle({ board: article.board, id: article.id });
     setMobileScreen('reader');
   };
+
+  const handleArticleDeleted = useCallback(
+    (board: string, articleId: string) => {
+      const boardLower = board.toLowerCase();
+      recentlyDeletedRef.current.set(`${boardLower}:${articleId}`, Date.now());
+      optimisticArticlesRef.current = optimisticArticlesRef.current.filter(
+        (entry) =>
+          !(entry.summary.board.toLowerCase() === boardLower && entry.summary.id === articleId),
+      );
+      setArticles((prev) =>
+        prev.filter((a) => !(a.board.toLowerCase() === boardLower && a.id === articleId)),
+      );
+      setPinnedArticles((prev) =>
+        prev.filter((a) => !(a.board.toLowerCase() === boardLower && a.id === articleId)),
+      );
+      setPendingHotUpdate((prev) =>
+        prev
+          ? {
+              ...prev,
+              articles: prev.articles.filter(
+                (a) => !(a.board.toLowerCase() === boardLower && a.id === articleId),
+              ),
+            }
+          : null,
+      );
+
+      const curSelected = selectedArticleRef.current;
+      if (
+        curSelected &&
+        curSelected.board.toLowerCase() === boardLower &&
+        curSelected.id === articleId
+      ) {
+        articleReqSeqRef.current++;
+        setSelectedArticle(null);
+        setArticleDetail(null);
+        setArticleError(null);
+        setLoadingArticle(false);
+        if (mobileScreenRef.current === 'reader' || window.innerWidth < 768) {
+          setMobileScreen('articles');
+        }
+      }
+
+      showGlobalToast('已刪除文章', 'ok');
+    },
+    [showGlobalToast],
+  );
+
+  const handleArticlePublished = useCallback(
+    (info: PublishedArticleInfo) => {
+      const optimisticSummary = createOptimisticArticle(info);
+      if (isValidArticleId(optimisticSummary.id)) {
+        rememberArticleMeta(optimisticSummary.board, optimisticSummary.id, {
+          title: optimisticSummary.title,
+          author: optimisticSummary.author,
+          date: optimisticSummary.date,
+        });
+      }
+
+      optimisticArticlesRef.current = [
+        { summary: optimisticSummary, createdAt: Date.now() },
+        ...optimisticArticlesRef.current.filter(
+          (entry) =>
+            !(
+              entry.summary.board.toLowerCase() === optimisticSummary.board.toLowerCase() &&
+              entry.summary.id === optimisticSummary.id
+            ),
+        ),
+      ].slice(0, 20);
+
+      const isViewingBoard =
+        selectedBoardRef.current.toLowerCase() === info.board.toLowerCase();
+
+      if (isViewingBoard) {
+        if (activeQueryRef.current) {
+          skipNextBoardEffectRef.current = true;
+          setActiveQuery('');
+          setArticles([optimisticSummary]);
+          void loadBoard(info.board, { query: '', refresh: true, silent: true });
+        } else {
+          setArticles((prev) => {
+            const { mergedArticles } = reconcileOptimisticArticles(
+              prev,
+              optimisticArticlesRef.current,
+              selectedBoardRef.current,
+            );
+            return mergedArticles;
+          });
+        }
+        setListScrollTopTick((n) => n + 1);
+      }
+
+      showGlobalToast('文章已發表', 'ok');
+
+      clearPublishReloadTimers();
+      for (const delayMs of [500, 2000]) {
+        const timer = setTimeout(() => {
+          if (
+            selectedBoardRef.current.toLowerCase() === info.board.toLowerCase() &&
+            !activeQueryRef.current
+          ) {
+            void loadBoard(info.board, {
+              query: '',
+              refresh: true,
+              silent: true,
+            });
+          }
+        }, delayMs);
+        publishReloadTimersRef.current.push(timer);
+      }
+    },
+    [rememberArticleMeta, showGlobalToast, clearPublishReloadTimers, loadBoard],
+  );
 
   const handleSelectBookmark = (board: string, articleId: string) => {
     setArticleDetail((prev) =>
@@ -855,9 +1274,12 @@ function MinPttAppShell() {
       mobileScreen === 'boards' ||
       mobileScreen === 'mail'
     ) {
-      setSelectedBoard(HOT_ARTICLES_BOARD);
-      setActiveQuery('');
-      setMobileScreen('articles');
+      if (selectedBoard !== HOT_ARTICLES_BOARD) {
+        handleSelectBoard(HOT_ARTICLES_BOARD);
+      } else {
+        setActiveQuery('');
+        setMobileScreen('articles');
+      }
     }
   };
 
@@ -1081,7 +1503,7 @@ function MinPttAppShell() {
 
         {/* Mobile Fullscreen Boards Screen (< md) */}
         {mobileScreen === 'boards' && (
-          <div className="h-full w-full md:hidden">
+          <div ref={mobileBoardsContainerRef} className="h-full w-full md:hidden">
             <BoardsPanel
               hotBoards={hotBoards}
               loadingHot={loadingHot}
@@ -1146,9 +1568,12 @@ function MinPttAppShell() {
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
+            hasPendingHotUpdate={isHotFeed && pendingHotUpdate !== null}
             isVisible={mobileScreen === 'articles' || isDesktopViewport}
             scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
+            onApplyPendingHotUpdate={handleApplyPendingHotUpdate}
+            onScrollTopChange={handleFeedScrollTopChange}
             onOpenHotFeed={() => handleSelectBoard(HOT_ARTICLES_BOARD)}
             onOpenBoardsDrawer={() => {
               if (window.innerWidth < 768) {
@@ -1164,6 +1589,8 @@ function MinPttAppShell() {
             onConfirmOver18={handleConfirmOver18}
             onComposePost={(targetBoard) => setComposerTarget({ kind: 'post', board: targetBoard })}
             onJumpToArticle={handleSelectBookmark}
+            onArticleDeleted={handleArticleDeleted}
+            onNotify={handleNotify}
           />
         </section>
 
@@ -1206,32 +1633,44 @@ function MinPttAppShell() {
               });
             }}
             onSendMailToUser={handleSendMailToUser}
+            onArticleDeleted={handleArticleDeleted}
+            onNotify={handleNotify}
             onOpenLogin={() => setLoginOpen(true)}
           />
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (< md, compact safe-area spacing) */}
+      {/* Mobile Bottom Navigation Bar (< md, 4 fixed top-level tabs) */}
       {mobileScreen !== 'reader' && (
         <nav className="pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md md:hidden">
           {[
             {
+              id: 'hot',
+              label: '熱門',
+              icon: Flame,
+              active: mobileScreen === 'articles' && isHotFeed,
+              onClick: () => {
+                if (mobileScreen === 'articles' && isHotFeed) {
+                  setListScrollTopTick((n) => n + 1);
+                } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
+                  handleSelectBoard(HOT_ARTICLES_BOARD);
+                } else {
+                  setMobileScreen('articles');
+                }
+              },
+            },
+            {
               id: 'boards',
               label: '看板',
               icon: Compass,
-              active: mobileScreen === 'boards',
-              onClick: () => setMobileScreen('boards'),
-            },
-            {
-              id: 'articles',
-              label: isHotFeed ? '熱門文章' : selectedBoard,
-              icon: isHotFeed ? Flame : List,
-              active: mobileScreen === 'articles',
+              active: mobileScreen === 'boards' || (mobileScreen === 'articles' && !isHotFeed),
               onClick: () => {
-                if (mobileScreen === 'articles') {
-                  setListScrollTopTick((n) => n + 1);
+                if (mobileScreen === 'boards') {
+                  mobileBoardsContainerRef.current
+                    ?.querySelector('.overflow-y-auto')
+                    ?.scrollTo({ top: 0, behavior: 'smooth' });
                 } else {
-                  setMobileScreen('articles');
+                  setMobileScreen('boards');
                 }
               },
             },
@@ -1275,8 +1714,15 @@ function MinPttAppShell() {
 
       {/* Global Toast */}
       {globalToast && (
-        <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-emerald-500/35 bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold text-emerald-300 shadow-2xl backdrop-blur-md">
-          {globalToast}
+        <div
+          role="status"
+          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+            globalToast.kind === 'err'
+              ? 'border-rose-500/30 text-rose-300'
+              : 'border-emerald-500/35 text-emerald-300'
+          }`}
+        >
+          {globalToast.text}
         </div>
       )}
 
@@ -1302,18 +1748,7 @@ function MinPttAppShell() {
             target={composerTarget}
             onClose={() => setComposerTarget(null)}
             onOpenLogin={() => setLoginOpen(true)}
-            onPublished={(targetBoard) => {
-              showGlobalToast(`已發表至 ${targetBoard} 板，正在更新列表…`);
-              if (publishReloadTimerRef.current) clearTimeout(publishReloadTimerRef.current);
-              publishReloadTimerRef.current = setTimeout(() => {
-                if (selectedBoardRef.current.toLowerCase() === targetBoard.toLowerCase()) {
-                  void loadBoard(targetBoard, {
-                    query: activeQueryRef.current,
-                    refresh: true,
-                  });
-                }
-              }, 900);
-            }}
+            onPublished={handleArticlePublished}
           />
         </Suspense>
       )}
