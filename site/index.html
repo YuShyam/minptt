@@ -135,7 +135,6 @@
         --violet: #a78bfa;
         --amber: #fbbf24;
         --rose: #fb7185;
-        --code-bg: #0c0c0f;
         --shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.8);
       }
       [data-theme='light'] {
@@ -153,7 +152,6 @@
         --violet: #7c3aed;
         --amber: #d97706;
         --rose: #e11d48;
-        --code-bg: #18181b;
         --shadow: 0 30px 70px -35px rgba(24, 24, 27, 0.28);
       }
       [data-lang='zh-TW'] [lang='en'],
@@ -182,12 +180,6 @@
         background: color-mix(in srgb, var(--text) 8%, transparent);
         overflow-wrap: anywhere;
         word-break: break-word;
-      }
-      .code pre code,
-      pre code {
-        padding: 0;
-        background: transparent;
-        font-size: inherit;
       }
       .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
 
@@ -455,7 +447,7 @@
       @media (max-width: 760px) {
         section { padding: 64px 0 0; }
       }
-      section[id], #android-download, #altstore-source, #sideloadly, #nightly-channel, #docker-deploy {
+      section[id], #android-download, #altstore-source, #sideloadly, #nightly-channel {
         scroll-margin-top: 90px;
       }
       .eyebrow {
@@ -1275,92 +1267,6 @@
       .nightly-col h3 { margin: 0; font-size: 14.5px; }
       .nightly-col p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 
-      /* Self-host Box */
-      .selfhost-box {
-        margin-top: 18px;
-        border-radius: 18px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        padding: 18px 22px;
-      }
-      .selfhost-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-      .selfhost-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
-      .selfhost-pill {
-        flex: none;
-        white-space: nowrap;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--cyan);
-        background: rgba(6, 182, 212, 0.12);
-        border: 1px solid rgba(6, 182, 212, 0.25);
-        border-radius: 999px;
-        padding: 2px 8px;
-      }
-      .selfhost-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
-      details.selfhost-details { margin-top: 8px; }
-      details.selfhost-details summary {
-        cursor: pointer;
-        list-style: none;
-        min-height: 44px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 13.5px;
-        font-weight: 600;
-        color: var(--muted);
-        touch-action: manipulation;
-      }
-      details.selfhost-details summary::-webkit-details-marker { display: none; }
-      details.selfhost-details summary::before {
-        content: '▸';
-        font-size: 12px;
-        color: var(--cyan);
-        transition: transform 0.15s ease;
-      }
-      details.selfhost-details[open] summary::before { transform: rotate(90deg); }
-      details.selfhost-details summary:hover { color: var(--text); }
-      .code {
-        margin-top: 10px;
-        border-radius: 14px;
-        background: var(--code-bg);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        overflow: hidden;
-      }
-      .code .head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 8px 14px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        color: #a1a1aa;
-        font-size: 12px;
-        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-      }
-      .copy {
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(255, 255, 255, 0.06);
-        color: #e4e4e7;
-        border-radius: 8px;
-        min-height: 36px;
-        padding: 6px 12px;
-        font: inherit;
-        font-size: 12px;
-        cursor: pointer;
-        touch-action: manipulation;
-      }
-      @media (max-width: 760px) {
-        .copy { min-height: 44px; padding: 8px 14px; }
-      }
-      .code pre {
-        margin: 0;
-        padding: 14px 16px;
-        overflow-x: auto;
-        color: #e4e4e7;
-        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-        font-size: 12.5px;
-        line-height: 1.65;
-      }
-
       /* FAQ */
       .faq-list { margin-top: 28px; display: grid; gap: 12px; }
       details.faq-item {
@@ -1481,10 +1387,10 @@
 
         <p class="lead">
           <span lang="zh-TW">
-            都 AI 時代了，居然還沒有一款開源無廣告的 PTT App，乾脆自己做一個。支援 iOS、Android 與 Web PWA，進電梯或切換 Wi-Fi / 5G 也不動不動斷線重連。
+            都 AI 時代了，居然還沒有一款開源無廣告的 PTT App，乾脆自己做一個。支援 iOS、Android 與平板，免安裝即可線上試用，進電梯或切換 Wi-Fi / 5G 也不動不動斷線重連。
           </span>
           <span lang="en">
-            In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Available on iOS, Android &amp; Web PWA, built so elevators and Wi-Fi↔5G switches never interrupt your reading.
+            In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Built for iOS, Android &amp; tablets with an instant Live Demo — so elevators and Wi-Fi↔5G switches never interrupt your reading.
           </span>
         </p>
 
@@ -2084,39 +1990,6 @@
             </div>
           </div>
         </details>
-
-        <!-- Optional Self-Hosted Web PWA -->
-        <div id="docker-deploy" class="selfhost-box">
-          <div class="selfhost-head">
-            <div>
-              <h3>
-                <span lang="zh-TW">選配：自架 Web PWA（Docker / Node.js）</span>
-                <span lang="en">Optional: Self-Hosted Web PWA (Docker / Node.js)</span>
-                <span class="selfhost-pill">Desktop &amp; NAS</span>
-              </h3>
-              <p>
-                <span lang="zh-TW">若想在電腦瀏覽器或家中 NAS 以 Web PWA 使用，可透過 Docker 一行啟動。</span>
-                <span lang="en">Want to browse in a desktop browser or host a Web PWA on your NAS? Run our single-container Docker image.</span>
-              </p>
-            </div>
-            <a class="btn btn-ghost btn-xs" href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">
-              <span lang="zh-TW">自架指南 (Wiki)</span><span lang="en">Self-Host Wiki</span>
-            </a>
-          </div>
-          <details class="selfhost-details">
-            <summary><span lang="zh-TW">展開快速啟動指令</span><span lang="en">Show quick start commands</span></summary>
-            <div class="code">
-              <div class="head">
-                <span>shell · Docker / Node.js</span>
-                <button type="button" class="copy" data-copy="git clone https://github.com/chiehmin/minptt.git && cd minptt && docker build -t minptt . && docker run -p 3000:3000 minptt">Copy</button>
-              </div>
-              <pre>git clone https://github.com/chiehmin/minptt.git
-cd minptt
-docker build -t minptt .
-docker run -d -p 3000:3000 --name minptt minptt</pre>
-            </div>
-          </details>
-        </div>
       </div>
     </section>
 

@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**A clean, ad-free, open-source PTT client for Android, iOS & Web — built so elevators and Wi-Fi↔5G switches never interrupt your reading.**
+**A clean, ad-free, open-source PTT app for Android & iOS — built so elevators and Wi-Fi↔5G switches never interrupt your reading.**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -92,6 +92,17 @@ In the AI era, there still wasn't an open-source, ad-free PTT app — so I built
 - **Mobile-First Gestures & 3 Themes:** Horizontal swipe across tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`), pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.
 
 > **Complete Everyday PTT Toolkit:** Multi-account encrypted login & 1-tap switching · Live pushes with auto-split & 15s Live mode · Board posting, replies with auto-saved drafts, editing your own post title & body, and 2-step delete · Full PTT Mailbox · Multi-page auto-synced PTT favorites & two-way star toggle · 280+ full-site board search & `#AID`/URL jump · Hot articles feed (`6h / 24h / 3d`) · Auto image previews & unified lightbox · Bookmarks, 100-item reading history, thread view & mute list.
+
+## Development
+
+```bash
+npm install
+npm run dev           # Local dev server
+npm run test          # Full offline unit & contract test suite
+npm run typecheck     # Strict frontend & backend TypeScript checks
+```
+
+See **[AGENTS.md](AGENTS.md)** and the **[MinPtt GitHub Wiki](https://github.com/chiehmin/minptt/wiki)** for architecture and protocol details.
 
 ## License
 

@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**把純淨與流暢還給 PTT 閱讀——開源、無廣告的現代化 Android / iOS / Web 客戶端，進電梯或切換 Wi-Fi / 5G 也不斷線。**
+**把純淨與流暢還給 PTT 閱讀——開源、無廣告的現代化 Android / iOS PTT App，進電梯或切換 Wi-Fi / 5G 也不斷線。**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -109,35 +109,18 @@ Nightly 預覽版在每次推送至 `main` 並通過自動化測試後發佈，�
 
 ---
 
-## 選配：Web PWA 與本機開發（Docker / Node.js）
-
-若希望在電腦瀏覽器或自家 NAS 上以 Web PWA 方式使用，可透過內建輕量 Node.js / Docker 容器啟動：
-
-```bash
-# Node.js 本機開發
-npm install
-npm run dev
-
-# 正式版單一 Port 啟動（提供 Web PWA）
-npm run build && npm start
-
-# 或使用 Docker
-docker build -t minptt .
-docker run -d -p 3000:3000 --name minptt minptt
-```
-
-完整自架說明與開發指南請見 **[Wiki — 系統架構與自架部署](https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting)** 與 **[AGENTS.md](AGENTS.md)**。
-
----
-
 ## 開發與測試
 
 ```bash
+npm install
+npm run dev           # 啟動本機開發環境
 npm run test          # 執行完整離線單元與契約測試（全站看板搜尋、匿名統計、AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
 npm run test:live     # 選配：於 PTT Test 板執行真實發文／單行與多行推文／回文／編修／最愛／信箱端對端驗證（需本機 .env；單次登入＋5 分鐘冷卻保護，請勿頻繁執行以免觸發 PTT 防護系統暫停連線）
 npm run typecheck     # 前後端嚴格 TypeScript 檢查
 npm run version:check # 驗證全部 9 個版本同步檔案一致
 ```
+
+開發規範與技術架構請見 **[AGENTS.md](AGENTS.md)** 與 **[MinPtt GitHub Wiki](https://github.com/chiehmin/minptt/wiki)**。
 
 ## License
 
