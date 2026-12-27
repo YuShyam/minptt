@@ -85,12 +85,13 @@ In the AI era, there still wasn't an open-source, ad-free PTT app — so I built
 ## Highlights
 
 - **100% Open Source & Ad-Free:** Clean MIT-licensed UI with zero ads or commercial trackers. Credentials stay encrypted locally in Apple Keychain / AndroidKeyStore (opt-out cookieless anonymous aggregate telemetry in Settings, zero PII).
+- **Multi-Account Login & 1-Tap Switching:** Save multiple PTT accounts safely in OS **Apple Keychain / AndroidKeyStore** — saved accounts are preserved on logout for instant one-tap switching.
 - **Ultra-Stable Connection (No Elevator / Wi-Fi ↔ 5G Disconnects):** Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi ↔ 5G handoffs, or app switches. Interactive actions use on-demand `wss://ws.ptt.cc/bbs` with heartbeat keepalive and silent background reconnect that preserves other active logins (never kicking your desktop session offline).
 - **Fluid Layout Across Phone, Tablet & Large Screens:** One responsive interface adapts naturally across every screen size — one-handed browsing on iPhone & Android, automatic 2-pane reading on iPad & tablets, and a 3-pane workspace on desktops and large displays.
 - **Auto-Detected 80-Column ANSI Board Mode:** Automatically detects ANSI color art, box-drawing tables, and wide multi-column stats (while ignoring signature blocks) — opening NBA boxscores or schedules switches straight into zero-wrap 80-column Board Mode, with one-tap toggle back to clean reading.
 - **Mobile-First Gestures & 3 Themes:** Horizontal swipe across tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`), pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.
 
-> **Complete Everyday PTT Toolkit:** Live pushes with auto-split & 15s Live mode · Board posting, replies with auto-saved drafts & 2-step delete · Full PTT Mailbox · Multi-page auto-synced PTT favorites & two-way star toggle · 280+ full-site board search & `#AID`/URL jump · Hot articles feed (`6h / 24h / 3d`) · Auto image previews & unified lightbox · Bookmarks, 100-item reading history, thread view & mute list.
+> **Complete Everyday PTT Toolkit:** Multi-account encrypted login & 1-tap switching · Live pushes with auto-split & 15s Live mode · Board posting, replies with auto-saved drafts, editing your own post title & body, and 2-step delete · Full PTT Mailbox · Multi-page auto-synced PTT favorites & two-way star toggle · 280+ full-site board search & `#AID`/URL jump · Hot articles feed (`6h / 24h / 3d`) · Auto image previews & unified lightbox · Bookmarks, 100-item reading history, thread view & mute list.
 
 ## License
 
