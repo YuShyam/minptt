@@ -42,7 +42,6 @@ import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostCl
 import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
 import {
-  PTR_THRESHOLD,
   usePullToRefresh,
   usePullUpToRefresh,
 } from '../../hooks/useMobileGestures';
@@ -1186,6 +1185,7 @@ export function ArticleList({
   const feedScrollElRef = useRef<HTMLDivElement | null>(null);
   feedScrollElRef.current = feedScrollEl;
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const topLoadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1201,7 +1201,20 @@ export function ArticleList({
   scrollKeyRef.current = scrollKey;
   const reversedInitialSettledKeyRef = useRef<string | null>(null);
   const reversedAutoLoadTokenRef = useRef<string | null>(null);
+  const autoFillCountRef = useRef<{
+    scrollKey: string;
+    count: number;
+    lastAttemptVisibleCount: number;
+  }>({
+    scrollKey: '',
+    count: 0,
+    lastAttemptVisibleCount: -1,
+  });
   const pendingPrependScrollHeightRef = useRef<number | null>(null);
+  const pendingAutoFillAnchorRef = useRef<{
+    scrollKey: string;
+    seenLoadingMore: boolean;
+  } | null>(null);
   const pendingPullUpAnchorRef = useRef<{
     scrollKey: string;
     seenLoading: boolean;
@@ -1247,6 +1260,7 @@ export function ArticleList({
 
   const handleSelectRow = useCallback((art: ArticleSummary) => {
     pendingPullUpAnchorRef.current = null;
+    pendingAutoFillAnchorRef.current = null;
     if (feedScrollElRef.current) {
       scrollPosMapRef.current.set(scrollKeyRef.current, feedScrollElRef.current.scrollTop);
     }
@@ -1314,6 +1328,12 @@ export function ArticleList({
   const handlePullUpRefresh = useCallback(() => {
     if (loading) return;
     pendingPrependScrollHeightRef.current = null;
+    pendingAutoFillAnchorRef.current = null;
+    autoFillCountRef.current = {
+      scrollKey: scrollKeyRef.current,
+      count: 0,
+      lastAttemptVisibleCount: -1,
+    };
     pendingPullUpAnchorRef.current = {
       scrollKey: scrollKeyRef.current,
       seenLoading: false,
@@ -1351,14 +1371,22 @@ export function ArticleList({
   const isPullUpReady = isReversedBoardList && !isPullUpRefreshing && pullUp.state === 'ready';
   const isPullUpPulling =
     isReversedBoardList && !isPullUpRefreshing && !isPullUpReady && pullUp.state === 'pulling';
+  const pullUpEffectiveState: 'idle' | 'pulling' | 'ready' | 'refreshing' = isPullUpRefreshing
+    ? 'refreshing'
+    : isPullUpReady
+      ? 'ready'
+      : isPullUpPulling
+        ? 'pulling'
+        : 'idle';
+  const isPullUpIndicatorVisible =
+    isReversedBoardList &&
+    (isPullUpRefreshing || isPullUpReady || isPullUpPulling || pullUp.pullDistance > 2);
+  const pullUpIndicatorHeight = isPullUpIndicatorVisible
+    ? Math.max(pullUp.pullDistance, isPullUpRefreshing ? 44 : 0)
+    : 0;
   const pullUpOffset =
     isReversedBoardList && !isPullUpRefreshing && pullUp.pullDistance > 0
       ? Math.min(24, Math.round(pullUp.pullDistance * 0.32))
-      : 0;
-  const pullUpIconDeg = isPullUpReady
-    ? 180
-    : isPullUpPulling
-      ? Math.round(Math.min(1, pullUp.pullDistance / PTR_THRESHOLD) * 180)
       : 0;
 
   // Tab order: [0] 我的最愛 | [1] 全站
@@ -1616,6 +1644,139 @@ export function ArticleList({
     }
   }, [loadingMore, scrollKey, visibleArticles.length]);
 
+  // Auto-fill short initial pages in reversed mode (e.g. newly rolled-over index page with 2 articles)
+  useEffect(() => {
+    if (!isReversedBoardList || loading) {
+      if (autoFillCountRef.current.scrollKey !== scrollKey || loading) {
+        autoFillCountRef.current = {
+          scrollKey,
+          count: 0,
+          lastAttemptVisibleCount: -1,
+        };
+      }
+      return;
+    }
+    if (autoFillCountRef.current.scrollKey !== scrollKey) {
+      autoFillCountRef.current = {
+        scrollKey,
+        count: 0,
+        lastAttemptVisibleCount: -1,
+      };
+    }
+    if (
+      !isVisible ||
+      requiresOver18 ||
+      !feedScrollEl ||
+      !hasMore ||
+      loadingMore ||
+      visibleArticles.length === 0 ||
+      reversedInitialSettledKeyRef.current !== scrollKey
+    ) {
+      return;
+    }
+    const needsFill =
+      (feedScrollEl.clientHeight > 0 &&
+        feedScrollEl.scrollHeight <= feedScrollEl.clientHeight + 160) ||
+      visibleArticles.length < 12;
+    if (!needsFill) return;
+    if (autoFillCountRef.current.count >= 3) return;
+    if (autoFillCountRef.current.lastAttemptVisibleCount === visibleArticles.length) return;
+    const token = `${scrollKey}:${visibleArticles.length}`;
+    if (reversedAutoLoadTokenRef.current === token) return;
+    reversedAutoLoadTokenRef.current = token;
+    autoFillCountRef.current = {
+      scrollKey,
+      count: autoFillCountRef.current.count + 1,
+      lastAttemptVisibleCount: visibleArticles.length,
+    };
+    pendingAutoFillAnchorRef.current = {
+      scrollKey,
+      seenLoadingMore: false,
+    };
+    handleTriggerLoadMore();
+  }, [
+    isReversedBoardList,
+    isVisible,
+    requiresOver18,
+    feedScrollEl,
+    hasMore,
+    loading,
+    loadingMore,
+    scrollKey,
+    visibleArticles.length,
+    handleTriggerLoadMore,
+  ]);
+
+  // Infinite scroll (reversed order): seamlessly load older pages as user approaches the top
+  useEffect(() => {
+    if (
+      !isReversedBoardList ||
+      !isVisible ||
+      !hasMore ||
+      loadingMore ||
+      loading ||
+      requiresOver18 ||
+      visibleArticles.length === 0 ||
+      !feedScrollEl ||
+      reversedInitialSettledKeyRef.current !== scrollKey
+    ) {
+      return;
+    }
+    const sentinel = topLoadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0]?.isIntersecting) return;
+        if (reversedInitialSettledKeyRef.current !== scrollKey) return;
+        const isUnfilledViewport =
+          (feedScrollEl.clientHeight > 0 &&
+            feedScrollEl.scrollHeight <= feedScrollEl.clientHeight + 160) ||
+          (feedScrollEl.clientHeight === 0 && visibleArticles.length < 12);
+        if (
+          isUnfilledViewport &&
+          autoFillCountRef.current.scrollKey === scrollKey &&
+          autoFillCountRef.current.count >= 3
+        ) {
+          return;
+        }
+        const token = `${scrollKey}:${visibleArticles.length}`;
+        if (reversedAutoLoadTokenRef.current === token) return;
+        reversedAutoLoadTokenRef.current = token;
+        if (isUnfilledViewport) {
+          const prevCount =
+            autoFillCountRef.current.scrollKey === scrollKey
+              ? autoFillCountRef.current.count
+              : 0;
+          autoFillCountRef.current = {
+            scrollKey,
+            count: prevCount + 1,
+            lastAttemptVisibleCount: visibleArticles.length,
+          };
+          pendingAutoFillAnchorRef.current = {
+            scrollKey,
+            seenLoadingMore: false,
+          };
+        }
+        handleTriggerLoadMore();
+      },
+      { root: feedScrollEl, rootMargin: '220px 0px 0px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    isReversedBoardList,
+    isVisible,
+    hasMore,
+    loadingMore,
+    loading,
+    requiresOver18,
+    scrollKey,
+    articles.length,
+    visibleArticles.length,
+    feedScrollEl,
+    handleTriggerLoadMore,
+  ]);
+
   // Manage scroll restoration, reversed initial scroll-to-bottom, and prepend scroll preservation
   useLayoutEffect(() => {
     if (!isVisible) {
@@ -1633,6 +1794,7 @@ export function ArticleList({
       reversedInitialSettledKeyRef.current = null;
       reversedLayoutSnapshotRef.current = null;
       pendingPrependScrollHeightRef.current = null;
+      pendingAutoFillAnchorRef.current = null;
       pendingPullUpAnchorRef.current = null;
       const prevNormal = normalScrollStateRef.current;
       const saved = scrollPosMapRef.current.get(scrollKey);
@@ -1657,6 +1819,13 @@ export function ArticleList({
       pendingAnchor.seenLoading = true;
     }
 
+    const pendingAutoFill = pendingAutoFillAnchorRef.current;
+    if (pendingAutoFill && pendingAutoFill.scrollKey !== scrollKey) {
+      pendingAutoFillAnchorRef.current = null;
+    } else if (pendingAutoFill && loadingMore) {
+      pendingAutoFill.seenLoadingMore = true;
+    }
+
     if (displayedArticles.length === 0) {
       return;
     }
@@ -1679,6 +1848,7 @@ export function ArticleList({
         feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
         scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
         pendingPullUpAnchorRef.current = null;
+        pendingAutoFillAnchorRef.current = null;
         pendingPrependScrollHeightRef.current = null;
         reversedInitialSettledKeyRef.current = scrollKey;
         reversedLayoutSnapshotRef.current = {
@@ -1702,15 +1872,21 @@ export function ArticleList({
       displayedArticles.length > prev.count &&
       firstId !== prev.firstId
     ) {
-      const baseScrollHeight = pendingPrependScrollHeightRef.current ?? prev.scrollHeight;
-      const delta = feedScrollEl.scrollHeight - baseScrollHeight;
-      const baseScrollTop = !prev.wasVisible
-        ? (scrollPosMapRef.current.get(scrollKey) ?? feedScrollEl.scrollTop)
-        : feedScrollEl.scrollTop;
-      const nextScrollTop = delta > 0 ? baseScrollTop + delta : baseScrollTop;
-      if (delta > 0 || !prev.wasVisible) {
-        feedScrollEl.scrollTop = nextScrollTop;
+      if (pendingAutoFillAnchorRef.current?.scrollKey === scrollKey) {
+        feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
         scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+        pendingAutoFillAnchorRef.current = null;
+      } else {
+        const baseScrollHeight = pendingPrependScrollHeightRef.current ?? prev.scrollHeight;
+        const delta = feedScrollEl.scrollHeight - baseScrollHeight;
+        const baseScrollTop = !prev.wasVisible
+          ? (scrollPosMapRef.current.get(scrollKey) ?? feedScrollEl.scrollTop)
+          : feedScrollEl.scrollTop;
+        const nextScrollTop = delta > 0 ? baseScrollTop + delta : baseScrollTop;
+        if (delta > 0 || !prev.wasVisible) {
+          feedScrollEl.scrollTop = nextScrollTop;
+          scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+        }
       }
       pendingPrependScrollHeightRef.current = null;
       reversedInitialSettledKeyRef.current = scrollKey;
@@ -1744,6 +1920,9 @@ export function ArticleList({
 
     if (!loadingMore) {
       pendingPrependScrollHeightRef.current = null;
+      if (pendingAutoFillAnchorRef.current?.seenLoadingMore) {
+        pendingAutoFillAnchorRef.current = null;
+      }
     }
     reversedLayoutSnapshotRef.current = {
       scrollKey,
@@ -2350,11 +2529,12 @@ export function ArticleList({
               scrollPosMapRef.current.set(scrollKey, st);
             }
             if (
-              pendingPullUpAnchorRef.current &&
+              (pendingPullUpAnchorRef.current || pendingAutoFillAnchorRef.current) &&
               el.clientHeight > 0 &&
               el.scrollHeight - st - el.clientHeight > 120
             ) {
               pendingPullUpAnchorRef.current = null;
+              pendingAutoFillAnchorRef.current = null;
             }
             onScrollTopChange?.(st);
             if (
@@ -2364,9 +2544,9 @@ export function ArticleList({
               !loadingMore &&
               !loading &&
               !requiresOver18 &&
+              visibleArticles.length > 0 &&
               reversedInitialSettledKeyRef.current === scrollKey &&
-              el.scrollHeight > el.clientHeight + 140 &&
-              st <= 140
+              st <= 240
             ) {
               const token = `${scrollKey}:${visibleArticles.length}`;
               if (reversedAutoLoadTokenRef.current !== token) {
@@ -2467,17 +2647,24 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Load Older Pagination Button (TOP in reversed mode) */}
+        {/* Top Infinite-Scroll Sentinel & Lightweight Loading Status (TOP in reversed mode) */}
         {isReversedBoardList && hasMore && articles.length > 0 && (
-          <div data-testid="article-list-load-more" className="p-4 text-center">
-            <button
-              type="button"
-              onClick={handleTriggerLoadMore}
-              disabled={loadingMore}
-              className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
-            >
-              {loadingMore ? '正在載入更舊文章…' : '載入更舊文章'}
-            </button>
+          <div
+            ref={topLoadMoreSentinelRef}
+            data-testid="article-list-load-more"
+            aria-live="polite"
+            className={
+              loadingMore
+                ? 'flex items-center justify-center gap-1.5 py-2.5 text-[0.71875rem] font-medium text-[var(--text-muted)]'
+                : 'h-px w-full'
+            }
+          >
+            {loadingMore && (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
+                <span>載入更舊文章中…</span>
+              </>
+            )}
           </div>
         )}
 
@@ -2709,86 +2896,6 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Bottom Pull-Up Refresh Card (VERY BOTTOM in reversed mode, below newest articles & 置底公告) */}
-        {isReversedBoardList &&
-          !requiresOver18 &&
-          !(loading && articles.length === 0 && !pullUpRefreshing) && (
-            <div className="px-3 pt-2.5 pb-4">
-              <button
-                type="button"
-                data-testid="reversed-pullup-footer"
-                data-pull-state={
-                  isPullUpRefreshing
-                    ? 'refreshing'
-                    : isPullUpReady
-                      ? 'ready'
-                      : isPullUpPulling
-                        ? 'pulling'
-                        : 'idle'
-                }
-                onClick={handlePullUpRefresh}
-                disabled={isPullUpRefreshing || loading}
-                aria-label="更新最新文章"
-                style={{
-                  WebkitTouchCallout: 'none',
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                }}
-                className={`no-touch-callout flex min-h-[2.75rem] w-full select-none items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs transition-colors duration-150 active:scale-[0.99] disabled:opacity-75 ${
-                  isPullUpReady
-                    ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-400'
-                    : isPullUpPulling
-                      ? 'border-emerald-500/30 bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {isPullUpRefreshing ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
-                    <span className="truncate font-medium text-[var(--text-secondary)]">
-                      正在更新最新文章…
-                    </span>
-                  </>
-                ) : isPullUpReady ? (
-                  <>
-                    <RefreshCw
-                      style={{
-                        transform: `rotate(${pullUpIconDeg}deg)`,
-                        transition: pullUp.isDragging
-                          ? 'none'
-                          : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                      }}
-                      className="h-3.5 w-3.5 shrink-0 text-emerald-400"
-                    />
-                    <span className="truncate font-semibold text-emerald-400">
-                      放開載入最新文章
-                    </span>
-                  </>
-                ) : isPullUpPulling ? (
-                  <>
-                    <RefreshCw
-                      style={{
-                        transform: `rotate(${pullUpIconDeg}deg)`,
-                        transition: pullUp.isDragging
-                          ? 'none'
-                          : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                      }}
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
-                    />
-                    <span className="truncate font-medium text-[var(--text-primary)]">
-                      繼續上拉更新最新文章
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    <span className="truncate">上拉或點擊更新最新文章</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-
         {/* Load Older Pagination Button + Infinite Scroll Sentinel (BOTTOM in normal mode) */}
         {!isReversedBoardList && hasMore && articles.length > 0 && (
           <div
@@ -2810,6 +2917,47 @@ export function ArticleList({
         </div>
         )}
         </div>
+        {/* Bottom Pull-Up Indicator (symmetric with top PullToRefreshIndicator: 0px when idle) */}
+        {isReversedBoardList && !requiresOver18 && (
+          <div
+            aria-hidden={!isPullUpIndicatorVisible}
+            style={{
+              height: `${pullUpIndicatorHeight}px`,
+              transition: pullUp.isDragging
+                ? 'none'
+                : 'height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+            className="flex shrink-0 items-center justify-center overflow-hidden bg-[var(--bg-app)]"
+          >
+            {isPullUpIndicatorVisible && (
+              <div
+                data-testid="reversed-pullup-indicator"
+                data-pull-state={pullUpEffectiveState}
+                className="flex items-center gap-1.5 text-[0.71875rem] font-medium text-[var(--text-secondary)]"
+              >
+                {isPullUpRefreshing ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
+                    <span>正在更新最新文章…</span>
+                  </>
+                ) : (
+                  <>
+                    <ArrowUp
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                        isPullUpReady
+                          ? 'rotate-180 text-[var(--accent-strong)]'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                    <span className={isPullUpReady ? 'text-[var(--accent-strong)]' : ''}>
+                      {isPullUpReady ? '放開載入最新文章' : '繼續上拉更新文章'}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Standalone Toast Feedback Banner (used when parent does not provide onNotify) */}

@@ -342,11 +342,12 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
     expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
     expect(view.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
 
     view.unmount();
   });
 
-  it('reverses regular board order when reverseArticleList is true: oldest first, newest at bottom, 置底公告 at bottom, 載入更舊文章 at top, and auto-scrolls to bottom on initial load', () => {
+  it('reverses regular board order when reverseArticleList is true: oldest first, newest at bottom, 置底公告 at bottom, zero permanent bottom refresh button and zero chunky top load-more button when idle', () => {
     seedPersistedState({
       settings: {
         theme: 'dark',
@@ -363,6 +364,12 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
 
     const onLoadMore = vi.fn();
     const onRefresh = vi.fn();
+    // 14 articles so initial viewport is already full (no auto-fill triggered)
+    const fullPageArticles = Array.from({ length: 14 }, (_, idx) => {
+      const num = 14 - idx;
+      return makeArticle(num, { title: `[問卦] 測試文章 #${num}` });
+    });
+
     // Simulate initial loading=true, articles=[] so we can attach realistic scrollHeight before articles arrive
     const view = renderWithStore(
       <ArticleList
@@ -379,12 +386,13 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       '[data-testid="article-list-scroll"]',
     ) as HTMLDivElement;
     expect(scrollEl).toBeTruthy();
-    setScrollMetrics(scrollEl, { scrollHeight: 1600, scrollTop: 0 });
+    setScrollMetrics(scrollEl, { scrollHeight: 1600, clientHeight: 600, scrollTop: 0 });
 
     // Articles finish loading
     view.rerender(
       <ArticleList
         {...makeDefaultBoardProps({
+          articles: fullPageArticles,
           loading: false,
           onLoadMore,
           onRefresh,
@@ -392,49 +400,52 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       />,
     );
 
-    // 1. Auto-scrolled directly to bottom on initial board entry
+    // 1. Auto-scrolled directly to bottom on initial board entry without spurious auto-fill
     expect(scrollEl.scrollTop).toBe(1600);
+    expect(onLoadMore).toHaveBeenCalledTimes(0);
 
     // 2. Oldest renders first, newest renders at bottom, with contentVisibility disabled to avoid scrollHeight drift
     const itemsWrap = view.container.querySelector('[data-testid="article-list-items"]')!;
     const rowButtons = Array.from(itemsWrap.querySelectorAll('button'));
-    expect(rowButtons.map((b) => b.textContent)).toEqual([
-      expect.stringContaining('最舊文章 #1'),
-      expect.stringContaining('中間文章 #2'),
-      expect.stringContaining('最新文章 #3'),
-    ]);
+    expect(rowButtons[0].textContent).toContain('測試文章 #1');
+    expect(rowButtons[rowButtons.length - 1].textContent).toContain('測試文章 #14');
     for (const btn of rowButtons) {
       expect((btn as HTMLElement).style.contentVisibility).toBe('');
     }
 
-    // 3. DOM order: loadMore at TOP -> articles -> 置底公告 -> reversed-pullup-footer at VERY BOTTOM
+    // 3. DOM order: lightweight top sentinel BEFORE articles, 置底公告 AFTER articles, ZERO chunky buttons when idle
     const loadMore = view.container.querySelector('[data-testid="article-list-load-more"]')!;
     const pinned = view.container.querySelector('[data-testid="pinned-articles-section"]')!;
-    const pullUpFooter = view.container.querySelector(
-      '[data-testid="reversed-pullup-footer"]',
-    ) as HTMLButtonElement;
-    expect(loadMore.textContent).toContain('載入更舊文章');
+    expect(loadMore).toBeTruthy();
+    expect(loadMore.querySelector('button')).toBeNull();
+    expect(loadMore.textContent).toBe('');
     expect(pinned.textContent).toContain('置底公告（1）');
-    expect(pullUpFooter).toBeTruthy();
-    expect(pullUpFooter.textContent).toContain('上拉或點擊更新最新文章');
-    expect(pullUpFooter.className).toContain('no-touch-callout');
-    expect(pullUpFooter.className).toContain('select-none');
+
+    // ZERO permanent bottom refresh card/button when idle
+    expect(view.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
+    expect(view.container.textContent).not.toContain('上拉或點擊');
+    expect(view.container.textContent).not.toContain('載入更舊文章');
 
     expect(loadMore.compareDocumentPosition(itemsWrap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(itemsWrap.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(pinned.compareDocumentPosition(pullUpFooter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // 4. Clicking top 載入更舊文章 triggers onLoadMore, and clicking bottom reversed-pullup-footer triggers onRefresh
-    const loadMoreBtn = loadMore.querySelector('button')!;
-    act(() => {
-      loadMoreBtn.click();
-    });
-    expect(onLoadMore).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      pullUpFooter.click();
-    });
-    expect(onRefresh).toHaveBeenCalledTimes(1);
+    // 4. While loadingMore=true, top sentinel shows minimal spinner + 載入更舊文章中… (still zero button)
+    view.rerender(
+      <ArticleList
+        {...makeDefaultBoardProps({
+          articles: fullPageArticles,
+          loading: false,
+          loadingMore: true,
+          onLoadMore,
+          onRefresh,
+        })}
+      />,
+    );
+    const loadingSentinel = view.container.querySelector('[data-testid="article-list-load-more"]')!;
+    expect(loadingSentinel.querySelector('button')).toBeNull();
+    expect(loadingSentinel.querySelector('.animate-spin')).toBeTruthy();
+    expect(loadingSentinel.textContent).toContain('載入更舊文章中…');
 
     // 5. Top pull-to-refresh is strictly disabled, bottom pull-up is enabled, no 下拉 hint appears, and header refresh button is visible on mobile
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(false);
@@ -447,7 +458,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     view.unmount();
   });
 
-  it('auto-triggers onLoadMore near top (scrollTop <= 140) and preserves scroll position on prepend without jump', () => {
+  it('auto-fills short initial reversed pages (e.g. 2 articles where scrollHeight <= clientHeight), stays anchored at bottom, and bounds auto-fill cleanly at 3 attempts', () => {
     seedPersistedState({
       settings: {
         theme: 'dark',
@@ -460,74 +471,232 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     });
 
     const onLoadMore = vi.fn();
-    const initialProps = makeDefaultBoardProps({ onLoadMore });
+    const initial2 = [
+      makeArticle(20, { title: '[問卦] 剛翻頁最新文章 #20' }),
+      makeArticle(19, { title: '[問卦] 剛翻頁次新文章 #19' }),
+    ];
 
-    const view = renderWithStore(<ArticleList {...initialProps} />);
+    // Mount with loading=true so we can configure realistic short scrollHeight <= clientHeight before page 1 renders
+    const view = renderWithStore(
+      <ArticleList
+        {...makeDefaultBoardProps({
+          articles: [],
+          loading: true,
+          hasMore: true,
+          onLoadMore,
+        })}
+      />,
+    );
     const scrollEl = view.container.querySelector(
       '[data-testid="article-list-scroll"]',
     ) as HTMLDivElement;
+    setScrollMetrics(scrollEl, { scrollHeight: 180, clientHeight: 640, scrollTop: 0 });
 
-    // Simulate settled short page-1 list where scrollHeight <= clientHeight + 140 -> MUST NOT spuriously auto-fire
-    Object.defineProperty(scrollEl, 'clientHeight', { value: 600, configurable: true });
-    setScrollMetrics(scrollEl, { scrollHeight: 680, scrollTop: 80 });
-    act(() => {
-      scrollEl.dispatchEvent(new Event('scroll'));
-    });
-    expect(onLoadMore).toHaveBeenCalledTimes(0);
-
-    // Simulate settled tall container height and scroll user up to near top (scrollTop = 90)
-    Object.defineProperty(scrollEl, 'clientHeight', { value: 600, configurable: true });
-    setScrollMetrics(scrollEl, { scrollHeight: 1200, scrollTop: 90 });
-
-    act(() => {
-      scrollEl.dispatchEvent(new Event('scroll'));
-    });
+    // Page 1 arrives with only 2 articles (scrollHeight <= clientHeight) -> auto-fill #1 fires immediately!
+    view.rerender(
+      <ArticleList
+        {...makeDefaultBoardProps({
+          articles: initial2,
+          loading: false,
+          hasMore: true,
+          onLoadMore,
+        })}
+      />,
+    );
     expect(onLoadMore).toHaveBeenCalledTimes(1);
 
-    // Older articles arrive (appended to newest-first `articles` array -> prepended at TOP in reversed UI)
-    // Simulate DOM growing by +800px from prepended older articles
-    setScrollMetrics(scrollEl, { scrollHeight: 2000 });
+    // Page 2 arrives (still short: 4 articles total, scrollHeight 320 <= 640 + 160) -> stays anchored at bottom & auto-fill #2 fires
+    const page2 = [
+      ...initial2,
+      makeArticle(18, { title: '[問卦] 舊文章 #18' }),
+      makeArticle(17, { title: '[問卦] 舊文章 #17' }),
+    ];
+    setScrollMetrics(scrollEl, { scrollHeight: 320, clientHeight: 640 });
     view.rerender(
       <ArticleList
         {...makeDefaultBoardProps({
-          articles: [
-            ...initialProps.articles,
-            makeArticle(0, { id: 'M.1734999999.A.OLD', title: '[問卦] 更舊文章 #0' }),
-            makeArticle(-1, { id: 'M.1734999998.A.OLD', title: '[問卦] 最早文章 #-1' }),
-          ],
+          articles: page2,
+          loading: false,
+          loadingMore: false,
+          hasMore: true,
           onLoadMore,
         })}
       />,
     );
+    expect(scrollEl.scrollTop).toBe(320);
+    expect(onLoadMore).toHaveBeenCalledTimes(2);
 
-    // scrollTop shifted by exactly +(2000 - 1200) = +800 -> 90 + 800 = 890 (zero jump!)
-    expect(scrollEl.scrollTop).toBe(890);
-
-    // Verify new oldest article is at top and newest remains at bottom
-    const itemsWrap = view.container.querySelector('[data-testid="article-list-items"]')!;
-    const rowTexts = Array.from(itemsWrap.querySelectorAll('button')).map((b) => b.textContent);
-    expect(rowTexts[0]).toContain('最早文章 #-1');
-    expect(rowTexts[rowTexts.length - 1]).toContain('最新文章 #3');
-
-    // scrollToTopSignal scrolls to the newest end (bottom = scrollHeight) in reversed mode
-    const scrollToSpy = vi.fn();
-    scrollEl.scrollTo = scrollToSpy;
+    // Page 3 arrives (still short: 6 articles total, scrollHeight 460) -> stays anchored at bottom & auto-fill #3 fires
+    const page3 = [
+      ...page2,
+      makeArticle(16, { title: '[問卦] 舊文章 #16' }),
+      makeArticle(15, { title: '[問卦] 舊文章 #15' }),
+    ];
+    setScrollMetrics(scrollEl, { scrollHeight: 460, clientHeight: 640 });
     view.rerender(
       <ArticleList
         {...makeDefaultBoardProps({
-          articles: [
-            ...initialProps.articles,
-            makeArticle(0, { id: 'M.1734999999.A.OLD', title: '[問卦] 更舊文章 #0' }),
-            makeArticle(-1, { id: 'M.1734999998.A.OLD', title: '[問卦] 最早文章 #-1' }),
-          ],
-          scrollToTopSignal: 1,
+          articles: page3,
+          loading: false,
+          loadingMore: false,
+          hasMore: true,
           onLoadMore,
         })}
       />,
     );
-    expect(scrollToSpy).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' });
+    expect(scrollEl.scrollTop).toBe(460);
+    expect(onLoadMore).toHaveBeenCalledTimes(3);
+
+    // Page 4 arrives (still short: 8 articles total, scrollHeight 600) -> anchored at bottom, capped at 3 (NO infinite loop!)
+    const page4 = [
+      ...page3,
+      makeArticle(14, { title: '[問卦] 舊文章 #14' }),
+      makeArticle(13, { title: '[問卦] 舊文章 #13' }),
+    ];
+    setScrollMetrics(scrollEl, { scrollHeight: 600, clientHeight: 640 });
+    view.rerender(
+      <ArticleList
+        {...makeDefaultBoardProps({
+          articles: page4,
+          loading: false,
+          loadingMore: false,
+          hasMore: true,
+          onLoadMore,
+        })}
+      />,
+    );
+    expect(scrollEl.scrollTop).toBe(600);
+    expect(onLoadMore).toHaveBeenCalledTimes(3);
 
     view.unmount();
+  });
+
+  it('auto-triggers onLoadMore seamlessly on scroll-up (scrollTop <= 240) and top IntersectionObserver, preserving scroll position on prepend without jump', () => {
+    seedPersistedState({
+      settings: {
+        theme: 'dark',
+        fontSize: 'md',
+        autoLoadImages: true,
+        compactList: false,
+        reverseArticleList: true,
+        over18Confirmed: true,
+      },
+    });
+
+    const originalIO = globalThis.IntersectionObserver;
+    let observerCallback: IntersectionObserverCallback | null = null;
+    let observedTarget: Element | null = null;
+    let observerInit: IntersectionObserverInit | undefined;
+    class MockIntersectionObserver implements IntersectionObserver {
+      readonly root: Element | Document | null = null;
+      readonly rootMargin: string = '';
+      readonly thresholds: ReadonlyArray<number> = [];
+      constructor(cb: IntersectionObserverCallback, init?: IntersectionObserverInit) {
+        observerCallback = cb;
+        observerInit = init;
+      }
+      observe(target: Element) {
+        observedTarget = target;
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      value: MockIntersectionObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const onLoadMore = vi.fn();
+      const fullPageArticles = Array.from({ length: 14 }, (_, idx) => {
+        const num = 14 - idx;
+        return makeArticle(num, { title: `[問卦] 文章 #${num}` });
+      });
+      const initialProps = makeDefaultBoardProps({
+        articles: fullPageArticles,
+        onLoadMore,
+      });
+
+      const view = renderWithStore(<ArticleList {...initialProps} />);
+      const scrollEl = view.container.querySelector(
+        '[data-testid="article-list-scroll"]',
+      ) as HTMLDivElement;
+
+      // Top sentinel is observed with root: feedScrollEl and top rootMargin 220px
+      const topSentinel = view.container.querySelector('[data-testid="article-list-load-more"]');
+      expect(observedTarget).toBe(topSentinel);
+      expect(observerInit?.root).toBe(scrollEl);
+      expect(observerInit?.rootMargin).toBe('220px 0px 0px 0px');
+      expect(onLoadMore).toHaveBeenCalledTimes(0);
+
+      // Scrolling up near top (scrollTop = 200 <= 240) triggers onLoadMore even on compact overflow heights
+      setScrollMetrics(scrollEl, { scrollHeight: 1200, clientHeight: 600, scrollTop: 200 });
+      act(() => {
+        scrollEl.dispatchEvent(new Event('scroll'));
+      });
+      expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+      // Older articles arrive (appended to newest-first `articles` array -> prepended at TOP in reversed UI)
+      // Simulate DOM growing by +800px from prepended older articles
+      const expandedArticles = [
+        ...fullPageArticles,
+        makeArticle(0, { id: 'M.1734999999.A.OLD', title: '[問卦] 更舊文章 #0' }),
+        makeArticle(-1, { id: 'M.1734999998.A.OLD', title: '[問卦] 最早文章 #-1' }),
+      ];
+      setScrollMetrics(scrollEl, { scrollHeight: 2000, clientHeight: 600 });
+      view.rerender(
+        <ArticleList
+          {...makeDefaultBoardProps({
+            articles: expandedArticles,
+            onLoadMore,
+          })}
+        />,
+      );
+
+      // scrollTop shifted by exactly +(2000 - 1200) = +800 -> 200 + 800 = 1000 (zero jump!)
+      expect(scrollEl.scrollTop).toBe(1000);
+
+      // Verify new oldest article is at top and newest remains at bottom
+      const itemsWrap = view.container.querySelector('[data-testid="article-list-items"]')!;
+      const rowTexts = Array.from(itemsWrap.querySelectorAll('button')).map((b) => b.textContent);
+      expect(rowTexts[0]).toContain('最早文章 #-1');
+      expect(rowTexts[rowTexts.length - 1]).toContain('文章 #14');
+
+      // IntersectionObserver entering top sentinel also seamlessly triggers next older page
+      act(() => {
+        observerCallback?.(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      expect(onLoadMore).toHaveBeenCalledTimes(2);
+
+      // scrollToTopSignal scrolls to the newest end (bottom = scrollHeight) in reversed mode
+      const scrollToSpy = vi.fn();
+      scrollEl.scrollTo = scrollToSpy;
+      view.rerender(
+        <ArticleList
+          {...makeDefaultBoardProps({
+            articles: expandedArticles,
+            scrollToTopSignal: 1,
+            onLoadMore,
+          })}
+        />,
+      );
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' });
+
+      view.unmount();
+    } finally {
+      Object.defineProperty(globalThis, 'IntersectionObserver', {
+        value: originalIO,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('never reverses Hot Feed even when reverseArticleList is true', () => {
@@ -571,6 +740,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       expect.stringContaining('第三名熱門'),
     ]);
     expect(view.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
     expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
 
@@ -602,6 +772,9 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       '[data-testid="article-list-scroll"]',
     ) as HTMLDivElement;
     expect(normalView.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(
+      normalView.container.querySelector('[data-testid="reversed-pullup-indicator"]'),
+    ).toBeNull();
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
     expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
 
@@ -659,14 +832,12 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     const revScroll = revView.container.querySelector(
       '[data-testid="article-list-scroll"]',
     ) as HTMLDivElement;
-    const footer = revView.container.querySelector(
-      '[data-testid="reversed-pullup-footer"]',
-    ) as HTMLButtonElement;
     const pullUpWrapper = revView.container.querySelector('[data-pullup-offset]') as HTMLDivElement;
 
-    expect(footer).toBeTruthy();
-    expect(footer.getAttribute('data-pull-state')).toBe('idle');
-    expect(footer.textContent).toContain('上拉或點擊更新最新文章');
+    // Idle reversed mode: ZERO permanent bottom refresh button and ZERO visible pull-up indicator
+    expect(revView.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(revView.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
+    expect(revView.container.textContent).not.toContain('上拉或點擊');
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(false);
     expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(true);
 
@@ -679,34 +850,47 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     });
     expect(onRefreshReversed).toHaveBeenCalledTimes(0);
     expect(revView.container.textContent).not.toContain('下拉');
+    expect(revView.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
 
-    // 2. Bottom pull-up gesture at bottom transitions idle -> pulling -> ready -> triggers onRefresh
+    // 2. Bottom pull-up gesture at bottom transitions idle (hidden) -> pulling -> ready -> triggers onRefresh
     setScrollMetrics(revScroll, { scrollHeight: 1600, clientHeight: 600, scrollTop: 1000 });
     act(() => {
       revScroll.dispatchEvent(makeTouchEvent('touchstart', 180, 520));
       revScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 460)); // dy = -60 -> pulling
     });
-    expect(footer.getAttribute('data-pull-state')).toBe('pulling');
-    expect(footer.textContent).toContain('繼續上拉更新最新文章');
+    const indicatorPulling = revView.container.querySelector(
+      '[data-testid="reversed-pullup-indicator"]',
+    ) as HTMLDivElement;
+    expect(indicatorPulling).toBeTruthy();
+    expect(indicatorPulling.getAttribute('data-pull-state')).toBe('pulling');
+    expect(indicatorPulling.textContent).toContain('繼續上拉更新文章');
     expect(Number(pullUpWrapper.getAttribute('data-pullup-offset'))).toBeGreaterThan(0);
     expect(pullUpWrapper.style.transform).toMatch(/^translate3d\(0, -\d+px, 0\)$/);
 
     act(() => {
       revScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 360)); // dy = -160 -> ready
     });
-    expect(footer.getAttribute('data-pull-state')).toBe('ready');
-    expect(footer.textContent).toContain('放開載入最新文章');
+    const indicatorReady = revView.container.querySelector(
+      '[data-testid="reversed-pullup-indicator"]',
+    ) as HTMLDivElement;
+    expect(indicatorReady).toBeTruthy();
+    expect(indicatorReady.getAttribute('data-pull-state')).toBe('ready');
+    expect(indicatorReady.textContent).toContain('放開載入最新文章');
 
     act(() => {
       revScroll.dispatchEvent(makeTouchEvent('touchend', 180, 360));
     });
     expect(onRefreshReversed).toHaveBeenCalledTimes(1);
 
-    // 3. Loading state renders spinner + 正在更新最新文章…
+    // 3. Loading state renders compact refreshing indicator with spinner + 正在更新最新文章…
     revView.rerender(<ArticleList {...reversedProps} loading={true} />);
-    expect(footer.getAttribute('data-pull-state')).toBe('refreshing');
-    expect(footer.textContent).toContain('正在更新最新文章…');
-    expect(footer.querySelector('.animate-spin')).toBeTruthy();
+    const indicatorRefreshing = revView.container.querySelector(
+      '[data-testid="reversed-pullup-indicator"]',
+    ) as HTMLDivElement;
+    expect(indicatorRefreshing).toBeTruthy();
+    expect(indicatorRefreshing.getAttribute('data-pull-state')).toBe('refreshing');
+    expect(indicatorRefreshing.textContent).toContain('正在更新最新文章…');
+    expect(indicatorRefreshing.querySelector('.animate-spin')).toBeTruthy();
 
     // 4. Fresh articles arrive at bottom (scrollHeight grows 1600 -> 2100) -> stays anchored cleanly at bottom!
     setScrollMetrics(revScroll, { scrollHeight: 2100, clientHeight: 600 });
@@ -723,33 +907,13 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     );
     expect(revScroll.scrollTop).toBe(2100);
 
-    // After settle timer, footer returns to idle copy
+    // After settle timer, indicator collapses cleanly back to 0px / hidden when idle
     act(() => {
       vi.advanceTimersByTime(150);
     });
-    expect(footer.getAttribute('data-pull-state')).toBe('idle');
-    expect(footer.textContent).toContain('上拉或點擊更新最新文章');
-
-    // 5. Clicking reversed-pullup-footer also triggers onRefresh and keeps bottom anchor on fresh articles
-    act(() => {
-      footer.click();
-    });
-    expect(onRefreshReversed).toHaveBeenCalledTimes(2);
-    revView.rerender(<ArticleList {...reversedProps} loading={true} />);
-    setScrollMetrics(revScroll, { scrollHeight: 2400, clientHeight: 600 });
-    revView.rerender(
-      <ArticleList
-        {...reversedProps}
-        loading={false}
-        articles={[
-          makeArticle(6, { title: '[問卦] 最新點擊刷新文章 #6' }),
-          makeArticle(5, { title: '[問卦] 全新文章 #5' }),
-          makeArticle(4, { title: '[問卦] 全新文章 #4' }),
-          ...reversedProps.articles,
-        ]}
-      />,
-    );
-    expect(revScroll.scrollTop).toBe(2400);
+    expect(revView.container.querySelector('[data-testid="reversed-pullup-indicator"]')).toBeNull();
+    expect(revView.container.textContent).not.toContain('繼續上拉');
+    expect(revView.container.textContent).not.toContain('正在更新最新文章');
 
     revView.unmount();
   });
