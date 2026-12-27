@@ -223,7 +223,7 @@
       @media (max-width: 780px) { .nav-links { display: none; } }
 
       /* Hero */
-      header.hero { position: relative; padding: 80px 0 36px; text-align: center; }
+      header.hero { position: relative; padding: 72px 0 32px; text-align: center; }
       header.hero .wrap { position: relative; z-index: 1; }
       .pill {
         display: inline-flex;
@@ -299,28 +299,10 @@
       }
       .btn-sm { min-height: 40px; height: auto; padding: 8px 16px; border-radius: 12px; font-size: 14px; }
       .btn-xs { min-height: 36px; height: auto; padding: 6px 12px; border-radius: 10px; font-size: 13px; }
-      .hero-note { margin-top: 14px; font-size: 13px; color: var(--faint); }
-
-      /* Metric Strip */
-      .metrics {
-        margin: 44px auto 0;
-        display: flex;
-        justify-content: center;
-        gap: clamp(16px, 5vw, 56px);
-        flex-wrap: wrap;
-      }
-      .metric { text-align: center; }
-      .metric strong {
-        display: block;
-        font-size: clamp(24px, 4vw, 34px);
-        font-weight: 800;
-        letter-spacing: -0.03em;
-        font-variant-numeric: tabular-nums;
-      }
-      .metric span { font-size: 13px; color: var(--muted); }
+      .hero-note { margin: 14px 0 0; font-size: 13px; color: var(--faint); }
 
       /* Hero Showcase Stage */
-      .showcase { position: relative; z-index: 1; margin-top: 56px; padding-bottom: 24px; }
+      .showcase { position: relative; z-index: 1; margin-top: 44px; padding-bottom: 24px; }
       .stage { position: relative; max-width: 980px; margin: 0 auto; }
       .browser {
         border-radius: 18px;
@@ -392,7 +374,8 @@
         background: #0b0f17;
       }
       @media (max-width: 760px) {
-        header.hero { padding: 48px 0 24px; }
+        header.hero { padding: 48px 0 20px; }
+        .showcase { margin-top: 32px; padding-bottom: 16px; }
         .phone { width: 108px; right: 4px; bottom: -18px; border-radius: 20px; padding: 4px; }
         .phone .screen { border-radius: 16px; }
         .phone .island { width: 32px; height: 7px; top: 4px; }
@@ -1037,24 +1020,6 @@
           <span lang="zh-TW">支援 Android 7.0+、iOS / iPadOS 15.0+（免付費開發者帳號，支援 Sideloadly / AltStore）與桌面／平板 Web PWA</span>
           <span lang="en">Supports Android 7.0+, iOS / iPadOS 15.0+ (free Apple ID via Sideloadly / AltStore), and Desktop/Tablet PWA</span>
         </p>
-
-        <div class="metrics">
-          <div class="metric">
-            <strong style="color:var(--emerald)">0</strong>
-            <span lang="zh-TW">廣告與商業追蹤</span>
-            <span lang="en">Ads &amp; Ad Trackers</span>
-          </div>
-          <div class="metric">
-            <strong style="color:var(--cyan)">0</strong>
-            <span lang="zh-TW">進電梯／切 5G 斷線彈窗</span>
-            <span lang="en">Elevator / 5G Disconnect Popups</span>
-          </div>
-          <div class="metric">
-            <strong style="color:var(--indigo)">3</strong>
-            <span lang="zh-TW">大平台開源（iOS / Android / Web）</span>
-            <span lang="en">Open-Source Platforms (iOS / Android / Web)</span>
-          </div>
-        </div>
       </div>
 
       <!-- Hero Device Showcase Stage -->
