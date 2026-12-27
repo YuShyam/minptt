@@ -6,13 +6,13 @@
     <title>MinPtt — 純淨、開源的現代化 PTT App（iOS / Android / Web）</title>
     <meta
       name="description"
-      content="開源、無廣告的現代化 PTT 手機與平板 App（iOS IPA / Android APK）。進電梯或切換 Wi-Fi / 5G 也不斷線，支援熱門文章、推文、發文回文、站內信箱與 Sideloadly／Obtainium／AltStore 安裝更新。"
+      content="開源、無廣告的現代化 PTT App（iOS IPA / Android APK / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，支援 80 欄 ANSI 計分板看板模式、流暢左右滑動手勢與 Sideloadly／Obtainium 安裝更新。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="MinPtt — 純淨、開源的現代化 PTT App" />
     <meta
       property="og:description"
-      content="開源無廣告的現代化 PTT 客戶端。進電梯、切網路也不斷線，支援熱門文章、推文發文、站內信與 Sideloadly／Obtainium／AltStore 安裝更新。"
+      content="開源無廣告的現代化 PTT 客戶端。進電梯、切網路也不斷線，內建 80 欄 ANSI 看板模式與流暢手勢，支援 Sideloadly／Obtainium 安裝。"
     />
     <meta property="og:image" content="https://cmwang.dev/minptt/og-image.png" />
     <meta property="og:image:width" content="1200" />
@@ -22,7 +22,7 @@
     <meta name="twitter:title" content="MinPtt — Clean, Open-Source PTT App for iOS, Android & Web" />
     <meta
       name="twitter:description"
-      content="Open-source, ad-free PTT client for iOS, Android & Web. Never disconnects in elevators or on Wi-Fi↔5G. Supports Sideloadly, Obtainium & AltStore."
+      content="Open-source, ad-free PTT client for iOS, Android & Web. Never disconnects in elevators or on Wi-Fi↔5G, with 80-col ANSI Board Mode and mobile-first swipe gestures."
     />
     <meta name="twitter:image" content="https://cmwang.dev/minptt/og-image.png" />
     <link rel="canonical" href="https://cmwang.dev/minptt/" />
@@ -466,8 +466,51 @@
 
       /* Feature Grid */
       .grid { margin-top: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      .grid.grid-2 { grid-template-columns: repeat(2, 1fr); }
       @media (max-width: 960px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+      @media (max-width: 680px) { .grid.grid-2 { grid-template-columns: 1fr; } }
       @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+      .everyday-box {
+        margin-top: 18px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 20px;
+        padding: 20px 24px;
+      }
+      .everyday-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 6px 16px;
+        flex-wrap: wrap;
+      }
+      .everyday-head h3 { margin: 0; font-size: 15.5px; letter-spacing: -0.01em; }
+      .everyday-head p { margin: 0; font-size: 13px; color: var(--faint); }
+      .everyday-list {
+        list-style: none;
+        margin: 14px 0 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .everyday-list li {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 10px;
+        font-size: 13px;
+        color: var(--muted);
+        background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
+        border: 1px solid var(--border);
+      }
+      .everyday-list li::before {
+        content: '✓';
+        color: var(--emerald);
+        font-weight: 800;
+        font-size: 12px;
+      }
       .feat {
         border: 1px solid var(--border);
         background: var(--card);
@@ -1065,46 +1108,51 @@
     <section id="features">
       <div class="wrap">
         <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">閱讀與互動體驗</span><span lang="en">Crafted for Daily Reading</span></div>
-          <h2><span lang="zh-TW">比傳統 App 更順手的 6 個細節</span><span lang="en">Six thoughtful upgrades over legacy clients</span></h2>
+          <div class="eyebrow"><span lang="zh-TW">為什麼選 MinPtt</span><span lang="en">What Sets MinPtt Apart</span></div>
+          <h2><span lang="zh-TW">真正有感的 4 個核心體驗</span><span lang="en">Four things you notice immediately</span></h2>
         </div>
 
-        <div class="grid">
+        <div class="grid grid-2">
           <div class="feat" style="--c:var(--emerald)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
-            <h3><span lang="zh-TW">進電梯、切 Wi-Fi / 5G 也不斷線</span><span lang="en">Never Drops in Elevators or Wi-Fi ↔ 5G</span></h3>
-            <p><span lang="zh-TW">滑看板、看文章與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；推文／發文／信箱才按需走 <code>wss</code> 並背景靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions use on-demand <code>wss</code> with silent reconnect that preserves desktop logins.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <h3><span lang="zh-TW">100% 開源、零廣告與商業追蹤</span><span lang="en">100% Open Source &amp; Ad-Free</span></h3>
+            <p><span lang="zh-TW">MIT 完整開源、版面純淨無任何廣告干擾，絕不收集你的 PTT 帳號、看板或閱讀內容；記住登入時帳密僅加密存放於 Apple Keychain / AndroidKeyStore。</span><span lang="en">Fully open source (MIT) with a clean, distraction-free UI and zero ad trackers. Credentials stay encrypted locally in Apple Keychain / AndroidKeyStore.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--cyan)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div>
-            <h3><span lang="zh-TW">全站與最愛熱門文章聚合</span><span lang="en">Hot Articles &amp; Time Filters</span></h3>
-            <p><span lang="zh-TW">即時彙整全站與最愛高推文，提供 <code>6h / 24h / 3天</code> 即時篩選、看板快篩與右側省流量文章縮圖預覽。</span><span lang="en">Client-side hot feed across top &amp; favorite boards with instant 6h/24h/3d filtering, board chips, and thumbnail previews.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
+            <h3><span lang="zh-TW">進電梯、切 Wi-Fi / 5G 也不斷線</span><span lang="en">Never Drops in Elevators or Wi-Fi ↔ 5G</span></h3>
+            <p><span lang="zh-TW">閱讀與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；互動操作才按需啟用 BBS 連線並於背景靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions reconnect silently without kicking desktop logins.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
-            <h3><span lang="zh-TW">80 欄 ANSI 看板模式與即時推文</span><span lang="en">80-Col ANSI Mode &amp; Instant Pushes</span></h3>
-            <p><span lang="zh-TW">自動偵測 NBA Boxscore／色塊畫切換 80 欄原色全寬檢視；推文送出立即顯示並同步 PTT 即時輪詢、15 秒 Live 追文與推文 ID 快捷選單。</span><span lang="en">Auto-detected 80-column ANSI board mode for boxscores &amp; ANSI art, instant optimistic push + live poll hydration, 15s Live mode, and ID action sheet.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg></div>
+            <h3><span lang="zh-TW">80 欄 ANSI 看板模式（Boxscore 不折行）</span><span lang="en">80-Col ANSI Board Mode (No Wrapped Boxscores)</span></h3>
+            <p><span lang="zh-TW">自動偵測 NBA 計分板、賽程表與 ANSI 色塊畫，一鍵切換 80 欄原色全寬檢視；手機橫向比例完整呈現、絕不亂折行也不裁切。</span><span lang="en">Auto-detects NBA boxscores, schedules, and ANSI art for one-tap 80-column full-width rendering with authentic colors and zero awkward line wrapping on mobile.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--indigo)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
-            <h3><span lang="zh-TW">全站看板搜尋、集中相冊與 #AID 直達</span><span lang="en">Full-Site Search, Album &amp; #AID Jump</span></h3>
-            <p><span lang="zh-TW">任一頁皆可搜尋 280+ 全站看板索引並即時驗證看板；整合本文與推文相冊燈箱、100 篇閱讀紀錄與 <code>#AID</code>／網址一鍵直達。</span><span lang="en">Search 280+ boards + live PTT verification from any tab, unified zoomable image lightbox, 100-item history, and instant #AID / URL jump.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></div>
+            <h3><span lang="zh-TW">Mobile-First 原生手勢與三主題</span><span lang="en">Mobile-First Gestures &amp; 3 Themes</span></h3>
+            <p><span lang="zh-TW">左右滑動流暢切換分頁（熱門／看板）、下拉自動同步最愛、右滑返回、長按快捷選單與 iOS 動態字級；深邃暗黑、純黑 OLED 與 WCAG 高對比淺色隨心切換。</span><span lang="en">Swipe left/right across tabs, pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.</span></p>
           </div>
+        </div>
 
-          <div class="feat" style="--c:var(--rose)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg></div>
-            <h3><span lang="zh-TW">看板發文、文章回文與 PTT 站內信</span><span lang="en">Post, Reply &amp; Native Mailbox</span></h3>
-            <p><span lang="zh-TW">支援分類發文與引文回文（自動保存本機草稿），並內建完整 PTT 站內信箱，可直接閱讀、回覆、寫信與刪信。</span><span lang="en">Compose board posts &amp; replies with auto-saved drafts, plus a full cached PTT Mailbox for reading, replying, sending, and deleting mail.</span></p>
+        <div class="everyday-box">
+          <div class="everyday-head">
+            <h3><span lang="zh-TW">完整 PTT 日常功能一覽</span><span lang="en">Complete Everyday PTT Toolkit</span></h3>
+            <p><span lang="zh-TW">習慣用的基礎功能一樣不缺</span><span lang="en">All the everyday essentials, built in cleanly</span></p>
           </div>
-
-          <div class="feat" style="--c:var(--emerald)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
-            <h3><span lang="zh-TW">行動手勢、iOS 動態字級與高對比三主題</span><span lang="en">Mobile Gestures &amp; 3 Themes</span></h3>
-            <p><span lang="zh-TW">下拉更新、右滑返回、Android 返回鍵防誤退、iPhone 動態字級；深邃暗黑 / 純黑 OLED / WCAG 高對比淺色隨心切換。</span><span lang="en">Pull-to-refresh, swipe-right back, Android non-exit back stack, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.</span></p>
-          </div>
+          <ul class="everyday-list">
+            <li><span lang="zh-TW">推／噓／→ 即時推文與自動分段</span><span lang="en">Live pushes &amp; auto-split</span></li>
+            <li><span lang="zh-TW">分類發文、引文回文、草稿與刪文</span><span lang="en">Post, reply, drafts &amp; delete</span></li>
+            <li><span lang="zh-TW">PTT 站內信收發與管理</span><span lang="en">PTT Mailbox</span></li>
+            <li><span lang="zh-TW">我的最愛自動同步與雙向星號</span><span lang="en">Two-way synced favorites</span></li>
+            <li><span lang="zh-TW">全站看板／文章搜尋與 #AID 直達</span><span lang="en">Board/article search &amp; #AID jump</span></li>
+            <li><span lang="zh-TW">全站與最愛熱門文章（6h / 24h / 3天）</span><span lang="en">Hot feed (6h / 24h / 3d)</span></li>
+            <li><span lang="zh-TW">圖片自動預覽與集中相冊燈箱</span><span lang="en">Auto image previews &amp; lightbox</span></li>
+            <li><span lang="zh-TW">書籤、100 篇紀錄、同標題串與黑名單</span><span lang="en">Bookmarks, history, threads &amp; mute</span></li>
+          </ul>
         </div>
       </div>
     </section>
@@ -1157,10 +1205,10 @@
       <div class="wrap">
         <div class="center">
           <div class="eyebrow"><span lang="zh-TW">實機介面預覽</span><span lang="en">Real App Screenshots</span></div>
-          <h2><span lang="zh-TW">專為單手閱讀與平板雙欄打造的介面</span><span lang="en">Designed for One-Handed Reading &amp; Split-Pane</span></h2>
+          <h2><span lang="zh-TW">從 80 欄 NBA 計分板到日常閱讀，一眼看懂</span><span lang="en">From 80-Col NBA Boxscores to Everyday Reading</span></h2>
           <p class="sub">
-            <span lang="zh-TW">每一張截圖皆由自動化腳本直接擷取自真實 PTT 即時看板與文章，支援暗黑、OLED 純黑與日間淺色主題。</span>
-            <span lang="en">Captured live from real PTT boards across Dark and Light themes with zero mock placeholders.</span>
+            <span lang="zh-TW">直接擷取自真實 PTT 看板與文章，涵蓋 80 欄 ANSI 看板模式、熱門文章、最愛自動同步與高對比淺色主題。</span>
+            <span lang="en">Captured live from real PTT boards — including 80-col ANSI Board Mode, Hot Feed, auto-synced Favorites, and High-Contrast Light theme.</span>
           </p>
         </div>
 
@@ -1169,12 +1217,12 @@
             <div class="frame">
               <div>
                 <picture>
-                  <source srcset="./screenshots/mobile-boards.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-boards.png" alt="最愛與熱門看板" loading="lazy" />
+                  <source srcset="./screenshots/mobile-board-mode.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-board-mode.png" alt="MinPtt 80 欄 ANSI 看板模式（NBA Boxscore 計分板零折行）" loading="lazy" />
                 </picture>
               </div>
             </div>
-            <figcaption><span lang="zh-TW">看板、收藏與瀏覽紀錄</span><span lang="en">Boards, Bookmarks &amp; History</span></figcaption>
+            <figcaption><span lang="zh-TW">80 欄看板模式 · NBA 計分板零折行</span><span lang="en">80-Col Board Mode · NBA Boxscore</span></figcaption>
           </figure>
           <figure>
             <div class="frame">
@@ -1185,7 +1233,18 @@
                 </picture>
               </div>
             </div>
-            <figcaption><span lang="zh-TW">熱門文章與縮圖快篩</span><span lang="en">Hot Articles &amp; Time Filter</span></figcaption>
+            <figcaption><span lang="zh-TW">熱門文章與左右滑動切換</span><span lang="en">Hot Feed &amp; Swipe Tabs</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-boards.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-boards.png" alt="最愛自動同步與看板紀錄" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">最愛自動同步與看板紀錄</span><span lang="en">Auto-Synced Favorites &amp; Boards</span></figcaption>
           </figure>
           <figure>
             <div class="frame light-frame">
@@ -1196,18 +1255,7 @@
                 </picture>
               </div>
             </div>
-            <figcaption><span lang="zh-TW">日間淺色閱讀與推文</span><span lang="en">Daytime Light Reader</span></figcaption>
-          </figure>
-          <figure>
-            <div class="frame">
-              <div>
-                <picture>
-                  <source srcset="./screenshots/mobile-reader-dark.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-reader-dark.png" alt="深色閱讀器與快速推文欄" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption><span lang="zh-TW">夜間閱讀與快速推文</span><span lang="en">Dark Reader &amp; Quick Push</span></figcaption>
+            <figcaption><span lang="zh-TW">日間高對比淺色閱讀與推文</span><span lang="en">High-Contrast Light Reader</span></figcaption>
           </figure>
         </div>
       </div>

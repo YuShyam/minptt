@@ -4,14 +4,17 @@
 // local Chrome/Chromium and encodes WebP via `cwebp` (or `ffmpeg` fallback).
 //
 // Outputs:
-//   - site/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark}.webp
-//   - docs/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark}.png
+//   - site/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,mobile-board-mode}.webp
+//   - site/screenshots/mobile-board-mode.png
+//   - docs/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,mobile-board-mode}.png
 //   - docs/screenshots/readme-{hero,mobile}.png
 //   - site/og-image.png
 //
 // Usage:
 //   node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs
 //   node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs --skip-build
+//   node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs --board Soft_Job --article M.1797814677.A.688
+//   node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs --auto
 //   node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs --dry-run
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -35,6 +38,18 @@ const SITE_SHOTS_DIR = join(REPO_ROOT, 'site/screenshots');
 const DOCS_SHOTS_DIR = join(REPO_ROOT, 'docs/screenshots');
 const SITE_DIR = join(REPO_ROOT, 'site');
 
+// Deterministic evergreen showcase articles so every screenshot run renders
+// clean, text-rich Chinese content and a crisp 80-column ANSI NBA boxscore.
+const DEFAULT_SHOWCASE_BOARD = 'Soft_Job';
+const DEFAULT_SHOWCASE_ARTICLE = 'M.1797814677.A.688'; // #1hA7cLQ8 [請益] 如何讓AI撰寫的程式符合內部規範
+const DEFAULT_BOARD_MODE_BOARD = 'NBA';
+const DEFAULT_BOARD_MODE_ARTICLE = 'M.1798265140.A.C62'; // #1hBraqnY [BOX ] Nuggets 116:108 Warriors
+const DEFAULT_BOARD_MODE_META = {
+  title: '[BOX ] Nuggets 116:108 Warriors',
+  author: 'jason911152',
+  date: '12/26',
+};
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.png': 'image/png',
@@ -49,16 +64,33 @@ function parseArgs(argv) {
     chrome: process.env.CHROME_PATH || null,
     quality: 86,
     dryRun: false,
-    board: 'C_Chat',
+    auto: false,
+    board: DEFAULT_SHOWCASE_BOARD,
+    boardExplicit: false,
+    article: DEFAULT_SHOWCASE_ARTICLE,
+    articleExplicit: false,
+    nbaBoard: DEFAULT_BOARD_MODE_BOARD,
+    nbaArticle: DEFAULT_BOARD_MODE_ARTICLE,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--skip-build') opts.skipBuild = true;
     else if (a === '--no-readme') opts.noReadme = true;
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--auto') opts.auto = true;
     else if (a === '--chrome' && i + 1 < argv.length) opts.chrome = argv[++i];
     else if (a === '--quality' && i + 1 < argv.length) opts.quality = Number(argv[++i]) || 86;
-    else if (a === '--board' && i + 1 < argv.length) opts.board = argv[++i];
+    else if (a === '--board' && i + 1 < argv.length) {
+      opts.board = argv[++i];
+      opts.boardExplicit = true;
+    } else if (a === '--article' && i + 1 < argv.length) {
+      opts.article = argv[++i];
+      opts.articleExplicit = true;
+    } else if (a === '--nba-board' && i + 1 < argv.length) {
+      opts.nbaBoard = argv[++i];
+    } else if (a === '--nba-article' && i + 1 < argv.length) {
+      opts.nbaArticle = argv[++i];
+    }
   }
   return opts;
 }
@@ -289,33 +321,89 @@ async function screenshotPng(cdp) {
 }
 
 async function pickRichArticle(port, board) {
-  const boardsToTry = [board, 'Stock', 'Gossiping', 'Baseball'];
+  const boardsToTry = Array.from(new Set([board, 'Soft_Job', 'iOS', 'Tech_Job', 'Stock', 'Baseball']));
   for (const b of boardsToTry) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/boards/${encodeURIComponent(b)}/articles?over18=1`);
       const data = await res.json();
       const candidates = (data.articles || [])
-        .filter((a) => !a.isDeleted && a.pushScore >= 15)
+        .filter((a) => !a.isDeleted && !a.isPinned && a.pushScore >= 15)
         .sort((a, b2) => b2.pushScore - a.pushScore)
-        .slice(0, 10);
+        .slice(0, 12);
 
-      let bestWithPushes = null;
+      let fallbackWithPushes = null;
       for (const cand of candidates) {
         const r = await fetch(
           `http://127.0.0.1:${port}/api/boards/${encodeURIComponent(b)}/articles/${encodeURIComponent(cand.id)}?over18=1`,
         );
+        if (!r.ok) continue;
         const art = await r.json();
-        if ((art.pushes?.length || 0) >= 15 && (art.media?.length || 0) > 0) {
-          return { board: b, id: cand.id, title: art.title };
+        const nonMetaLines = (art.lines || []).filter((l) => !l.isMeta && !l.isSignature && !l.isQuote);
+        const bodyChars = nonMetaLines
+          .map((l) => (l.segments || []).filter((s) => s.type === 'text').map((s) => s.text).join(''))
+          .join('')
+          .replace(/\s+/g, '').length;
+        const firstImgLine = nonMetaLines.findIndex((l) => (l.segments || []).some((s) => s.type === 'image'));
+        if ((art.pushes?.length || 0) >= 20 && bodyChars >= 220 && (firstImgLine === -1 || firstImgLine >= 10)) {
+          return { board: b, id: cand.id, title: art.title || cand.title, aid: art.aid || cand.aid };
         }
-        if ((art.pushes?.length || 0) >= 15 && !bestWithPushes) {
-          bestWithPushes = { board: b, id: cand.id, title: art.title };
+        if ((art.pushes?.length || 0) >= 15 && bodyChars >= 120 && !fallbackWithPushes) {
+          fallbackWithPushes = { board: b, id: cand.id, title: art.title || cand.title, aid: art.aid || cand.aid };
         }
       }
-      if (bestWithPushes) return bestWithPushes;
+      if (fallbackWithPushes) return fallbackWithPushes;
     } catch {}
   }
-  throw new Error('Could not find a live article with pushes for showcase screenshots');
+  throw new Error('Could not find a live text-rich article with pushes for showcase screenshots');
+}
+
+async function resolveShowcaseArticle(port, opts) {
+  const usePinned = !opts.auto && (opts.articleExplicit || !opts.boardExplicit || opts.board === DEFAULT_SHOWCASE_BOARD);
+  if (usePinned && opts.article) {
+    try {
+      const r = await fetch(
+        `http://127.0.0.1:${port}/api/boards/${encodeURIComponent(opts.board)}/articles/${encodeURIComponent(opts.article)}?over18=1`,
+      );
+      if (r.ok) {
+        const art = await r.json();
+        if ((art.lines?.length || 0) > 0 && (art.pushes?.length || 0) > 0) {
+          return {
+            board: opts.board,
+            id: opts.article,
+            title: art.title || opts.article,
+            aid: art.aid || '',
+            pinned: true,
+          };
+        }
+      }
+      console.warn(`Pinned showcase article ${opts.board}/${opts.article} unavailable; falling back to live selection.`);
+    } catch (err) {
+      console.warn(`Failed to fetch pinned showcase article ${opts.board}/${opts.article}: ${err.message}`);
+    }
+  }
+  return pickRichArticle(port, opts.board);
+}
+
+async function resolveBoardModeArticle(port, opts) {
+  const board = opts.nbaBoard;
+  const id = opts.nbaArticle;
+  const r = await fetch(
+    `http://127.0.0.1:${port}/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(id)}?over18=1`,
+  );
+  if (!r.ok) {
+    throw new Error(`Failed to fetch NBA Board Mode article ${board}/${id}: HTTP ${r.status}`);
+  }
+  const art = await r.json();
+  const isDefaultPinned = board === DEFAULT_BOARD_MODE_BOARD && id === DEFAULT_BOARD_MODE_ARTICLE;
+  return {
+    board,
+    id,
+    aid: art.aid || '',
+    title: art.title || (isDefaultPinned ? DEFAULT_BOARD_MODE_META.title : `[BOX] ${board} Boxscore`),
+    author: art.author || (isDefaultPinned ? DEFAULT_BOARD_MODE_META.author : ''),
+    date: isDefaultPinned ? DEFAULT_BOARD_MODE_META.date : '',
+    hasAnsiArt: Boolean(art.hasAnsiArt),
+  };
 }
 
 function buildHeroCompositeHtml(desktopImg, phoneImg) {
@@ -427,12 +515,13 @@ function buildHeroCompositeHtml(desktopImg, phoneImg) {
 </html>`;
 }
 
-function buildMobileCompositeHtml(img1, img2, img3, img4) {
+function buildMobileCompositeHtml(img1, img2, img3, img4, img5) {
   const cols = [
-    { src: img1, bg: '#0b0f17', elevated: false, dot: '#34d399', title: '看板與紀錄', sub: '最愛排序 · #AID 直達' },
-    { src: img2, bg: '#0b0f17', elevated: true, dot: '#22d3ee', title: '熱門文章', sub: '6h/24h/3天 · 即時縮圖' },
-    { src: img3, bg: '#f4f6fa', elevated: true, dot: '#fbbf24', title: '高對比淺色', sub: '日間舒適 · 推文直達底' },
-    { src: img4, bg: '#0b0f17', elevated: false, dot: '#818cf8', title: '夜間閱讀', sub: '集中相冊 · 分段推文' },
+    { src: img1, bg: '#0b0f17', lift: 0, dot: '#34d399', title: '看板與紀錄', sub: '最愛同步 · #AID 直達' },
+    { src: img2, bg: '#0b0f17', lift: -8, dot: '#22d3ee', title: '熱門文章', sub: '6h/24h/3天 · 即時縮圖' },
+    { src: img3, bg: '#f4f6fa', lift: -14, dot: '#fbbf24', title: '高對比淺色', sub: '日間舒適 · 推文直達底' },
+    { src: img4, bg: '#0b0f17', lift: -8, dot: '#818cf8', title: '夜間閱讀', sub: '純淨排版 · 即時推文' },
+    { src: img5, bg: '#0b0f17', lift: 0, dot: '#fb7185', title: '80 欄看板模式', sub: 'NBA 計分板 · 零折行' },
   ];
   return `<!doctype html>
 <html>
@@ -440,41 +529,40 @@ function buildMobileCompositeHtml(img1, img2, img3, img4) {
 <meta charset="utf-8" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 960px; height: 500px; overflow: hidden; background: transparent; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang TC', sans-serif; }
+  html, body { width: 1120px; height: 516px; overflow: hidden; background: transparent; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang TC', sans-serif; }
   .canvas {
-    width: 960px;
-    height: 500px;
+    width: 1120px;
+    height: 516px;
     border-radius: 18px;
     overflow: hidden;
     background:
-      radial-gradient(420px 260px at 14% 15%, rgba(16, 185, 129, 0.20), transparent 70%),
-      radial-gradient(380px 260px at 42% 85%, rgba(34, 211, 238, 0.14), transparent 72%),
-      radial-gradient(380px 260px at 68% 18%, rgba(251, 191, 36, 0.12), transparent 72%),
-      radial-gradient(400px 260px at 90% 80%, rgba(129, 140, 248, 0.16), transparent 70%),
+      radial-gradient(420px 260px at 12% 15%, rgba(16, 185, 129, 0.20), transparent 70%),
+      radial-gradient(380px 260px at 36% 85%, rgba(34, 211, 238, 0.14), transparent 72%),
+      radial-gradient(380px 260px at 64% 18%, rgba(251, 191, 36, 0.12), transparent 72%),
+      radial-gradient(400px 260px at 90% 80%, rgba(251, 113, 133, 0.16), transparent 70%),
       #09090b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 20px;
-    padding: 18px 28px;
+    gap: 18px;
+    padding: 26px 26px 14px;
   }
   .col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
-  .col.elevated { transform: translateY(-10px); }
   .phone {
-    width: 196px;
+    width: 194px;
     padding: 6px;
     border-radius: 28px;
     background: linear-gradient(155deg, #27272a, #18181b);
     border: 1px solid rgba(255, 255, 255, 0.15);
     box-shadow: 0 22px 50px rgba(0, 0, 0, 0.72);
   }
-  .screen { position: relative; border-radius: 22px; overflow: hidden; aspect-ratio: 414 / 810; }
+  .screen { position: relative; border-radius: 22px; overflow: hidden; }
   .island {
     position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
-    width: 48px; height: 10px; border-radius: 999px; background: #000; z-index: 2;
+    width: 46px; height: 10px; border-radius: 999px; background: #000; z-index: 2;
   }
-  .screen img { width: 100%; height: 100%; object-fit: cover; object-position: top; padding-top: 12px; display: block; }
+  .screen img { width: 100%; height: auto; padding-top: 12px; display: block; }
   .cap { text-align: center; }
   .cap-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #f4f4f5; }
   .cap-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
@@ -486,7 +574,7 @@ function buildMobileCompositeHtml(img1, img2, img3, img4) {
     ${cols
       .map(
         (c) => `
-      <div class="col ${c.elevated ? 'elevated' : ''}">
+      <div class="col" style="transform:translateY(${c.lift}px)">
         <div class="phone">
           <div class="screen" style="background:${c.bg}">
             <div class="island"></div>
@@ -559,7 +647,7 @@ function buildOgImageHtml(iconDataUrl, desktopImg, phoneImg) {
       <div class="tags">
         <span class="tag">iOS IPA (Sideloadly)</span>
         <span class="tag">Android APK</span>
-        <span class="tag">不斷線閱讀 &amp; 站內信</span>
+        <span class="tag">80 欄 ANSI 看板模式</span>
         <span class="tag">開源免費</span>
       </div>
     </div>
@@ -624,8 +712,15 @@ async function main() {
     const { server: cSrv, port: composerPort } = await startComposerServer(tempAssetsDir);
     composerServer = cSrv;
 
-    const picked = await pickRichArticle(appPort, opts.board);
-    console.log(`Selected live showcase article: ${picked.board}/${picked.id} (${picked.title})`);
+    const picked = await resolveShowcaseArticle(appPort, opts);
+    console.log(
+      `Selected showcase article (${picked.pinned ? 'pinned' : 'live'}): ${picked.board}/${picked.id} ${picked.aid ? `(${picked.aid}) ` : ''}— ${picked.title}`,
+    );
+
+    const boardModePicked = await resolveBoardModeArticle(appPort, opts);
+    console.log(
+      `Selected Board Mode article: ${boardModePicked.board}/${boardModePicked.id} ${boardModePicked.aid ? `(${boardModePicked.aid}) ` : ''}— ${boardModePicked.title}`,
+    );
 
     const chrome = await launchHeadlessChrome(chromeBin, chromeUserDir);
     chromeProc = chrome.proc;
@@ -639,23 +734,28 @@ async function main() {
     await cdp.send('Runtime.enable');
     await cdp.send('Emulation.setScrollbarsHidden', { hidden: true });
 
-    const saveShot = (name, pngBuf) => {
+    const saveShot = (name, pngBuf, { copyPngToSite = false } = {}) => {
       const tmpPng = join(tempAssetsDir, `${name}.png`);
       writeFileSync(tmpPng, pngBuf);
       writeFileSync(join(DOCS_SHOTS_DIR, `${name}.png`), pngBuf);
+      if (copyPngToSite) {
+        writeFileSync(join(SITE_SHOTS_DIR, `${name}.png`), pngBuf);
+      }
       const webpPath = join(SITE_SHOTS_DIR, `${name}.webp`);
       encodeWebp(encoder, tmpPng, webpPath, opts.quality);
-      console.log(`  ✓ ${name} (WebP ${(statSync(webpPath).size / 1024).toFixed(1)} KB)`);
+      console.log(
+        `  ✓ ${name} (WebP ${(statSync(webpPath).size / 1024).toFixed(1)} KB${copyPngToSite ? ' + site PNG' : ''})`,
+      );
     };
 
-    const primeState = async (theme) => {
+    const primeState = async (theme, extraHistory = []) => {
       await evalJs(
         cdp,
         `(() => {
           localStorage.setItem('minptt_state_v1', JSON.stringify({
-            favorites: ['Gossiping','C_Chat','Stock','Tech_Job','Lifeismoney','NBA','Baseball','iOS','MobileComm','Beauty','Soft_Job'],
+            favorites: ['Gossiping','C_Chat','Stock','Soft_Job','Tech_Job','Lifeismoney','NBA','Baseball','iOS','MobileComm','Beauty'],
             bookmarks: [],
-            history: [],
+            history: ${JSON.stringify(extraHistory)},
             readIds: {},
             lastReadFloors: {},
             blockedAuthors: [],
@@ -673,16 +773,17 @@ async function main() {
       );
     };
 
-    const openFreshUrl = async (targetUrl, theme = 'dark') => {
+    const openFreshUrl = async (targetUrl, theme = 'dark', extraHistory = []) => {
       // Navigate to a static same-origin asset first so any previous React page flushes
       // its `pagehide` localStorage write BEFORE we prime fresh state.
       await cdp.send('Page.navigate', { url: `http://127.0.0.1:${appPort}/favicon.svg` });
       await waitUntil(cdp, `location.pathname.endsWith('/favicon.svg') && document.readyState === 'complete'`, 8_000);
-      await primeState(theme);
+      await primeState(theme, extraHistory);
       await cdp.send('Page.navigate', { url: targetUrl });
     };
 
     const articleUrl = `http://127.0.0.1:${appPort}/#/${encodeURIComponent(picked.board)}/${encodeURIComponent(picked.id)}`;
+    const boardModeUrl = `http://127.0.0.1:${appPort}/#/${encodeURIComponent(boardModePicked.board)}/${encodeURIComponent(boardModePicked.id)}`;
     const hotUrl = `http://127.0.0.1:${appPort}/#/_hot`;
 
     console.log('\n[3/4] Capturing live MinPtt Desktop & Mobile (Dark + High-Contrast Light) screenshots...');
@@ -771,6 +872,69 @@ async function main() {
     await sleep(550);
     saveShot('mobile-reader-light', await screenshotPng(cdp));
 
+    // 7. Mobile NBA Boxscore 80-Column ANSI Board Mode (414x810 @ 2x, Dark)
+    await openFreshUrl(boardModeUrl, 'dark', [
+      {
+        id: boardModePicked.id,
+        board: boardModePicked.board,
+        title: boardModePicked.title,
+        author: boardModePicked.author,
+        date: boardModePicked.date,
+        visitedAt: Date.now(),
+      },
+    ]);
+    await waitUntil(
+      cdp,
+      `!document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0`,
+      15_000,
+    );
+    // Ensure 80-col ANSI Board Mode is toggled ON (auto-enabled on ANSI art, or clicked explicitly)
+    const alreadyInBoardMode = await evalJs(cdp, `Boolean(document.querySelector('.ptt-board-mode'))`);
+    if (!alreadyInBoardMode) {
+      await evalJs(
+        cdp,
+        `(() => {
+          const direct = Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('切換看板模式'));
+          if (direct) { direct.click(); return true; }
+          const moreBtn = document.querySelector('button[aria-label="更多功能"]');
+          moreBtn?.click();
+          return false;
+        })()`,
+      );
+      await sleep(250);
+      await evalJs(
+        cdp,
+        `(() => {
+          if (document.querySelector('.ptt-board-mode')) return true;
+          const menuBtn = Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes('看板模式'));
+          menuBtn?.click();
+          return Boolean(menuBtn);
+        })()`,
+      );
+    }
+    await waitUntil(cdp, `document.querySelectorAll('.ptt-board-mode .ptt-board-mode-line').length >= 20`, 10_000);
+    await sleep(450);
+    const boardModeMetrics = await evalJs(
+      cdp,
+      `(() => {
+        const box = document.querySelector('.ptt-board-mode');
+        const content = document.querySelector('.ptt-board-mode-content');
+        const lines = Array.from(document.querySelectorAll('.ptt-board-mode-line'));
+        const fs = content ? parseFloat(getComputedStyle(content).fontSize) : 0;
+        const maxLineHeight = lines.reduce((m, el) => Math.max(m, el.getBoundingClientRect().height), 0);
+        return {
+          lines: lines.length,
+          fontSize: Number(fs.toFixed(2)),
+          maxLineHeight: Number(maxLineHeight.toFixed(2)),
+          wrappedLines: lines.filter(el => el.getBoundingClientRect().height > fs * 1.65).length,
+          boxWidth: box ? Math.round(box.clientWidth) : 0,
+          contentWidth: content ? Math.round(content.scrollWidth) : 0,
+        };
+      })()`,
+    );
+    console.log('  ↳ Board Mode metrics:', JSON.stringify(boardModeMetrics));
+    saveShot('mobile-board-mode', await screenshotPng(cdp), { copyPngToSite: true });
+
     if (!opts.noReadme) {
       console.log('\n[4/4] Composing framed README showcase mockups & OG social card...');
       const iconB64 = readFileSync(join(REPO_ROOT, 'public/icons/icon-192.png')).toString('base64');
@@ -801,9 +965,10 @@ async function main() {
           `http://127.0.0.1:${composerPort}/mobile-list.png`,
           `http://127.0.0.1:${composerPort}/mobile-reader-light.png`,
           `http://127.0.0.1:${composerPort}/mobile-reader-dark.png`,
+          `http://127.0.0.1:${composerPort}/mobile-board-mode.png`,
         ),
-        960,
-        500,
+        1120,
+        516,
         join(DOCS_SHOTS_DIR, 'readme-mobile.png'),
         2,
       );

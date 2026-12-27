@@ -26,7 +26,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt Mobile App Showcase" width="100%" />
+  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt Mobile App Showcase (Boards, Hot Feed, Light Reader, Dark Reader, 80-Col NBA Board Mode)" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/mobile-board-mode.png" alt="MinPtt 80-Column ANSI Board Mode (NBA Boxscore with zero line wrapping)" width="320" />
+  <br />
+  <sub><b>80-Column ANSI Board Mode</b> · Auto-detects NBA boxscores &amp; ANSI art for full-width, zero-wrap viewing on mobile</sub>
 </p>
 
 ---
@@ -68,13 +74,12 @@ In the AI era, there still wasn't an open-source, ad-free PTT app — so I built
 
 ## Highlights
 
-- **Ultra-Stable Connection (No Elevator / Wi-Fi ↔ 5G Disconnects):** Browsing boards, reading articles, and real-time push updates run over stateless HTTPS — no fragile BBS long-connection means zero "disconnected" popups in elevators, during Wi-Fi ↔ 5G switches, or when switching apps. Interactive actions (push, post, delete, mail, favorites sync) use on-demand `wss://ws.ptt.cc/bbs` with heartbeat keepalive, OS Keychain / AndroidKeyStore encrypted silent auto-login, and background auto-reconnect that automatically preserves other active sessions (never kicking your desktop login offline).
-- **Seamless Favorites Auto-Sync & Swipe Tabs:** Multi-page PTT favorites auto-sync seamlessly on login and pull-to-refresh with two-way star toggle sync; swipe horizontally across mobile tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`).
-- **Hot Articles Feed:** Client-side aggregation across top & favorite boards with `6h / 24h / 3d` instant filtering, right-side thumbnail previews, and SWR instant cold-start caching.
-- **Full-Site Board Search & `#AID` Direct Jump:** Search across favorites, live hot boards, a curated 280+ board directory, and live `www.ptt.cc` verification from any board tab, plus 100-item reading history and instant `#AID` / PTT URL jumping.
-- **Modern Reader, 80-Col ANSI Board Mode & Instant Pushes:** Streamlined 3-button header, auto-detected **80-column ANSI Board Mode** (full-width edge-to-edge NBA boxscores & ANSI art with authentic fg/bg colors), unified body + push lightbox, **instant optimistic push + real-time `/poll` hydration**, 15s Live refresh mode, Jump-to-Latest pushes, auto-split long comments, and Push User Bottom Sheet.
-- **Full PTT Interactivity:** Board posting & article replying with auto-saved drafts and **instant 0ms optimistic post visibility**, long-press / right-click **Article Action Sheet** (bookmark, thread search, author search, share, block, and 2-step confirmed **delete own article** in both list and reader), plus a full PTT Mailbox (inbox, read, reply, compose, delete) and favorites sync.
-- **Mobile-First Polish & Transparent Privacy:** Pull-to-refresh, swipe-right back, Android non-exit back stack, iOS Dynamic Type scaling, and Dark / OLED / High-Contrast Light themes. Cookieless anonymous usage statistics (version, platform, and coarse reliability codes via Umami with automatic `mp-edge` fallback — zero PII) can be opted out anytime in Settings. Includes full unit/contract tests (`npm run test`) and live Test-board BBS E2E (`npm run test:live`).
+- **100% Open Source & Ad-Free:** Clean MIT-licensed UI with zero ads or commercial trackers. Credentials stay encrypted locally in Apple Keychain / AndroidKeyStore (opt-out cookieless anonymous aggregate telemetry in Settings, zero PII).
+- **Ultra-Stable Connection (No Elevator / Wi-Fi ↔ 5G Disconnects):** Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi ↔ 5G handoffs, or app switches. Interactive actions use on-demand `wss://ws.ptt.cc/bbs` with heartbeat keepalive and silent background reconnect that preserves other active logins (never kicking your desktop session offline).
+- **80-Column ANSI Board Mode:** Auto-detects NBA boxscores, schedules, and ANSI art for one-tap 80-column full-width rendering with authentic colors and zero awkward line wrapping on mobile.
+- **Mobile-First Gestures & 3 Themes:** Horizontal swipe across tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`), pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.
+
+> **Complete Everyday PTT Toolkit:** Live pushes with auto-split & 15s Live mode · Board posting, replies with auto-saved drafts & 2-step delete · Full PTT Mailbox · Multi-page auto-synced PTT favorites & two-way star toggle · 280+ full-site board search & `#AID`/URL jump · Hot articles feed (`6h / 24h / 3d`) · Auto image previews & unified lightbox · Bookmarks, 100-item reading history, thread view & mute list.
 
 ## License
 
