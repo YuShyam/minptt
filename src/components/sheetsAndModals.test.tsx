@@ -23,6 +23,15 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   disconnect: vi.fn<(...args: unknown[]) => void>(),
   deleteArticle: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  postArticle: vi.fn<(opts: { board: string; category?: string; title: string; body: string }) => Promise<{ aid: string; articleId: string }>>(
+    async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' }),
+  ),
+  replyArticle: vi.fn<(opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) => Promise<{ aid: string; articleId: string }>>(
+    async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' }),
+  ),
+  getNativeDeviceInfo: vi.fn<() => Promise<{ platform: 'ios' | 'android'; model: string } | null>>(
+    async () => null,
+  ),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -59,8 +68,10 @@ vi.mock('../bbs/session', () => ({
     login: (...args: unknown[]) => mocks.login(...args),
     disconnect: (...args: unknown[]) => mocks.disconnect(...args),
     deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
-    postArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
-    replyArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
+    postArticle: (opts: { board: string; category?: string; title: string; body: string }) =>
+      mocks.postArticle(opts),
+    replyArticle: (opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) =>
+      mocks.replyArticle(opts),
     pushArticle: vi.fn(async () => 1),
     tryAutoLogin: vi.fn(async () => false),
     handleAppResume: vi.fn(async () => {}),
@@ -77,10 +88,13 @@ vi.mock('../native/pttNative', async () => {
   return {
     ...actual,
     isNativeApp: () => false,
+    getNativeDeviceInfo: () => mocks.getNativeDeviceInfo(),
     shareArticleNative: vi.fn(async () => 'copied'),
     openExternalUrl: vi.fn(async () => {}),
   };
 });
+
+import { resetDeviceSignatureCacheForTests } from '../lib/deviceSignature';
 
 import { AppStoreProvider, useAppStore } from '../store/useAppStore';
 import { ArticleList } from './Articles/ArticleList';
@@ -263,6 +277,13 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     ];
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+    mocks.postArticle.mockReset();
+    mocks.postArticle.mockResolvedValue({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
+    mocks.replyArticle.mockReset();
+    mocks.replyArticle.mockResolvedValue({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
+    mocks.getNativeDeviceInfo.mockReset();
+    mocks.getNativeDeviceInfo.mockResolvedValue(null);
+    resetDeviceSignatureCacheForTests();
   });
 
   afterEach(() => {
@@ -799,5 +820,234 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     unmount();
+  });
+
+  it('SettingsPanel renders 發文附上裝置簽名檔 toggle with live signature preview and toggles appendPostSignature', async () => {
+    mocks.getNativeDeviceInfo.mockResolvedValue({
+      platform: 'ios',
+      model: 'iPhone 17 Pro Max',
+    });
+
+    const { container, unmount } = renderWithStore(
+      <SettingsPanel open asModal onClose={() => {}} />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="個人化設定"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('發文附上裝置簽名檔');
+    expect(dialog.textContent).toContain('Sent from MinPtt on my iPhone 17 Pro Max');
+
+    const sigSwitch = dialog.querySelector(
+      'button[role="switch"][aria-label="發文附上裝置簽名檔"]',
+    ) as HTMLButtonElement;
+    expect(sigSwitch).not.toBeNull();
+    expect(sigSwitch.getAttribute('aria-checked')).toBe('true');
+
+    // Toggle off
+    act(() => sigSwitch.click());
+    expect(sigSwitch.getAttribute('aria-checked')).toBe('false');
+
+    // Toggle back on
+    act(() => sigSwitch.click());
+    expect(sigSwitch.getAttribute('aria-checked')).toBe('true');
+
+    unmount();
+  });
+
+  it('PostComposerModal appends device signature on new post & reply, keeps drafts clean, and respects per-post omit & global off setting', async () => {
+    mocks.getNativeDeviceInfo.mockResolvedValue({
+      platform: 'ios',
+      model: 'iPhone 17 Pro Max',
+    });
+
+    // 1. New post with default enabled setting: appends signature on submit & never pollutes saved draft
+    const onClose = vi.fn();
+    const onPublished = vi.fn();
+    const first = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialog1 = first.container.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog1.textContent).toContain('Sent from MinPtt on my iPhone 17 Pro Max');
+    expect(dialog1.textContent).toContain('附上簽名檔');
+
+    const titleInput1 = dialog1.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa1 = dialog1.querySelector('textarea') as HTMLTextAreaElement;
+    const form1 = dialog1.querySelector('form') as HTMLFormElement;
+    act(() => {
+      setNativeInputValue(titleInput1, '新文測試');
+      setNativeInputValue(bodyTa1, '這是內文\n');
+      vi.advanceTimersByTime(350);
+    });
+
+    // Draft must contain raw user text only (no auto-appended signature)
+    const savedDraft = JSON.parse(window.localStorage.getItem('minptt_draft_post_test') || '{}');
+    expect(savedDraft.body).toBe('這是內文\n');
+    expect(savedDraft.body).not.toContain('Sent from MinPtt');
+
+    await act(async () => {
+      form1.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.postArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.postArticle.mock.calls[0]?.[0].body).toBe(
+      '這是內文\n\n-----\nSent from MinPtt on my iPhone 17 Pro Max',
+    );
+    first.unmount();
+
+    // 2. Reply mode also appends signature when enabled
+    const second = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'reply', board: 'Test', aid: '#1Kcjcttm', originalTitle: '[討論] 原文標題' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dialog2 = second.container.querySelector('[role="dialog"]') as HTMLElement;
+    const bodyTa2 = dialog2.querySelector('textarea') as HTMLTextAreaElement;
+    const form2 = dialog2.querySelector('form') as HTMLFormElement;
+    act(() => setNativeInputValue(bodyTa2, '回文測試內容'));
+
+    await act(async () => {
+      form2.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.replyArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.replyArticle.mock.calls[0]?.[0].body).toBe(
+      '回文測試內容\n\n-----\nSent from MinPtt on my iPhone 17 Pro Max',
+    );
+    second.unmount();
+
+    // 3. Per-post omit pill suppresses signature for that submission only (and resets cleanly on reopen)
+    mocks.postArticle.mockClear();
+    const third = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dialog3 = third.container.querySelector('[role="dialog"]') as HTMLElement;
+    const omitBtn = Array.from(dialog3.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '附上簽名檔',
+    ) as HTMLButtonElement;
+    expect(omitBtn).toBeTruthy();
+    act(() => omitBtn.click());
+    expect(omitBtn.textContent?.trim()).toBe('本次省略');
+    expect(omitBtn.getAttribute('aria-pressed')).toBe('false');
+
+    const titleInput3 = dialog3.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa3 = dialog3.querySelector('textarea') as HTMLTextAreaElement;
+    const form3 = dialog3.querySelector('form') as HTMLFormElement;
+    act(() => {
+      setNativeInputValue(titleInput3, '不附簽名');
+      setNativeInputValue(bodyTa3, '純文字內文');
+    });
+
+    await act(async () => {
+      form3.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.postArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.postArticle.mock.calls[0]?.[0].body).toBe('純文字內文');
+
+    // Reopening the same mounted modal instance resets per-post toggle back to global default (true)
+    third.rerender(
+      <PostComposerModal
+        target={null}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+    third.rerender(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+    const reopenedDialog = third.container.querySelector('[role="dialog"]') as HTMLElement;
+    const reopenedPill = Array.from(reopenedDialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '附上簽名檔',
+    ) as HTMLButtonElement;
+    expect(reopenedPill).toBeTruthy();
+    expect(reopenedPill.getAttribute('aria-pressed')).toBe('true');
+    third.unmount();
+
+    // 4. Global setting appendPostSignature=false hides preview bar and omits signature on submit
+    mocks.postArticle.mockClear();
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { appendPostSignature: false } }),
+    );
+    const fourth = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={onPublished}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dialog4 = fourth.container.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog4.textContent).not.toContain('Sent from MinPtt');
+    expect(dialog4.textContent).not.toContain('附上簽名檔');
+
+    const titleInput4 = dialog4.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa4 = dialog4.querySelector('textarea') as HTMLTextAreaElement;
+    const form4 = dialog4.querySelector('form') as HTMLFormElement;
+    act(() => {
+      setNativeInputValue(titleInput4, '全域關閉測試');
+      setNativeInputValue(bodyTa4, '無簽名內文');
+    });
+
+    await act(async () => {
+      form4.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.postArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.postArticle.mock.calls[0]?.[0].body).toBe('無簽名內文');
+    fourth.unmount();
   });
 });

@@ -10,6 +10,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  PenSquare,
   Plus,
   RefreshCw,
   Server,
@@ -39,8 +40,12 @@ import {
   isAnalyticsOptedOut,
   setAnalyticsOptOut,
 } from '../../lib/analytics';
+import {
+  getCachedDeviceSignatureLine,
+  resolveDeviceSignatureLine,
+} from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.7';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.8';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -97,6 +102,9 @@ export function SettingsPanel({
     () => !analyticsDisabledByBuild && !isAnalyticsOptedOut(),
   );
   const [analyticsDetailsOpen, setAnalyticsDetailsOpen] = useState(false);
+  const [deviceSignatureLine, setDeviceSignatureLine] = useState(() =>
+    getCachedDeviceSignatureLine(),
+  );
 
   useEffect(() => {
     return () => {
@@ -109,6 +117,18 @@ export function SettingsPanel({
     if (!open) return;
     setAnalyticsEnabled(!analyticsDisabledByBuild && !isAnalyticsOptedOut());
   }, [open, analyticsDisabledByBuild]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setDeviceSignatureLine(getCachedDeviceSignatureLine());
+    void resolveDeviceSignatureLine().then((line) => {
+      if (active) setDeviceSignatureLine(line);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   React.useEffect(() => {
     if (!open || !asModal || !onClose) return;
@@ -380,6 +400,50 @@ export function SettingsPanel({
               </button>
             </div>
           ))}
+        </section>
+
+        {/* Post Signature Setting */}
+        <section className="space-y-2.5">
+          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <PenSquare className="h-3.5 w-3.5" />
+            發文設定
+          </h3>
+
+          <div
+            onClick={() => updateSettings({ appendPostSignature: !settings.appendPostSignature })}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                發文附上裝置簽名檔
+              </div>
+              <div
+                title={deviceSignatureLine}
+                className="font-mono-num mt-0.5 truncate text-[0.6875rem] leading-relaxed text-[var(--text-muted)]"
+              >
+                {deviceSignatureLine}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.appendPostSignature}
+              aria-label="發文附上裝置簽名檔"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateSettings({ appendPostSignature: !settings.appendPostSignature });
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                settings.appendPostSignature ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                  settings.appendPostSignature ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
         </section>
 
         {/* Blacklist Management */}

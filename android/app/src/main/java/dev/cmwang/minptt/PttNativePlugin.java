@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -415,6 +417,99 @@ public class PttNativePlugin extends Plugin {
                 call.reject("無法開啟分享視窗: " + ex.getMessage(), ex);
             }
         });
+    }
+
+    private static String normalizeManufacturerName(@Nullable String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        switch (trimmed.toLowerCase(Locale.ROOT)) {
+            case "google":
+                return "Google";
+            case "samsung":
+                return "Samsung";
+            case "sony":
+                return "Sony";
+            case "xiaomi":
+                return "Xiaomi";
+            case "redmi":
+                return "Redmi";
+            case "poco":
+                return "POCO";
+            case "asus":
+                return "ASUS";
+            case "oneplus":
+                return "OnePlus";
+            case "oppo":
+                return "OPPO";
+            case "vivo":
+                return "vivo";
+            case "iqoo":
+                return "iQOO";
+            case "realme":
+                return "realme";
+            case "nothing":
+                return "Nothing";
+            case "motorola":
+                return "Motorola";
+            case "htc":
+                return "HTC";
+            case "lg":
+            case "lge":
+                return "LG";
+            case "huawei":
+                return "HUAWEI";
+            case "honor":
+                return "HONOR";
+            case "sharp":
+                return "SHARP";
+            case "zte":
+                return "ZTE";
+            case "tcl":
+                return "TCL";
+            default:
+                return trimmed.substring(0, 1).toUpperCase(Locale.ROOT) + trimmed.substring(1);
+        }
+    }
+
+    private static boolean startsWithBrandToken(@NonNull String model, @NonNull String brand) {
+        if (brand.isEmpty()) return false;
+        String lowerModel = model.toLowerCase(Locale.ROOT);
+        String lowerBrand = brand.toLowerCase(Locale.ROOT);
+        if (!lowerModel.startsWith(lowerBrand)) return false;
+        if (lowerModel.length() == lowerBrand.length()) return true;
+        char next = lowerModel.charAt(lowerBrand.length());
+        return next == ' ' || next == '-' || next == '_';
+    }
+
+    private static String formatAndroidDisplayModel(@Nullable String rawManufacturer, @Nullable String rawModel) {
+        String brand = normalizeManufacturerName(rawManufacturer);
+        String model = rawModel != null ? rawModel.trim() : "";
+        if (model.isEmpty()) {
+            return brand.isEmpty() ? "Android" : brand;
+        }
+        if (brand.isEmpty()) {
+            return model;
+        }
+        String rawMfgTrimmed = rawManufacturer != null ? rawManufacturer.trim() : "";
+        if (startsWithBrandToken(model, brand)) {
+            return brand + model.substring(brand.length());
+        }
+        if (!rawMfgTrimmed.isEmpty() && startsWithBrandToken(model, rawMfgTrimmed)) {
+            return brand + model.substring(rawMfgTrimmed.length());
+        }
+        return brand + " " + model;
+    }
+
+    @PluginMethod
+    public void getDeviceInfo(PluginCall call) {
+        String rawManufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String displayModel = formatAndroidDisplayModel(rawManufacturer, Build.MODEL);
+        JSObject out = new JSObject();
+        out.put("platform", "android");
+        out.put("model", displayModel);
+        out.put("manufacturer", rawManufacturer);
+        call.resolve(out);
     }
 
     @PluginMethod

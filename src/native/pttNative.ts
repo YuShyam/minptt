@@ -37,6 +37,13 @@ export interface PttWsErrorEvent {
   message: string;
 }
 
+export interface NativeDeviceInfo {
+  platform: 'ios' | 'android';
+  model: string;
+  machineId?: string;
+  manufacturer?: string;
+}
+
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
   saveCredentials(options: { username: string; password: string }): Promise<void>;
@@ -44,6 +51,7 @@ export interface PttNativePluginInterface {
   clearCredentials(): Promise<void>;
   openBrowser(options: { url: string }): Promise<void>;
   share(options: { title?: string; text?: string; url?: string }): Promise<void>;
+  getDeviceInfo(): Promise<NativeDeviceInfo>;
   wsConnect(options: PttWsConnectOptions): Promise<void>;
   wsSend(options: { dataBase64: string }): Promise<void>;
   wsClose(): Promise<void>;
@@ -73,6 +81,34 @@ export function getNativePlatform(): 'ios' | 'android' | 'web' {
   const p = Capacitor.getPlatform();
   if (p === 'ios' || p === 'android') return p;
   return 'web';
+}
+
+/**
+ * Query native hardware device model info on iOS / Android.
+ * Returns null safely on Web or if the native bridge call fails.
+ */
+export async function getNativeDeviceInfo(): Promise<NativeDeviceInfo | null> {
+  if (!isNativeApp()) return null;
+  try {
+    const info = await PttNative.getDeviceInfo();
+    const model = typeof info?.model === 'string' ? info.model.trim() : '';
+    if (!model) return null;
+    const platform = info.platform === 'ios' || info.platform === 'android'
+      ? info.platform
+      : (getNativePlatform() === 'ios' ? 'ios' : 'android');
+    return {
+      platform,
+      model,
+      ...(typeof info.machineId === 'string' && info.machineId.trim()
+        ? { machineId: info.machineId.trim() }
+        : {}),
+      ...(typeof info.manufacturer === 'string' && info.manufacturer.trim()
+        ? { manufacturer: info.manufacturer.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

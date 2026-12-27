@@ -91,6 +91,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'clearCredentials',
       'openBrowser',
       'share',
+      'getDeviceInfo',
       'wsConnect',
       'wsSend',
       'wsClose',
@@ -99,6 +100,12 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     }
     expect(plugin).toContain('SFSafariViewController');
     expect(plugin).toContain('kSecClassGenericPassword');
+    expect(plugin).toContain('uname(&systemInfo)');
+    expect(plugin).toContain('SIMULATOR_MODEL_IDENTIFIER');
+    expect(plugin).toContain('"iPhone18,2": "iPhone 17 Pro Max"');
+    expect(plugin).toContain('"iPhone18,1": "iPhone 17 Pro"');
+    expect(plugin).toContain('"iPhone18,3": "iPhone 17"');
+    expect(plugin).toContain('"iPhone18,4": "iPhone Air"');
   });
 
   it('Android PttNativePlugin implements full native method parity with Keystore & Custom Tabs', () => {
@@ -113,12 +120,15 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'public void clearCredentials',
       'public void openBrowser',
       'public void share',
+      'public void getDeviceInfo',
       'public void wsConnect',
     ]) {
       expect(plugin).toContain(method);
     }
     expect(plugin).toContain('AndroidKeyStore');
     expect(plugin).toContain('CustomTabsIntent');
+    expect(plugin).toContain('Build.MANUFACTURER');
+    expect(plugin).toContain('Build.MODEL');
   });
 
   it('Android MainActivity registers PttNativePlugin before super.onCreate', () => {

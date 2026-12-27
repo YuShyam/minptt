@@ -61,6 +61,7 @@ export interface AppSettings {
   compactList: boolean;
   over18Confirmed: boolean;
   pwaBannerDismissed: boolean;
+  appendPostSignature: boolean;
 }
 
 interface PersistedState {
@@ -174,6 +175,7 @@ const DEFAULT_STATE: PersistedState = {
     compactList: false,
     over18Confirmed: false,
     pwaBannerDismissed: false,
+    appendPostSignature: true,
   },
 };
 
@@ -249,6 +251,10 @@ function loadState(): PersistedState {
       settings: {
         ...DEFAULT_STATE.settings,
         ...(parsed.settings || {}),
+        appendPostSignature:
+          typeof parsed.settings?.appendPostSignature === 'boolean'
+            ? parsed.settings.appendPostSignature
+            : DEFAULT_STATE.settings.appendPostSignature,
       },
     };
   } catch {

@@ -343,6 +343,54 @@ describe('useAppStore', () => {
     }
   });
 
+  it('defaults appendPostSignature to true (including legacy storage) and persists false across reloads', () => {
+    // 1. Fresh install defaults to true
+    const fresh = mountStore();
+    try {
+      expect(fresh.store.settings.appendPostSignature).toBe(true);
+    } finally {
+      fresh.unmount();
+    }
+
+    // 2. Existing saved localStorage without appendPostSignature cleanly inherits true
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        settings: {
+          theme: 'light',
+          compactList: true,
+        },
+      }),
+    );
+    const legacy = mountStore();
+    try {
+      expect(legacy.store.settings.theme).toBe('light');
+      expect(legacy.store.settings.compactList).toBe(true);
+      expect(legacy.store.settings.appendPostSignature).toBe(true);
+
+      // 3. Explicitly turning off persists false across reloads
+      act(() => {
+        legacy.store.updateSettings({ appendPostSignature: false });
+      });
+      expect(legacy.store.settings.appendPostSignature).toBe(false);
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      legacy.unmount();
+    }
+
+    const reloaded = mountStore();
+    try {
+      expect(reloaded.store.settings.appendPostSignature).toBe(false);
+    } finally {
+      reloaded.unmount();
+    }
+  });
+
   describe('PTT favorites source-of-truth & two-way sync', () => {
     function flushStorage() {
       Object.defineProperty(document, 'visibilityState', {

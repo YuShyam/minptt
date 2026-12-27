@@ -20,6 +20,13 @@ import {
   DEMO_READONLY_NOTICE,
   isDemoMode,
 } from '../../lib/demoMode';
+import {
+  appendPostSignature,
+  getCachedDeviceSignatureLine,
+  resolveDeviceSignatureLine,
+  SIGNATURE_SEPARATOR,
+} from '../../lib/deviceSignature';
+import { useAppStore } from '../../store/useAppStore';
 
 export type PostComposerTarget =
   | { kind: 'post'; board: string }
@@ -62,10 +69,13 @@ export function PostComposerModal({
   onPublished,
 }: PostComposerModalProps) {
   const bbs = useBbsSession();
+  const { settings } = useAppStore();
   const [category, setCategory] = useState('閒聊');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [quoteOriginal, setQuoteOriginal] = useState(false);
+  const [signatureLine, setSignatureLine] = useState(() => getCachedDeviceSignatureLine());
+  const [includeSignature, setIncludeSignature] = useState(() => settings.appendPostSignature);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmCloseDraft, setConfirmCloseDraft] = useState(false);
@@ -107,6 +117,25 @@ export function PostComposerModal({
     setBody('');
     setQuoteOriginal(false);
   }, [target, defaultReplyTitle]);
+
+  // Reset per-post signature toggle whenever composer opens or global setting changes
+  useEffect(() => {
+    if (!target) return;
+    setIncludeSignature(settings.appendPostSignature);
+  }, [target, settings.appendPostSignature]);
+
+  // Resolve exact native device signature line when composer opens
+  useEffect(() => {
+    if (!target) return;
+    let active = true;
+    setSignatureLine(getCachedDeviceSignatureLine());
+    void resolveDeviceSignatureLine().then((line) => {
+      if (active) setSignatureLine(line);
+    });
+    return () => {
+      active = false;
+    };
+  }, [target]);
 
   const hasDraftContent = Boolean(
     target &&
@@ -224,6 +253,13 @@ export function PostComposerModal({
     setError(null);
     setSubmitting(true);
     try {
+      const resolvedSignatureLine = includeSignature
+        ? await resolveDeviceSignatureLine().catch(() => signatureLine)
+        : signatureLine;
+      const bodyToSubmit = appendPostSignature(body, {
+        enabled: includeSignature,
+        signatureLine: resolvedSignatureLine,
+      });
       let publishedMeta: { aid?: string; articleId?: string } | undefined;
       let finalTitle: string;
       if (isReply) {
@@ -235,7 +271,7 @@ export function PostComposerModal({
           board: target.board,
           aid: target.aid,
           title: customTitle,
-          body,
+          body: bodyToSubmit,
           quoteOriginal,
         });
       } else {
@@ -244,7 +280,7 @@ export function PostComposerModal({
           board: target.board,
           category,
           title,
-          body,
+          body: bodyToSubmit,
         });
       }
       try {
@@ -550,8 +586,37 @@ export function PostComposerModal({
                 : '輸入文章內文（支援自動保存草稿）...'
             }
             disabled={submitting}
-            className="min-h-[240px] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            className="min-h-[12rem] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
           />
+
+          {/* Compact Device Signature Preview & Per-Post Toggle */}
+          {settings.appendPostSignature && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3 py-1.5">
+              <div
+                title={`${SIGNATURE_SEPARATOR}\n${signatureLine}`}
+                className={`font-mono-num min-w-0 flex-1 truncate text-[0.6875rem] text-[var(--text-muted)] transition-opacity ${
+                  includeSignature ? '' : 'line-through opacity-55'
+                }`}
+              >
+                <span className="mr-1.5 opacity-70">{SIGNATURE_SEPARATOR}</span>
+                <span>{signatureLine}</span>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                aria-pressed={includeSignature}
+                aria-label={includeSignature ? '本次發文省略裝置簽名檔' : '本次發文附上裝置簽名檔'}
+                onClick={() => setIncludeSignature((v) => !v)}
+                className={`inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[0.6875rem] font-semibold transition active:scale-95 disabled:opacity-50 ${
+                  includeSignature
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-strong)] hover:brightness-110'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {includeSignature ? '附上簽名檔' : '本次省略'}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Footer status */}
