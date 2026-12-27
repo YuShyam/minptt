@@ -419,6 +419,40 @@ describe('PTT live push polling hydration & cache-busting', () => {
     expect(cached.pushes[0].content).toBe('僅出現一次');
   });
 
+  it('returns status: refetch when /v1/longpoll reports file size shrink after a Nest comment edit/delete/merge', async () => {
+    mockNativeState.isNative = true;
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        // SAMPLE_ARTICLE_HTML has data-offset="256"; return smaller size 200 (e.g. deleted comment)
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 200, sig: 'sig200', cacheKey: '2117-1' }),
+          url: opts.url,
+          lastModified: 'Sun, 27 Dec 2026 13:00:00 GMT',
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+
+    const res = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+    expect(res.status).toBe('refetch');
+  });
+
   it('builds cacheKey-recovered delta candidates, paired longpoll headers, refollow URLs, and staleness checks', () => {
     expect(
       buildPollingDeltaCandidates(

@@ -195,8 +195,32 @@ export function isArticleLikelyStale(
 }
 
 /**
+ * Returns true when a `/poll/...` response or `/v1/longpoll` size update indicates
+ * the article was rewritten in place (e.g., Nest comment edit, delete, or 3-minute merge)
+ * and callers should perform a clean full article re-fetch instead of byte-offset appending.
+ */
+export function shouldReloadArticleOnPollDelta(
+  payload?: PollDeltaPayload | null,
+  previousOffset?: number,
+  nextSize?: number,
+): boolean {
+  if (payload && payload.success === false) return true;
+  if (
+    previousOffset !== undefined &&
+    nextSize !== undefined &&
+    Number.isFinite(previousOffset) &&
+    Number.isFinite(nextSize) &&
+    nextSize < previousOffset
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Immutably appends newly polled pushes & media onto an existing `ArticleDetail`,
- * re-numbering floors cleanly, deduplicating media by URL, and updating push stats.
+ * re-numbering floors cleanly, deduplicating media by URL, updating push stats,
+ * and preserving all Nest comment & article rating metadata.
  */
 export function appendPushesToArticleDetail(
   detail: ArticleDetail,
@@ -228,8 +252,21 @@ export function appendPushesToArticleDetail(
   let addBoo = 0;
   let addArrow = 0;
   const startFloor = detail.pushes.length;
+  const usedFloors = new Set<number>(detail.pushes.map((p) => p.floor));
+  let maxFloor = detail.pushes.reduce((max, p) => Math.max(max, p.floor), 0);
+  let hasNestDelta = false;
+
   const normalizedDelta: PushItem[] = deltaPushes.map((p, idx) => {
-    const floor = startFloor + idx + 1;
+    if (p.mode === 'nest') hasNestDelta = true;
+    const floor =
+      p.mode === 'nest' && Number.isInteger(p.floor) && p.floor > 0 && !usedFloors.has(p.floor)
+        ? p.floor
+        : p.mode === 'nest'
+          ? maxFloor + 1
+          : startFloor + idx + 1;
+    usedFloors.add(floor);
+    if (floor > maxFloor) maxFloor = floor;
+
     if (p.tag === '推') addPush++;
     else if (p.tag === '噓') addBoo++;
     else addArrow++;
@@ -237,7 +274,7 @@ export function appendPushesToArticleDetail(
     return {
       ...p,
       floor,
-      isOp: Boolean(detail.authorId && p.userId === detail.authorId),
+      isOp: detail.authorId ? p.userId === detail.authorId : Boolean(p.isOp),
       media: pushMedia,
     };
   });
@@ -252,6 +289,15 @@ export function appendPushesToArticleDetail(
   const boo = detail.stats.boo + addBoo;
   const arrow = detail.stats.arrow + addArrow;
   const pushes = [...detail.pushes, ...normalizedDelta];
+  const nextCommentMode = detail.commentMode ?? (hasNestDelta ? 'nest' : undefined);
+  const nextRating = detail.rating
+    ? {
+        ...detail.rating,
+        ...(detail.rating.commentCount !== undefined
+          ? { commentCount: detail.rating.commentCount + normalizedDelta.length }
+          : {}),
+      }
+    : undefined;
 
   return {
     ...detail,
@@ -264,5 +310,7 @@ export function appendPushesToArticleDetail(
       arrow,
       score: push - boo,
     },
+    ...(nextCommentMode ? { commentMode: nextCommentMode } : {}),
+    ...(nextRating ? { rating: nextRating } : {}),
   };
 }

@@ -47,7 +47,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.20';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.21';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;

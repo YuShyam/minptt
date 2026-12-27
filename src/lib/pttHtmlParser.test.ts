@@ -310,4 +310,115 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
       author: 'Gorilla1234',
     });
   });
+
+  it('maintains 100% DOMParser/Cheerio parity for >>N floor references, raw \\x1e RS Nest comments, forward-compatible .comment HTML containers, and Nest deltas', () => {
+    // 1. Legacy push + inlineReply >>N floorRef parity
+    const legacyFloorRefHtml = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice</span></div>
+        正文位元運算 x &gt;&gt; 1 與 &gt;&gt;2 不應轉換
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">bob</span><span class="push-content">: &gt;&gt;12 附連結 https://example.com/p?v=1 &gt;&gt;3a &gt;&gt;0</span><span class="push-ipdatetime"> 12/27 21:00</span></div>
+<span class="f3 hl">原PO回應 &gt;&gt;1 謝謝</span>
+      </div>
+    `;
+    const domLegacy = parseArticleDom(legacyFloorRefHtml, 'Test', 'M.1798372886.A.FE7', true);
+    const serverLegacy = parseArticle(legacyFloorRefHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(domLegacy).toEqual(serverLegacy);
+    expect(domLegacy.commentMode).toBeUndefined();
+    expect(domLegacy.pushes[0].segments).toContainEqual({ type: 'floorRef', floor: 12, raw: '>>12' });
+    expect(domLegacy.pushes[0].inlineReplies?.[0].segments).toEqual([
+      { type: 'text', text: '原PO回應 ', colorClass: 'f3 hl' },
+      { type: 'floorRef', floor: 1, raw: '>>1' },
+      { type: 'text', text: ' 謝謝', colorClass: 'f3 hl' },
+    ]);
+
+    // 2. Raw \x1e Nest RS comments parity
+    const rsHtml = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice</span></div>
+        正文
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+\x1e*alice|1|12/27/2026 21:00|1.2.3.4|第一行 &gt;&gt;2
+\x1e*\\alice|軟換行接續
+\x1e*+alice|第二段 https://imgur.com/AbCdE12
+\x1ebob|~2|12/27/2026 21:01||已編輯
+\x1e-carol|3|12/27/2026 21:02||
+\x1e!troll|4|12/27/2026 21:03||板規移除
+      </div>
+    `;
+    const domRs = parseArticleDom(rsHtml, 'Test', 'M.1798372886.A.FE7', true);
+    const serverRs = parseArticle(rsHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(domRs).toEqual(serverRs);
+    expect(domRs.commentMode).toBe('nest');
+    expect(domRs.pushes).toHaveLength(4);
+    expect(domRs.media).toHaveLength(1);
+
+    // 3. Forward-compatible .comment / [data-comment-floor] HTML containers + rating parity
+    const nestContainerHtml = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice</span></div>
+        正文
+        <div id="article-rating" data-rating-upvotes="15" data-rating-downvotes="3" data-comment-count="2"></div>
+        <div class="comment" data-comment-floor="1" data-comment-userid="alice" data-comment-edited="true">
+          <div class="comment-content">第一行 &gt;&gt;2<br />第二行 https://i.imgur.com/DomParity1.png</div>
+          <span class="comment-ipdatetime">12/27/2026 21:10</span>
+        </div>
+        <div data-comment-floor="2" data-comment-userid="bob" data-comment-removed="true" data-removal-reason="洗板">
+          <span class="comment-ipdatetime">12/27/2026 21:11</span>
+        </div>
+      </div>
+    `;
+    const domNest = parseArticleDom(nestContainerHtml, 'Test', 'M.1798372886.A.FE7', true);
+    const serverNest = parseArticle(nestContainerHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(domNest).toEqual(serverNest);
+    expect(domNest.commentMode).toBe('nest');
+    expect(domNest.rating).toEqual({
+      enabled: true,
+      upvotes: 15,
+      downvotes: 3,
+      score: 12,
+      commentCount: 2,
+    });
+    expect(domNest.pushes[0].commentLines).toHaveLength(2);
+    expect(domNest.pushes[1]).toMatchObject({ isRemoved: true, removalReason: '洗板' });
+
+    // 4. Delta parity for .comment container and raw \x1e RS delta
+    const nestDeltaHtml = `
+      <div class="comment" data-comment-floor="5" data-comment-userid="bob">
+        <div class="comment-content">&gt;&gt;1 新留言 https://i.imgur.com/DeltaNest5.png</div>
+        <span class="comment-ipdatetime">12/27/2026 21:20</span>
+      </div>
+    `;
+    const domNestDelta = parsePushDeltaDom(nestDeltaHtml, 'alice', 4, new Set(), 0);
+    const serverNestDelta = parsePushDelta(nestDeltaHtml, 'alice', 4, new Set(), 0);
+    expect(domNestDelta).toEqual(serverNestDelta);
+    expect(domNestDelta.pushes[0]).toMatchObject({ floor: 5, mode: 'nest', userId: 'bob' });
+
+    const rsDeltaHtml = `\x1ebob|6|12/27/2026 21:25||&gt;&gt;5 RS即時留言`;
+    const domRsDelta = parsePushDeltaDom(rsDeltaHtml, 'alice', 5, new Set(), 0);
+    const serverRsDelta = parsePushDelta(rsDeltaHtml, 'alice', 5, new Set(), 0);
+    expect(domRsDelta).toEqual(serverRsDelta);
+    expect(domRsDelta.pushes[0]).toMatchObject({ floor: 6, mode: 'nest', userId: 'bob' });
+
+    // 5. data-comment-count="0" parity between DOMParser and Cheerio
+    const zeroCountHtml = `
+      <div id="main-content">
+        正文
+        <div id="article-rating" data-rating-upvotes="0" data-rating-downvotes="0" data-comment-count="0"></div>
+      </div>
+    `;
+    const domZero = parseArticleDom(zeroCountHtml, 'Test', 'M.1798372886.A.FE7', true);
+    const serverZero = parseArticle(zeroCountHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(domZero).toEqual(serverZero);
+    expect(domZero.rating).toEqual({
+      enabled: true,
+      upvotes: 0,
+      downvotes: 0,
+      score: 0,
+      commentCount: 0,
+    });
+  });
 });

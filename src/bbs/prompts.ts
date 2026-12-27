@@ -1,4 +1,9 @@
-import type { PushType } from '../../shared/types';
+import type {
+  ArticleRatingInfo,
+  MyCommentEntry,
+  PushType,
+  VoteDetailItem,
+} from '../../shared/types';
 import { aidToArticleId, articleIdToAid } from '../../shared/aid';
 
 /**
@@ -187,6 +192,55 @@ export function isBoardListScreen(lines: string[]): boolean {
   const header = `${line0}\n${line1}\n${line2}`;
   const footer = lines[23] ?? '';
 
+  // Exclude PSB / form screens whose title bar also contains `看板《...》`
+  if (
+    line0.includes('文章評分明細') ||
+    line0.includes('我的留言') ||
+    line0.includes('修改留言') ||
+    line0.includes('刪除文章') ||
+    line0.includes('移除文章')
+  ) {
+    return false;
+  }
+
+  // Exclude Nest comment/confirm/discard prompt overlays drawn above or over row 23
+  if (
+    lines.slice(16, 24).some((l) => NEW_COMMENT_SINGLE_LINE_RE.test(l)) ||
+    lines.some((l) => NEW_COMMENT_MULTILINE_RE.test(l)) ||
+    lines
+      .slice(20, 24)
+      .some(
+        (l) =>
+          NEW_COMMENT_SINGLE_LINE_SUBMIT_CONFIRM_RE.test(l) ||
+          NEW_COMMENT_DISCARD_CONFIRM_RE.test(l),
+      ) ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(footer) ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[22] ?? '')
+  ) {
+    return false;
+  }
+
+  // Exclude row-23 prompts / vmsg / echoed push-or-comment input lines that may contain board-footer keywords
+  if (
+    footer.includes('您覺得這篇') ||
+    footer.includes('取消評分') ||
+    footer.includes('評分明細') ||
+    footer.includes('此文章尚無評分紀錄') ||
+    footer.includes('禁止評分') ||
+    footer.includes('未開放評分') ||
+    footer.includes('無法評分') ||
+    footer.includes('評分失敗') ||
+    footer.includes('單獨評分') ||
+    footer.includes('已評分過') ||
+    footer.includes('確定[y/N]') ||
+    footer.includes('確定[Y/n]') ||
+    footer.includes('任意鍵') ||
+    EDIT_CHOICE_PROMPT_RE.test(footer) ||
+    PUSH_OR_COMMENT_INPUT_ROW_RE.test(footer)
+  ) {
+    return false;
+  }
+
   const hasHeader = hasBoardListChrome(lines) || header.includes('看板《');
   const hasFooter =
     footer.includes('文章選讀') ||
@@ -242,6 +296,30 @@ export function isReplyQuotePrompt(lines: string[]): boolean {
 }
 
 export function isEditorScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  // Never false-match Nest comment vtextarea (`^X送出`), edit-choice, my-comments, or vote-details screens
+  if (
+    lines.some((l) => NEW_COMMENT_MULTILINE_RE.test(l)) ||
+    lines.slice(16, 24).some((l) => NEW_COMMENT_SINGLE_LINE_RE.test(l)) ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[23] ?? '') ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[22] ?? '') ||
+    lines.slice(20, 24).some((l) => NEW_COMMENT_SINGLE_LINE_SUBMIT_CONFIRM_RE.test(l)) ||
+    EDIT_CHOICE_PROMPT_RE.test(lines[23] ?? '')
+  ) {
+    return false;
+  }
+  const topHeader = `${lines[0] ?? ''}\n${lines[1] ?? ''}`;
+  const colBar = `${lines[1] ?? ''}\n${lines[2] ?? ''}\n${lines[3] ?? ''}`;
+  if (
+    topHeader.includes('文章評分明細') ||
+    ((topHeader.includes('我的留言') ||
+      topHeader.includes('修改留言') ||
+      topHeader.includes('我的推文') ||
+      topHeader.includes('修改推文')) &&
+      (colBar.includes('樓 層') || colBar.includes('樓層')))
+  ) {
+    return false;
+  }
   const top = lines[0] ?? '';
   const bottom = `${lines[22] ?? ''}\n${lines[23] ?? ''}`;
   return (
@@ -254,56 +332,293 @@ export function isEditorScreen(lines: string[]): boolean {
   );
 }
 
-export function isNewMultilineCommentScreen(lines: string[]): boolean {
-  const full = lines.join('\n');
-  return full.includes('請輸入留言 (可多行') || full.includes('請輸入留言(可多行');
+const NEW_COMMENT_SINGLE_LINE_RE =
+  /^\s*(?:◆\s*)?(?:請輸入(?:留言|推文)\s*\(Tab\/Ctrl-I\s*改為多行\)|請編輯(?:留言|推文)內容\s*\(Tab\/Ctrl-I)/;
+
+const NEW_COMMENT_MULTILINE_RE =
+  /^\s*(?:◆\s*)?請(?:輸入|編輯)(?:留言|推文)(?:內容)?\s*\(Enter換行/;
+
+const NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE =
+  /^\s*(?:◆\s*)?確定要送出嗎[?？]\s*\(Y\/S\)送出/;
+
+const NEW_COMMENT_SINGLE_LINE_SUBMIT_CONFIRM_RE =
+  /^\s*(?:◆\s*)?確定要送出嗎[？?]\s*\[y\/N\]/;
+
+const NEW_COMMENT_DISCARD_CONFIRM_RE =
+  /^\s*(?:◆\s*)?確定要放棄嗎[？?]\s*\[y\/N\]/;
+
+const EDIT_CHOICE_PROMPT_RE =
+  /編輯\s*[:：]\s*\[1\]\s*文章內文\s*\[2\]\s*我的(?:留言|推文)/;
+
+const PUSH_OR_COMMENT_INPUT_ROW_RE =
+  /^\s*(?:[推噓→]\s*)?[A-Za-z0-9_]{2,16}\s*[:：]/;
+
+const DELETE_MY_COMMENT_CONFIRM_RE =
+  /確定要刪除此(?:留言|推文)嗎/;
+
+/**
+ * Matches pttbbs `CONFIG_NEST` single-line entry prompt (`vta_line`):
+ * `請輸入留言 (Tab/Ctrl-I 改為多行)` or `請編輯留言內容 (Tab/Ctrl-I 改為多行)`.
+ * Strictly anchored at line start on bottom rows (16..23) so article titles can never false-match.
+ */
+export function isNewCommentSingleLinePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  return lines.slice(16, 24).some((line) => NEW_COMMENT_SINGLE_LINE_RE.test(line));
 }
 
-export function isPushConfirmPrompt(lines: string[]): boolean {
-  const bottom = getBottomPromptText(lines);
-  return (
-    bottom.includes('確定[y/N]') ||
-    bottom.includes('確定[Y/n]') ||
-    bottom.includes('確定要送出嗎')
-  );
+/**
+ * Matches pttbbs `CONFIG_NEST` multiline editor prompt (`vtextarea`):
+ * `請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)` or `請編輯留言內容 (Enter換行...)`.
+ * Strictly anchored at line start so board list article titles can never false-match.
+ */
+export function isNewCommentMultilinePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  return lines.some((line) => NEW_COMMENT_MULTILINE_RE.test(line));
 }
 
-export function isPushTextInputPrompt(lines: string[]): boolean {
-  const line23 = lines[23] ?? '';
-  const line22 = lines[22] ?? '';
-  const check = `${line22}\n${line23}`;
-  if (check.includes('您覺得這篇')) return false;
+/**
+ * Matches pttbbs `vtextarea` Ctrl-X multiline submit confirmation (`vans`):
+ * `確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: `.
+ */
+export function isNewCommentMultilineSubmitConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const row22 = lines[22] ?? '';
+  const row23 = lines[23] ?? '';
   return (
-    /[推噓→]\s*[A-Za-z0-9_]+\s*[:：]/.test(check) ||
-    check.includes('使用 →') ||
-    check.includes('請輸入留言')
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(row23) ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(row22)
   );
 }
 
 /**
- * Detects real PTT posting/pushing restrictions without false-matching article titles.
- * Returns `'RATE_LIMIT'` for fast-push cooldowns, a user-facing Traditional Chinese message
- * for permission restrictions, or `null` if no restriction is shown.
+ * Matches pttbbs `vta_line` single-line submit confirmation (`vta_ask`):
+ * `確定要送出嗎？[y/N]: `.
+ */
+export function isNewCommentSingleLineSubmitConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  return lines.slice(20, 24).some((line) => NEW_COMMENT_SINGLE_LINE_SUBMIT_CONFIRM_RE.test(line));
+}
+
+/** Matches either single-line (`確定要送出嗎？[y/N]`) or multiline (`確定要送出嗎? (Y/S)送出`) submit confirm. */
+export function isNewCommentSubmitConfirmPrompt(lines: string[]): boolean {
+  return (
+    isNewCommentMultilineSubmitConfirmPrompt(lines) ||
+    isNewCommentSingleLineSubmitConfirmPrompt(lines)
+  );
+}
+
+/** Matches `vtextarea` Ctrl-C / Esc discard confirmation (`確定要放棄嗎？[y/N]: `). */
+export function isNewCommentDiscardConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  return lines.slice(20, 24).some((line) => NEW_COMMENT_DISCARD_CONFIRM_RE.test(line));
+}
+
+/**
+ * Matches pttbbs `UF_LEGACY_RECOMMEND` + `BRD_SCORE` prompt on `X`:
+ * `您覺得這篇文章 1.值得推薦 [2.給它噓聲 ]3.只留言 [1]? `
+ * Strictly excludes legacy `只加→註解` and independent `%` rating (`0.取消評分`).
+ */
+export function isLegacyCompatVotePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return (
+    target.includes('您覺得這篇文章') &&
+    target.includes('3.只留言') &&
+    !target.includes('只加→註解') &&
+    !target.includes('0.取消評分')
+  );
+}
+
+/**
+ * Matches pttbbs independent `%` rating prompt (`vote_post_prompt`):
+ * `您覺得這篇文章 1.值得推薦(推) [2.不喜歡(噓) ]0.取消評分 [V.評分明細 ][1]? `
+ */
+export function isIndependentRatingPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return (
+    target.includes('您覺得這篇文章') &&
+    (target.includes('0.取消評分') || target.includes('值得推薦(推)'))
+  );
+}
+
+/**
+ * Matches classic PTT1 (`!CONFIG_RATING`) push-type prompt on `X`:
+ * `您覺得這篇文章 1.值得推薦 [2.給它噓聲 ]3.只加→註解 [1]?`
+ */
+export function isLegacyPushTypePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (isLegacyCompatVotePrompt(lines) || isIndependentRatingPrompt(lines)) return false;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return (
+    target.includes('您覺得這篇') &&
+    (target.includes('只加→註解') ||
+      target.includes('給它噓聲') ||
+      target.includes('值得推薦'))
+  );
+}
+
+/**
+ * Matches pttbbs `edit_post()` disambiguation prompt when article author also has own comments:
+ * `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: `
+ */
+export function isEditChoicePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return EDIT_CHOICE_PROMPT_RE.test(target);
+}
+
+/** Matches `確定要刪除此留言嗎？[y/N]` inside `psb_comment_editor` (`我的留言`). */
+export function isDeleteMyCommentConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return DELETE_MY_COMMENT_CONFIRM_RE.test(target);
+}
+
+/**
+ * Matches pttbbs `psb_comment_editor` (`我的留言` / `修改留言`) screen:
+ * header contains `我的留言` / `修改留言` (or `推文` variant) AND column bar contains `樓 層` / `樓層`.
+ */
+export function isMyCommentsListScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (
+    isNewCommentSingleLinePrompt(lines) ||
+    isNewCommentMultilinePrompt(lines) ||
+    isNewCommentSubmitConfirmPrompt(lines) ||
+    isDeleteMyCommentConfirmPrompt(lines)
+  ) {
+    return false;
+  }
+  const topHeader = `${lines[0] ?? ''}\n${lines[1] ?? ''}`;
+  const colBar = `${lines[1] ?? ''}\n${lines[2] ?? ''}\n${lines[3] ?? ''}`;
+  const hasHeader =
+    topHeader.includes('我的留言') ||
+    topHeader.includes('修改留言') ||
+    topHeader.includes('我的推文') ||
+    topHeader.includes('修改推文');
+  const hasColBar = colBar.includes('樓 層') || colBar.includes('樓層');
+  return hasHeader && hasColBar;
+}
+
+/**
+ * Matches pttbbs `view_post_votes` PSB screen (`文章評分明細`).
+ */
+export function isVoteDetailsScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const topHeader = `${lines[0] ?? ''}\n${lines[1] ?? ''}\n${lines[2] ?? ''}`;
+  return topHeader.includes('文章評分明細');
+}
+
+export function isPushConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (isNewCommentSubmitConfirmPrompt(lines)) return true;
+  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  return (
+    target.includes('確定[y/N]') ||
+    target.includes('確定[Y/n]') ||
+    target.includes('確定要送出嗎')
+  );
+}
+
+export function isPushTextInputPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (
+    isNewCommentSingleLinePrompt(lines) ||
+    isNewCommentMultilinePrompt(lines) ||
+    isNewCommentSubmitConfirmPrompt(lines) ||
+    isLegacyCompatVotePrompt(lines) ||
+    isIndependentRatingPrompt(lines) ||
+    isLegacyPushTypePrompt(lines)
+  ) {
+    return false;
+  }
+  const line23 = lines[23] ?? '';
+  const line22 = lines[22] ?? '';
+  const check = hasBoardListChrome(lines) ? line23 : `${line22}\n${line23}`;
+  if (check.includes('您覺得這篇')) return false;
+  return (
+    /[推噓→]\s*[A-Za-z0-9_]+\s*[:：]/.test(check) ||
+    check.includes('使用 →') ||
+    /^\s*(?:作者本人|時間太近).*使用\s*→/.test(line22)
+  );
+}
+
+/**
+ * Detects real PTT posting/pushing/comment/rating restrictions without false-matching article titles.
+ * Returns `'RATE_LIMIT'` for fast-push/comment cooldowns, a user-facing Traditional Chinese message
+ * for permission/board restrictions, or `null` if no restriction is shown.
  */
 export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | null {
-  const bottom = getBottomPromptText(lines);
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
+  const bottom = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
   const full = lines.join('\n');
 
   // Exact official PTT error banners (not present in normal article titles)
-  if (full.includes('無法發文: 未達看板要求權限')) {
+  if (!hasBoardListChrome(lines) && full.includes('無法發文: 未達看板要求權限')) {
     return '權限不足，尚未達本板發文門檻';
   }
-  if (bottom.includes('使用者不可發言') || (!isBoardListScreen(lines) && full.includes('使用者不可發言'))) {
+  if (
+    bottom.includes('使用者不可發言') ||
+    (!hasBoardListChrome(lines) && full.includes('使用者不可發言'))
+  ) {
     return '你目前無法在此看板發言（可能水桶中或未達發文資格）';
   }
 
-  // Bottom prompt line (22..23) checks only — never scan article titles on lines 3..21!
+  // Bottom prompt line (row 23 when board chrome is visible, else 22..23) — never scan article titles!
   if (
     bottom.includes('禁止快速連續推文') ||
     bottom.includes('禁止短時間內大量推文') ||
+    bottom.includes('系統禁止短時間內大量留言') ||
+    bottom.includes('本文已過長, 禁止快速連續留言') ||
+    bottom.includes('禁止快速連續留言') ||
     bottom.includes('太快了')
   ) {
     return 'RATE_LIMIT';
+  }
+  if (bottom.includes('抱歉, 禁止留言') || bottom.includes('抱歉，禁止留言')) {
+    return '抱歉, 禁止留言';
+  }
+  if (bottom.includes('無法留言')) {
+    const reasonMatch = /無法留言\s*[:：]\s*([^\r\n]+)/.exec(bottom);
+    const reason = reasonMatch?.[1]?.replace(/\[?按?任意鍵.*$/, '').trim();
+    return reason ? `無法留言：${reason}` : '無法留言';
+  }
+  if (bottom.includes('未達看板發文限制')) {
+    const reasonMatch = /未達看板發文限制\s*[:：]\s*([^\r\n]+)/.exec(bottom);
+    const reason = reasonMatch?.[1]?.replace(/\[?按?任意鍵.*$/, '').trim();
+    return reason ? `未達看板發文限制：${reason}` : '未達看板發文限制';
+  }
+  if (bottom.includes('抱歉, 禁止評分') || bottom.includes('抱歉，禁止評分')) {
+    return '抱歉, 禁止評分';
+  }
+  if (bottom.includes('無法評分')) {
+    const reasonMatch = /無法評分\s*[:：]\s*([^\r\n]+)/.exec(bottom);
+    const reason = reasonMatch?.[1]?.replace(/\[?按?任意鍵.*$/, '').trim();
+    return reason ? `無法評分：${reason}` : '無法評分';
+  }
+  if (bottom.includes('本板未開放評分')) {
+    return '本板未開放評分';
+  }
+  if (bottom.includes('本板不開放噓文')) {
+    return '本板不開放噓文';
+  }
+  if (bottom.includes('本站尚不支援單獨評分')) {
+    return '本站尚不支援單獨評分';
+  }
+  if (bottom.includes('評分失敗')) {
+    return '評分失敗';
+  }
+  if (bottom.includes('本看板禁止修改或刪除留言')) {
+    return '本看板禁止修改或刪除留言';
+  }
+  if (bottom.includes('已刪除或移除的留言無法修改')) {
+    return '已刪除或移除的留言無法修改';
+  }
+  if (bottom.includes('這則留言太長，無法在這裡修改') || bottom.includes('這則留言太長, 無法在這裡修改')) {
+    return '這則留言太長，無法在這裡修改';
+  }
+  if (bottom.includes('您在此文章沒有留言')) {
+    return '您在此文章沒有留言';
   }
   if (bottom.includes('禁止推薦') || bottom.includes('抱歉, 禁止推薦')) {
     return '此看板或文章禁止推文';
@@ -738,6 +1053,138 @@ export function parseArticleInfoFromScreen(
   }
 
   return null;
+}
+
+/**
+ * Parses `Q` (`view_postinfo`) rating/comment counts:
+ * e.g. `│ 價值:0 Ptt幣  留言:12  推:5  噓:2  轉錄:0`
+ */
+export function parsePostInfoRating(lines: string[]): ArticleRatingInfo | null {
+  if (isMainMenuScreen(lines)) return null;
+  const boardVisible = isBoardListScreen(lines);
+  for (const line of lines) {
+    if (!line.includes('推') || !line.includes('噓')) continue;
+    if (boardVisible && !line.includes('│') && !line.includes('價值')) continue;
+    const upMatch = /推\s*[:：]\s*(\d+)/.exec(line);
+    const downMatch = /噓\s*[:：]\s*(\d+)/.exec(line);
+    if (!upMatch || !downMatch) continue;
+    const upvotes = parseInt(upMatch[1], 10);
+    const downvotes = parseInt(downMatch[1], 10);
+    if (!Number.isFinite(upvotes) || !Number.isFinite(downvotes)) continue;
+    const commentMatch = /留言\s*[:：]\s*(\d+)/.exec(line);
+    const commentCount = commentMatch ? parseInt(commentMatch[1], 10) : undefined;
+    return {
+      upvotes,
+      downvotes,
+      score: upvotes - downvotes,
+      ...(commentCount !== undefined && Number.isFinite(commentCount) ? { commentCount } : {}),
+    };
+  }
+  return null;
+}
+
+const VOTE_DETAIL_SUMMARY_RE =
+  /推\s*[:：]\s*(\d+)\s+噓\s*[:：]\s*(\d+)(?:\s+淨分\s*[:：]\s*([+-]?\d+))?/;
+
+const VOTE_DETAIL_ROW_RE =
+  /^\s*[●>]?\s*\[\s*(\d+)\]\s+(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+(?:推|噓|取消)\s*\(\s*([+-]?\d+)\s*\)\s+([A-Za-z0-9_.-]+)(?:\s+(\S+))?/;
+
+/**
+ * Parses pttbbs `view_post_votes` (`文章評分明細`) PSB screen into summary + vote rows.
+ */
+export function parseVoteDetailsScreen(lines: string[]): {
+  summary: ArticleRatingInfo | null;
+  items: VoteDetailItem[];
+} {
+  let summary: ArticleRatingInfo | null = null;
+  for (let r = 0; r <= 3; r++) {
+    const line = lines[r] ?? '';
+    const m = VOTE_DETAIL_SUMMARY_RE.exec(line);
+    if (m) {
+      const upvotes = parseInt(m[1], 10);
+      const downvotes = parseInt(m[2], 10);
+      const parsedScore = m[3] !== undefined ? parseInt(m[3], 10) : upvotes - downvotes;
+      summary = {
+        enabled: true,
+        upvotes,
+        downvotes,
+        score: Number.isFinite(parsedScore) ? parsedScore : upvotes - downvotes,
+      };
+      break;
+    }
+  }
+
+  const items: VoteDetailItem[] = [];
+  for (let r = 2; r <= 22; r++) {
+    const line = lines[r] ?? '';
+    const m = VOTE_DETAIL_ROW_RE.exec(line);
+    if (!m) continue;
+    const index = parseInt(m[1], 10);
+    const timestamp = m[2];
+    const rawScore = parseInt(m[3], 10);
+    const score: 1 | -1 | 0 = rawScore > 0 ? 1 : rawScore < 0 ? -1 : 0;
+    const userId = m[4];
+    const ip = m[5] ?? '';
+    if (!Number.isFinite(index)) continue;
+    items.push({ index, timestamp, score, userId, ip });
+  }
+
+  return { summary, items };
+}
+
+export interface MyCommentScreenRow extends MyCommentEntry {
+  row: number;
+  isCursor: boolean;
+}
+
+const MY_COMMENT_ROW_RE =
+  /^\s*([●>])?\s*([-!~])?\s*(\d+)(?:F|樓)?\s*(?:\|\s*)?([A-Za-z0-9_.-]{2,20})(?:\s*\|\s*|\s+)?(.*)$/;
+
+const DELETED_PREVIEW_RE = /^(?:\(已刪除\)|（已刪除）|\[已刪除\]|此留言已(?:由作者)?刪除)/;
+const REMOVED_PREVIEW_RE = /^(?:\(已移除\)|（已移除）|\[已移除\]|此留言已被(?:板主)?移除)/;
+
+/**
+ * Parses visible rows (3..22) of pttbbs `psb_comment_editor` (`我的留言`) with terminal row + cursor metadata.
+ */
+export function parseMyCommentsScreenRows(lines: string[]): MyCommentScreenRow[] {
+  const rows: MyCommentScreenRow[] = [];
+  for (let r = 3; r <= 22; r++) {
+    const line = lines[r] ?? '';
+    if (!line.trim()) continue;
+    const m = MY_COMMENT_ROW_RE.exec(line);
+    if (!m) continue;
+    const isCursor = Boolean(m[1]);
+    const flag = m[2] ?? '';
+    const floor = parseInt(m[3], 10);
+    const userId = m[4];
+    const preview = (m[5] ?? '').trim();
+    if (!Number.isFinite(floor) || floor <= 0) continue;
+    const isDeleted = flag === '-' || DELETED_PREVIEW_RE.test(preview);
+    const isRemoved = flag === '!' || REMOVED_PREVIEW_RE.test(preview);
+    rows.push({
+      row: r,
+      isCursor,
+      floor,
+      userId,
+      preview,
+      ...(isDeleted ? { isDeleted: true } : {}),
+      ...(isRemoved ? { isRemoved: true } : {}),
+    });
+  }
+  return rows;
+}
+
+/**
+ * Parses pttbbs `psb_comment_editor` (`我的留言`) screen into `MyCommentEntry[]`.
+ */
+export function parseMyCommentsScreen(lines: string[]): MyCommentEntry[] {
+  return parseMyCommentsScreenRows(lines).map(({ floor, userId, preview, isDeleted, isRemoved }) => ({
+    floor,
+    userId,
+    preview,
+    ...(isDeleted ? { isDeleted: true } : {}),
+    ...(isRemoved ? { isRemoved: true } : {}),
+  }));
 }
 
 /** Compact non-PII snippet of top/bottom BBS chrome lines for troubleshooting unexpected screens. */

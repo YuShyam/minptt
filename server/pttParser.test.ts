@@ -537,4 +537,160 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     expect(merged.media.map((m) => m.url)).toEqual(['https://i.imgur.com/DeltaImg1.png']);
     expect(merged.media[0]).toMatchObject({ floor: 2, author: 'Gorilla1234', source: 'push' });
   });
+
+  it('tokenizes >>N floor references in legacy pushes and inlineReplies without breaking URLs, ANSI colors, or body code', () => {
+    const html = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice</span></div>
+        C++ shift in body should stay plain text: x &gt;&gt; 1 and &gt;&gt;2
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">bob</span><span class="push-content">: 頭香</span><span class="push-ipdatetime"> 12/27 21:00</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">carol</span><span class="push-content">: &gt;&gt;1 說得對！看 https://example.com/a?x=1 &gt;&gt;0 &gt;&gt;1a</span><span class="push-ipdatetime"> 12/27 21:01</span></div>
+<span class="f3 hl">回覆 &gt;&gt;2 感謝支持</span>
+      </div>
+    `;
+    const art = parseArticle(html, 'Test', 'M.1798372886.A.FE7', true);
+    // Legacy article does not set commentMode: 'nest'
+    expect(art.commentMode).toBeUndefined();
+    // Body lines do NOT tokenize >>N
+    expect(art.lines.flatMap((l) => l.segments).some((s) => s.type === 'floorRef')).toBe(false);
+    // Push 2F tokenizes >>1 cleanly without touching URL or >>0 / >>1a
+    expect(art.pushes[1].segments).toEqual([
+      { type: 'floorRef', floor: 1, raw: '>>1' },
+      { type: 'text', text: ' 說得對！看 ' },
+      { type: 'link', url: 'https://example.com/a?x=1', label: 'https://example.com/a?x=1' },
+      { type: 'text', text: ' >>0 >>1a' },
+    ]);
+    // Inline reply preserves ANSI colorClass around >>2
+    expect(art.pushes[1].inlineReplies?.[0].segments).toEqual([
+      { type: 'text', text: '回覆 ', colorClass: 'f3 hl' },
+      { type: 'floorRef', floor: 2, raw: '>>2' },
+      { type: 'text', text: ' 感謝支持', colorClass: 'f3 hl' },
+    ]);
+  });
+
+  it('detects raw \\x1e Nest RS comments and sets commentMode to nest while keeping body lines clean', () => {
+    const html = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice (小艾)</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[討論] 新式留言測試</span></div>
+        正文內容第一行
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+\x1e*alice|1|12/27/2026 21:00|1.2.3.4|原PO留言第一段
+\x1e*+alice|原PO留言第二段 https://i.imgur.com/RsImg01.png
+\x1ebob|~2|12/27/2026 21:02||&gt;&gt;1 已編輯回覆
+\x1e-carol|3|12/27/2026 21:05||
+\x1e!troll|4|12/27/2026 21:06||違反板規
+      </div>
+    `;
+    const art = parseArticle(html, 'Test', 'M.1798372886.A.FE7', true);
+    expect(art.commentMode).toBe('nest');
+    expect(art.pushes).toHaveLength(4);
+    expect(art.lines.some((l) => l.segments.some((s) => s.type === 'text' && s.text.includes('\x1e')))).toBe(false);
+    expect(art.pushes[0]).toMatchObject({
+      floor: 1,
+      userId: 'alice',
+      isOp: true,
+      mode: 'nest',
+    });
+    expect(art.pushes[0].commentLines).toHaveLength(2);
+    expect(art.media).toHaveLength(1);
+    expect(art.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/RsImg01.png',
+      source: 'push',
+      floor: 1,
+      author: 'alice',
+    });
+    expect(art.pushes[1]).toMatchObject({ floor: 2, userId: 'bob', isEdited: true, mode: 'nest' });
+    expect(art.pushes[1].segments).toContainEqual({ type: 'floorRef', floor: 1, raw: '>>1' });
+    expect(art.pushes[2]).toMatchObject({ floor: 3, userId: 'carol', isDeleted: true, mode: 'nest' });
+    expect(art.pushes[3]).toMatchObject({
+      floor: 4,
+      userId: 'troll',
+      isRemoved: true,
+      removalReason: '違反板規',
+      mode: 'nest',
+    });
+  });
+
+  it('detects forward-compatible .comment / [data-comment-floor] HTML containers and #article-rating metadata', () => {
+    const html = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice</span></div>
+        正文內容
+        <div id="article-rating" data-rating-upvotes="42" data-rating-downvotes="5" data-comment-count="3"></div>
+        <div class="comment" data-comment-floor="1" data-comment-userid="alice" data-comment-edited="true">
+          <span class="comment-floor">~1F</span>
+          <span class="comment-userid">alice</span>
+          <div class="comment-content">
+            <div class="comment-line">第一段 <span class="f3 hl">&gt;&gt;2 搶先</span></div>
+            <div class="comment-line">第二段 https://i.imgur.com/HtmlNest1.png</div>
+          </div>
+          <span class="comment-ipdatetime">12/27/2026 21:00</span>
+        </div>
+        <div data-comment-floor="2" data-comment-userid="bob" data-comment-deleted="true">
+          <span class="comment-ipdatetime">12/27/2026 21:01</span>
+        </div>
+        <div class="comment comment-removed" data-comment-floor="3" data-comment-userid="troll" data-removal-reason="廣告文">
+          <span class="comment-ipdatetime">12/27/2026 21:02</span>
+        </div>
+      </div>
+    `;
+    const art = parseArticle(html, 'Test', 'M.1798372886.A.FE7', true);
+    expect(art.commentMode).toBe('nest');
+    expect(art.rating).toEqual({
+      enabled: true,
+      upvotes: 42,
+      downvotes: 5,
+      score: 37,
+      commentCount: 3,
+    });
+    expect(art.pushes).toHaveLength(3);
+    expect(art.pushes[0]).toMatchObject({
+      floor: 1,
+      userId: 'alice',
+      isOp: true,
+      isEdited: true,
+      mode: 'nest',
+      ipDatetime: '12/27/2026 21:00',
+    });
+    expect(art.pushes[0].commentLines).toHaveLength(2);
+    expect(art.pushes[0].commentLines?.[0].segments).toContainEqual({
+      type: 'floorRef',
+      floor: 2,
+      raw: '>>2',
+    });
+    expect(art.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/HtmlNest1.png',
+      source: 'push',
+      floor: 1,
+      author: 'alice',
+    });
+    expect(art.pushes[1]).toMatchObject({ floor: 2, userId: 'bob', isDeleted: true, mode: 'nest' });
+    expect(art.pushes[2]).toMatchObject({
+      floor: 3,
+      userId: 'troll',
+      isRemoved: true,
+      removalReason: '廣告文',
+      mode: 'nest',
+    });
+
+    // data-comment-count="0" is preserved as 0 (not dropped as undefined)
+    const zeroCountHtml = `
+      <div id="main-content">
+        正文
+        <div id="article-rating" data-rating-upvotes="1" data-rating-downvotes="0" data-comment-count="0"></div>
+      </div>
+    `;
+    const zeroCountArt = parseArticle(zeroCountHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(zeroCountArt.rating).toEqual({
+      enabled: true,
+      upvotes: 1,
+      downvotes: 0,
+      score: 1,
+      commentCount: 0,
+    });
+  });
 });

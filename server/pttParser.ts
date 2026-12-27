@@ -3,6 +3,7 @@ import type { AnyNode } from 'domhandler';
 import type {
   ArticleDetail,
   ArticleLine,
+  ArticleRatingInfo,
   ArticleSummary,
   BoardInfo,
   BoardPageResponse,
@@ -12,6 +13,12 @@ import type {
   RichSegment,
 } from '../shared/types.js';
 import { articleIdToAid, extractTitleParts } from '../shared/aid.js';
+import {
+  flattenArticleLinesToSegments,
+  isNestRsLine,
+  parseNestRsComments,
+  tokenizeFloorRefs,
+} from '../shared/nestComments.js';
 
 const URL_REGEX = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
 const DIRECT_IMAGE_REGEX =
@@ -45,7 +52,9 @@ const SKIP_BODY_TAGS = new Set(['script', 'style']);
 const SKIP_BODY_CLASSES = new Set([
   'article-metaline',
   'article-metaline-right',
+  'article-rating',
   'push',
+  'comment',
   'richcontent',
 ]);
 
@@ -149,7 +158,29 @@ function formatPttTimestamp(articleId: string): string {
 
 function getLinePlainText(line: ArticleLine): string {
   return line.segments
-    .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+    .map((s) =>
+      s.type === 'text'
+        ? s.text
+        : s.type === 'floorRef'
+          ? s.raw
+          : s.type === 'link'
+            ? s.label
+            : s.url,
+    )
+    .join('');
+}
+
+function getLineRawText(line: ArticleLine): string {
+  return line.segments
+    .map((s) =>
+      s.type === 'text'
+        ? s.text
+        : s.type === 'floorRef'
+          ? s.raw
+          : s.type === 'image'
+            ? s.originalUrl
+            : s.url,
+    )
     .join('');
 }
 
@@ -246,10 +277,32 @@ function isLineBlank(line: ArticleLine): boolean {
 
 function shouldSkipBodyNode($el: cheerio.Cheerio<AnyNode>, tagName: string): boolean {
   if (SKIP_BODY_TAGS.has(tagName)) return true;
-  if ($el.attr('id') === 'article-polling') return true;
+  const id = $el.attr('id');
+  if (id === 'article-polling' || id === 'article-rating') return true;
+  if ($el.attr('data-comment-floor') !== undefined) return true;
   const rawClass = $el.attr('class');
   if (!rawClass) return false;
   return rawClass.split(/\s+/).some((cls) => SKIP_BODY_CLASSES.has(cls));
+}
+
+function isHtmlNestCommentNode($el: cheerio.Cheerio<AnyNode>): boolean {
+  return $el.hasClass('comment') || $el.attr('data-comment-floor') !== undefined;
+}
+
+function parsePositiveIntAttr(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/^[~#]+/, '').replace(/[Ff]$/, '').trim();
+  if (!/^[1-9]\d*$/.test(cleaned)) return undefined;
+  const n = parseInt(cleaned, 10);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+function parseIntAttr(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) return undefined;
+  const n = parseInt(trimmed, 10);
+  return Number.isSafeInteger(n) ? n : undefined;
 }
 
 export function parsePushScore(raw: string): number {
@@ -338,6 +391,228 @@ export function tokenizeTextWithUrls(text: string, colorClass?: string): RichSeg
     });
   }
   return segments;
+}
+
+export function tokenizeCommentText(text: string, colorClass?: string): RichSegment[] {
+  return tokenizeFloorRefs(tokenizeTextWithUrls(text, colorClass));
+}
+
+interface RawCommentDraft {
+  tag: PushTag;
+  userId: string;
+  content: string;
+  segments: RichSegment[];
+  ipDatetime: string;
+  inlineReplies?: ArticleLine[];
+  mode?: 'legacy' | 'nest';
+  explicitFloor?: number;
+  explicitOp?: boolean;
+  commentLines?: ArticleLine[];
+  isEdited?: boolean;
+  isDeleted?: boolean;
+  isRemoved?: boolean;
+  removalReason?: string;
+}
+
+function extractElementCommentLines(
+  $: cheerio.CheerioAPI,
+  $container: cheerio.Cheerio<AnyNode>,
+): ArticleLine[] {
+  const outLines: ArticleLine[] = [{ segments: [] }];
+
+  const appendText = (text: string, colorClass?: string) => {
+    const normalized = text.replace(/\r/g, '');
+    const parts = normalized.split('\n');
+    parts.forEach((part, idx) => {
+      if (idx > 0) outLines.push({ segments: [] });
+      if (part.length > 0) {
+        const segs = tokenizeCommentText(part, colorClass);
+        for (const seg of segs) {
+          outLines[outLines.length - 1].segments.push(seg);
+        }
+      }
+    });
+  };
+
+  const walkContent = (node: AnyNode, inheritedColor?: string) => {
+    if (node.type === 'text') {
+      appendText((node as { data?: string }).data || '', inheritedColor);
+      return;
+    }
+    if (node.type === 'tag') {
+      const $el = $(node);
+      const tagName = node.name.toLowerCase();
+      if (SKIP_BODY_TAGS.has(tagName)) return;
+      if (tagName === 'br') {
+        outLines.push({ segments: [] });
+        return;
+      }
+      if (tagName === 'a') {
+        const href = ($el.attr('href') || '').trim();
+        const label = $el.text().trim() || href;
+        if (href && /^https?:\/\//i.test(href)) {
+          const seg = classifyUrl(href);
+          if (seg.type === 'image' || seg.type === 'youtube') {
+            outLines[outLines.length - 1].segments.push(seg);
+          } else if (seg.type === 'link') {
+            outLines[outLines.length - 1].segments.push({ type: 'link', url: seg.url, label });
+          } else {
+            outLines[outLines.length - 1].segments.push({
+              type: 'text',
+              text: label,
+              ...(inheritedColor ? { colorClass: inheritedColor } : {}),
+            });
+          }
+          return;
+        }
+      }
+      const nextColor = mergeAnsiClass(inheritedColor, filterAnsiClass($el.attr('class')));
+      $el.contents().each((_, child) => walkContent(child, nextColor));
+    }
+  };
+
+  $container.contents().each((_, child) => walkContent(child));
+
+  while (outLines.length > 1 && isLineBlank(outLines[0])) outLines.shift();
+  while (outLines.length > 1 && isLineBlank(outLines[outLines.length - 1])) outLines.pop();
+
+  if (outLines.length > 0 && outLines[0].segments.length > 0) {
+    const first = outLines[0].segments[0];
+    if (first.type === 'text' && /^:\s?/.test(first.text)) {
+      const stripped = first.text.replace(/^:\s?/, '');
+      if (stripped) {
+        outLines[0].segments[0] = { ...first, text: stripped };
+      } else {
+        outLines[0].segments.shift();
+      }
+    }
+  }
+
+  return outLines;
+}
+
+function extractHtmlNestComment(
+  $: cheerio.CheerioAPI,
+  $el: cheerio.Cheerio<AnyNode>,
+): RawCommentDraft | null {
+  const floorElText = $el.find('.comment-floor').first().text().trim();
+  const explicitFloor =
+    parsePositiveIntAttr($el.attr('data-comment-floor')) ?? parsePositiveIntAttr(floorElText);
+
+  const userId = (
+    $el.attr('data-comment-userid') ||
+    $el.attr('data-userid') ||
+    $el.find('.comment-userid, .push-userid').first().text() ||
+    ''
+  ).trim();
+
+  const isDeleted =
+    $el.attr('data-comment-deleted') === 'true' ||
+    $el.attr('data-deleted') === 'true' ||
+    $el.hasClass('comment-deleted') ||
+    $el.find('.comment-deleted').length > 0;
+
+  const isRemoved =
+    $el.attr('data-comment-removed') === 'true' ||
+    $el.attr('data-removed') === 'true' ||
+    $el.hasClass('comment-removed') ||
+    $el.find('.comment-removed').length > 0;
+
+  if (!userId && !isDeleted && !isRemoved) return null;
+
+  const removalReason =
+    (
+      $el.attr('data-removal-reason') ||
+      $el.find('.comment-removal-reason').first().text() ||
+      ''
+    ).trim() || undefined;
+
+  const isEdited =
+    $el.attr('data-comment-edited') === 'true' ||
+    $el.attr('data-edited') === 'true' ||
+    $el.hasClass('comment-edited') ||
+    $el.find('.comment-edited').length > 0 ||
+    floorElText.startsWith('~');
+
+  const explicitOp =
+    $el.attr('data-comment-op') === 'true' ||
+    $el.attr('data-is-op') === 'true' ||
+    $el.hasClass('comment-op');
+
+  const ipDatetime = (
+    $el.attr('data-comment-datetime') ||
+    $el.find('.comment-ipdatetime, .comment-datetime, .push-ipdatetime').first().text() ||
+    ''
+  ).trim();
+
+  const rawTag = $el.find('.comment-tag, .push-tag').first().text().trim();
+  const tag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+
+  let commentLines: ArticleLine[] | undefined;
+  let content = '';
+  let segments: RichSegment[] = [];
+
+  if (!isDeleted && !isRemoved) {
+    const $lineEls = $el.find('.comment-line');
+    if ($lineEls.length > 0) {
+      commentLines = [];
+      $lineEls.each((_, lineEl) => {
+        commentLines!.push(...extractElementCommentLines($, $(lineEl)));
+      });
+    } else {
+      const $contentEl = $el.find('.comment-content, .push-content').first();
+      if ($contentEl.length > 0) {
+        commentLines = extractElementCommentLines($, $contentEl);
+      } else {
+        commentLines = [{ segments: [] }];
+      }
+    }
+    content = commentLines.map(getLinePlainText).join('\n');
+    segments = flattenArticleLinesToSegments(commentLines);
+  }
+
+  return {
+    tag,
+    userId,
+    content,
+    segments,
+    ipDatetime,
+    mode: 'nest',
+    ...(explicitFloor !== undefined ? { explicitFloor } : {}),
+    ...(explicitOp ? { explicitOp: true } : {}),
+    ...(commentLines ? { commentLines } : {}),
+    ...(isEdited ? { isEdited: true } : {}),
+    ...(isDeleted ? { isDeleted: true } : {}),
+    ...(isRemoved ? { isRemoved: true } : {}),
+    ...(removalReason ? { removalReason } : {}),
+  };
+}
+
+function extractArticleRating(
+  $root: cheerio.Cheerio<AnyNode>,
+): ArticleRatingInfo | undefined {
+  const $el = $root
+    .find('#article-rating, .article-rating, [data-rating-upvotes], [data-rating-downvotes]')
+    .first();
+  if ($el.length === 0) return undefined;
+  const up = parseIntAttr($el.attr('data-rating-upvotes') ?? $el.attr('data-upvotes'));
+  const down = parseIntAttr($el.attr('data-rating-downvotes') ?? $el.attr('data-downvotes'));
+  if (up === undefined && down === undefined) return undefined;
+  const upvotes = up ?? 0;
+  const downvotes = down ?? 0;
+  const score =
+    parseIntAttr($el.attr('data-rating-score') ?? $el.attr('data-score')) ?? upvotes - downvotes;
+  const parsedCommentCount = parseIntAttr($el.attr('data-comment-count'));
+  const commentCount =
+    parsedCommentCount !== undefined && parsedCommentCount >= 0 ? parsedCommentCount : undefined;
+  const enabledAttr = $el.attr('data-rating-enabled');
+  return {
+    enabled: enabledAttr !== 'false',
+    upvotes,
+    downvotes,
+    score,
+    ...(commentCount !== undefined ? { commentCount } : {}),
+  };
 }
 
 export function isOver18Page(html: string): boolean {
@@ -580,25 +855,18 @@ export function parseArticle(
   };
 
   const warningText = $main.find('.richcontent .warning-box, .warning-box').first().text().trim() || undefined;
+  const rating = $main.length > 0 ? extractArticleRating($main) : undefined;
 
   // Single structural pass over #main-content in exact DOM order:
-  // - Before first .push -> article body lines (lines[])
-  // - On each .push -> push entry
-  // - After a .push -> either PTT footer meta lines (isMeta -> lines[]) or inline OP replies (attached to previous push)
+  // - Before first .push / .comment -> article body lines (lines[])
+  // - On each .push or .comment -> push/comment entry
+  // - After a .push / .comment -> either PTT footer meta lines (isMeta -> lines[]) or inline OP replies (attached to previous push)
   const lines: ArticleLine[] = [{ segments: [] }];
   const postPushMetaLines: ArticleLine[] = [];
 
-  interface RawPush {
-    tag: PushTag;
-    userId: string;
-    content: string;
-    segments: RichSegment[];
-    ipDatetime: string;
-    inlineReplies?: ArticleLine[];
-  }
-
-  const rawPushes: RawPush[] = [];
+  const rawPushes: RawCommentDraft[] = [];
   let hasSeenPush = false;
+  let hasNestComments = false;
   let postPushBuffer: ArticleLine[] = [{ segments: [] }];
 
   const flushPostPushBuffer = () => {
@@ -629,7 +897,7 @@ export function parseArticle(
 
   const appendTextToken = (
     targetLines: ArticleLine[],
-    collectBodyMedia: boolean,
+    parseFloorRefs: boolean,
     text: string,
     colorClass?: string,
   ) => {
@@ -640,11 +908,10 @@ export function parseArticle(
         targetLines.push({ segments: [] });
       }
       if (part.length > 0) {
-        const segs = tokenizeTextWithUrls(part, colorClass);
+        const segs = parseFloorRefs
+          ? tokenizeCommentText(part, colorClass)
+          : tokenizeTextWithUrls(part, colorClass);
         for (const seg of segs) {
-          if (collectBodyMedia && seg.type === 'image') {
-            addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
-          }
           targetLines[targetLines.length - 1].segments.push(seg);
         }
       }
@@ -653,10 +920,9 @@ export function parseArticle(
 
   const walk = (node: AnyNode, inheritedColor?: string) => {
     const targetLines = hasSeenPush ? postPushBuffer : lines;
-    const collectBodyMedia = !hasSeenPush;
 
     if (node.type === 'text') {
-      appendTextToken(targetLines, collectBodyMedia, (node as { data?: string }).data || '', inheritedColor);
+      appendTextToken(targetLines, hasSeenPush, (node as { data?: string }).data || '', inheritedColor);
       return;
     }
     if (node.type === 'tag') {
@@ -680,9 +946,22 @@ export function parseArticle(
           tag: pushTag,
           userId,
           content,
-          segments: tokenizeTextWithUrls(content),
+          segments: tokenizeCommentText(content),
           ipDatetime,
         });
+        return;
+      }
+      if (isHtmlNestCommentNode($el)) {
+        const draft = extractHtmlNestComment($, $el);
+        if (!draft) return;
+        if (hasSeenPush) {
+          flushPostPushBuffer();
+        } else {
+          hasSeenPush = true;
+          postPushBuffer = [{ segments: [] }];
+        }
+        hasNestComments = true;
+        rawPushes.push(draft);
         return;
       }
       if (shouldSkipBodyNode($el, tagName)) return;
@@ -695,12 +974,7 @@ export function parseArticle(
         const label = $el.text().trim() || href;
         if (href && /^https?:\/\//i.test(href)) {
           const seg = classifyUrl(href);
-          if (seg.type === 'image') {
-            if (collectBodyMedia) {
-              addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
-            }
-            targetLines[targetLines.length - 1].segments.push(seg);
-          } else if (seg.type === 'youtube') {
+          if (seg.type === 'image' || seg.type === 'youtube') {
             targetLines[targetLines.length - 1].segments.push(seg);
           } else if (seg.type === 'link') {
             targetLines[targetLines.length - 1].segments.push({ type: 'link', url: seg.url, label });
@@ -722,6 +996,25 @@ export function parseArticle(
   $main.contents().each((_, child) => walk(child));
   if (hasSeenPush) {
     flushPostPushBuffer();
+  }
+
+  // Extract raw `\x1e`-prefixed Nest RS comment lines before trimming/annotating body lines
+  const rawRsLines: string[] = [];
+  if (lines.some((line) => isNestRsLine(getLineRawText(line)))) {
+    const keptBodyLines: ArticleLine[] = [];
+    for (const line of lines) {
+      const rawText = getLineRawText(line);
+      if (isNestRsLine(rawText)) {
+        rawRsLines.push(rawText);
+      } else {
+        keptBodyLines.push(line);
+      }
+    }
+    lines.length = 0;
+    lines.push(...keptBodyLines);
+    if (rawRsLines.length > 0) {
+      hasNestComments = true;
+    }
   }
 
   // Trim leading and trailing empty lines
@@ -838,16 +1131,16 @@ export function parseArticle(
   }
 
   authorId = author.split(/\s+/)[0] || '';
-  if (authorId) {
-    for (const item of media) {
-      if (item.source === 'body' && !item.author) {
-        item.author = authorId;
+  for (const line of lines) {
+    for (const seg of line.segments) {
+      if (seg.type === 'image') {
+        addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
       }
     }
   }
   const { category, cleanTitle } = extractTitleParts(title);
 
-  // Finalize pushes & inline-reply media after body & authorId recovery so push images follow body images and OP badge works
+  // Finalize pushes, Nest HTML comments, and inline-reply media after body & authorId recovery so push images follow body images and OP badge works
   const pushes: PushItem[] = [];
   let pushCount = 0;
   let booCount = 0;
@@ -858,7 +1151,7 @@ export function parseArticle(
     else if (rawPush.tag === '噓') booCount++;
     else arrowCount++;
 
-    const floor = pushes.length + 1;
+    const floor = rawPush.explicitFloor ?? pushes.length + 1;
     const pushMedia: MediaItem[] = [];
 
     for (const seg of rawPush.segments) {
@@ -890,12 +1183,42 @@ export function parseArticle(
       content: rawPush.content,
       segments: rawPush.segments,
       ipDatetime: rawPush.ipDatetime,
-      isOp: Boolean(authorId && rawPush.userId === authorId),
+      isOp: Boolean(rawPush.explicitOp || (authorId && rawPush.userId === authorId)),
       media: pushMedia,
       ...(rawPush.inlineReplies && rawPush.inlineReplies.length > 0
         ? { inlineReplies: rawPush.inlineReplies }
         : {}),
+      ...(rawPush.mode ? { mode: rawPush.mode } : {}),
+      ...(rawPush.commentLines ? { commentLines: rawPush.commentLines } : {}),
+      ...(rawPush.isEdited ? { isEdited: true } : {}),
+      ...(rawPush.isDeleted ? { isDeleted: true } : {}),
+      ...(rawPush.isRemoved ? { isRemoved: true } : {}),
+      ...(rawPush.removalReason ? { removalReason: rawPush.removalReason } : {}),
     });
+  }
+
+  if (rawRsLines.length > 0) {
+    const rsComments = parseNestRsComments(rawRsLines, authorId, tokenizeTextWithUrls);
+    for (const comment of rsComments) {
+      if (comment.tag === '推') pushCount++;
+      else if (comment.tag === '噓') booCount++;
+      else arrowCount++;
+
+      const commentMedia: MediaItem[] = [];
+      for (const seg of comment.segments) {
+        if (seg.type === 'image') {
+          const m = addMedia(seg.url, seg.originalUrl, 'push', comment.floor, comment.userId);
+          if (!commentMedia.some((existing) => existing.url === m.url)) {
+            commentMedia.push(m);
+          }
+        }
+      }
+
+      pushes.push({
+        ...comment,
+        media: commentMedia,
+      });
+    }
   }
 
   const hasAnsiArt = detectHasAnsiArt(lines);
@@ -922,6 +1245,8 @@ export function parseArticle(
       score: pushCount - booCount,
     },
     hasAnsiArt,
+    ...(hasNestComments ? { commentMode: 'nest' as const } : {}),
+    ...(rating ? { rating } : {}),
     ...(warningText ? { truncatedWarning: warningText } : {}),
   };
 }
@@ -1016,7 +1341,7 @@ export function parsePushDelta(
     parts.forEach((part, idx) => {
       if (idx > 0) postPushBuffer.push({ segments: [] });
       if (part.length > 0) {
-        const segs = tokenizeTextWithUrls(part, colorClass);
+        const segs = tokenizeCommentText(part, colorClass);
         for (const seg of segs) {
           postPushBuffer[postPushBuffer.length - 1].segments.push(seg);
         }
@@ -1049,7 +1374,7 @@ export function parsePushDelta(
         const content = rawContent.replace(/^:\s?/, '');
         const ipDatetime = $el.find('.push-ipdatetime').text().trim();
         const floor = startFloor + pushes.length + 1;
-        const segments = tokenizeTextWithUrls(content);
+        const segments = tokenizeCommentText(content);
         const pushMedia: MediaItem[] = [];
 
         for (const seg of segments) {
@@ -1067,6 +1392,42 @@ export function parsePushDelta(
           ipDatetime,
           isOp: Boolean(authorId && userId === authorId),
           media: pushMedia,
+        });
+        return;
+      }
+      if (isHtmlNestCommentNode($el)) {
+        const draft = extractHtmlNestComment($, $el);
+        if (!draft) return;
+        if (hasSeenPush) {
+          flushDeltaPostPushBuffer();
+        } else {
+          hasSeenPush = true;
+          postPushBuffer = [{ segments: [] }];
+        }
+
+        const floor = draft.explicitFloor ?? startFloor + pushes.length + 1;
+        const pushMedia: MediaItem[] = [];
+        for (const seg of draft.segments) {
+          if (seg.type === 'image') {
+            registerDeltaMedia(seg.url, seg.originalUrl, floor, draft.userId, pushMedia);
+          }
+        }
+
+        pushes.push({
+          floor,
+          tag: draft.tag,
+          userId: draft.userId,
+          content: draft.content,
+          segments: draft.segments,
+          ipDatetime: draft.ipDatetime,
+          isOp: Boolean(draft.explicitOp || (authorId && draft.userId === authorId)),
+          media: pushMedia,
+          mode: 'nest',
+          ...(draft.commentLines ? { commentLines: draft.commentLines } : {}),
+          ...(draft.isEdited ? { isEdited: true } : {}),
+          ...(draft.isDeleted ? { isDeleted: true } : {}),
+          ...(draft.isRemoved ? { isRemoved: true } : {}),
+          ...(draft.removalReason ? { removalReason: draft.removalReason } : {}),
         });
         return;
       }
@@ -1103,6 +1464,29 @@ export function parsePushDelta(
   $root.contents().each((_, child) => walkDelta(child));
   if (hasSeenPush) {
     flushDeltaPostPushBuffer();
+  }
+
+  if (pushes.length === 0 && contentHtml.includes('\x1e')) {
+    const rawRsLines = $root
+      .text()
+      .replace(/\r/g, '')
+      .split('\n')
+      .filter((line) => isNestRsLine(line));
+    if (rawRsLines.length > 0) {
+      const rsComments = parseNestRsComments(rawRsLines, authorId, tokenizeTextWithUrls);
+      for (const comment of rsComments) {
+        const pushMedia: MediaItem[] = [];
+        for (const seg of comment.segments) {
+          if (seg.type === 'image') {
+            registerDeltaMedia(seg.url, seg.originalUrl, comment.floor, comment.userId, pushMedia);
+          }
+        }
+        pushes.push({
+          ...comment,
+          media: pushMedia,
+        });
+      }
+    }
   }
 
   return { pushes, media };

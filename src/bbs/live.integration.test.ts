@@ -798,7 +798,15 @@ describe.skipIf(!RUN_LIVE || !creds)(
             d.lines
               .map((l) =>
                 l.segments
-                  .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+                  .map((s) =>
+                    s.type === 'text'
+                      ? s.text
+                      : s.type === 'floorRef'
+                        ? s.raw
+                        : s.type === 'link'
+                          ? s.label
+                          : s.url,
+                  )
                   .join(''),
               )
               .join('\n');

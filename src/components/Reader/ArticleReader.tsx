@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowDownToLine,
   ArrowLeft,
   ArrowUp,
   Ban,
+  BarChart3,
   Bookmark,
   Check,
   Copy,
@@ -24,6 +25,8 @@ import {
   Send,
   Share2,
   ShieldAlert,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   User,
   X,
@@ -33,13 +36,16 @@ import {
 import type {
   ArticleDetail,
   ArticleLine,
+  ArticleRatingInfo,
   PushItem,
   PushTag,
   PushType,
   RichSegment,
+  VoteDetailItem,
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
+import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -127,6 +133,8 @@ export interface OptimisticPushEntry {
   content: string;
   ipDatetime: string;
   baseCount: number;
+  commentLines?: ArticleLine[];
+  mode?: 'legacy' | 'nest';
 }
 
 export function formatOptimisticPushTime(now = new Date()): string {
@@ -188,8 +196,13 @@ export function reconcileOptimisticPushes(
     return { mergedPushes: realPushes, remainingOptimistic: [] };
   }
 
+  let maxRealFloor = realPushes.length;
+  for (const p of realPushes) {
+    if (p.floor > maxRealFloor) maxRealFloor = p.floor;
+  }
+
   const appended: PushItem[] = remainingOptimistic.map((opt, idx) => ({
-    floor: realPushes.length + idx + 1,
+    floor: maxRealFloor + idx + 1,
     tag: opt.tag,
     userId: opt.userId,
     content: opt.content,
@@ -197,6 +210,8 @@ export function reconcileOptimisticPushes(
     ipDatetime: opt.ipDatetime,
     isOp: Boolean(authorId && opt.userId.toLowerCase() === authorId.toLowerCase()),
     media: [],
+    ...(opt.commentLines ? { commentLines: opt.commentLines } : {}),
+    ...(opt.mode ? { mode: opt.mode } : {}),
   }));
 
   return {
@@ -256,14 +271,41 @@ interface PushUserSheetTarget {
 
 interface PushRowProps {
   push: PushItem;
+  commentMode?: 'legacy' | 'nest';
   sameAsPrev: boolean;
   isFirstNew: boolean;
   newCount: number;
   isNew: boolean;
+  isHighlighted: boolean;
+  canManageOwnComment: boolean;
   fontSize: 'sm' | 'md' | 'lg' | 'xl';
   autoLoadImages: boolean;
   onSelectUser: (target: PushUserSheetTarget) => void;
   onOpenLightbox: (url: string) => void;
+  onJumpToFloor: (floor: number) => void;
+  onQuoteFloor: (floor: number) => void;
+  onEditComment?: (floor: number, newText: string) => Promise<void>;
+  onDeleteComment?: (floor: number) => Promise<void>;
+}
+
+function extractCommentPlainText(p: PushItem): string {
+  if (p.commentLines && p.commentLines.length > 0) {
+    return p.commentLines
+      .map((line) =>
+        line.segments
+          .map((seg) => {
+            if (seg.type === 'text') return seg.text;
+            if (seg.type === 'link') return seg.url;
+            if (seg.type === 'image') return seg.originalUrl || seg.url;
+            if (seg.type === 'youtube') return seg.url;
+            if (seg.type === 'floorRef') return seg.raw;
+            return '';
+          })
+          .join(''),
+      )
+      .join('\n');
+  }
+  return p.content;
 }
 
 function renderRichSegments(
@@ -271,6 +313,7 @@ function renderRichSegments(
   autoLoadImages: boolean,
   onOpenLightbox: (url: string) => void,
   compactImages = false,
+  onJumpToFloor?: (floor: number) => void,
 ) {
   return segments.map((seg, idx) => {
     if (seg.type === 'text') {
@@ -278,6 +321,31 @@ function renderRichSegments(
         <span key={idx} className={ansiClassToCss(seg.colorClass)}>
           {seg.text}
         </span>
+      );
+    }
+    if (seg.type === 'floorRef') {
+      if (!onJumpToFloor) {
+        return (
+          <span
+            key={idx}
+            data-testid={`floor-ref-${seg.floor}`}
+            className="mx-0.5 inline-flex items-center rounded bg-[var(--accent)]/10 px-1.5 py-0.5 text-xs font-medium text-[var(--accent-strong)]"
+          >
+            {seg.raw}
+          </span>
+        );
+      }
+      return (
+        <button
+          key={idx}
+          type="button"
+          data-testid={`floor-ref-${seg.floor}`}
+          onClick={() => onJumpToFloor(seg.floor)}
+          title={`跳至 ${seg.floor}F`}
+          className="mx-0.5 inline-flex items-center rounded bg-[var(--accent)]/10 px-1.5 py-0.5 text-xs font-medium text-[var(--accent-strong)] transition hover:bg-[var(--accent)]/20 active:scale-95"
+        >
+          {seg.raw}
+        </button>
       );
     }
     if (seg.type === 'link') {
@@ -384,6 +452,13 @@ function renderBoardModeSegments(
         </a>
       );
     }
+    if (seg.type === 'floorRef') {
+      return (
+        <span key={idx} className="ptt-board-seg">
+          {renderBoardModeText(seg.raw)}
+        </span>
+      );
+    }
     if (seg.type === 'link') {
       const safeUrl = safeHttpUrl(seg.url);
       if (!safeUrl) {
@@ -424,6 +499,7 @@ interface ArticleBodyProps {
   onToggleBoardMode: () => void;
   onToggleBoardZoom: () => void;
   onOpenLightbox: (url: string) => void;
+  onJumpToFloor?: (floor: number) => void;
 }
 
 const ArticleBody = React.memo(function ArticleBody({
@@ -438,6 +514,7 @@ const ArticleBody = React.memo(function ArticleBody({
   onToggleBoardMode,
   onToggleBoardZoom,
   onOpenLightbox,
+  onJumpToFloor,
 }: ArticleBodyProps) {
   // Memoize 80-col Board Mode line rendering independently of `boardModeZoomed` so
   // toggling 1x zoom never re-runs `renderBoardModeText` across thousands of cells.
@@ -552,7 +629,7 @@ const ArticleBody = React.memo(function ArticleBody({
                 key={idx}
                 className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]"
               >
-                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, false, onJumpToFloor)}
               </div>
             );
           }
@@ -562,7 +639,7 @@ const ArticleBody = React.memo(function ArticleBody({
                 key={idx}
                 className="text-xs leading-relaxed text-[var(--text-muted)]"
               >
-                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, false, onJumpToFloor)}
               </div>
             );
           }
@@ -572,7 +649,7 @@ const ArticleBody = React.memo(function ArticleBody({
                 key={idx}
                 className="border-l-2 border-emerald-500/40 pl-3 text-[0.94em] text-[var(--text-secondary)]"
               >
-                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+                {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, false, onJumpToFloor)}
               </div>
             );
           }
@@ -581,7 +658,7 @@ const ArticleBody = React.memo(function ArticleBody({
             return (
               <React.Fragment key={idx}>
                 <div className="min-h-[1.3em]">
-                  {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+                  {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, false, onJumpToFloor)}
                 </div>
                 {linePreviews.map((previewUrl) => (
                   <LinkPreviewCard
@@ -595,7 +672,7 @@ const ArticleBody = React.memo(function ArticleBody({
           }
           return (
             <div key={idx} className="min-h-[1.3em]">
-              {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+              {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, false, onJumpToFloor)}
             </div>
           );
         })}
@@ -612,21 +689,95 @@ const ArticleBody = React.memo(function ArticleBody({
 
 const PushRow = React.memo(function PushRow({
   push: p,
+  commentMode,
   sameAsPrev,
   isFirstNew,
   newCount,
   isNew,
+  isHighlighted,
+  canManageOwnComment,
   fontSize,
   autoLoadImages,
   onSelectUser,
   onOpenLightbox,
+  onJumpToFloor,
+  onQuoteFloor,
+  onEditComment,
+  onDeleteComment,
 }: PushRowProps) {
-  const tagColor =
-    p.tag === '推'
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!canManageOwnComment || p.isDeleted || p.isRemoved) {
+      setEditing(false);
+      setConfirmingDelete(false);
+      setEditError(null);
+      setDeleteError(null);
+    }
+  }, [canManageOwnComment, p.isDeleted, p.isRemoved]);
+
+  const editWrap = useMemo(
+    () => (editing ? wrapCommentForNest(editText) : null),
+    [editing, editText],
+  );
+
+  const isTombstone = Boolean(p.isDeleted || p.isRemoved);
+  const isNestComment = p.mode === 'nest' || commentMode === 'nest';
+
+  const tagColor = isTombstone
+    ? 'text-[var(--text-muted)] bg-[var(--bg-elevated)] opacity-60'
+    : p.tag === '推'
       ? 'text-emerald-400 bg-emerald-500/12'
       : p.tag === '噓'
         ? 'text-rose-400 bg-rose-500/12'
         : 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
+
+  const handleOpenEdit = () => {
+    setConfirmingDelete(false);
+    setDeleteError(null);
+    setEditError(null);
+    setEditText(extractCommentPlainText(p));
+    setEditing(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!onEditComment || savingEdit) return;
+    const trimmed = editText.trim();
+    if (!trimmed) {
+      setEditError('留言內容不可為空');
+      return;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await onEditComment(p.floor, trimmed);
+      setEditing(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : '更新留言失敗，請稍後重試');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!onDeleteComment || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteComment(p.floor);
+      setConfirmingDelete(false);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : '刪除留言失敗，請稍後重試');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <React.Fragment>
@@ -644,18 +795,24 @@ const PushRow = React.memo(function PushRow({
         id={`minptt-floor-${p.floor}`}
         style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
         className={`px-3.5 py-2.5 transition ${
-          isNew
-            ? 'bg-emerald-500/[0.07]'
-            : p.isOp
-              ? 'bg-emerald-500/[0.04]'
-              : ''
+          isHighlighted
+            ? 'ring-1 ring-[var(--accent)] bg-[var(--accent)]/10 transition'
+            : isNew
+              ? 'bg-emerald-500/[0.07]'
+              : p.isOp
+                ? 'bg-emerald-500/[0.04]'
+                : ''
         } ${sameAsPrev && !isFirstNew ? 'border-t-0 pt-1.5' : ''}`}
       >
         <div className="flex items-start gap-2">
           <span
             className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[0.6875rem] font-bold ${tagColor}`}
           >
-            {p.tag}
+            {isNestComment && p.tag === '→' ? (
+              <MessageSquare className="h-3 w-3" />
+            ) : (
+              p.tag
+            )}
           </span>
 
           <div
@@ -693,6 +850,14 @@ const PushRow = React.memo(function PushRow({
                     title={p.ipDatetime}
                     className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap"
                   >
+                    {p.isEdited && !isTombstone && (
+                      <span
+                        data-testid={`comment-edited-${p.floor}`}
+                        className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs text-[var(--text-muted)]"
+                      >
+                        已編輯
+                      </span>
+                    )}
                     {ipOnly && (
                       <span className="font-mono-num hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
                         {ipOnly}
@@ -701,27 +866,206 @@ const PushRow = React.memo(function PushRow({
                     <span className="font-mono-num text-[0.65625rem] text-[var(--text-muted)]">
                       {timeOnly}
                     </span>
-                    <span className="font-mono-num text-[0.65625rem] font-medium text-[var(--text-muted)]">
+                    <button
+                      type="button"
+                      data-testid={`floor-badge-${p.floor}`}
+                      onClick={() => onQuoteFloor(p.floor)}
+                      title="點擊引用樓層"
+                      aria-label={`引用 ${p.floor}F`}
+                      className="font-mono-num rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
+                    >
                       {p.floor}F
-                    </span>
+                    </button>
                   </span>
                 );
               })()}
             </div>
 
-            <div
-              className={`mt-1 break-words text-[var(--text-primary)] ${
-                fontSize === 'xl'
-                  ? 'text-[1rem]'
-                  : fontSize === 'lg'
-                    ? 'text-[0.9375rem]'
-                    : fontSize === 'sm'
-                      ? 'text-[0.8125rem]'
-                      : 'text-[0.875rem]'
-              }`}
-            >
-              {renderRichSegments(p.segments, autoLoadImages, onOpenLightbox, true)}
-            </div>
+            {p.isDeleted ? (
+              <div
+                data-testid={`comment-deleted-${p.floor}`}
+                className="mt-1 text-xs italic text-[var(--text-muted)]"
+              >
+                此留言已由作者刪除
+              </div>
+            ) : p.isRemoved ? (
+              <div
+                data-testid={`comment-removed-${p.floor}`}
+                className="mt-1 text-xs italic text-[var(--text-muted)]"
+              >
+                此留言已被板主移除{p.removalReason ? `（${p.removalReason}）` : ''}
+              </div>
+            ) : editing ? (
+              <div
+                data-testid={`edit-comment-box-${p.floor}`}
+                className="mt-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-app)] p-2.5"
+              >
+                <textarea
+                  data-testid={`edit-comment-input-${p.floor}`}
+                  value={editText}
+                  onChange={(e) => setEditText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      void handleSaveEdit();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      if (!savingEdit) setEditing(false);
+                    }
+                  }}
+                  rows={3}
+                  disabled={savingEdit}
+                  className="w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                />
+                {editError && (
+                  <p className="mt-1 text-xs text-rose-400">{editError}</p>
+                )}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span
+                    data-testid={`edit-comment-counter-${p.floor}`}
+                    className={`font-mono-num text-xs ${
+                      editWrap?.truncated
+                        ? 'font-semibold text-rose-400'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {editWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
+                    {editWrap?.truncated ? '（超出上限將截斷）' : ''}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`cancel-edit-comment-btn-${p.floor}`}
+                      disabled={savingEdit}
+                      onClick={() => {
+                        setEditing(false);
+                        setEditError(null);
+                      }}
+                      className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] disabled:opacity-45"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`save-comment-btn-${p.floor}`}
+                      disabled={savingEdit || !editText.trim()}
+                      onClick={() => void handleSaveEdit()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-bold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-45"
+                    >
+                      {savingEdit && <Loader2 className="h-3 w-3 animate-spin" />}
+                      儲存
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div
+                className={`mt-1 break-words text-[var(--text-primary)] ${
+                  fontSize === 'xl'
+                    ? 'text-[1rem]'
+                    : fontSize === 'lg'
+                      ? 'text-[0.9375rem]'
+                      : fontSize === 'sm'
+                        ? 'text-[0.8125rem]'
+                        : 'text-[0.875rem]'
+                }`}
+              >
+                {p.commentLines && p.commentLines.length > 0 ? (
+                  <div
+                    data-testid={`nest-comment-lines-${p.floor}`}
+                    className="space-y-0.5 whitespace-pre-wrap"
+                  >
+                    {p.commentLines.map((line, lineIdx) =>
+                      line.segments.length === 0 ? (
+                        <div key={lineIdx} className="h-2.5" />
+                      ) : (
+                        <div key={lineIdx} className="min-h-[1.25em]">
+                          {renderRichSegments(
+                            line.segments,
+                            autoLoadImages,
+                            onOpenLightbox,
+                            true,
+                            onJumpToFloor,
+                          )}
+                        </div>
+                      ),
+                    )}
+                  </div>
+                ) : (
+                  renderRichSegments(
+                    p.segments,
+                    autoLoadImages,
+                    onOpenLightbox,
+                    true,
+                    onJumpToFloor,
+                  )
+                )}
+              </div>
+            )}
+
+            {canManageOwnComment && !editing && !isTombstone && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                {!confirmingDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`edit-comment-btn-${p.floor}`}
+                      aria-label={`編輯 ${p.floor}F 留言`}
+                      onClick={handleOpenEdit}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      編輯
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`delete-comment-btn-${p.floor}`}
+                      aria-label={`刪除 ${p.floor}F 留言`}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setConfirmingDelete(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[var(--text-muted)] transition hover:bg-rose-500/10 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      刪除
+                    </button>
+                  </>
+                ) : (
+                  <div
+                    data-testid={`confirm-delete-comment-${p.floor}`}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="font-medium text-rose-300">確定刪除此留言？</span>
+                    {deleteError && <span className="text-rose-400">{deleteError}</span>}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`cancel-delete-comment-btn-${p.floor}`}
+                        disabled={deleting}
+                        onClick={() => {
+                          setConfirmingDelete(false);
+                          setDeleteError(null);
+                        }}
+                        className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`confirm-delete-comment-btn-${p.floor}`}
+                        disabled={deleting}
+                        onClick={() => void handleConfirmDelete()}
+                        className="inline-flex items-center gap-1 rounded-md bg-rose-500 px-2 py-0.5 text-xs font-bold text-white disabled:opacity-55"
+                      >
+                        {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                        確認刪除
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -740,7 +1084,13 @@ const PushRow = React.memo(function PushRow({
                 }
                 return (
                   <div key={lineIdx} className="min-h-[1.25em]">
-                    {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, true)}
+                    {renderRichSegments(
+                      line.segments,
+                      autoLoadImages,
+                      onOpenLightbox,
+                      true,
+                      onJumpToFloor,
+                    )}
                   </div>
                 );
               })}
@@ -752,11 +1102,16 @@ const PushRow = React.memo(function PushRow({
   );
 });
 
+interface QuickPushBarHandle {
+  insertFloorQuote: (floor: number) => void;
+}
+
 interface QuickPushBarProps {
   board: string;
   aid: string | null;
   articleKey: string;
   authorId: string;
+  commentMode?: 'legacy' | 'nest';
   isVisible?: boolean;
   onOpenLogin: () => void;
   onScrollTop: () => void;
@@ -767,324 +1122,376 @@ interface QuickPushBarProps {
     chunks: string[];
     primaryTag: PushTag;
     userId: string;
+    isNest?: boolean;
   }) => void;
 }
 
-const QuickPushBar = React.memo(function QuickPushBar({
-  board,
-  aid,
-  articleKey,
-  authorId,
-  isVisible = true,
-  onOpenLogin,
-  onScrollTop,
-  onScrollToPushes,
-  onScrollToLatest,
-  onPushCommitted,
-}: QuickPushBarProps) {
-  const bbs = useBbsSession();
-  const [pushType, setPushType] = useState<PushType>('push');
-  const [pushText, setPushText] = useState('');
-  const [pushing, setPushing] = useState(false);
-  const [pushProgress, setPushProgress] = useState<string | null>(null);
-  const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
-    null,
-  );
-  const pushInputRef = useRef<HTMLInputElement | null>(null);
-  const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeArticleKeyRef = useRef(articleKey);
-  activeArticleKeyRef.current = articleKey;
-  const mountedRef = useRef(true);
-
-  const clearFeedbackTimer = useCallback(() => {
-    if (pushFeedbackTimerRef.current) {
-      clearTimeout(pushFeedbackTimerRef.current);
-      pushFeedbackTimerRef.current = null;
-    }
-  }, []);
-
-  const showPushFeedback = useCallback(
-    (kind: 'ok' | 'err', text: string, autoHideMs?: number) => {
-      clearFeedbackTimer();
-      setPushFeedback({ kind, text });
-      if (autoHideMs && autoHideMs > 0) {
-        pushFeedbackTimerRef.current = setTimeout(() => {
-          setPushFeedback(null);
-          pushFeedbackTimerRef.current = null;
-        }, autoHideMs);
-      }
+const QuickPushBar = React.memo(
+  React.forwardRef<QuickPushBarHandle, QuickPushBarProps>(function QuickPushBar(
+    {
+      board,
+      aid,
+      articleKey,
+      authorId,
+      commentMode,
+      isVisible = true,
+      onOpenLogin,
+      onScrollTop,
+      onScrollToPushes,
+      onScrollToLatest,
+      onPushCommitted,
     },
-    [clearFeedbackTimer],
-  );
+    ref,
+  ) {
+    const bbs = useBbsSession();
+    const [pushType, setPushType] = useState<PushType>('push');
+    const [pushText, setPushText] = useState('');
+    const [pushing, setPushing] = useState(false);
+    const [pushProgress, setPushProgress] = useState<string | null>(null);
+    const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+      null,
+    );
+    const pushInputRef = useRef<HTMLInputElement | null>(null);
+    const nestTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const activeArticleKeyRef = useRef(articleKey);
+    activeArticleKeyRef.current = articleKey;
+    const mountedRef = useRef(true);
+    const isNestMode = commentMode === 'nest';
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearFeedbackTimer();
-    };
-  }, [clearFeedbackTimer]);
-
-  useEffect(() => {
-    clearFeedbackTimer();
-    setPushText('');
-    setPushFeedback(null);
-    setPushProgress(null);
-    setPushing(false);
-    pushInputRef.current?.blur();
-  }, [articleKey, clearFeedbackTimer]);
-
-  useEffect(() => {
-    if (!isVisible) {
-      pushInputRef.current?.blur();
-    }
-  }, [isVisible]);
-
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
-  const isSignedIn = accountState !== 'logged_out';
-  const displayUser = bbs.effectiveUsername || bbs.username;
-  const byteLimit = 34;
-  const pushBytes = getBig5ByteLength(pushText);
-  const splitLineCount = pushText.trim() ? splitPushText(pushText, byteLimit).length : 1;
-
-  const handlePushSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isDemoMode() || !isSignedIn) {
-      onOpenLogin();
-      return;
-    }
-    if (!aid) {
-      showPushFeedback('err', '此文章無法換算文章代碼，暫不支援快速推文', 4500);
-      return;
-    }
-    const content = pushText.trim();
-    if (!content) return;
-
-    const classicChunks = splitPushText(content, byteLimit);
-    const submitArticleKey = articleKey;
-    const chosenType = pushType;
-    setPushing(true);
-    setPushFeedback(null);
-    setPushProgress(classicChunks.length > 1 ? `1/${classicChunks.length}` : null);
-    try {
-      const sentLines = await pttBbsSession.pushArticle(
-        board,
-        aid,
-        chosenType,
-        content,
-        (cur, total) => {
-          if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-          if (total > 1) setPushProgress(`${cur}/${total}`);
-        },
-      );
-      if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-      setPushText('');
-      pushInputRef.current?.blur();
-      const snap = pttBbsSession.getSnapshot();
-      const resolvedUser =
-        snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
-      const isOp = Boolean(
-        authorId && resolvedUser && authorId.toLowerCase() === resolvedUser.toLowerCase(),
-      );
-      const primaryTag: PushTag = isOp
-        ? '→'
-        : chosenType === 'push'
-          ? '推'
-          : chosenType === 'boo'
-            ? '噓'
-            : '→';
-      const actualChunks =
-        sentLines === classicChunks.length
-          ? classicChunks
-          : splitPushText(content, 62).slice(0, Math.max(1, sentLines));
-
-      onPushCommitted({
-        articleKey: submitArticleKey,
-        chunks: actualChunks.length > 0 ? actualChunks : [content],
-        primaryTag,
-        userId: resolvedUser,
-      });
-
-      showPushFeedback(
-        'ok',
-        sentLines > 1 ? `已自動拆成 ${sentLines} 行送出` : '推文已送出',
-        3000,
-      );
-    } catch (err) {
-      if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
-      showPushFeedback(
-        'err',
-        err instanceof Error ? err.message : '推文失敗，請稍後重試',
-        6000,
-      );
-    } finally {
-      if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
-        setPushing(false);
-        setPushProgress(null);
+    const clearFeedbackTimer = useCallback(() => {
+      if (pushFeedbackTimerRef.current) {
+        clearTimeout(pushFeedbackTimerRef.current);
+        pushFeedbackTimerRef.current = null;
       }
-    }
-  };
+    }, []);
 
-  return (
-    <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
-      {pushing && (
-        <div
-          role="status"
-          data-testid="quick-push-progress"
-          className={`mb-2 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-            !bbs.isAuthenticated
-              ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
-              : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
-          }`}
-        >
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          <span>
-            {!bbs.isAuthenticated
-              ? '等待自動重連 PTT…'
-              : pushProgress
-                ? `送出推文中（${pushProgress}）…`
-                : '送出推文中…'}
-          </span>
-        </div>
-      )}
+    const showPushFeedback = useCallback(
+      (kind: 'ok' | 'err', text: string, autoHideMs?: number) => {
+        clearFeedbackTimer();
+        setPushFeedback({ kind, text });
+        if (autoHideMs && autoHideMs > 0) {
+          pushFeedbackTimerRef.current = setTimeout(() => {
+            setPushFeedback(null);
+            pushFeedbackTimerRef.current = null;
+          }, autoHideMs);
+        }
+      },
+      [clearFeedbackTimer],
+    );
 
-      {!pushing && pushFeedback && (
-        <div
-          className={`mb-2 flex items-center justify-between gap-2 rounded-lg pl-2.5 pr-1 py-1 text-xs ${
-            pushFeedback.kind === 'ok'
-              ? 'bg-emerald-500/15 text-emerald-300'
-              : 'bg-rose-500/15 text-rose-300'
-          }`}
-        >
-          <span>{pushFeedback.text}</span>
-          <button
-            type="button"
-            aria-label="關閉推文通知"
-            onClick={() => {
-              clearFeedbackTimer();
-              setPushFeedback(null);
-            }}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition hover:bg-black/15"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+    useImperativeHandle(
+      ref,
+      () => ({
+        insertFloorQuote(floor: number) {
+          const token = `>>${floor} `;
+          setPushText((prev) => {
+            if (!prev) return token;
+            const needsSpace = !/\s$/.test(prev);
+            return `${prev}${needsSpace ? ' ' : ''}${token}`;
+          });
+          if (isNestMode) {
+            nestTextareaRef.current?.focus();
+          } else {
+            pushInputRef.current?.focus();
+          }
+        },
+      }),
+      [isNestMode],
+    );
 
-      <div className="mx-auto flex max-w-3xl items-center gap-2">
-        {/* Desktop Quick Jump Utilities */}
-        <div className="hidden shrink-0 items-center gap-1 sm:flex">
-          <button
-            type="button"
-            onClick={onScrollTop}
-            title="回到頂部"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowUp className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onScrollToPushes}
-            title="跳至推文區 (g)"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowDown className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onScrollToLatest}
-            title="跳至最底最新推文"
-            className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowDownToLine className="h-4 w-4" />
-          </button>
-        </div>
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        clearFeedbackTimer();
+      };
+    }, [clearFeedbackTimer]);
 
-        {isDemoMode() ? (
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
-            <span className="truncate text-[var(--text-secondary)]">
-              網頁試用版僅供純瀏覽；推文與互動請下載 App
+    useEffect(() => {
+      clearFeedbackTimer();
+      setPushText('');
+      setPushFeedback(null);
+      setPushProgress(null);
+      setPushing(false);
+      pushInputRef.current?.blur();
+      nestTextareaRef.current?.blur();
+    }, [articleKey, clearFeedbackTimer]);
+
+    useEffect(() => {
+      if (!isVisible) {
+        pushInputRef.current?.blur();
+        nestTextareaRef.current?.blur();
+      }
+    }, [isVisible]);
+
+    useEffect(() => {
+      const el = nestTextareaRef.current;
+      if (!el || !isNestMode) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${Math.min(el.scrollHeight, 104)}px`;
+      }
+    }, [pushText, isNestMode]);
+
+    const accountState = bbs.isAuthenticated
+      ? 'connected'
+      : (bbs.accountState ??
+        (bbs.hasSavedCredentials
+          ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+            ? 'reconnecting'
+            : 'offline_ready'
+          : 'logged_out'));
+    const isSignedIn = accountState !== 'logged_out';
+    const displayUser = bbs.effectiveUsername || bbs.username;
+    const byteLimit = 34;
+    const pushBytes = isNestMode ? 0 : getBig5ByteLength(pushText);
+    const splitLineCount =
+      !isNestMode && pushText.trim() ? splitPushText(pushText, byteLimit).length : 1;
+    const nestWrap = useMemo(
+      () => (isNestMode ? wrapCommentForNest(pushText) : null),
+      [isNestMode, pushText],
+    );
+
+    const submitComment = async () => {
+      if (pushing) return;
+      if (isDemoMode() || !isSignedIn) {
+        onOpenLogin();
+        return;
+      }
+      if (!aid) {
+        showPushFeedback('err', '此文章無法換算文章代碼，暫不支援快速推文', 4500);
+        return;
+      }
+      const content = pushText.trim();
+      if (!content) return;
+
+      const classicChunks = isNestMode ? [content] : splitPushText(content, byteLimit);
+      const submitArticleKey = articleKey;
+      const chosenType: PushType = isNestMode ? 'arrow' : pushType;
+      setPushing(true);
+      setPushFeedback(null);
+      setPushProgress(!isNestMode && classicChunks.length > 1 ? `1/${classicChunks.length}` : null);
+      try {
+        const sentLines = await pttBbsSession.pushArticle(
+          board,
+          aid,
+          chosenType,
+          content,
+          (cur, total) => {
+            if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+            if (!isNestMode && total > 1) setPushProgress(`${cur}/${total}`);
+          },
+        );
+        if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+        setPushText('');
+        pushInputRef.current?.blur();
+        nestTextareaRef.current?.blur();
+        const snap = pttBbsSession.getSnapshot();
+        const resolvedUser =
+          snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
+        const isOp = Boolean(
+          authorId && resolvedUser && authorId.toLowerCase() === resolvedUser.toLowerCase(),
+        );
+        const primaryTag: PushTag = isNestMode
+          ? '→'
+          : isOp
+            ? '→'
+            : chosenType === 'push'
+              ? '推'
+              : chosenType === 'boo'
+                ? '噓'
+                : '→';
+        const actualChunks = isNestMode
+          ? [content]
+          : sentLines === classicChunks.length
+            ? classicChunks
+            : splitPushText(content, 62).slice(0, Math.max(1, sentLines));
+
+        onPushCommitted({
+          articleKey: submitArticleKey,
+          chunks: actualChunks.length > 0 ? actualChunks : [content],
+          primaryTag,
+          userId: resolvedUser,
+          isNest: isNestMode,
+        });
+
+        showPushFeedback(
+          'ok',
+          isNestMode
+            ? '留言已送出'
+            : sentLines > 1
+              ? `已自動拆成 ${sentLines} 行送出`
+              : '推文已送出',
+          3000,
+        );
+      } catch (err) {
+        if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+        showPushFeedback(
+          'err',
+          err instanceof Error
+            ? err.message
+            : isNestMode
+              ? '留言失敗，請稍後重試'
+              : '推文失敗，請稍後重試',
+          6000,
+        );
+      } finally {
+        if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
+          setPushing(false);
+          setPushProgress(null);
+        }
+      }
+    };
+
+    const handlePushSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      await submitComment();
+    };
+
+    return (
+      <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
+        {pushing && (
+          <div
+            role="status"
+            data-testid="quick-push-progress"
+            className={`mb-2 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+              !bbs.isAuthenticated
+                ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+            }`}
+          >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            <span>
+              {!bbs.isAuthenticated
+                ? '等待自動重連 PTT…'
+                : isNestMode
+                  ? '送出留言中…'
+                  : pushProgress
+                    ? `送出推文中（${pushProgress}）…`
+                    : '送出推文中…'}
             </span>
-            <a
-              href={DEMO_APP_DOWNLOAD_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
-            >
-              下載 App
-            </a>
           </div>
-        ) : (
-          <>
-            {/* Push Type Selector */}
-            <div className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold">
-              {(
-                [
-                  { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
-                  { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
-                  { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setPushType(opt.id)}
-                  className={`min-h-[2.25rem] min-w-[2.125rem] rounded-lg px-2 py-1.5 transition ${
-                    pushType === opt.id
-                      ? opt.activeCls
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        )}
 
-            {/* Comment Input (with auto multi-line badge!) */}
-            <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
+        {!pushing && pushFeedback && (
+          <div
+            className={`mb-2 flex items-center justify-between gap-2 rounded-lg pl-2.5 pr-1 py-1 text-xs ${
+              pushFeedback.kind === 'ok'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-rose-500/15 text-rose-300'
+            }`}
+          >
+            <span>{pushFeedback.text}</span>
+            <button
+              type="button"
+              aria-label="關閉推文通知"
+              onClick={() => {
+                clearFeedbackTimer();
+                setPushFeedback(null);
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition hover:bg-black/15"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        <div className={`mx-auto flex max-w-3xl gap-2 ${isNestMode ? 'items-end' : 'items-center'}`}>
+          {/* Desktop Quick Jump Utilities */}
+          <div className="hidden shrink-0 items-center gap-1 sm:flex">
+            <button
+              type="button"
+              onClick={onScrollTop}
+              title="回到頂部"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToPushes}
+              title="跳至推文區 (g)"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToLatest}
+              title="跳至最底最新推文"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <ArrowDownToLine className="h-4 w-4" />
+            </button>
+          </div>
+
+          {isDemoMode() ? (
+            <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
+              <span className="truncate text-[var(--text-secondary)]">
+                網頁試用版僅供純瀏覽；推文與互動請下載 App
+              </span>
+              <a
+                href={DEMO_APP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+              >
+                下載 App
+              </a>
+            </div>
+          ) : isNestMode ? (
+            /* Nest Multi-line Comment Composer */
+            <form
+              onSubmit={handlePushSubmit}
+              data-testid="nest-comment-form"
+              className="flex min-w-0 flex-1 items-end gap-1.5"
+            >
               <div className="relative flex-1">
-                <input
-                  ref={pushInputRef}
-                  type="text"
+                <textarea
+                  ref={nestTextareaRef}
+                  data-testid="nest-comment-input"
+                  rows={1}
                   value={pushText}
                   onChange={(e) => setPushText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      if (!pushing && (!isSignedIn || pushText.trim())) {
+                        void submitComment();
+                      }
+                    }
+                  }}
                   placeholder={
                     accountState === 'connected' && displayUser
-                      ? `以 ${displayUser} 推文...`
+                      ? `以 ${displayUser} 留言（Enter 換行，Cmd/Ctrl+Enter 送出）...`
                       : accountState === 'reconnecting'
-                        ? '自動重連中，可先輸入推文…'
+                        ? '自動重連中，可先輸入留言…'
                         : accountState === 'offline_ready'
                           ? displayUser
-                            ? `以 ${displayUser} 推文...`
-                            : '輸入推文...'
-                          : '輸入推文...'
+                            ? `以 ${displayUser} 留言...`
+                            : '輸入留言...'
+                          : '輸入留言...'
                   }
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                  className="max-h-28 w-full resize-none overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-16 pl-3 text-sm leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
                 <span
-                  className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
-                    splitLineCount > 1
-                      ? 'font-bold text-[var(--accent-strong)]'
-                      : 'text-[var(--text-muted)]'
+                  data-testid="nest-row-counter"
+                  className={`font-mono-num pointer-events-none absolute right-2.5 bottom-2 text-[0.625rem] ${
+                    nestWrap?.truncated
+                      ? 'font-bold text-rose-400'
+                      : (nestWrap?.rowCount ?? 0) >= NEST_COMMENT_MAX_ROWS - 2
+                        ? 'font-semibold text-amber-400'
+                        : 'text-[var(--text-muted)]'
                   }`}
                 >
-                  {pushProgress
-                    ? pushProgress
-                    : splitLineCount > 1
-                      ? `分 ${splitLineCount} 行`
-                      : `${pushBytes}/${byteLimit}B`}
+                  {nestWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
                 </span>
               </div>
               <button
                 type="submit"
-                aria-label="送出推文"
+                data-testid="nest-comment-submit"
+                aria-label="送出留言"
                 disabled={pushing || (isSignedIn && !pushText.trim())}
                 className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
               >
@@ -1098,12 +1505,93 @@ const QuickPushBar = React.memo(function QuickPushBar({
                 </span>
               </button>
             </form>
-          </>
-        )}
+          ) : (
+            <>
+              {/* Push Type Selector */}
+              <div
+                data-testid="legacy-push-type-selector"
+                className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold"
+              >
+                {(
+                  [
+                    { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
+                    { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
+                    { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPushType(opt.id)}
+                    className={`min-h-[2.25rem] min-w-[2.125rem] rounded-lg px-2 py-1.5 transition ${
+                      pushType === opt.id
+                        ? opt.activeCls
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Comment Input (with auto multi-line badge!) */}
+              <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
+                <div className="relative flex-1">
+                  <input
+                    ref={pushInputRef}
+                    type="text"
+                    value={pushText}
+                    onChange={(e) => setPushText(e.target.value)}
+                    placeholder={
+                      accountState === 'connected' && displayUser
+                        ? `以 ${displayUser} 推文...`
+                        : accountState === 'reconnecting'
+                          ? '自動重連中，可先輸入推文…'
+                          : accountState === 'offline_ready'
+                            ? displayUser
+                              ? `以 ${displayUser} 推文...`
+                              : '輸入推文...'
+                            : '輸入推文...'
+                    }
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                  />
+                  <span
+                    className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
+                      splitLineCount > 1
+                        ? 'font-bold text-[var(--accent-strong)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {pushProgress
+                      ? pushProgress
+                      : splitLineCount > 1
+                        ? `分 ${splitLineCount} 行`
+                        : `${pushBytes}/${byteLimit}B`}
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  aria-label="送出推文"
+                  disabled={pushing || (isSignedIn && !pushText.trim())}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                >
+                  {pushing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden lg:inline">
+                    {pushing ? (!bbs.isAuthenticated ? '重連中' : '送出中') : '送出'}
+                  </span>
+                </button>
+              </form>
+            </>
+          )}
+        </div>
       </div>
-    </div>
-  );
-});
+    );
+  }),
+);
 
 export function ArticleReader({
   article,
@@ -1131,6 +1619,7 @@ export function ArticleReader({
   const [articleContentEl, setArticleContentEl] = useState<HTMLElement | null>(null);
   const pushSectionRef = useRef<HTMLDivElement | null>(null);
   const pushMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const quickPushRef = useRef<QuickPushBarHandle | null>(null);
 
   const [copiedAid, setCopiedAid] = useState(false);
   const [sharedToast, setSharedToast] = useState(false);
@@ -1140,6 +1629,26 @@ export function ArticleReader({
   const [pushUserSheet, setPushUserSheet] = useState<PushUserSheetTarget | null>(null);
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showRatingDetails, setShowRatingDetails] = useState(false);
+  const [ratingDetailsLoading, setRatingDetailsLoading] = useState(false);
+  const [ratingDetailsError, setRatingDetailsError] = useState<string | null>(null);
+  const [ratingDetailsData, setRatingDetailsData] = useState<{
+    summary: ArticleRatingInfo | null;
+    items: VoteDetailItem[];
+  } | null>(null);
+  const [ratingOverride, setRatingOverride] = useState<{
+    articleKey: string;
+    upvotes: number;
+    downvotes: number;
+    score: number;
+    myVote: 1 | -1 | 0;
+  } | null>(null);
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratingFeedback, setRatingFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [highlightedFloor, setHighlightedFloor] = useState<number | null>(null);
   const [confirmDeleteArticle, setConfirmDeleteArticle] = useState(false);
   const [deletingArticle, setDeletingArticle] = useState(false);
   const [deleteArticleError, setDeleteArticleError] = useState<string | null>(null);
@@ -1173,6 +1682,9 @@ export function ArticleReader({
   const copiedAidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpToNewPushesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpToFloorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightFloorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ratingFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshPendingRef = useRef<{
@@ -1212,6 +1724,18 @@ export function ArticleReader({
     if (jumpToNewPushesTimerRef.current) {
       clearTimeout(jumpToNewPushesTimerRef.current);
       jumpToNewPushesTimerRef.current = null;
+    }
+    if (jumpToFloorTimerRef.current) {
+      clearTimeout(jumpToFloorTimerRef.current);
+      jumpToFloorTimerRef.current = null;
+    }
+    if (highlightFloorTimerRef.current) {
+      clearTimeout(highlightFloorTimerRef.current);
+      highlightFloorTimerRef.current = null;
+    }
+    if (ratingFeedbackTimerRef.current) {
+      clearTimeout(ratingFeedbackTimerRef.current);
+      ratingFeedbackTimerRef.current = null;
     }
   }, []);
 
@@ -1395,6 +1919,10 @@ export function ArticleReader({
     setDeleteArticleError(null);
   }, [deletingArticle]);
 
+  const closeRatingDetails = useCallback(() => {
+    setShowRatingDetails(false);
+  }, []);
+
   const pushUserSwipe = useSheetSwipeDismiss({
     enabled: Boolean(article && pushUserSheet),
     onClose: closePushUserSheet,
@@ -1410,6 +1938,11 @@ export function ArticleReader({
     onClose: closeMoreMenu,
   });
 
+  const ratingDetailsSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(article && showRatingDetails),
+    onClose: closeRatingDetails,
+  });
+
   const ptr = usePullToRefresh({
     target: scrollEl,
     onRefresh: handlePtrRefresh,
@@ -1420,7 +1953,8 @@ export function ArticleReader({
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
-      !showAuthorMenu,
+      !showAuthorMenu &&
+      !showRatingDetails,
   });
 
   const pullUp = usePullUpToRefresh({
@@ -1433,7 +1967,8 @@ export function ArticleReader({
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
-      !showAuthorMenu,
+      !showAuthorMenu &&
+      !showRatingDetails,
   });
 
   const swipeBack = useSwipeBack({
@@ -1445,7 +1980,8 @@ export function ArticleReader({
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
-      !showAuthorMenu,
+      !showAuthorMenu &&
+      !showRatingDetails,
     edgeOnly: false,
   });
 
@@ -1456,6 +1992,9 @@ export function ArticleReader({
   });
   useBackHandler(isVisible && showAuthorMenu, () => {
     setShowAuthorMenu(false);
+  });
+  useBackHandler(isVisible && showRatingDetails, () => {
+    setShowRatingDetails(false);
   });
   useBackHandler(isVisible && showMoreMenu, () => {
     if (deletingArticle) return;
@@ -1475,10 +2014,12 @@ export function ArticleReader({
   });
 
   useEffect(() => {
-    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu) return;
+    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu && !showRatingDetails) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (pushUserSheet) {
+      if (showRatingDetails) {
+        setShowRatingDetails(false);
+      } else if (pushUserSheet) {
         setPushUserSheet(null);
       } else if (showMoreMenu && !deletingArticle) {
         setShowMoreMenu(false);
@@ -1490,7 +2031,7 @@ export function ArticleReader({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pushUserSheet, showMoreMenu, showAuthorMenu, deletingArticle]);
+  }, [pushUserSheet, showMoreMenu, showAuthorMenu, showRatingDetails, deletingArticle]);
 
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
@@ -1511,6 +2052,14 @@ export function ArticleReader({
       setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
+      setShowRatingDetails(false);
+      setRatingDetailsData(null);
+      setRatingDetailsError(null);
+      setRatingDetailsLoading(false);
+      setRatingOverride(null);
+      setRatingBusy(false);
+      setRatingFeedback(null);
+      setHighlightedFloor(null);
       setConfirmDeleteArticle(false);
       setDeletingArticle(false);
       setDeleteArticleError(null);
@@ -1545,6 +2094,14 @@ export function ArticleReader({
       setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
+      setShowRatingDetails(false);
+      setRatingDetailsData(null);
+      setRatingDetailsError(null);
+      setRatingDetailsLoading(false);
+      setRatingOverride(null);
+      setRatingBusy(false);
+      setRatingFeedback(null);
+      setHighlightedFloor(null);
       setConfirmDeleteArticle(false);
       setDeletingArticle(false);
       setDeleteArticleError(null);
@@ -1576,6 +2133,11 @@ export function ArticleReader({
     clearBottomTimers,
     clearToastTimers,
   ]);
+
+  // Clear local optimistic rating override when refreshed article rating arrives
+  useEffect(() => {
+    setRatingOverride(null);
+  }, [articleKey, article?.rating]);
 
   // Prune optimistic pushes cleanly once the refreshed article includes them
   useEffect(() => {
@@ -1795,6 +2357,96 @@ export function ArticleReader({
     setPushUserSheet(target);
   }, []);
 
+  const handleQuoteFloor = useCallback((floor: number) => {
+    quickPushRef.current?.insertFloorQuote(floor);
+  }, []);
+
+  const handleJumpToFloor = useCallback(
+    (floor: number) => {
+      if (!article) return;
+      const key = articleKey;
+      const hasFloor = mergedPushes.some((p) => p.floor === floor);
+      const needsFilterReset = hasFloor && (pushFilter !== 'all' || filterUserId !== null);
+      if (needsFilterReset) {
+        setPushFilter('all');
+        setFilterUserId(null);
+      }
+      const targetIndex = mergedPushes.findIndex((p) => p.floor === floor);
+      const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
+      const needsLimitExpansion = neededLimit > visiblePushLimit;
+      if (needsLimitExpansion) {
+        setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
+      }
+
+      setHighlightedFloor(floor);
+      if (highlightFloorTimerRef.current) clearTimeout(highlightFloorTimerRef.current);
+      highlightFloorTimerRef.current = setTimeout(() => {
+        highlightFloorTimerRef.current = null;
+        if (mountedRef.current) setHighlightedFloor(null);
+      }, 2400);
+
+      if (jumpToFloorTimerRef.current) {
+        clearTimeout(jumpToFloorTimerRef.current);
+        jumpToFloorTimerRef.current = null;
+      }
+
+      const existingEl = document.getElementById(`minptt-floor-${floor}`);
+      if (existingEl && !needsFilterReset && !needsLimitExpansion) {
+        existingEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        jumpToFloorTimerRef.current = setTimeout(() => {
+          jumpToFloorTimerRef.current = null;
+          if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
+          document.getElementById(`minptt-floor-${floor}`)?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+          });
+        }, 40);
+      }
+    },
+    [article, articleKey, mergedPushes, pushFilter, filterUserId, visiblePushLimit],
+  );
+
+  const showRatingFeedbackMessage = useCallback(
+    (kind: 'ok' | 'err', text: string, autoHideMs = 4000) => {
+      if (ratingFeedbackTimerRef.current) {
+        clearTimeout(ratingFeedbackTimerRef.current);
+      }
+      setRatingFeedback({ kind, text });
+      if (autoHideMs > 0) {
+        ratingFeedbackTimerRef.current = setTimeout(() => {
+          ratingFeedbackTimerRef.current = null;
+          if (mountedRef.current) setRatingFeedback(null);
+        }, autoHideMs);
+      }
+    },
+    [],
+  );
+
+  const handleEditComment = useCallback(
+    async (floor: number, newText: string) => {
+      if (!article || !article.aid) {
+        throw new Error('此文章無法換算文章代碼，暫不支援編輯留言');
+      }
+      await pttBbsSession.editMyComment(article.board, article.aid, floor, newText);
+      onNotify?.('ok', '留言已更新');
+      onRefreshRef.current();
+    },
+    [article, onNotify],
+  );
+
+  const handleDeleteComment = useCallback(
+    async (floor: number) => {
+      if (!article || !article.aid) {
+        throw new Error('此文章無法換算文章代碼，暫不支援刪除留言');
+      }
+      await pttBbsSession.deleteMyComment(article.board, article.aid, floor);
+      onNotify?.('ok', '留言已刪除');
+      onRefreshRef.current();
+    },
+    [article, onNotify],
+  );
+
   const handleCopyAid = async () => {
     if (!article?.aid) return;
     const key = articleKey;
@@ -1925,19 +2577,38 @@ export function ArticleReader({
       chunks: string[];
       primaryTag: PushTag;
       userId: string;
+      isNest?: boolean;
     }) => {
       if (trackedArticleKeyRef.current !== payload.articleKey) return;
       const nowStr = formatOptimisticPushTime();
       const baseCount = articlePushCountRef.current;
       const stamp = Date.now();
-      const entries: OptimisticPushEntry[] = payload.chunks.map((chunk, idx) => ({
-        id: `opt-${stamp}-${idx}`,
-        tag: idx === 0 ? payload.primaryTag : '→',
-        userId: payload.userId || '你',
-        content: chunk,
-        ipDatetime: nowStr,
-        baseCount,
-      }));
+      const entries: OptimisticPushEntry[] = payload.isNest
+        ? [
+            {
+              id: `opt-${stamp}-0`,
+              tag: '→',
+              userId: payload.userId || '你',
+              content: payload.chunks.join('\n'),
+              ipDatetime: nowStr,
+              baseCount,
+              mode: 'nest',
+              commentLines: payload.chunks
+                .join('\n')
+                .split(/\r?\n/)
+                .map((lineText) => ({
+                  segments: lineText ? [{ type: 'text' as const, text: lineText }] : [],
+                })),
+            },
+          ]
+        : payload.chunks.map((chunk, idx) => ({
+            id: `opt-${stamp}-${idx}`,
+            tag: idx === 0 ? payload.primaryTag : '→',
+            userId: payload.userId || '你',
+            content: chunk,
+            ipDatetime: nowStr,
+            baseCount,
+          }));
 
       setPushFilter('all');
       setFilterUserId(null);
@@ -2013,6 +2684,128 @@ export function ArticleReader({
       articleOwnerId.toLowerCase() === signedInUserLower,
   );
   const canManageCurrentArticle = Boolean(isOwnArticle && !isDemoMode());
+  const isNestMode = article?.commentMode === 'nest';
+  const showRatingBar = Boolean(article && (isNestMode || article.rating?.enabled));
+  const baseRating = article?.rating;
+  const activeRating =
+    ratingOverride && ratingOverride.articleKey === articleKey
+      ? ratingOverride
+      : {
+          upvotes: baseRating?.upvotes ?? 0,
+          downvotes: baseRating?.downvotes ?? 0,
+          score: baseRating?.score ?? (baseRating ? baseRating.upvotes - baseRating.downvotes : 0),
+          myVote: baseRating?.myVote ?? (0 as 1 | -1 | 0),
+        };
+  const isReaderSignedIn = readerAccountState !== 'logged_out';
+
+  const handleRateArticle = async (vote: 1 | -1) => {
+    if (!article || ratingBusy) return;
+    if (isDemoMode() || !isReaderSignedIn) {
+      onOpenLogin();
+      return;
+    }
+    if (!article.aid) {
+      showRatingFeedbackMessage('err', '此文章無法換算文章代碼，暫不支援評分', 4500);
+      return;
+    }
+    const targetVote: 1 | -1 | 0 = activeRating.myVote === vote ? 0 : vote;
+    const reqKey = articleKey;
+    const prevRating = activeRating;
+    setRatingBusy(true);
+    try {
+      const res = await pttBbsSession.rateArticle(article.board, article.aid, targetVote);
+      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      const msg = (res.message || '').trim();
+      const rejected =
+        (Boolean(msg) && /未開放|不開放|不支援|無法|失敗|權限不足|已被鎖定/.test(msg)) ||
+        res.vote !== targetVote;
+      if (rejected) {
+        showRatingFeedbackMessage('err', msg || '目前無法完成評分', 5000);
+        return;
+      }
+      const alreadyRatedNoChange = /已評分過|未重覆計分|未重複計分/.test(msg);
+      let nextUpvotes = prevRating.upvotes;
+      let nextDownvotes = prevRating.downvotes;
+      if (!alreadyRatedNoChange) {
+        if (prevRating.myVote === 1) nextUpvotes = Math.max(0, nextUpvotes - 1);
+        if (prevRating.myVote === -1) nextDownvotes = Math.max(0, nextDownvotes - 1);
+        if (res.vote === 1) nextUpvotes += 1;
+        if (res.vote === -1) nextDownvotes += 1;
+      }
+      setRatingOverride({
+        articleKey: reqKey,
+        upvotes: nextUpvotes,
+        downvotes: nextDownvotes,
+        score: alreadyRatedNoChange ? prevRating.score : nextUpvotes - nextDownvotes,
+        myVote: res.vote,
+      });
+      showRatingFeedbackMessage(
+        'ok',
+        msg || (res.vote === 1 ? '已給推' : res.vote === -1 ? '已給噓' : '已取消評分'),
+        3000,
+      );
+    } catch (err) {
+      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      showRatingFeedbackMessage(
+        'err',
+        err instanceof Error ? err.message : '評分失敗，請稍後重試',
+        5000,
+      );
+    } finally {
+      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+        setRatingBusy(false);
+      }
+    }
+  };
+
+  const handleOpenRatingDetails = async () => {
+    if (!article) return;
+    if (isDemoMode()) {
+      setShowRatingDetails(true);
+      setRatingDetailsLoading(false);
+      setRatingDetailsData(null);
+      setRatingDetailsError('網頁試用版不支援評分明細查詢');
+      return;
+    }
+    if (!isReaderSignedIn) {
+      onOpenLogin();
+      return;
+    }
+    setShowRatingDetails(true);
+    if (!article.aid) {
+      setRatingDetailsLoading(false);
+      setRatingDetailsData(null);
+      setRatingDetailsError('此文章無法換算文章代碼，無法查詢評分明細');
+      return;
+    }
+    const reqKey = articleKey;
+    setRatingDetailsLoading(true);
+    setRatingDetailsError(null);
+    try {
+      const details = await pttBbsSession.fetchArticleRatingDetails(article.board, article.aid);
+      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      setRatingDetailsData(details);
+      if (details.summary) {
+        setRatingOverride({
+          articleKey: reqKey,
+          upvotes: details.summary.upvotes,
+          downvotes: details.summary.downvotes,
+          score: details.summary.score,
+          myVote: details.summary.myVote ?? activeRating.myVote,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      setRatingDetailsError(
+        err instanceof Error ? err.message : '無法載入評分明細，請稍後重試',
+      );
+    } finally {
+      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+        setRatingDetailsLoading(false);
+      }
+    }
+  };
+
   const isBottomRefreshing = bottomRefreshing || loading || pullUp.state === 'refreshing';
   const isPullUpReady = !isBottomRefreshing && pullUp.state === 'ready';
   const isPullUpPulling = !isBottomRefreshing && !isPullUpReady && pullUp.pullDistance > 8;
@@ -2391,17 +3184,107 @@ export function ArticleReader({
                 onToggleBoardMode={handleToggleBoardMode}
                 onToggleBoardZoom={handleToggleBoardZoom}
                 onOpenLightbox={openLightboxByUrl}
+                onJumpToFloor={handleJumpToFloor}
               />
 
-              {/* Clean Push Section */}
+              {/* Clean Push / Comment Section */}
               <section
                 ref={pushSectionRef}
                 id="minptt-pushes"
                 className="mt-8 border-t border-[var(--border-strong)] pt-5"
               >
+                {/* Decoupled Article Rating Bar (Nest mode / rating-enabled boards) */}
+                {showRatingBar && (
+                  <div
+                    data-testid="article-rating-bar"
+                    className="mb-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="rating-upvote-btn"
+                          aria-pressed={activeRating.myVote === 1}
+                          disabled={ratingBusy}
+                          onClick={() => void handleRateArticle(1)}
+                          className={`inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-55 ${
+                            activeRating.myVote === 1
+                              ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-emerald-500/12 hover:text-emerald-400'
+                          }`}
+                        >
+                          <ThumbsUp className="h-3.5 w-3.5" />
+                          <span>推</span>
+                          <span className="font-mono-num">{activeRating.upvotes}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="rating-downvote-btn"
+                          aria-pressed={activeRating.myVote === -1}
+                          disabled={ratingBusy}
+                          onClick={() => void handleRateArticle(-1)}
+                          className={`inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-55 ${
+                            activeRating.myVote === -1
+                              ? 'bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/45'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-rose-500/12 hover:text-rose-400'
+                          }`}
+                        >
+                          <ThumbsDown className="h-3.5 w-3.5" />
+                          <span>噓</span>
+                          <span className="font-mono-num">{activeRating.downvotes}</span>
+                        </button>
+                        <span
+                          data-testid="rating-score"
+                          className={`font-mono-num ml-1 rounded-lg px-2 py-1 text-xs font-semibold ${
+                            activeRating.score > 0
+                              ? 'text-emerald-400'
+                              : activeRating.score < 0
+                                ? 'text-rose-400'
+                                : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          淨分 {activeRating.score > 0 ? `+${activeRating.score}` : activeRating.score}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="rating-details-btn"
+                        onClick={() => void handleOpenRatingDetails()}
+                        className="inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        <span>評分明細</span>
+                      </button>
+                    </div>
+
+                    {ratingFeedback && (
+                      <div
+                        data-testid="rating-feedback"
+                        role="status"
+                        className={`mt-2 flex items-center justify-between gap-2 rounded-lg py-1 pr-1 pl-2.5 text-xs ${
+                          ratingFeedback.kind === 'ok'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        <span>{ratingFeedback.text}</span>
+                        <button
+                          type="button"
+                          aria-label="關閉評分提示"
+                          onClick={() => setRatingFeedback(null)}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-black/15"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-[0.9375rem] font-bold tracking-tight text-[var(--text-primary)]">
-                    推文
+                    {isNestMode ? '留言' : '推文'}
                   </h2>
 
                   <div className="flex shrink-0 items-center gap-1">
@@ -2457,20 +3340,24 @@ export function ArticleReader({
                           activeText: 'text-[var(--text-primary)]',
                           countTone: 'text-[var(--text-muted)]',
                         },
-                        {
-                          id: 'push',
-                          label: '推',
-                          count: mergedStats.push,
-                          activeText: 'text-emerald-400',
-                          countTone: 'text-emerald-400',
-                        },
-                        {
-                          id: 'boo',
-                          label: '噓',
-                          count: mergedStats.boo,
-                          activeText: 'text-rose-400',
-                          countTone: 'text-rose-400',
-                        },
+                        ...(!isNestMode || mergedStats.push > 0 || mergedStats.boo > 0
+                          ? ([
+                              {
+                                id: 'push',
+                                label: '推',
+                                count: mergedStats.push,
+                                activeText: 'text-emerald-400',
+                                countTone: 'text-emerald-400',
+                              },
+                              {
+                                id: 'boo',
+                                label: '噓',
+                                count: mergedStats.boo,
+                                activeText: 'text-rose-400',
+                                countTone: 'text-rose-400',
+                              },
+                            ] as const)
+                          : []),
                         {
                           id: 'op',
                           label: '原PO',
@@ -2566,18 +3453,34 @@ export function ArticleReader({
                           !filterUserId &&
                           (!prev || prev.floor <= baselineFloor);
 
+                        const canManageOwnComment = Boolean(
+                          isNestMode &&
+                            !isDemoMode() &&
+                            signedInUserLower &&
+                            p.userId.toLowerCase() === signedInUserLower &&
+                            !p.isDeleted &&
+                            !p.isRemoved,
+                        );
+
                         return (
                           <PushRow
-                            key={p.floor}
+                            key={`${articleKey}-${p.floor}`}
                             push={p}
+                            commentMode={article.commentMode}
                             sameAsPrev={sameAsPrev}
                             isFirstNew={isFirstNew}
                             newCount={newPushCount}
                             isNew={isNew}
+                            isHighlighted={highlightedFloor === p.floor}
+                            canManageOwnComment={canManageOwnComment}
                             fontSize={settings.fontSize}
                             autoLoadImages={settings.autoLoadImages}
                             onSelectUser={handleSelectPushUser}
                             onOpenLightbox={openLightboxByUrl}
+                            onJumpToFloor={handleJumpToFloor}
+                            onQuoteFloor={handleQuoteFloor}
+                            onEditComment={handleEditComment}
+                            onDeleteComment={handleDeleteComment}
                           />
                         );
                       })}
@@ -2724,12 +3627,21 @@ export function ArticleReader({
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
         {!requiresOver18 && article && (
           <QuickPushBar
+            ref={quickPushRef}
             key={articleKey}
             board={article.board}
             aid={article.aid}
             articleKey={articleKey}
             authorId={article.authorId}
-            isVisible={isVisible && lightboxIdx === null && !pushUserSheet && !showMoreMenu && !showAuthorMenu}
+            commentMode={article.commentMode}
+            isVisible={
+              isVisible &&
+              lightboxIdx === null &&
+              !pushUserSheet &&
+              !showMoreMenu &&
+              !showAuthorMenu &&
+              !showRatingDetails
+            }
             onOpenLogin={onOpenLogin}
             onScrollTop={handleScrollTop}
             onScrollToPushes={handleScrollToPushes}
@@ -3227,6 +4139,165 @@ export function ArticleReader({
                     : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Article Rating Details Bottom Sheet / Modal */}
+      {article && showRatingDetails && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="評分明細"
+          data-testid="rating-details-modal"
+          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          onClick={closeRatingDetails}
+        >
+          <div
+            aria-hidden="true"
+            style={ratingDetailsSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+          />
+          <div
+            ref={ratingDetailsSwipe.sheetRef}
+            style={ratingDetailsSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+          >
+            <div
+              {...ratingDetailsSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+
+            <div
+              {...ratingDetailsSwipe.handleProps}
+              className="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+            >
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-bold text-[var(--text-primary)]">
+                  評分明細
+                </h2>
+                <p className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
+                  {article.board}
+                  {article.aid ? ` · ${article.aid}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeRatingDetails}
+                aria-label="關閉評分明細"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              ref={ratingDetailsSwipe.scrollRef}
+              className="mt-3 flex-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+            >
+              {ratingDetailsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-xs text-[var(--text-secondary)]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                  <span>載入評分明細中…</span>
+                </div>
+              ) : ratingDetailsError ? (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300">
+                  <p>{ratingDetailsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenRatingDetails()}
+                    className="mt-3 rounded-lg bg-rose-500/20 px-3 py-1.5 font-semibold hover:bg-rose-500/30"
+                  >
+                    重試
+                  </button>
+                </div>
+              ) : ratingDetailsData ? (
+                (() => {
+                  const summary = ratingDetailsData.summary ?? {
+                    upvotes: ratingDetailsData.items.filter((i) => i.score > 0).length,
+                    downvotes: ratingDetailsData.items.filter((i) => i.score < 0).length,
+                    score: ratingDetailsData.items.reduce((acc, i) => acc + i.score, 0),
+                  };
+                  return (
+                    <>
+                      <div
+                        data-testid="rating-details-summary"
+                        className="mb-3 grid grid-cols-3 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-center"
+                      >
+                        <div>
+                          <div className="text-xs text-[var(--text-muted)]">推</div>
+                          <div className="font-mono-num mt-0.5 text-sm font-bold text-emerald-400">
+                            {summary.upvotes}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-xs text-[var(--text-muted)]">噓</div>
+                          <div className="font-mono-num mt-0.5 text-sm font-bold text-rose-400">
+                            {summary.downvotes}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-xs text-[var(--text-muted)]">淨分</div>
+                          <div
+                            className={`font-mono-num mt-0.5 text-sm font-bold ${
+                              summary.score > 0
+                                ? 'text-emerald-400'
+                                : summary.score < 0
+                                  ? 'text-rose-400'
+                                  : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {summary.score > 0 ? `+${summary.score}` : summary.score}
+                          </div>
+                        </div>
+                      </div>
+
+                      {ratingDetailsData.items.length === 0 ? (
+                        <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+                          目前尚無評分紀錄
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]">
+                          {ratingDetailsData.items.map((item) => (
+                            <div
+                              key={`${item.index}-${item.userId}-${item.timestamp}`}
+                              className="flex items-center gap-2 px-3 py-2 text-xs"
+                            >
+                              <span
+                                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[0.6875rem] font-bold ${
+                                  item.score > 0
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : item.score < 0
+                                      ? 'bg-rose-500/15 text-rose-400'
+                                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                                }`}
+                              >
+                                {item.score > 0 ? '推' : item.score < 0 ? '噓' : '0'}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-semibold text-[var(--text-primary)]">
+                                {item.userId}
+                              </span>
+                              {item.ip && (
+                                <span className="font-mono-num hidden text-[0.65625rem] text-[var(--text-muted)] sm:inline">
+                                  {item.ip}
+                                </span>
+                              )}
+                              <span className="font-mono-num shrink-0 text-[0.65625rem] text-[var(--text-muted)]">
+                                {item.timestamp}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()
+              ) : null}
             </div>
           </div>
         </div>

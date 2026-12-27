@@ -43,7 +43,8 @@ export type RichSegment =
     }
   | { type: 'link'; url: string; label: string }
   | { type: 'image'; url: string; originalUrl: string }
-  | { type: 'youtube'; videoId: string; url: string };
+  | { type: 'youtube'; videoId: string; url: string }
+  | { type: 'floorRef'; floor: number; raw: string };
 
 export interface ArticleLine {
   segments: RichSegment[];
@@ -74,6 +75,43 @@ export interface PushItem {
   media: MediaItem[];
   /** Author inline reply lines inserted between this push and the next push (PTT 編輯插行回覆). */
   inlineReplies?: ArticleLine[];
+  /** Multi-line Nest comment body lines (paragraphs/lines rendered in order). */
+  commentLines?: ArticleLine[];
+  /** True when the comment was edited (`~No` in Nest format). */
+  isEdited?: boolean;
+  /** True when the comment was self-deleted by its author (`-userid`). */
+  isDeleted?: boolean;
+  /** True when the comment was removed by a board moderator (`!userid`). */
+  isRemoved?: boolean;
+  /** Optional moderator removal reason. */
+  removalReason?: string;
+  /** Comment system mode (`legacy` PTT1 pushes vs `nest` new comments). */
+  mode?: 'legacy' | 'nest';
+}
+
+export interface ArticleRatingInfo {
+  enabled?: boolean;
+  upvotes: number;
+  downvotes: number;
+  score: number;
+  myVote?: 1 | -1 | 0;
+  commentCount?: number;
+}
+
+export interface VoteDetailItem {
+  index: number;
+  timestamp: string;
+  score: 1 | -1 | 0;
+  userId: string;
+  ip: string;
+}
+
+export interface MyCommentEntry {
+  floor: number;
+  userId: string;
+  preview: string;
+  isDeleted?: boolean;
+  isRemoved?: boolean;
 }
 
 export interface ArticleDetail {
@@ -101,6 +139,10 @@ export interface ArticleDetail {
   requiresOver18?: boolean;
   /** True when the body contains ANSI block/box art, background-colored art, or wide aligned tables/boxscores suited for 80-column BBS board mode. */
   hasAnsiArt?: boolean;
+  /** Comment system mode detected for this article (`legacy` PTT1 vs `nest` new comments). */
+  commentMode?: 'legacy' | 'nest';
+  /** Decoupled article rating summary (`%` voting system in `CONFIG_NEST`). */
+  rating?: ArticleRatingInfo;
 }
 
 export const HOT_ARTICLES_BOARD = '__HOT__';

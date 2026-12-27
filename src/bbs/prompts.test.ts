@@ -10,12 +10,25 @@ import {
   isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
+  isDeleteMyCommentConfirmPrompt,
+  isEditChoicePrompt,
   isEditTitleConfirmPrompt,
   isEditTitlePrompt,
+  isEditorScreen,
   isFavoriteDeleteConfirmPrompt,
   isFavoritesScreen,
+  isIndependentRatingPrompt,
+  isLegacyCompatVotePrompt,
+  isLegacyPushTypePrompt,
   isModRemovalFormScreen,
   isMoveFavoritePrompt,
+  isMyCommentsListScreen,
+  isNewCommentDiscardConfirmPrompt,
+  isNewCommentMultilinePrompt,
+  isNewCommentMultilineSubmitConfirmPrompt,
+  isNewCommentSingleLinePrompt,
+  isNewCommentSingleLineSubmitConfirmPrompt,
+  isNewCommentSubmitConfirmPrompt,
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
@@ -28,10 +41,15 @@ import {
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
+  isVoteDetailsScreen,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
   parseFavoritesScreen,
+  parseMyCommentsScreen,
+  parseMyCommentsScreenRows,
+  parsePostInfoRating,
   parseVeditStatusPosition,
+  parseVoteDetailsScreen,
   stripVeditAnsiEscapes,
 } from './prompts';
 
@@ -677,5 +695,322 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(isUnfinishedEditRecoveryPrompt('您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]')).toBe(true);
     expect(isUnfinishedEditRecoveryPrompt('發現編輯暫存檔，請問要繼續編輯嗎 (Y/N)?')).toBe(true);
     expect(isUnfinishedEditRecoveryPrompt('【主功能表】 批踢踢實業坊')).toBe(false);
+  });
+
+  it('unambiguously detects all 6 CONFIG_NEST / legacy comment, rating, and edit-choice screen states', () => {
+    const boardChrome: Record<number, string> = {
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      1: '[→]閱讀 [z]精華區 [s]選擇看板 [b]進板 [i]看板設定',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+    };
+
+    // 1. Legacy Push (!CONFIG_RATING)
+    const legacyVote = makeScreen({
+      ...boardChrome,
+      23: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只加→註解 [1]? ',
+    });
+    expect(isLegacyPushTypePrompt(legacyVote)).toBe(true);
+    expect(isLegacyCompatVotePrompt(legacyVote)).toBe(false);
+    expect(isIndependentRatingPrompt(legacyVote)).toBe(false);
+    expect(isNewCommentSingleLinePrompt(legacyVote)).toBe(false);
+
+    // 2. New Comment (CONFIG_NEST) — Single-line (vta_line) & confirm
+    const singleLine = makeScreen({
+      ...boardChrome,
+      22: '請輸入留言 (Tab/Ctrl-I 改為多行)',
+      23: 'demo: ',
+    });
+    expect(isNewCommentSingleLinePrompt(singleLine)).toBe(true);
+    expect(isNewCommentMultilinePrompt(singleLine)).toBe(false);
+    expect(isPushTextInputPrompt(singleLine)).toBe(false);
+    expect(isEditorScreen(singleLine)).toBe(false);
+
+    const singleLineEdit = makeScreen({
+      0: '【修改留言】',
+      22: '請編輯留言內容 (Tab/Ctrl-I 改為多行)',
+      23: 'demo: old text',
+    });
+    expect(isNewCommentSingleLinePrompt(singleLineEdit)).toBe(true);
+    expect(isNewCommentMultilinePrompt(singleLineEdit)).toBe(false);
+
+    const singleLineConfirm = makeScreen({
+      ...boardChrome,
+      22: '確定要送出嗎？[y/N]: ',
+      23: 'demo: hello',
+    });
+    expect(isNewCommentSingleLineSubmitConfirmPrompt(singleLineConfirm)).toBe(true);
+    expect(isNewCommentSubmitConfirmPrompt(singleLineConfirm)).toBe(true);
+    expect(isNewCommentMultilineSubmitConfirmPrompt(singleLineConfirm)).toBe(false);
+
+    // 3. New Comment (CONFIG_NEST) — Multiline (vtextarea) & Ctrl-X confirm
+    const multiline = makeScreen({
+      ...boardChrome,
+      19: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      20: '第一行留言',
+      21: '第二行留言',
+      23: ' 留言 2/15  ^X送出  Enter換行  ^C放棄',
+    });
+    expect(isNewCommentMultilinePrompt(multiline)).toBe(true);
+    expect(isNewCommentSingleLinePrompt(multiline)).toBe(false);
+    // CRITICAL: vtextarea footer has `^X送出`, MUST NOT false-match as vedit `isEditorScreen`!
+    expect(isEditorScreen(multiline)).toBe(false);
+
+    const multilineEdit = makeScreen({
+      18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      19: 'line 1',
+      23: ' 留言 1/15  ^X送出  Enter換行  ^C放棄',
+    });
+    expect(isNewCommentMultilinePrompt(multilineEdit)).toBe(true);
+    expect(isEditorScreen(multilineEdit)).toBe(false);
+
+    const multilineConfirm = makeScreen({
+      ...boardChrome,
+      19: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      20: '第一行留言',
+      23: '確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: ',
+    });
+    expect(isNewCommentMultilineSubmitConfirmPrompt(multilineConfirm)).toBe(true);
+    expect(isNewCommentSubmitConfirmPrompt(multilineConfirm)).toBe(true);
+    expect(isNewCommentSingleLineSubmitConfirmPrompt(multilineConfirm)).toBe(false);
+    expect(isEditorScreen(multilineConfirm)).toBe(false);
+
+    const discardConfirm = makeScreen({
+      ...boardChrome,
+      23: '確定要放棄嗎？[y/N]: ',
+    });
+    expect(isNewCommentDiscardConfirmPrompt(discardConfirm)).toBe(true);
+
+    // 4. UF_LEGACY_RECOMMEND + BRD_SCORE (3.只留言)
+    const legacyCompat = makeScreen({
+      ...boardChrome,
+      23: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只留言 [1]? ',
+    });
+    expect(isLegacyCompatVotePrompt(legacyCompat)).toBe(true);
+    expect(isLegacyPushTypePrompt(legacyCompat)).toBe(false);
+    expect(isIndependentRatingPrompt(legacyCompat)).toBe(false);
+
+    // 5. Independent Rating (% on BRD_SCORE)
+    const ratingPrompt = makeScreen({
+      ...boardChrome,
+      23: '您覺得這篇文章 1.值得推薦(推) 2.不喜歡(噓) 0.取消評分 V.評分明細 [1]? ',
+    });
+    expect(isIndependentRatingPrompt(ratingPrompt)).toBe(true);
+    expect(isLegacyCompatVotePrompt(ratingPrompt)).toBe(false);
+    expect(isLegacyPushTypePrompt(ratingPrompt)).toBe(false);
+
+    const ratingNoDownvote = makeScreen({
+      ...boardChrome,
+      23: '您覺得這篇文章 1.值得推薦(推) 0.取消評分 [1]? ',
+    });
+    expect(isIndependentRatingPrompt(ratingNoDownvote)).toBe(true);
+
+    // 6. Edit disambiguation (E by OP with comments)
+    const editChoice = makeScreen({
+      ...boardChrome,
+      23: '編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ',
+    });
+    expect(isEditChoicePrompt(editChoice)).toBe(true);
+    expect(isEditorScreen(editChoice)).toBe(false);
+
+    // My Comments PSB screen & Vote Details PSB screen
+    const myCommentsScreen = makeScreen({
+      0: '【我的留言】                                           看板《Test》',
+      2: '  樓 層 | 作  者     | 內  容',
+      3: '>    1  demo         第一則留言',
+      23: ' 修改留言  (e)編輯 (d)刪除 (q)離開',
+    });
+    expect(isMyCommentsListScreen(myCommentsScreen)).toBe(true);
+    expect(isEditorScreen(myCommentsScreen)).toBe(false);
+
+    const deleteMyCommentConfirm = makeScreen({
+      ...Object.fromEntries(myCommentsScreen.map((v, i) => [i, v])),
+      23: '確定要刪除此留言嗎？[y/N] ',
+    });
+    expect(isDeleteMyCommentConfirmPrompt(deleteMyCommentConfirm)).toBe(true);
+    expect(isMyCommentsListScreen(deleteMyCommentConfirm)).toBe(false);
+
+    const voteDetailsScreen = makeScreen({
+      0: '【文章評分明細】                                       看板《Test》',
+      1: '推:12 噓:3 淨分:+9 (共 15 筆)',
+      3: '  [  1]  2026/12/27 14:30:05  推   (+1)  alice         114.34.238.12',
+      23: ' 評分明細  (%)評分 (q)離開',
+    });
+    expect(isVoteDetailsScreen(voteDetailsScreen)).toBe(true);
+    expect(isEditorScreen(voteDetailsScreen)).toBe(false);
+
+    // Regression: user comment text containing board-footer keywords (`發表`, `評分`, `進板`, `找作者`)
+    // and `此文章尚無評分紀錄` (without `任意鍵`) MUST NEVER false-match `isBoardListScreen`!
+    const singleConfirmWithPublishKeyword = makeScreen({
+      ...boardChrome,
+      22: '確定要送出嗎？[y/N]: ',
+      23: 'demo: 這篇發表得很棒',
+    });
+    expect(isBoardListScreen(singleConfirmWithPublishKeyword)).toBe(false);
+    expect(isNewCommentSingleLineSubmitConfirmPrompt(singleConfirmWithPublishKeyword)).toBe(true);
+
+    const singleConfirmWithRatingKeyword = makeScreen({
+      ...boardChrome,
+      22: '確定要送出嗎？[y/N]: ',
+      23: 'demo: 給這篇好評分',
+    });
+    expect(isBoardListScreen(singleConfirmWithRatingKeyword)).toBe(false);
+    expect(isNewCommentSingleLineSubmitConfirmPrompt(singleConfirmWithRatingKeyword)).toBe(true);
+
+    const singleInputWithKeyword = makeScreen({
+      ...boardChrome,
+      22: '請輸入留言 (Tab/Ctrl-I 改為多行)',
+      23: 'demo: 進板找作者發表評分',
+    });
+    expect(isBoardListScreen(singleInputWithKeyword)).toBe(false);
+    expect(isNewCommentSingleLinePrompt(singleInputWithKeyword)).toBe(true);
+
+    const legacyPushConfirmWithKeyword = makeScreen({
+      ...boardChrome,
+      23: '推 demo: 這篇發表得很棒  確定[y/N]?',
+    });
+    expect(isBoardListScreen(legacyPushConfirmWithKeyword)).toBe(false);
+    expect(isPushConfirmPrompt(legacyPushConfirmWithKeyword)).toBe(true);
+
+    const noVotesWithoutAnyKey = makeScreen({
+      ...boardChrome,
+      23: '此文章尚無評分紀錄',
+    });
+    expect(isBoardListScreen(noVotesWithoutAnyKey)).toBe(false);
+  });
+
+  it('never false-matches CONFIG_NEST prompts or restrictions from article titles (including pinned row 22 & transient AID row 23)', () => {
+    const poisonedBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      1: '[→]閱讀 [z]精華區 [s]選擇看板 [b]進板 [i]看板設定',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:5',
+      5: '   101    12/27 alice        □ 請輸入留言 (Tab/Ctrl-I 改為多行) 確定要送出嗎？[y/N]',
+      6: '   102    12/27 bob          □ 請輸入留言 (Enter換行, ^Y刪行, ^X送出) 確定要送出嗎? (Y/S)送出',
+      7: '   103    12/27 carol        □ 您覺得這篇文章 1.值得推薦(推) 0.取消評分 3.只留言',
+      8: '   104    12/27 dave         □ 編輯: [1] 文章內文 [2] 我的留言 抱歉, 禁止留言 本板未開放評分',
+      22: '    ★  !  1/19 mod          □ [公告] 本看板禁止修改或刪除留言 抱歉, 禁止評分 確定要送出嗎？[y/N]',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)留言 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+
+    for (const screen of [
+      poisonedBoard,
+      makeScreen({
+        ...Object.fromEntries(poisonedBoard.map((v, i) => [i, v])),
+        23: '搜尋文章代碼(AID): #1Kd-77xF',
+      }),
+    ]) {
+      expect(isNewCommentSingleLinePrompt(screen)).toBe(false);
+      expect(isNewCommentMultilinePrompt(screen)).toBe(false);
+      expect(isNewCommentSubmitConfirmPrompt(screen)).toBe(false);
+      expect(isLegacyCompatVotePrompt(screen)).toBe(false);
+      expect(isIndependentRatingPrompt(screen)).toBe(false);
+      expect(isLegacyPushTypePrompt(screen)).toBe(false);
+      expect(isEditChoicePrompt(screen)).toBe(false);
+      expect(isMyCommentsListScreen(screen)).toBe(false);
+      expect(isVoteDetailsScreen(screen)).toBe(false);
+      expect(detectBbsRestriction(screen)).toBeNull();
+    }
+  });
+
+  it('detects all new pttbbs CONFIG_NEST comment, rating, and comment-edit restrictions', () => {
+    expect(detectBbsRestriction(makeScreen({ 23: '系統禁止短時間內大量留言' }))).toBe('RATE_LIMIT');
+    expect(
+      detectBbsRestriction(makeScreen({ 23: '本文已過長, 禁止快速連續留言, 請再等 10 秒' })),
+    ).toBe('RATE_LIMIT');
+    expect(detectBbsRestriction(makeScreen({ 23: '抱歉, 禁止留言' }))).toBe('抱歉, 禁止留言');
+    expect(detectBbsRestriction(makeScreen({ 23: '無法留言: 文章已鎖定' }))).toContain('無法留言');
+    expect(detectBbsRestriction(makeScreen({ 23: '未達看板發文限制: 登入次數不足' }))).toContain(
+      '未達看板發文限制',
+    );
+    expect(detectBbsRestriction(makeScreen({ 23: '抱歉, 禁止評分' }))).toBe('抱歉, 禁止評分');
+    expect(detectBbsRestriction(makeScreen({ 23: '無法評分: 權限不足' }))).toContain('無法評分');
+    expect(detectBbsRestriction(makeScreen({ 23: '本板未開放評分' }))).toBe('本板未開放評分');
+    expect(detectBbsRestriction(makeScreen({ 23: '本板不開放噓文' }))).toBe('本板不開放噓文');
+    expect(detectBbsRestriction(makeScreen({ 23: '本站尚不支援單獨評分' }))).toBe(
+      '本站尚不支援單獨評分',
+    );
+    expect(detectBbsRestriction(makeScreen({ 23: '評分失敗' }))).toBe('評分失敗');
+    expect(detectBbsRestriction(makeScreen({ 23: '本看板禁止修改或刪除留言。' }))).toBe(
+      '本看板禁止修改或刪除留言',
+    );
+    expect(detectBbsRestriction(makeScreen({ 23: '已刪除或移除的留言無法修改。' }))).toBe(
+      '已刪除或移除的留言無法修改',
+    );
+    expect(detectBbsRestriction(makeScreen({ 23: '這則留言太長，無法在這裡修改。' }))).toBe(
+      '這則留言太長，無法在這裡修改',
+    );
+    expect(detectBbsRestriction(makeScreen({ 23: '您在此文章沒有留言。' }))).toBe(
+      '您在此文章沒有留言',
+    );
+  });
+
+  it('parses Q post-info rating, V vote details screen, and E my-comments PSB screen', () => {
+    const qScreen = makeScreen({
+      13: '┌─────────────────────────────────────┐',
+      14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+      15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
+      16: '│ 價值:5 Ptt幣  留言:24  推:18  噓:3  轉錄:1                           │',
+      17: '└─────────────────────────────────────┘',
+    });
+    expect(parsePostInfoRating(qScreen)).toEqual({
+      upvotes: 18,
+      downvotes: 3,
+      score: 15,
+      commentCount: 24,
+    });
+    expect(parsePostInfoRating(makeScreen({ 14: '│ 文章代碼(AID): #1Kd-77xF │' }))).toBeNull();
+
+    const voteScreen = makeScreen({
+      0: '【文章評分明細】                                       看板《Test》',
+      1: '推:12 噓:15 淨分:-3 (共 28 筆)',
+      3: '  [  1]  2026/12/27 14:30:05  推   (+1)  alice         114.34.238.12',
+      4: '> [  2]  2026/12/27 14:31:10  噓   (-1)  bob_99        203.70.1.2',
+      5: '  [  3]  2026/12/27 14:32:00  取消 ( 0)  carol',
+      23: ' 評分明細  (%)評分 (q)離開',
+    });
+    expect(parseVoteDetailsScreen(voteScreen)).toEqual({
+      summary: { enabled: true, upvotes: 12, downvotes: 15, score: -3 },
+      items: [
+        {
+          index: 1,
+          timestamp: '2026/12/27 14:30:05',
+          score: 1,
+          userId: 'alice',
+          ip: '114.34.238.12',
+        },
+        {
+          index: 2,
+          timestamp: '2026/12/27 14:31:10',
+          score: -1,
+          userId: 'bob_99',
+          ip: '203.70.1.2',
+        },
+        {
+          index: 3,
+          timestamp: '2026/12/27 14:32:00',
+          score: 0,
+          userId: 'carol',
+          ip: '',
+        },
+      ],
+    });
+
+    const myComments = makeScreen({
+      0: '【我的留言】                                           看板《Test》',
+      2: '  樓 層 | 作  者     | 內  容',
+      3: '>    2  demo         第一則留言內容',
+      4: '    ~7  demo         已編輯的留言',
+      5: '    12  demo         (已刪除)',
+      6: '   !15  demo         [已移除] 違反板規',
+      23: ' 修改留言  (e)編輯 (d)刪除 (q)離開',
+    });
+    expect(parseMyCommentsScreen(myComments)).toEqual([
+      { floor: 2, userId: 'demo', preview: '第一則留言內容' },
+      { floor: 7, userId: 'demo', preview: '已編輯的留言' },
+      { floor: 12, userId: 'demo', preview: '(已刪除)', isDeleted: true },
+      { floor: 15, userId: 'demo', preview: '[已移除] 違反板規', isRemoved: true },
+    ]);
+    const rows = parseMyCommentsScreenRows(myComments);
+    expect(rows[0]).toMatchObject({ row: 3, isCursor: true, floor: 2 });
+    expect(rows[1]).toMatchObject({ row: 4, isCursor: false, floor: 7 });
   });
 });

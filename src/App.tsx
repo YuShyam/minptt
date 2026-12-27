@@ -282,6 +282,7 @@ function getLinePlainTextForEdit(line: ArticleLine): string {
   return line.segments
     .map((seg) => {
       if (seg.type === 'text') return seg.text;
+      if (seg.type === 'floorRef') return seg.raw;
       if (seg.type === 'link') return seg.label;
       if (seg.type === 'image') return seg.originalUrl || seg.url;
       return seg.url;

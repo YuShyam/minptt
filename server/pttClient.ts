@@ -15,6 +15,7 @@ import {
   extractArticlePollingMeta,
   isArticleLikelyStale,
   isSafePttRelativePath,
+  shouldReloadArticleOnPollDelta,
   splicePollingContentHtml,
   type LongPollPayload,
   type PollDeltaPayload,
@@ -622,7 +623,20 @@ export async function pollArticlePushes(options: {
   }
 
   const pollStartOffset = session.offset;
-  if (typeof lp.size !== 'number' || lp.size <= pollStartOffset || !lp.sig) {
+  if (typeof lp.size !== 'number') {
+    return { status: 'idle' };
+  }
+  if (shouldReloadArticleOnPollDelta(null, pollStartOffset, lp.size)) {
+    if (lp.sig && lp.cacheKey) {
+      const refollow = buildRefollowPollUrl(session.pollUrl, lp.size, lp.sig, lp.cacheKey);
+      if (refollow) {
+        session.pollUrl = refollow;
+        session.offset = lp.size;
+      }
+    }
+    return { status: 'refetch' };
+  }
+  if (lp.size <= pollStartOffset || !lp.sig) {
     return { status: 'idle' };
   }
 

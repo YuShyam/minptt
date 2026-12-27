@@ -1,6 +1,15 @@
 import type { PluginListenerHandle } from '@capacitor/core';
-import type { BbsAuthStatus, MailDetail, MailSummary, PushType } from '../../shared/types';
+import type {
+  ArticleRatingInfo,
+  BbsAuthStatus,
+  MailDetail,
+  MailSummary,
+  MyCommentEntry,
+  PushType,
+  VoteDetailItem,
+} from '../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../shared/aid';
+import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../shared/nestComments';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -26,15 +35,25 @@ import {
   isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
+  isDeleteMyCommentConfirmPrompt,
+  isEditChoicePrompt,
   isEditTitleConfirmPrompt,
   isEditTitlePrompt,
   isEditorScreen,
   isFavoriteDeleteConfirmPrompt,
   isFavoritesScreen,
+  isIndependentRatingPrompt,
+  isLegacyCompatVotePrompt,
+  isLegacyPushTypePrompt,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isMoveFavoritePrompt,
-  isNewMultilineCommentScreen,
+  isMyCommentsListScreen,
+  isNewCommentDiscardConfirmPrompt,
+  isNewCommentMultilinePrompt,
+  isNewCommentMultilineSubmitConfirmPrompt,
+  isNewCommentSingleLinePrompt,
+  isNewCommentSingleLineSubmitConfirmPrompt,
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
@@ -47,10 +66,15 @@ import {
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
+  isVoteDetailsScreen,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
   parseFavoritesScreen,
+  parseMyCommentsScreen,
+  parseMyCommentsScreenRows,
+  parsePostInfoRating,
   parseVeditStatusPosition,
+  parseVoteDetailsScreen,
   stripVeditAnsiEscapes,
   type FavoriteScreenEntry,
   type ParsedFavoritesScreen,
@@ -111,6 +135,15 @@ export interface EditArticleParams {
   aid: string;
   title?: string;
   body?: string;
+}
+
+export interface BbsEndpointConfig {
+  wsUrl: string;
+  origin: string;
+}
+
+export interface PttBbsSessionOptions {
+  endpoint?: Partial<BbsEndpointConfig>;
 }
 
 type Listener = (snapshot: BbsSnapshot) => void;
@@ -280,8 +313,15 @@ export class PttBbsSession {
   private cachedMailUpdatedAt = 0;
   private cachedMailDetails = new Map<number, MailDetail>();
   private cachedMailOwner: string | null = null;
+  private endpoint: BbsEndpointConfig = {
+    wsUrl: PTT_DIRECT_WSS,
+    origin: PTT_REQUIRED_ORIGIN,
+  };
 
-  constructor() {
+  constructor(options?: PttBbsSessionOptions) {
+    if (options?.endpoint) {
+      this.setEndpoint(options.endpoint);
+    }
     this.decoder = new PttStreamDecoder({
       onSendRaw: (bytes) => this.sendBytes(bytes),
     });
@@ -1045,6 +1085,9 @@ export class PttBbsSession {
   }
 
   private resolveWebWsUrl(): string {
+    if (this.endpoint.wsUrl !== PTT_DIRECT_WSS) {
+      return this.endpoint.wsUrl;
+    }
     const custom =
       typeof window !== 'undefined' ? window.localStorage.getItem('minptt_ws_url') : null;
     if (custom && /^wss?:\/\//.test(custom.trim())) {
@@ -1052,6 +1095,23 @@ export class PttBbsSession {
     }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/api/ws/bbs`;
+  }
+
+  getEndpoint(): BbsEndpointConfig {
+    return { ...this.endpoint };
+  }
+
+  setEndpoint(endpoint?: Partial<BbsEndpointConfig> | null): void {
+    if (!endpoint) {
+      this.endpoint = { wsUrl: PTT_DIRECT_WSS, origin: PTT_REQUIRED_ORIGIN };
+      return;
+    }
+    const wsUrl = endpoint.wsUrl?.trim();
+    const origin = endpoint.origin?.trim();
+    this.endpoint = {
+      wsUrl: wsUrl && /^wss?:\/\//.test(wsUrl) ? wsUrl : PTT_DIRECT_WSS,
+      origin: origin && /^https?:\/\//.test(origin) ? origin : PTT_REQUIRED_ORIGIN,
+    };
   }
 
   private clearNativeListeners(): Promise<void> {
@@ -1734,8 +1794,8 @@ export class PttBbsSession {
           }
           this.nativeHandles.push(...handles);
           return PttNative.wsConnect({
-            url: PTT_DIRECT_WSS,
-            origin: PTT_REQUIRED_ORIGIN,
+            url: this.endpoint.wsUrl,
+            origin: this.endpoint.origin,
           });
         })
         .catch((err) => {
@@ -2570,11 +2630,29 @@ export class PttBbsSession {
         this.sendRaw(`${KEY_CTRL_Y}\r`);
       } else if (isModRemovalFormScreen(lines)) {
         this.sendRaw(KEY_CTRL_C);
+      } else if (isNewCommentMultilineSubmitConfirmPrompt(lines)) {
+        // 'q' abandons vtextarea Ctrl-X submit confirmation cleanly
+        this.sendRaw('q');
+      } else if (isNewCommentSingleLineSubmitConfirmPrompt(lines)) {
+        this.sendRaw('n\r');
+      } else if (isNewCommentDiscardConfirmPrompt(lines)) {
+        this.sendRaw('y\r');
+      } else if (
+        isNewCommentMultilinePrompt(lines) ||
+        isNewCommentSingleLinePrompt(lines) ||
+        isLegacyCompatVotePrompt(lines) ||
+        isIndependentRatingPrompt(lines)
+      ) {
+        // Ctrl-C aborts Nest comment/rating prompts cleanly without submitting
+        this.sendRaw(KEY_CTRL_C);
+      } else if (isEditChoicePrompt(lines)) {
+        this.sendRaw('q');
+      } else if (isDeleteMyCommentConfirmPrompt(lines)) {
+        this.sendRaw('n');
+      } else if (isMyCommentsListScreen(lines) || isVoteDetailsScreen(lines)) {
+        this.sendRaw('q');
       } else if (isPushConfirmPrompt(lines)) {
         this.sendRaw('n\r');
-      } else if (isNewMultilineCommentScreen(lines)) {
-        // Ctrl-C aborts the 2026 multiline comment editor cleanly without submitting
-        this.sendRaw(KEY_CTRL_C);
       } else if (isPushTextInputPrompt(lines)) {
         // Blank Enter cancels classic push cleanly back to board list
         this.sendRaw('\r');
@@ -4250,16 +4328,35 @@ export class PttBbsSession {
         const beforeE = this.screen.getPlainText();
         this.sendRaw('E');
 
-        // pttbbs edit_post() silently returns DONOTHING if user is not author
-        const afterE = await this.waitForLines(
+        // pttbbs edit_post() silently returns DONOTHING if user is not author, OR prompts
+        // `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ` when OP also has own comments on the post.
+        let afterE = await this.waitForLines(
           (l) =>
             isEditorScreen(l) ||
+            isEditChoicePrompt(l) ||
+            isMyCommentsListScreen(l) ||
             Boolean(detectEditRejection(l)) ||
             Boolean(detectBbsRestriction(l)) ||
             !isBoardListScreen(l) ||
             this.screen.getPlainText() !== beforeE,
           2_500,
         ).catch(() => this.getScreenLines());
+
+        if (isEditChoicePrompt(afterE)) {
+          this.sendRaw('1');
+          afterE = await this.waitForLines(
+            (l) =>
+              isEditorScreen(l) ||
+              Boolean(detectEditRejection(l)) ||
+              Boolean(detectBbsRestriction(l)),
+            5_000,
+            '開啟文章編輯器',
+          );
+        } else if (isMyCommentsListScreen(afterE)) {
+          this.sendRaw('q');
+          await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
+          throw new Error('無法編輯內文，請確認您為該篇文章作者');
+        }
 
         const rejection = detectEditRejection(afterE);
         if (rejection) {
@@ -4276,14 +4373,34 @@ export class PttBbsSession {
           if (isBoardListScreen(afterE) && this.screen.getPlainText() === beforeE) {
             throw new Error('無法編輯內文，請確認您為該篇文章作者');
           }
-          const settled = await this.waitForLines(
-            (l) => isEditorScreen(l) || Boolean(detectEditRejection(l)),
+          let settled = await this.waitForLines(
+            (l) =>
+              isEditorScreen(l) ||
+              isEditChoicePrompt(l) ||
+              Boolean(detectEditRejection(l)) ||
+              Boolean(detectBbsRestriction(l)),
             1_200,
           ).catch(() => this.getScreenLines());
+          if (isEditChoicePrompt(settled)) {
+            this.sendRaw('1');
+            settled = await this.waitForLines(
+              (l) =>
+                isEditorScreen(l) ||
+                Boolean(detectEditRejection(l)) ||
+                Boolean(detectBbsRestriction(l)),
+              5_000,
+              '開啟文章編輯器',
+            );
+          }
           const settledRejection = detectEditRejection(settled);
           if (settledRejection) {
             this.sendRaw(' ');
             throw new Error(settledRejection);
+          }
+          const settledRestriction = detectBbsRestriction(settled);
+          if (settledRestriction && settledRestriction !== 'RATE_LIMIT') {
+            this.sendRaw(' ');
+            throw new Error(settledRestriction);
           }
           if (!isEditorScreen(settled)) {
             throw new Error('無法編輯內文，請確認您為該篇文章作者');
@@ -4585,12 +4702,16 @@ export class PttBbsSession {
     text: string,
     onProgress?: (sent: number, total: number) => void,
   ): Promise<number> {
-    const cleanText = text.replace(/\r?\n/g, ' ').trim();
-    if (!cleanText) {
+    const normalizedText = text
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '');
+    const rawTrimmed = normalizedText.trim();
+    if (!rawTrimmed) {
       throw new Error('推文內容不可為空');
     }
+    const legacyCleanText = rawTrimmed.replace(/\n+/g, ' ').trim();
     // 34 Big5 bytes stays safe on IP-recording aligned boards (avoiding vkey_purge truncation)
-    const classicChunks = splitPushText(cleanText, 34);
+    const classicChunks = splitPushText(legacyCleanText, 34);
 
     return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
       try {
@@ -4608,21 +4729,18 @@ export class PttBbsSession {
           }
 
           let sent = false;
-          let handledAsMultiline = false;
+          let handledAsNest = false;
 
           for (let attempt = 0; attempt < 2 && !sent; attempt++) {
             this.sendRaw('X');
             const promptLines = await this.waitForLines(
-              (l) => {
-                const bottom = getBottomPromptText(l);
-                return (
-                  isNewMultilineCommentScreen(l) ||
-                  bottom.includes('您覺得這篇') ||
-                  bottom.includes('加註方式') ||
-                  isPushTextInputPrompt(l) ||
-                  Boolean(detectBbsRestriction(l))
-                );
-              },
+              (l) =>
+                isNewCommentSingleLinePrompt(l) ||
+                isNewCommentMultilinePrompt(l) ||
+                isLegacyCompatVotePrompt(l) ||
+                isLegacyPushTypePrompt(l) ||
+                isPushTextInputPrompt(l) ||
+                Boolean(detectBbsRestriction(l)),
               6_000,
               '開啟推文提示',
             );
@@ -4645,39 +4763,159 @@ export class PttBbsSession {
               throw new Error(restriction);
             }
 
-            const bottomLine = getBottomPromptText(promptLines);
-
-            // Path A: PTT 2026 multiline comment system (direct or via 只留言 rating prompt)
-            if (isNewMultilineCommentScreen(promptLines) || bottomLine.includes('只留言')) {
-              if (!isNewMultilineCommentScreen(promptLines)) {
-                const choice = choosePushOptionKey(lineType, bottomLine);
+            // Path A: PTT CONFIG_NEST new comment flow (vta_line / vtextarea / UF_LEGACY_RECOMMEND 3.只留言)
+            if (
+              isLegacyCompatVotePrompt(promptLines) ||
+              isNewCommentSingleLinePrompt(promptLines) ||
+              isNewCommentMultilinePrompt(promptLines)
+            ) {
+              let commentLines = promptLines;
+              if (isLegacyCompatVotePrompt(commentLines)) {
+                const choice = choosePushOptionKey(lineType, getBottomPromptText(commentLines));
                 this.sendRaw(choice);
-                await this.waitForLines((l) => isNewMultilineCommentScreen(l), 5_000, '開啟多行留言編輯器');
+                commentLines = await this.waitForLines(
+                  (l) =>
+                    isNewCommentSingleLinePrompt(l) ||
+                    isNewCommentMultilinePrompt(l) ||
+                    Boolean(detectBbsRestriction(l)),
+                  5_000,
+                  '開啟留言輸入',
+                );
+                const postChoiceRestriction = detectBbsRestriction(commentLines);
+                if (postChoiceRestriction === 'RATE_LIMIT') {
+                  this.sendRaw(' ');
+                  throw new Error('推文冷卻時間尚未結束，請稍候幾秒再試');
+                }
+                if (postChoiceRestriction) {
+                  this.sendRaw(' ');
+                  throw new Error(postChoiceRestriction);
+                }
               }
-              const multiLines = splitPushText(cleanText, 62).slice(0, 15);
-              this.sendRaw(`${multiLines.join('\t')}\r`);
-              await this.waitForLines(
-                (l) => isPushConfirmPrompt(l) || l.join('\n').includes('確定要送出嗎'),
-                5_000,
-                '確認送出推文',
-              );
-              const beforeCommit = this.screen.getPlainText();
-              this.sendRaw('y\r');
-              await this.waitForLines(
-                (l) => isBoardListScreen(l) || this.screen.getPlainText() !== beforeCommit,
-                5_000,
-                '等待推文完成',
-              );
-              sentLinesTotal = multiLines.length;
+
+              const wrapped = wrapCommentForNest(rawTrimmed);
+              const singleClean = rawTrimmed.replace(/[\x00-\x1f\x7f]/g, '').trim();
+              const useSingleLine =
+                isNewCommentSingleLinePrompt(commentLines) &&
+                !rawTrimmed.includes('\n') &&
+                wrapped.rowCount <= 1 &&
+                getBig5ByteLength(singleClean) <= 58;
+
+              if (useSingleLine) {
+                this.sendBytes(encodeUtf8Bytes(`${singleClean}\r`));
+                const confirmLines = await this.waitForLines(
+                  (l) =>
+                    isNewCommentSingleLineSubmitConfirmPrompt(l) ||
+                    Boolean(detectBbsRestriction(l)),
+                  5_000,
+                  '確認送出留言',
+                );
+                const confirmRestriction = detectBbsRestriction(confirmLines);
+                if (confirmRestriction) {
+                  this.sendRaw(' ');
+                  throw new Error(
+                    confirmRestriction === 'RATE_LIMIT'
+                      ? '推文冷卻時間尚未結束，請稍候幾秒再試'
+                      : confirmRestriction,
+                  );
+                }
+                const beforeCommit = this.screen.getPlainText();
+                this.sendRaw('y\r');
+                const afterCommit = await this.waitForLines(
+                  (l) =>
+                    isBoardListScreen(l) ||
+                    Boolean(detectBbsRestriction(l)) ||
+                    (!isNewCommentSingleLineSubmitConfirmPrompt(l) &&
+                      this.screen.getPlainText() !== beforeCommit),
+                  5_000,
+                  '等待留言完成',
+                );
+                const commitRestriction = detectBbsRestriction(afterCommit);
+                if (commitRestriction) {
+                  this.sendRaw(' ');
+                  throw new Error(
+                    commitRestriction === 'RATE_LIMIT'
+                      ? '推文冷卻時間尚未結束，請稍候幾秒再試'
+                      : commitRestriction,
+                  );
+                }
+                sentLinesTotal = 1;
+              } else {
+                if (isNewCommentSingleLinePrompt(commentLines)) {
+                  this.sendRaw('\t');
+                  const multiLines = await this.waitForLines(
+                    (l) =>
+                      isNewCommentMultilinePrompt(l) || Boolean(detectBbsRestriction(l)),
+                    5_000,
+                    '切換多行留言編輯器',
+                  );
+                  const multiRestriction = detectBbsRestriction(multiLines);
+                  if (multiRestriction) {
+                    this.sendRaw(' ');
+                    throw new Error(
+                      multiRestriction === 'RATE_LIMIT'
+                        ? '推文冷卻時間尚未結束，請稍候幾秒再試'
+                        : multiRestriction,
+                    );
+                  }
+                }
+
+                const payload = wrapped.paragraphs
+                  .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
+                  .join('\r');
+                this.sendBytes(encodeUtf8Bytes(payload));
+                this.sendRaw(KEY_CTRL_X);
+
+                const confirmLines = await this.waitForLines(
+                  (l) =>
+                    isNewCommentMultilineSubmitConfirmPrompt(l) ||
+                    Boolean(detectBbsRestriction(l)),
+                  5_000,
+                  '確認送出多行留言',
+                );
+                const confirmRestriction = detectBbsRestriction(confirmLines);
+                if (confirmRestriction) {
+                  this.sendRaw(' ');
+                  throw new Error(
+                    confirmRestriction === 'RATE_LIMIT'
+                      ? '推文冷卻時間尚未結束，請稍候幾秒再試'
+                      : confirmRestriction,
+                  );
+                }
+
+                const beforeCommit = this.screen.getPlainText();
+                // pttbbs vtextarea Ctrl-X uses vans(): single-char 'y' with NO '\r'
+                this.sendRaw('y');
+                const afterCommit = await this.waitForLines(
+                  (l) =>
+                    isBoardListScreen(l) ||
+                    Boolean(detectBbsRestriction(l)) ||
+                    (!isNewCommentMultilineSubmitConfirmPrompt(l) &&
+                      this.screen.getPlainText() !== beforeCommit),
+                  5_000,
+                  '等待留言完成',
+                );
+                const commitRestriction = detectBbsRestriction(afterCommit);
+                if (commitRestriction) {
+                  this.sendRaw(' ');
+                  throw new Error(
+                    commitRestriction === 'RATE_LIMIT'
+                      ? '推文冷卻時間尚未結束，請稍候幾秒再試'
+                      : commitRestriction,
+                  );
+                }
+                sentLinesTotal = Math.max(1, wrapped.rowCount);
+              }
+
               sent = true;
-              handledAsMultiline = true;
+              handledAsNest = true;
               break;
             }
 
-            // Path B: Classic PTT single-line push (bottom line 23 prompt strictly matched).
+            // Path B: Classic PTT1 single-line push (bottom line 23 prompt strictly matched).
             // Note: only send 1/2/3 when PTT explicitly asks `您覺得這篇`; when PTT auto-forces
             // `作者本人/時間太近, 使用 → 加註方式`, it jumps straight to the text input prompt.
-            if (bottomLine.includes('您覺得這篇')) {
+            const bottomLine = getBottomPromptText(promptLines);
+            if (isLegacyPushTypePrompt(promptLines)) {
               const choice = choosePushOptionKey(lineType, bottomLine);
               this.sendRaw(choice);
               // Wait until PTT actually transitions to the `推/噓/→ id: ` input line!
@@ -4702,7 +4940,7 @@ export class PttBbsSession {
             sent = true;
           }
 
-          if (handledAsMultiline) break;
+          if (handledAsNest) break;
 
           if (idx + 1 < classicChunks.length) {
             await this.delay(950);
@@ -4716,6 +4954,801 @@ export class PttBbsSession {
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('push', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  private async submitIndependentRatingChoice(
+    promptLines: string[],
+    vote: 1 | -1 | 0,
+  ): Promise<{ message: string; vote: 1 | -1 | 0 }> {
+    const bottom = getBottomPromptText(promptLines);
+    if (vote === -1 && !bottom.includes('不喜歡')) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(KEY_CTRL_C);
+      await this.waitForScreenUpdate(snap, 1_000);
+      throw new Error('本板不開放噓文');
+    }
+
+    const key = vote === 1 ? '1' : vote === -1 ? '2' : '0';
+    const beforeKey = this.screen.getPlainText();
+    this.sendRaw(key);
+
+    const afterVote = await this.waitForLines(
+      (l) => {
+        const row23 = l[23] ?? '';
+        return (
+          Boolean(detectBbsRestriction(l)) ||
+          row23.includes('已推') ||
+          row23.includes('已噓') ||
+          row23.includes('已取消評分') ||
+          row23.includes('已評分過') ||
+          row23.includes('任意鍵') ||
+          (!isIndependentRatingPrompt(l) && this.screen.getPlainText() !== beforeKey)
+        );
+      },
+      5_000,
+      '送出文章評分',
+    );
+
+    const restriction = detectBbsRestriction(afterVote);
+    if (restriction) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(' ');
+      await this.waitForScreenUpdate(snap, 1_000);
+      throw new Error(
+        restriction === 'RATE_LIMIT' ? '評分操作過於頻繁，請稍候再試' : restriction,
+      );
+    }
+
+    const row23 = (afterVote[23] ?? '').trim();
+    let message: string;
+    if (row23.includes('已評分過')) {
+      message = '已評分過，未重覆計分';
+    } else if (row23.includes('已取消評分')) {
+      message = '已取消評分';
+    } else if (row23.includes('已推')) {
+      message = '已推';
+    } else if (row23.includes('已噓')) {
+      message = '已噓';
+    } else {
+      message = vote === 1 ? '已推' : vote === -1 ? '已噓' : '已取消評分';
+    }
+
+    const hasVmsg =
+      row23.includes('已推') ||
+      row23.includes('已噓') ||
+      row23.includes('已取消評分') ||
+      row23.includes('已評分過') ||
+      row23.includes('任意鍵');
+    if (hasVmsg) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(' ');
+      await this.waitForScreenUpdate(snap, 1_200);
+    }
+
+    return { message, vote };
+  }
+
+  /**
+   * Independent article rating (`%` / `vote_post`) for `CONFIG_NEST` + `BRD_SCORE`:
+   * - `vote`: `1` (推), `-1` (噓), or `0` (取消評分).
+   * - Cleanly cancels with `Ctrl-C` and reports `本板未開放評分` (`BRD_SCORE` OFF) or
+   *   `本站尚不支援單獨評分` (legacy PTT1) or `本板不開放噓文` (`BRD_NO_DOWNVOTE`).
+   * - Automatically falls back via `Q -> V -> %` when user has `UF_LEGACY_RECOMMEND` enabled.
+   */
+  async rateArticle(
+    board: string,
+    aid: string,
+    vote: 1 | -1 | 0,
+  ): Promise<{ message: string; vote: 1 | -1 | 0 }> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法評分');
+    }
+
+    return this.runQueuedOp(`正在對 ${cleanBoard} 板文章評分...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        this.sendRaw('%');
+        const afterPercent = await this.waitForLines(
+          (l) =>
+            isIndependentRatingPrompt(l) ||
+            isNewCommentSingleLinePrompt(l) ||
+            isNewCommentMultilinePrompt(l) ||
+            isLegacyCompatVotePrompt(l) ||
+            isLegacyPushTypePrompt(l) ||
+            isPushTextInputPrompt(l) ||
+            Boolean(detectBbsRestriction(l)),
+          5_000,
+          '開啟文章評分',
+        );
+
+        const restriction = detectBbsRestriction(afterPercent);
+        if (restriction) {
+          this.sendRaw(' ');
+          throw new Error(
+            restriction === 'RATE_LIMIT' ? '評分操作過於頻繁，請稍候再試' : restriction,
+          );
+        }
+
+        if (isIndependentRatingPrompt(afterPercent)) {
+          const result = await this.submitIndependentRatingChoice(afterPercent, vote);
+          await this.ensureMainMenu().catch(() => {});
+          this.setStatus('logged_in', `已完成評分：${result.message}`);
+          return result;
+        }
+
+        if (
+          isNewCommentSingleLinePrompt(afterPercent) ||
+          isNewCommentMultilinePrompt(afterPercent)
+        ) {
+          // BRD_SCORE is OFF on this board: `%` fell back directly to comment() -> cancel immediately!
+          this.sendRaw(KEY_CTRL_C);
+          await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
+          throw new Error('本板未開放評分');
+        }
+
+        if (isLegacyCompatVotePrompt(afterPercent)) {
+          // User has UF_LEGACY_RECOMMEND enabled: cancel `3.只留言` and vote via Q -> V -> %!
+          this.sendRaw(KEY_CTRL_C);
+          await this.waitForLines((l) => isBoardListScreen(l), 2_500).catch(() => {});
+
+          this.sendRaw('Q');
+          await this.waitForLines(
+            (l) =>
+              Boolean(parsePostInfoRating(l)) ||
+              Boolean(parseArticleInfoFromScreen(l)) ||
+              l.join('\n').includes('文章代碼') ||
+              Boolean(detectBbsRestriction(l)),
+            5_000,
+            '開啟文章資訊',
+          );
+
+          this.sendRaw('V');
+          const afterV = await this.waitForLines(
+            (l) => {
+              const row23 = l[23] ?? '';
+              return (
+                isVoteDetailsScreen(l) ||
+                row23.includes('此文章尚無評分紀錄') ||
+                Boolean(detectBbsRestriction(l)) ||
+                isBoardListScreen(l)
+              );
+            },
+            4_500,
+            '開啟評分明細',
+          );
+
+          const vRestriction = detectBbsRestriction(afterV);
+          if (vRestriction) {
+            this.sendRaw(' ');
+            throw new Error(vRestriction);
+          }
+          if ((afterV[23] ?? '').includes('此文章尚無評分紀錄')) {
+            this.sendRaw(' ');
+            await this.delay(100);
+            throw new Error('此文章尚無評分紀錄，無法於傳統模式明細頁評分');
+          }
+          if (!isVoteDetailsScreen(afterV)) {
+            throw new Error('本板未開放評分');
+          }
+
+          this.sendRaw('%');
+          const votePromptLines = await this.waitForLines(
+            (l) => isIndependentRatingPrompt(l) || Boolean(detectBbsRestriction(l)),
+            4_500,
+            '開啟評分選項',
+          );
+          const promptRestriction = detectBbsRestriction(votePromptLines);
+          if (promptRestriction) {
+            this.sendRaw(' ');
+            throw new Error(promptRestriction);
+          }
+
+          const result = await this.submitIndependentRatingChoice(votePromptLines, vote);
+
+          // Exit V (`q`) and Q (` `) cleanly back to board list
+          if (isVoteDetailsScreen(this.getScreenLines())) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('q');
+            await this.waitForScreenUpdate(snap, 1_500);
+          }
+          if (
+            !isBoardListScreen(this.getScreenLines()) &&
+            (Boolean(parseArticleInfoFromScreen(this.getScreenLines())) ||
+              Boolean(parsePostInfoRating(this.getScreenLines())))
+          ) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 1_200);
+          }
+
+          await this.ensureMainMenu().catch(() => {});
+          this.setStatus('logged_in', `已完成評分：${result.message}`);
+          return result;
+        }
+
+        // Legacy PTT1 push prompt (`只加→註解` / `使用 → 加註方式`): cancel cleanly
+        this.sendRaw(KEY_CTRL_C);
+        await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
+        throw new Error('本站尚不支援單獨評分');
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Fetches article rating summary (`Q` `view_postinfo`) and full voter detail records
+   * (`V` `view_post_votes` PSB screen, paginated). Handles `此文章尚無評分紀錄` cleanly.
+   */
+  async fetchArticleRatingDetails(
+    board: string,
+    aid: string,
+  ): Promise<{ summary: ArticleRatingInfo | null; items: VoteDetailItem[] }> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法讀取評分明細');
+    }
+
+    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板文章評分明細...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        this.sendRaw('Q');
+        const qLines = await this.waitForLines(
+          (l) =>
+            Boolean(parsePostInfoRating(l)) ||
+            Boolean(parseArticleInfoFromScreen(l)) ||
+            l.join('\n').includes('文章代碼') ||
+            Boolean(detectBbsRestriction(l)),
+          5_000,
+          '讀取文章資訊',
+        );
+
+        const qRestriction = detectBbsRestriction(qLines);
+        if (qRestriction) {
+          this.sendRaw(' ');
+          throw new Error(qRestriction);
+        }
+
+        const qSummary = parsePostInfoRating(qLines);
+        let summary: ArticleRatingInfo | null = qSummary;
+        const itemsByIndex = new Map<number, VoteDetailItem>();
+
+        const beforeV = this.screen.getPlainText();
+        this.sendRaw('V');
+        const afterV = await this.waitForLines(
+          (l) => {
+            const row23 = l[23] ?? '';
+            return (
+              isVoteDetailsScreen(l) ||
+              row23.includes('此文章尚無評分紀錄') ||
+              Boolean(detectBbsRestriction(l)) ||
+              isBoardListScreen(l) ||
+              (row23.includes('任意鍵') && this.screen.getPlainText() !== beforeV)
+            );
+          },
+          4_000,
+          '讀取評分明細',
+        ).catch(() => this.getScreenLines());
+
+        const vRestriction = detectBbsRestriction(afterV);
+        if (vRestriction) {
+          this.sendRaw(' ');
+          throw new Error(vRestriction);
+        }
+
+        if ((afterV[23] ?? '').includes('此文章尚無評分紀錄')) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(snap, 1_000);
+          if (
+            !isBoardListScreen(this.getScreenLines()) &&
+            (Boolean(parseArticleInfoFromScreen(this.getScreenLines())) ||
+              Boolean(parsePostInfoRating(this.getScreenLines())))
+          ) {
+            const qSnap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(qSnap, 1_000);
+          }
+          await this.ensureMainMenu().catch(() => {});
+          return { summary, items: [] };
+        }
+
+        if (isVoteDetailsScreen(afterV)) {
+          let currentLines = afterV;
+          for (let page = 0; page < 20; page++) {
+            const parsed = parseVoteDetailsScreen(currentLines);
+            if (parsed.summary) {
+              summary = {
+                ...parsed.summary,
+                ...(qSummary?.commentCount !== undefined
+                  ? { commentCount: qSummary.commentCount }
+                  : {}),
+              };
+            }
+            const prevSize = itemsByIndex.size;
+            for (const item of parsed.items) {
+              itemsByIndex.set(item.index, item);
+            }
+            if (page > 0 && itemsByIndex.size === prevSize) {
+              break;
+            }
+            if (parsed.items.length < 18) {
+              break;
+            }
+            const beforePage = this.screen.getPlainText();
+            this.sendRaw(KEY_PAGE_DOWN);
+            const afterPageText = await this.waitForScreenUpdate(beforePage, 1_200);
+            if (afterPageText === beforePage) break;
+            currentLines = this.getScreenLines();
+            if (!isVoteDetailsScreen(currentLines)) break;
+          }
+
+          if (isVoteDetailsScreen(this.getScreenLines())) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('q');
+            await this.waitForScreenUpdate(snap, 1_500);
+          }
+        }
+
+        if (
+          !isBoardListScreen(this.getScreenLines()) &&
+          (Boolean(parseArticleInfoFromScreen(this.getScreenLines())) ||
+            Boolean(parsePostInfoRating(this.getScreenLines())))
+        ) {
+          const qSnap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(qSnap, 1_000);
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        const items = Array.from(itemsByIndex.values()).sort((a, b) => a.index - b.index);
+        return { summary, items };
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  private async enterMyCommentsScreen(): Promise<string[]> {
+    this.sendRaw('E');
+    let afterE = await this.waitForLines(
+      (l) =>
+        isMyCommentsListScreen(l) ||
+        isEditChoicePrompt(l) ||
+        isEditorScreen(l) ||
+        Boolean(detectBbsRestriction(l)) ||
+        Boolean(detectEditRejection(l)),
+      4_000,
+      '開啟我的留言',
+    ).catch(() => this.getScreenLines());
+
+    const restriction = detectBbsRestriction(afterE);
+    if (restriction) {
+      this.sendRaw(' ');
+      throw new Error(restriction);
+    }
+    const editRejection = detectEditRejection(afterE);
+    if (editRejection) {
+      this.sendRaw(' ');
+      throw new Error(editRejection);
+    }
+
+    if (isEditChoicePrompt(afterE)) {
+      this.sendRaw('2');
+      afterE = await this.waitForLines(
+        (l) =>
+          isMyCommentsListScreen(l) ||
+          Boolean(detectBbsRestriction(l)) ||
+          Boolean(detectEditRejection(l)),
+        5_000,
+        '開啟我的留言列表',
+      );
+      const afterChoiceRestriction = detectBbsRestriction(afterE);
+      if (afterChoiceRestriction) {
+        this.sendRaw(' ');
+        throw new Error(afterChoiceRestriction);
+      }
+      const afterChoiceRejection = detectEditRejection(afterE);
+      if (afterChoiceRejection) {
+        this.sendRaw(' ');
+        throw new Error(afterChoiceRejection);
+      }
+    } else if (isEditorScreen(afterE)) {
+      // Article author with no own comments on this post: E opened vedit directly
+      this.sendRaw(`${KEY_CTRL_X}a\r`);
+      await this.waitForLines((l) => isBoardListScreen(l), 2_500).catch(() => {});
+      throw new Error('您在此文章沒有留言');
+    }
+
+    if (!isMyCommentsListScreen(afterE)) {
+      throw new Error('您在此文章沒有留言');
+    }
+
+    return afterE;
+  }
+
+  private async focusMyCommentFloor(floor: number): Promise<MyCommentEntry> {
+    const seenPageSigs = new Set<string>();
+
+    for (let page = 0; page < 15; page++) {
+      const lines = this.getScreenLines();
+      if (!isMyCommentsListScreen(lines)) {
+        throw new Error('讀取我的留言列表時畫面異常');
+      }
+      const rows = parseMyCommentsScreenRows(lines);
+      const target = rows.find((r) => r.floor === floor);
+      if (target) {
+        if (!target.isCursor) {
+          const cursorRow = rows.find((r) => r.isCursor)?.row ?? rows[0]?.row ?? target.row;
+          const delta = target.row - cursorRow;
+          if (delta !== 0) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(delta > 0 ? 'j'.repeat(delta) : 'k'.repeat(-delta));
+            await this.waitForLines(
+              (l) =>
+                parseMyCommentsScreenRows(l).some((r) => r.isCursor && r.floor === floor),
+              2_500,
+            ).catch(() => this.waitForScreenUpdate(snap, 400));
+          }
+        }
+        const verified = parseMyCommentsScreenRows(this.getScreenLines()).find(
+          (r) => r.isCursor && r.floor === floor,
+        );
+        if (!verified) {
+          throw new Error(`無法定位第 ${floor} 樓留言`);
+        }
+        return {
+          floor: verified.floor,
+          userId: verified.userId,
+          preview: verified.preview,
+          ...(verified.isDeleted ? { isDeleted: true } : {}),
+          ...(verified.isRemoved ? { isRemoved: true } : {}),
+        };
+      }
+
+      const sig = rows.map((r) => r.floor).join(',');
+      if (page > 0 && seenPageSigs.has(sig)) break;
+      seenPageSigs.add(sig);
+      if (rows.length < 18) break;
+
+      const beforePage = this.screen.getPlainText();
+      this.sendRaw(KEY_PAGE_DOWN);
+      const afterPage = await this.waitForScreenUpdate(beforePage, 1_200);
+      if (afterPage === beforePage) break;
+    }
+
+    throw new Error(`找不到第 ${floor} 樓的留言`);
+  }
+
+  /**
+   * Lists the logged-in user's own comments on an article via `E` -> (`[2] 我的留言`) -> PSB screen.
+   */
+  async listMyComments(board: string, aid: string): Promise<MyCommentEntry[]> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法讀取我的留言');
+    }
+
+    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板我的留言...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        let lines: string[];
+        try {
+          lines = await this.enterMyCommentsScreen();
+        } catch (err) {
+          if (err instanceof Error && err.message === '您在此文章沒有留言') {
+            await this.ensureMainMenu().catch(() => {});
+            return [];
+          }
+          throw err;
+        }
+
+        const byFloor = new Map<number, MyCommentEntry>();
+        for (let page = 0; page < 15; page++) {
+          const entries = parseMyCommentsScreen(lines);
+          const prevSize = byFloor.size;
+          for (const entry of entries) {
+            byFloor.set(entry.floor, entry);
+          }
+          if (page > 0 && byFloor.size === prevSize) break;
+          if (entries.length < 18) break;
+
+          const beforePage = this.screen.getPlainText();
+          this.sendRaw(KEY_PAGE_DOWN);
+          const afterPage = await this.waitForScreenUpdate(beforePage, 1_200);
+          if (afterPage === beforePage) break;
+          lines = this.getScreenLines();
+          if (!isMyCommentsListScreen(lines)) break;
+        }
+
+        if (isMyCommentsListScreen(this.getScreenLines())) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw('q');
+          await this.waitForScreenUpdate(snap, 1_200);
+        }
+        await this.ensureMainMenu().catch(() => {});
+        return Array.from(byFloor.values()).sort((a, b) => a.floor - b.floor);
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Edits one of the logged-in user's own comments on an article via `E` -> `[2]` -> `e`.
+   */
+  async editMyComment(
+    board: string,
+    aid: string,
+    floor: number,
+    newText: string,
+  ): Promise<void> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    const normalizedText = newText
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '');
+    const rawTrimmed = normalizedText.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法修改留言');
+    }
+    if (!Number.isInteger(floor) || floor <= 0) {
+      throw new Error('無效的留言樓層');
+    }
+    if (!rawTrimmed) {
+      throw new Error('留言內容不可為空');
+    }
+
+    return this.runQueuedOp(`正在修改第 ${floor} 樓留言...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+        await this.enterMyCommentsScreen();
+
+        const entry = await this.focusMyCommentFloor(floor);
+        if (entry.isDeleted || entry.isRemoved) {
+          throw new Error('已刪除或移除的留言無法修改');
+        }
+
+        this.sendRaw('e');
+        const editPromptLines = await this.waitForLines(
+          (l) =>
+            isNewCommentSingleLinePrompt(l) ||
+            isNewCommentMultilinePrompt(l) ||
+            Boolean(detectBbsRestriction(l)),
+          5_000,
+          '開啟留言編輯器',
+        );
+
+        const openRestriction = detectBbsRestriction(editPromptLines);
+        if (openRestriction) {
+          this.sendRaw(' ');
+          throw new Error(openRestriction);
+        }
+
+        const wrapped = wrapCommentForNest(rawTrimmed);
+        const singleClean = rawTrimmed.replace(/[\x00-\x1f\x7f]/g, '').trim();
+        const wantMultiline =
+          rawTrimmed.includes('\n') ||
+          wrapped.rowCount > 1 ||
+          getBig5ByteLength(singleClean) > 58;
+
+        if (isNewCommentSingleLinePrompt(editPromptLines)) {
+          const beforeClear = this.screen.getPlainText();
+          const beforeClearRev = this.screenRevision;
+          this.sendRaw(KEY_CTRL_Y);
+          await this.waitForScreenUpdate(beforeClear, 400, beforeClearRev);
+
+          if (!wantMultiline) {
+            this.sendBytes(encodeUtf8Bytes(`${singleClean}\r`));
+            const confirmLines = await this.waitForLines(
+              (l) =>
+                isNewCommentSingleLineSubmitConfirmPrompt(l) ||
+                Boolean(detectBbsRestriction(l)),
+              5_000,
+              '確認送出修改留言',
+            );
+            const confirmRestriction = detectBbsRestriction(confirmLines);
+            if (confirmRestriction) {
+              this.sendRaw(' ');
+              throw new Error(confirmRestriction);
+            }
+            this.sendRaw('y\r');
+          } else {
+            this.sendRaw('\t');
+            const multiPrompt = await this.waitForLines(
+              (l) => isNewCommentMultilinePrompt(l) || Boolean(detectBbsRestriction(l)),
+              5_000,
+              '切換多行留言編輯器',
+            );
+            const multiRestriction = detectBbsRestriction(multiPrompt);
+            if (multiRestriction) {
+              this.sendRaw(' ');
+              throw new Error(multiRestriction);
+            }
+            const payload = wrapped.paragraphs
+              .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
+              .join('\r');
+            this.sendBytes(encodeUtf8Bytes(payload));
+            this.sendRaw(KEY_CTRL_X);
+
+            const confirmLines = await this.waitForLines(
+              (l) =>
+                isNewCommentMultilineSubmitConfirmPrompt(l) ||
+                Boolean(detectBbsRestriction(l)),
+              5_000,
+              '確認送出修改留言',
+            );
+            const confirmRestriction = detectBbsRestriction(confirmLines);
+            if (confirmRestriction) {
+              this.sendRaw(' ');
+              throw new Error(confirmRestriction);
+            }
+            this.sendRaw('y');
+          }
+        } else {
+          // Started directly in vtextarea multiline mode: clear existing rows with bounded ^Y loop
+          for (let i = 0; i < NEST_COMMENT_MAX_ROWS + 2; i++) {
+            const beforeDel = this.screen.getPlainText();
+            const beforeRev = this.screenRevision;
+            this.sendRaw(KEY_CTRL_Y);
+            const afterDel = await this.waitForScreenUpdate(beforeDel, 250, beforeRev);
+            if (afterDel === beforeDel) break;
+          }
+
+          const payload = wrapped.paragraphs
+            .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
+            .join('\r');
+          this.sendBytes(encodeUtf8Bytes(payload));
+          this.sendRaw(KEY_CTRL_X);
+
+          const confirmLines = await this.waitForLines(
+            (l) =>
+              isNewCommentMultilineSubmitConfirmPrompt(l) ||
+              Boolean(detectBbsRestriction(l)),
+            5_000,
+            '確認送出修改留言',
+          );
+          const confirmRestriction = detectBbsRestriction(confirmLines);
+          if (confirmRestriction) {
+            this.sendRaw(' ');
+            throw new Error(confirmRestriction);
+          }
+          this.sendRaw('y');
+        }
+
+        const afterSubmit = await this.waitForLines(
+          (l) => {
+            const row23 = l[23] ?? '';
+            return (
+              row23.includes('留言已修改') ||
+              Boolean(detectBbsRestriction(l)) ||
+              isMyCommentsListScreen(l) ||
+              row23.includes('任意鍵')
+            );
+          },
+          5_000,
+          '等待留言修改完成',
+        );
+
+        const submitRestriction = detectBbsRestriction(afterSubmit);
+        if (submitRestriction) {
+          this.sendRaw(' ');
+          throw new Error(submitRestriction);
+        }
+
+        const row23 = afterSubmit[23] ?? '';
+        if (row23.includes('留言已修改') || row23.includes('任意鍵')) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(snap, 1_200);
+        }
+
+        if (isMyCommentsListScreen(this.getScreenLines())) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw('q');
+          await this.waitForScreenUpdate(snap, 1_200);
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已修改第 ${floor} 樓留言`);
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Deletes one of the logged-in user's own comments on an article via `E` -> `[2]` -> `d` -> `y`.
+   */
+  async deleteMyComment(board: string, aid: string, floor: number): Promise<void> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法刪除留言');
+    }
+    if (!Number.isInteger(floor) || floor <= 0) {
+      throw new Error('無效的留言樓層');
+    }
+
+    return this.runQueuedOp(`正在刪除第 ${floor} 樓留言...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+        await this.enterMyCommentsScreen();
+
+        await this.focusMyCommentFloor(floor);
+
+        this.sendRaw('d');
+        const confirmLines = await this.waitForLines(
+          (l) =>
+            isDeleteMyCommentConfirmPrompt(l) || Boolean(detectBbsRestriction(l)),
+          5_000,
+          '確認刪除留言',
+        );
+
+        const openRestriction = detectBbsRestriction(confirmLines);
+        if (openRestriction) {
+          this.sendRaw(' ');
+          throw new Error(openRestriction);
+        }
+
+        // pttbbs psb_comment_editor delete uses vans("確定要刪除此留言嗎？[y/N] "): single-char 'y'
+        this.sendRaw('y');
+        const afterDelete = await this.waitForLines(
+          (l) => {
+            const row23 = l[23] ?? '';
+            return (
+              row23.includes('留言已刪除') ||
+              Boolean(detectBbsRestriction(l)) ||
+              isMyCommentsListScreen(l) ||
+              row23.includes('任意鍵')
+            );
+          },
+          5_000,
+          '等待留言刪除完成',
+        );
+
+        const delRestriction = detectBbsRestriction(afterDelete);
+        if (delRestriction) {
+          this.sendRaw(' ');
+          throw new Error(delRestriction);
+        }
+
+        const row23 = afterDelete[23] ?? '';
+        if (row23.includes('留言已刪除') || row23.includes('任意鍵')) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(snap, 1_200);
+        }
+
+        if (isMyCommentsListScreen(this.getScreenLines())) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw('q');
+          await this.waitForScreenUpdate(snap, 1_200);
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已刪除第 ${floor} 樓留言`);
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
         throw err;
       }
     });
