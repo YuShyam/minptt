@@ -7,14 +7,14 @@
 | 主題 | 說明 | 連結 |
 | --- | --- | --- |
 | **Android & iOS 安裝與自動更新** | iOS Sideloadly（推薦）與 AltStore / SideStore 側載、Android Obtainium 自動更新、線上靜態 Demo 與可插拔更新通道 | **[Android & iOS Install](Android-and-iOS-Install)** |
-| **系統架構與自架部署** | 無狀態 HTTPS＋按需 BBS 不斷線架構、統一四分頁響應式介面、iOS 鍵盤視窗鎖定、原生橋接與 Docker / Node.js 選配自架 | **[Architecture & Self-Hosting](Architecture-and-Self-Hosting)** |
+| **系統架構與自架部署** | 無狀態 HTTPS＋隨需連線（On-Demand）BBS 不斷線架構、統一四分頁響應式介面、iOS 鍵盤視窗鎖定、原生橋接與 Docker / Node.js 選配自架 | **[Architecture & Self-Hosting](Architecture-and-Self-Hosting)** |
 | **PTT 協議與核心引擎** | 自動 80 欄 `2ch` SVG 看板模式、即時推文輪詢、文章編修（`T` / `E`）、最愛拖曳排序同步（`M`）、Anti-DDoS 防護與 `#AID` 演算法 | **[PTT Protocol & Engine](PTT-Protocol-and-Engine)** |
 | **隱私與安全性** | v2 多帳號 Keychain / AndroidKeyStore 硬體加密儲存庫、網域白名單、零 XSS 結構化渲染與可關閉的無 Cookie 統計 | **[Privacy & Security](Privacy-and-Security)** |
 | **常見問題與疑難排解** | Sideloadly / AltStore 側載排錯、`term.ptt.cc` 註冊新帳號、多帳號切換、Anti-DDoS 冷卻與 Web PWA 反向代理排解 | **[Troubleshooting](Troubleshooting)** |
 
 ## 核心設計重點
 
-- **進電梯與切換 Wi-Fi / 5G 不斷線：** 看板瀏覽、文章閱讀與即時推文採用無狀態 HTTPS，不綁定易斷的長連線；推文、發文、修文、刪文、站內信與我的最愛同步才採**純按需連線＋防風暴冷卻保護**啟用 `wss://ws.ptt.cc/bbs`（切前景純閱讀零重登），且**自動保留其他登入不踢電腦版下線**。
+- **進電梯與切換 Wi-Fi / 5G 依然順暢不中斷：** 閱讀看板、看文章與即時追文採用無狀態 HTTPS，不綁定易斷的長連線；推文、發文、修文、刪文、站內信與我的最愛同步時才**隨需連線（On-Demand）** `wss://ws.ptt.cc/bbs`（背景不維持無謂連線也不頻繁重連，切前景純閱讀零額外登入），搭配防風暴冷卻保護且**自動保留其他登入不踢電腦版下線**。
 - **v2 多帳號硬體加密與一鍵切換：** 支援多組 PTT 帳號加密儲存於裝置本機 **Apple Keychain / AndroidKeyStore**，登出預設保留已存帳號清單方便一鍵切換，且各帳號的 PTT 防護冷卻與錯誤狀態完全獨立隔離。
 - **完整日常互動與雙向同步：** 支援單行／多行推文、發文與回文、修改本人文章標題（`T`）與保留推文安全修內文（`E`）、本人刪文（`d`）、PTT 我的最愛多頁自動同步與拖曳排序雙向寫回（`M`），以及站內信收發管理。
 - **統一四分頁響應式體驗與 80 欄 SVG 看板模式：** 一套四分頁導覽自然適配手機底部導覽列與平板／桌面左側導覽列；自動偵測 NBA Boxscore、賽程表與 ANSI 繪圖並以 `2ch` 無縫 SVG 框線呈現 80 欄原色看板模式，零折行不走位。

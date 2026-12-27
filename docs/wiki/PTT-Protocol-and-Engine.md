@@ -49,10 +49,10 @@
 - **24×80 雙寬字元模擬**：維護 24 行 × 80 欄字元格陣列（含前景色、背景色、亮色、反白與字元寬度 `0 | 1 | 2`），將 CJK 漢字、全形符號與框線字元準確對齊為 2 欄寬。
 - **底部提示列嚴格隔離（`prompts.ts`）**：看板文章列表（第 4–22 列）常包含「水桶」「確定」「分類」「禁止推薦」等標題文字；所有權限錯誤與確認提示皆嚴格比對底部第 23–24 列提示行（或官方非看板全畫面標記），杜絕誤判。
 - **序列化 FIFO 佇列與去重**：所有互動操作（最愛同步與排序、推文、發文、回文、修改文章、刪文、站內信讀寫刪）皆經由 `runQueuedOp` 依序排隊執行而非直接報忙碌錯誤，並對並發的信箱與最愛讀取自動去重（`inFlightMailList`、`inFlightFavorites`）。
-- **純按需連線（Lazy On-Demand）與前景僅保活**：透過統一的 `accountState`（`connected | reconnecting | offline_ready | logged_out`）在冷啟動時僅從系統 Keychain / Keystore 還原已存帳號狀態並保持平靜待機（`待命中 · 操作時自動連線`），不主動開啟 BBS WebSocket；切回前景（`handleAppResume`）僅在既有連線仍存活時送出 `TELNET_NOP`（`0xFF 0xF1`）保活，絕不在斷線時搶先重登（反覆切換 App 純閱讀產生 0 次 BBS 登入）。僅在使用者實際執行推文、發文、修刪文、站內信或最愛同步／編修時才按需連線，並於連線期間維持 120 秒 `TELNET_NOP` 心跳與保留電腦版登入不踢下線。
+- **隨需連線（On-Demand）與前景僅保活**：透過統一的 `accountState`（`connected | reconnecting | offline_ready | logged_out`）在冷啟動時僅從系統 Keychain / Keystore 還原已存帳號狀態並保持平靜待機（`待命中 · 操作時自動連線`），不主動開啟 BBS WebSocket、也不執行背景重連迴圈；切回前景（`handleAppResume`）僅在既有連線仍存活時送出 `TELNET_NOP`（`0xFF 0xF1`）保活，連線於背景結束後平靜維持待機（含停留於信箱分頁且已有快取／已載入信件時亦不觸發背景重連，反覆切換 App 純閱讀產生 0 次 BBS 登入）。僅在使用者實際執行推文、發文、修刪文、讀取／寄送／重新整理站內信或最愛同步／編修時才隨需建立連線，並於連線期間維持 120 秒 `TELNET_NOP` 心跳與保留電腦版登入不踢下線。
 - **PTT Anti-DDoS 與多層防風暴冷卻保護**：
   - `detectPttLoginBlock` 於進站初始畫面、輸入帳號後與登入後即時偵測 `[PTT DDoS/BOT 偵測系統]`、`暫停連線`、`PTT 防護系統` 與 `登入太頻繁`，剖析 PTT 回傳的恢復時間（區間 5–60 分鐘，預設 15 分鐘）並立即釋放連線。
-  - 封鎖冷卻以 `minptt_bbs_login_cooldown_v2` 依帳號獨立持久化於本機，跨 App 重啟仍有效，互動按需連線與自動登入皆嚴格遵守，且**不影響切換至其他未受限帳號**。
+  - 冷卻期間以 `minptt_bbs_login_cooldown_v2` 依帳號獨立持久化於本機，跨 App 重啟仍有效，所有隨需連線操作皆嚴格遵守，且**不影響切換至其他未受限帳號**。
   - 自動登入保護以 `minptt_bbs_autologin_guard_v1` 依帳號獨立持久化三層防風暴機制：**3 分鐘最小自動登入間隔（`AUTO_LOGIN_MIN_INTERVAL_MS`）**、**15 分鐘滑動視窗最多 3 次上限（`AUTO_LOGIN_WINDOW_MS` / `AUTO_LOGIN_MAX_PER_WINDOW`）**，以及連續失敗 **30 秒 → 2 分鐘 → 5 分鐘 → 15 分鐘指數退避（`AUTO_LOGIN_FAILURE_BACKOFF_MS`）**（登入成功即重置），超限時平靜維持待機，杜絕網路抖動或高頻切前景引發登入風暴。
 
 ---

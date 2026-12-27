@@ -144,7 +144,9 @@ export function MailPanel({
   const inboxReqSeqRef = useRef(0);
   const olderReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
-  const autoReconnectTriggeredRef = useRef(false);
+  const didInitialEmptyConnectRef = useRef(false);
+  const mailsCountRef = useRef(mails.length);
+  mailsCountRef.current = mails.length;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unreadCount = mails.filter((m) => m.isUnread).length;
 
@@ -236,11 +238,14 @@ export function MailPanel({
     }
   };
 
-  // Load inbox once authenticated, auto-trigger reconnect when idle offline_ready without error,
-  // and clear mail state strictly on explicit logged_out (NEVER during reconnecting/offline_ready).
+  // Load inbox once authenticated. On initial mount into an empty Mail tab while offline_ready
+  // (no loaded/cached mails and no active error), connect on demand at most once.
+  // NEVER auto-reconnect when cached/loaded mails are already present or after a background
+  // connected -> offline_ready disconnect while parked on the Mail tab.
+  // Clear mail state strictly on explicit logged_out (NEVER during reconnecting/offline_ready).
   useEffect(() => {
     if (accountState === 'connected') {
-      autoReconnectTriggeredRef.current = false;
+      didInitialEmptyConnectRef.current = true;
       const cached = pttBbsSession.getCachedMailList();
       if (cached.mails.length > 0) {
         setMails(cached.mails);
@@ -249,13 +254,19 @@ export function MailPanel({
       if (cached.mails.length === 0 || Date.now() - cached.updatedAt >= MAIL_STALE_MS) {
         void loadInbox(false);
       }
+    } else if (accountState === 'reconnecting') {
+      didInitialEmptyConnectRef.current = true;
     } else if (accountState === 'offline_ready') {
-      if (!bbs.lastError && !autoReconnectTriggeredRef.current) {
-        autoReconnectTriggeredRef.current = true;
-        void pttBbsSession.reconnectNow();
+      const hasMails =
+        mailsCountRef.current > 0 || pttBbsSession.getCachedMailList().mails.length > 0;
+      if (!didInitialEmptyConnectRef.current) {
+        didInitialEmptyConnectRef.current = true;
+        if (!bbs.lastError && !hasMails) {
+          void pttBbsSession.reconnectNow();
+        }
       }
     } else if (accountState === 'logged_out') {
-      autoReconnectTriggeredRef.current = false;
+      didInitialEmptyConnectRef.current = false;
       inboxReqSeqRef.current++;
       olderReqSeqRef.current++;
       detailReqSeqRef.current++;
