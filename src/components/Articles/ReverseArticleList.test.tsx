@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     lastError: null as string | null,
   },
   usePullToRefreshCalls: [] as Array<{ enabled?: boolean }>,
+  usePullUpToRefreshCalls: [] as Array<{ enabled?: boolean }>,
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -61,16 +62,22 @@ vi.mock('../../lib/hotThumbnailHydrator', () => ({
   hydrateHotThumbnails: vi.fn(() => () => {}),
 }));
 
-vi.mock('../../hooks/useMobileGestures', () => ({
-  usePullToRefresh: (opts: { enabled?: boolean }) => {
-    mocks.usePullToRefreshCalls.push({ enabled: opts.enabled });
-    return {
-      pullDistance: 0,
-      state: 'idle' as const,
-      isDragging: false,
-    };
-  },
-}));
+vi.mock('../../hooks/useMobileGestures', async () => {
+  const actual = await vi.importActual<typeof import('../../hooks/useMobileGestures')>(
+    '../../hooks/useMobileGestures',
+  );
+  return {
+    ...actual,
+    usePullToRefresh: (opts: Parameters<typeof actual.usePullToRefresh>[0]) => {
+      mocks.usePullToRefreshCalls.push({ enabled: opts.enabled });
+      return actual.usePullToRefresh(opts);
+    },
+    usePullUpToRefresh: (opts: Parameters<typeof actual.usePullUpToRefresh>[0]) => {
+      mocks.usePullUpToRefreshCalls.push({ enabled: opts.enabled });
+      return actual.usePullUpToRefresh(opts);
+    },
+  };
+});
 
 vi.mock('../../native/pttNative', async () => {
   const actual = await vi.importActual<typeof import('../../native/pttNative')>(
@@ -227,14 +234,43 @@ function renderWithStore(ui: React.ReactElement) {
   };
 }
 
-function setScrollMetrics(el: HTMLElement, { scrollHeight, scrollTop }: { scrollHeight: number; scrollTop?: number }) {
+function setScrollMetrics(
+  el: HTMLElement,
+  {
+    scrollHeight,
+    scrollTop,
+    clientHeight,
+  }: { scrollHeight: number; scrollTop?: number; clientHeight?: number },
+) {
   Object.defineProperty(el, 'scrollHeight', {
     value: scrollHeight,
     configurable: true,
   });
+  if (clientHeight !== undefined) {
+    Object.defineProperty(el, 'clientHeight', {
+      value: clientHeight,
+      configurable: true,
+    });
+  }
   if (scrollTop !== undefined) {
     el.scrollTop = scrollTop;
   }
+}
+
+function makeTouchEvent(
+  type: string,
+  x: number,
+  y: number,
+  opts: {
+    touches?: Array<{ clientX: number; clientY: number }>;
+    cancelable?: boolean;
+  } = {},
+): Event {
+  const evt = new Event(type, { bubbles: true, cancelable: opts.cancelable ?? true });
+  const touchList = opts.touches ?? (type === 'touchend' ? [] : [{ clientX: x, clientY: y }]);
+  Object.defineProperty(evt, 'touches', { value: touchList });
+  Object.defineProperty(evt, 'changedTouches', { value: [{ clientX: x, clientY: y }] });
+  return evt;
 }
 
 describe('Reverse Article List (classic PTT bottom-newest order)', () => {
@@ -247,6 +283,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     });
     vi.clearAllMocks();
     mocks.usePullToRefreshCalls.length = 0;
+    mocks.usePullUpToRefreshCalls.length = 0;
   });
 
   afterEach(() => {
@@ -301,8 +338,10 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     expect(pinned.compareDocumentPosition(itemsWrap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(itemsWrap.compareDocumentPosition(loadMore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Pull-to-refresh remains enabled in normal mode
+    // Pull-to-refresh remains enabled in normal mode, while bottom pull-up refresh is disabled & not rendered
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
+    expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
+    expect(view.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
 
     view.unmount();
   });
@@ -323,6 +362,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
     });
 
     const onLoadMore = vi.fn();
+    const onRefresh = vi.fn();
     // Simulate initial loading=true, articles=[] so we can attach realistic scrollHeight before articles arrive
     const view = renderWithStore(
       <ArticleList
@@ -330,6 +370,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
           articles: [],
           loading: true,
           onLoadMore,
+          onRefresh,
         })}
       />,
     );
@@ -346,6 +387,7 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
         {...makeDefaultBoardProps({
           loading: false,
           onLoadMore,
+          onRefresh,
         })}
       />,
     );
@@ -365,24 +407,39 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       expect((btn as HTMLElement).style.contentVisibility).toBe('');
     }
 
-    // 3. DOM order: loadMore at TOP -> articles -> 置底公告 at BOTTOM
+    // 3. DOM order: loadMore at TOP -> articles -> 置底公告 -> reversed-pullup-footer at VERY BOTTOM
     const loadMore = view.container.querySelector('[data-testid="article-list-load-more"]')!;
     const pinned = view.container.querySelector('[data-testid="pinned-articles-section"]')!;
+    const pullUpFooter = view.container.querySelector(
+      '[data-testid="reversed-pullup-footer"]',
+    ) as HTMLButtonElement;
     expect(loadMore.textContent).toContain('載入更舊文章');
     expect(pinned.textContent).toContain('置底公告（1）');
+    expect(pullUpFooter).toBeTruthy();
+    expect(pullUpFooter.textContent).toContain('上拉或點擊更新最新文章');
+    expect(pullUpFooter.className).toContain('no-touch-callout');
+    expect(pullUpFooter.className).toContain('select-none');
 
     expect(loadMore.compareDocumentPosition(itemsWrap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(itemsWrap.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pinned.compareDocumentPosition(pullUpFooter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // 4. Clicking top 載入更舊文章 triggers onLoadMore
+    // 4. Clicking top 載入更舊文章 triggers onLoadMore, and clicking bottom reversed-pullup-footer triggers onRefresh
     const loadMoreBtn = loadMore.querySelector('button')!;
     act(() => {
       loadMoreBtn.click();
     });
     expect(onLoadMore).toHaveBeenCalledTimes(1);
 
-    // 5. Pull-to-refresh is disabled while reversed + hasMore, and header refresh button is visible on mobile
+    act(() => {
+      pullUpFooter.click();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // 5. Top pull-to-refresh is strictly disabled, bottom pull-up is enabled, no 下拉 hint appears, and header refresh button is visible on mobile
     expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(false);
+    expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(true);
+    expect(view.container.textContent).not.toContain('下拉');
     const refreshBtn = view.container.querySelector('button[aria-label="重新整理文章列表"]')!;
     expect(refreshBtn.className).toContain('flex');
     expect(refreshBtn.className).not.toContain('hidden');
@@ -513,8 +570,188 @@ describe('Reverse Article List (classic PTT bottom-newest order)', () => {
       expect.stringContaining('第二名熱門'),
       expect.stringContaining('第三名熱門'),
     ]);
+    expect(view.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
+    expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
 
     view.unmount();
+  });
+
+  it('supports directional pull gestures in both modes: normal mode uses top pull-down only; reversed mode uses bottom pull-up only (even with hasMore: false) and stays anchored at bottom after refresh', () => {
+    vi.useFakeTimers();
+
+    // --- Part A: Normal mode (reverseArticleList: false) ---
+    seedPersistedState({
+      settings: {
+        theme: 'dark',
+        fontSize: 'md',
+        autoLoadImages: true,
+        compactList: false,
+        reverseArticleList: false,
+        over18Confirmed: true,
+      },
+    });
+
+    const onRefreshNormal = vi.fn();
+    const normalProps = makeDefaultBoardProps({
+      hasMore: false,
+      onRefresh: onRefreshNormal,
+    });
+    const normalView = renderWithStore(<ArticleList {...normalProps} />);
+    const normalScroll = normalView.container.querySelector(
+      '[data-testid="article-list-scroll"]',
+    ) as HTMLDivElement;
+    expect(normalView.container.querySelector('[data-testid="reversed-pullup-footer"]')).toBeNull();
+    expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(true);
+    expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(false);
+
+    // Bottom pull-up in normal mode MUST NOT trigger onRefresh
+    setScrollMetrics(normalScroll, { scrollHeight: 1200, clientHeight: 600, scrollTop: 600 });
+    act(() => {
+      normalScroll.dispatchEvent(makeTouchEvent('touchstart', 180, 500));
+      normalScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 320));
+      normalScroll.dispatchEvent(makeTouchEvent('touchend', 180, 320));
+    });
+    expect(onRefreshNormal).toHaveBeenCalledTimes(0);
+
+    // Top pull-down in normal mode transitions 下拉更新 -> 放開立即更新 -> triggers onRefresh -> 更新中…
+    setScrollMetrics(normalScroll, { scrollHeight: 1200, clientHeight: 600, scrollTop: 0 });
+    act(() => {
+      normalScroll.dispatchEvent(makeTouchEvent('touchstart', 180, 120));
+      normalScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 180)); // dy = +60 -> pulling
+    });
+    expect(normalView.container.textContent).toContain('下拉更新');
+
+    act(() => {
+      normalScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 280)); // dy = +160 -> ready
+    });
+    expect(normalView.container.textContent).toContain('放開立即更新');
+
+    act(() => {
+      normalScroll.dispatchEvent(makeTouchEvent('touchend', 180, 280));
+    });
+    expect(onRefreshNormal).toHaveBeenCalledTimes(1);
+
+    normalView.rerender(<ArticleList {...normalProps} loading={true} />);
+    expect(normalView.container.textContent).toContain('更新中…');
+    normalView.unmount();
+
+    // --- Part B: Reversed mode (reverseArticleList: true, hasMore: false) ---
+    mocks.usePullToRefreshCalls.length = 0;
+    mocks.usePullUpToRefreshCalls.length = 0;
+    seedPersistedState({
+      settings: {
+        theme: 'dark',
+        fontSize: 'md',
+        autoLoadImages: true,
+        compactList: false,
+        reverseArticleList: true,
+        over18Confirmed: true,
+      },
+    });
+
+    const onRefreshReversed = vi.fn();
+    const reversedProps = makeDefaultBoardProps({
+      hasMore: false,
+      onRefresh: onRefreshReversed,
+    });
+    const revView = renderWithStore(<ArticleList {...reversedProps} />);
+    const revScroll = revView.container.querySelector(
+      '[data-testid="article-list-scroll"]',
+    ) as HTMLDivElement;
+    const footer = revView.container.querySelector(
+      '[data-testid="reversed-pullup-footer"]',
+    ) as HTMLButtonElement;
+    const pullUpWrapper = revView.container.querySelector('[data-pullup-offset]') as HTMLDivElement;
+
+    expect(footer).toBeTruthy();
+    expect(footer.getAttribute('data-pull-state')).toBe('idle');
+    expect(footer.textContent).toContain('上拉或點擊更新最新文章');
+    expect(mocks.usePullToRefreshCalls.at(-1)?.enabled).toBe(false);
+    expect(mocks.usePullUpToRefreshCalls.at(-1)?.enabled).toBe(true);
+
+    // 1. Top pull-down at scrollTop = 0 MUST NOT trigger onRefresh even when hasMore === false!
+    setScrollMetrics(revScroll, { scrollHeight: 1600, clientHeight: 600, scrollTop: 0 });
+    act(() => {
+      revScroll.dispatchEvent(makeTouchEvent('touchstart', 180, 120));
+      revScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 300));
+      revScroll.dispatchEvent(makeTouchEvent('touchend', 180, 300));
+    });
+    expect(onRefreshReversed).toHaveBeenCalledTimes(0);
+    expect(revView.container.textContent).not.toContain('下拉');
+
+    // 2. Bottom pull-up gesture at bottom transitions idle -> pulling -> ready -> triggers onRefresh
+    setScrollMetrics(revScroll, { scrollHeight: 1600, clientHeight: 600, scrollTop: 1000 });
+    act(() => {
+      revScroll.dispatchEvent(makeTouchEvent('touchstart', 180, 520));
+      revScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 460)); // dy = -60 -> pulling
+    });
+    expect(footer.getAttribute('data-pull-state')).toBe('pulling');
+    expect(footer.textContent).toContain('繼續上拉更新最新文章');
+    expect(Number(pullUpWrapper.getAttribute('data-pullup-offset'))).toBeGreaterThan(0);
+    expect(pullUpWrapper.style.transform).toMatch(/^translate3d\(0, -\d+px, 0\)$/);
+
+    act(() => {
+      revScroll.dispatchEvent(makeTouchEvent('touchmove', 180, 360)); // dy = -160 -> ready
+    });
+    expect(footer.getAttribute('data-pull-state')).toBe('ready');
+    expect(footer.textContent).toContain('放開載入最新文章');
+
+    act(() => {
+      revScroll.dispatchEvent(makeTouchEvent('touchend', 180, 360));
+    });
+    expect(onRefreshReversed).toHaveBeenCalledTimes(1);
+
+    // 3. Loading state renders spinner + 正在更新最新文章…
+    revView.rerender(<ArticleList {...reversedProps} loading={true} />);
+    expect(footer.getAttribute('data-pull-state')).toBe('refreshing');
+    expect(footer.textContent).toContain('正在更新最新文章…');
+    expect(footer.querySelector('.animate-spin')).toBeTruthy();
+
+    // 4. Fresh articles arrive at bottom (scrollHeight grows 1600 -> 2100) -> stays anchored cleanly at bottom!
+    setScrollMetrics(revScroll, { scrollHeight: 2100, clientHeight: 600 });
+    revView.rerender(
+      <ArticleList
+        {...reversedProps}
+        loading={false}
+        articles={[
+          makeArticle(5, { title: '[問卦] 全新文章 #5' }),
+          makeArticle(4, { title: '[問卦] 全新文章 #4' }),
+          ...reversedProps.articles,
+        ]}
+      />,
+    );
+    expect(revScroll.scrollTop).toBe(2100);
+
+    // After settle timer, footer returns to idle copy
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(footer.getAttribute('data-pull-state')).toBe('idle');
+    expect(footer.textContent).toContain('上拉或點擊更新最新文章');
+
+    // 5. Clicking reversed-pullup-footer also triggers onRefresh and keeps bottom anchor on fresh articles
+    act(() => {
+      footer.click();
+    });
+    expect(onRefreshReversed).toHaveBeenCalledTimes(2);
+    revView.rerender(<ArticleList {...reversedProps} loading={true} />);
+    setScrollMetrics(revScroll, { scrollHeight: 2400, clientHeight: 600 });
+    revView.rerender(
+      <ArticleList
+        {...reversedProps}
+        loading={false}
+        articles={[
+          makeArticle(6, { title: '[問卦] 最新點擊刷新文章 #6' }),
+          makeArticle(5, { title: '[問卦] 全新文章 #5' }),
+          makeArticle(4, { title: '[問卦] 全新文章 #4' }),
+          ...reversedProps.articles,
+        ]}
+      />,
+    );
+    expect(revScroll.scrollTop).toBe(2400);
+
+    revView.unmount();
   });
 
   it('SettingsPanel displays updated font-size hint and toggles + persists reverseArticleList in localStorage', () => {
