@@ -161,13 +161,21 @@ function assertLandingPageSeo(html, { expectedCanonical, expectedLang, expectedL
   }
 
   expect(faq.inLanguage).toBe(expectedLang);
-  expect(faq.mainEntity).toHaveLength(6);
+  expect(faq.mainEntity).toHaveLength(7);
   for (const q of faq.mainEntity) {
     expect(q['@type']).toBe('Question');
     expect(q.name.length).toBeGreaterThan(5);
     expect(q.acceptedAnswer?.['@type']).toBe('Answer');
     expect(q.acceptedAnswer.text.length).toBeGreaterThan(15);
   }
+  const signupFaq = faq.mainEntity.find((q) =>
+    expectedLang === 'en'
+      ? q.name === 'How do I register a new PTT account?'
+      : q.name === '還沒有 PTT 帳號怎麼註冊？',
+  );
+  expect(signupFaq, 'PTT signup FAQ missing from JSON-LD').toBeDefined();
+  expect(signupFaq.acceptedAnswer.text).toContain('https://term.ptt.cc/');
+  expect(signupFaq.acceptedAnswer.text).toContain('(U)ser → (R)egister');
 
   // Zero competitor mentions
   expect(COMPETITOR_RE.test(html)).toBe(false);
@@ -250,7 +258,15 @@ describe('Build-time multilingual SEO generators (scripts/build-site.mjs)', () =
       }
 
       const faqItems = extractFaqItems(rendered);
-      expect(faqItems).toHaveLength(6);
+      expect(faqItems).toHaveLength(7);
+      const signupItem = faqItems.find((item) =>
+        lang === 'en'
+          ? item.question === 'How do I register a new PTT account?'
+          : item.question === '還沒有 PTT 帳號怎麼註冊？',
+      );
+      expect(signupItem).toBeDefined();
+      expect(signupItem?.answer).toContain('https://term.ptt.cc/');
+      expect(signupItem?.answer).toContain('(U)ser → (R)egister');
 
       // Relative assets adjusted for subdirectory
       expect(rendered).toContain('href="../favicon.svg"');

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -19,13 +21,15 @@ import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
-import { isNativeApp } from '../../native/pttNative';
+import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 import {
   DEMO_APP_DOWNLOAD_URL,
   DEMO_READONLY_NOTICE,
   getDemoChannel,
   isDemoMode,
 } from '../../lib/demoMode';
+
+const PTT_SIGNUP_URL = 'https://term.ptt.cc/';
 
 interface LoginModalProps {
   open: boolean;
@@ -49,6 +53,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const [reconnectingManual, setReconnectingManual] = useState(false);
   const [quickLoginUser, setQuickLoginUser] = useState<string | null>(null);
   const [removingUser, setRemovingUser] = useState<string | null>(null);
+  const [showSignupGuide, setShowSignupGuide] = useState(false);
   const openedAsUserRef = useRef<string | null>(null);
 
   const accountState = bbs.isAuthenticated
@@ -62,6 +67,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   // Track which authenticated user (if any) was active when modal opened, plus initialMode
   useEffect(() => {
+    setShowSignupGuide(false);
     if (open) {
       const authedUser =
         bbs.isAuthenticated && (bbs.username || bbs.effectiveUsername)
@@ -278,6 +284,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     setLocalError(null);
     setUsername('');
     setPassword('');
+    setShowSignupGuide(false);
     setAddAccountMode(true);
   };
 
@@ -292,9 +299,13 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
         await pttBbsSession.loginSavedAccount(acc);
       }
     } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : mode === 'switch' ? '切換帳號失敗' : '登入失敗',
-      );
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : mode === 'switch'
+            ? '切換帳號失敗'
+            : '登入失敗';
+      setLocalError(mode === 'switch' ? `切換至 ${acc} 失敗：${msg}` : `登入 ${acc} 失敗：${msg}`);
     } finally {
       setQuickLoginUser(null);
     }
@@ -712,6 +723,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                     disabled={isBusy}
                     onClick={() => {
                       setLocalError(null);
+                      setShowSignupGuide(false);
                       setAddAccountMode(false);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
@@ -909,6 +921,82 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   {isBusy ? '連線登入中...' : '登入 PTT'}
                 </button>
               </form>
+
+              <div
+                data-testid="ptt-signup-guide"
+                className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+              >
+                <button
+                  type="button"
+                  aria-expanded={showSignupGuide}
+                  aria-controls="ptt-signup-guide-panel"
+                  onClick={() => setShowSignupGuide((v) => !v)}
+                  className="flex min-h-[2.5rem] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <span>還沒有 PTT 帳號？查看註冊流程</span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform ${
+                      showSignupGuide ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showSignupGuide && (
+                  <div
+                    id="ptt-signup-guide-panel"
+                    className="space-y-3 border-t border-[var(--border-subtle)] px-3.5 py-3"
+                  >
+                    <ol className="space-y-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      <li className="flex items-start gap-2">
+                        <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[0.6875rem] font-bold text-[var(--accent-strong)]">
+                          1
+                        </span>
+                        <span>
+                          開啟 PTT 官方網頁版（
+                          <code className="rounded bg-[var(--bg-app)] px-1 py-0.5 font-mono text-[0.6875rem] text-[var(--text-primary)]">
+                            term.ptt.cc
+                          </code>
+                          ，建議使用瀏覽器操作）
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[0.6875rem] font-bold text-[var(--accent-strong)]">
+                          2
+                        </span>
+                        <span>
+                          在帳號欄輸入{' '}
+                          <code className="rounded bg-[var(--bg-app)] px-1 py-0.5 font-mono text-[0.6875rem] font-bold text-[var(--accent-strong)]">
+                            new
+                          </code>{' '}
+                          並按 Enter，依畫面完成條款、信箱驗證與基本資料（密碼僅前 8 碼有效）
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[0.6875rem] font-bold text-[var(--accent-strong)]">
+                          3
+                        </span>
+                        <span>
+                          若需發文或推文，註冊登入後於主選單進入{' '}
+                          <strong className="font-semibold text-[var(--text-primary)]">
+                            (U)ser → (R)egister
+                          </strong>{' '}
+                          完成手機簡訊認證，完成後回到 MinPtt 登入即可
+                        </span>
+                      </li>
+                    </ol>
+
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(PTT_SIGNUP_URL)}
+                      className="flex min-h-[2.375rem] w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.98] hover:bg-[var(--bg-hover)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>前往 term.ptt.cc 註冊帳號</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -2951,7 +2951,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     });
     expect(
       container.querySelector('[data-testid="settings-account-action-error"]')?.textContent,
-    ).toContain('帳號暫時冷卻中');
+    ).toContain('切換至 bob 失敗：帳號暫時冷卻中');
 
     // Trash icon calls removeSavedAccount('charlie')
     const removeCharlieBtn = container.querySelector(
@@ -3076,6 +3076,72 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     ).find((b) => b.textContent?.trim() === '登出') as HTMLButtonElement;
     act(() => offlineLogout.click());
     expect(mocks.disconnect).toHaveBeenCalledWith(false);
+
+    unmount();
+  });
+
+  it('SettingsPanel prefixes failed switchAccount("cmturtle") inline error without polluting gorilla1234 account card', async () => {
+    const ddosMsg =
+      'PTT 防護系統暫停連線（約 1439 小時後恢復），已暫停自動重連以避免延長限制，請稍後再試';
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'gorilla1234',
+      savedUsername: 'gorilla1234',
+      effectiveUsername: 'gorilla1234',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['gorilla1234', 'cmturtle'],
+      isBusy: false,
+      lastError: null,
+    };
+
+    const { container, rerender, unmount } = renderWithStore(
+      <SettingsPanel open asModal={false} onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />,
+    );
+
+    mocks.switchAccount.mockImplementationOnce(async () => {
+      // Simulate clean isolation in PttBbsSession: gorilla1234 drops to clean offline_ready with lastError=null
+      mocks.bbsSnapshot = {
+        ...mocks.bbsSnapshot,
+        status: 'disconnected',
+        username: null,
+        savedUsername: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        isAuthenticated: false,
+        isReconnecting: false,
+        accountState: 'offline_ready',
+        hasSavedCredentials: true,
+        statusMessage: '已離線，操作時將自動重連',
+        lastError: null,
+      };
+      throw new Error(ddosMsg);
+    });
+
+    const switchBtn = Array.from(
+      container.querySelectorAll('[data-testid="settings-switch-accounts"] button'),
+    ).find((b) => b.textContent?.trim() === '切換') as HTMLButtonElement;
+    expect(switchBtn).toBeTruthy();
+
+    await act(async () => {
+      switchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    rerender(<SettingsPanel open asModal={false} onOpenLogin={vi.fn()} onAddAccount={vi.fn()} />);
+
+    // Inline error clearly identifies cmturtle and survives isAuthenticated true->false transition!
+    const actionErr = container.querySelector('[data-testid="settings-account-action-error"]');
+    expect(actionErr?.textContent).toBe(`切換至 cmturtle 失敗：${ddosMsg}`);
+
+    // gorilla1234's PTT account card stays completely clean (no cmturtle error!)
+    const accountCard = container.querySelector('[data-testid="settings-ptt-account-card"]');
+    expect(accountCard?.textContent).toContain('gorilla1234');
+    expect(accountCard?.textContent).toContain('已離線 · 操作時自動重連');
+    expect(accountCard?.textContent).not.toContain('1439');
+    expect(accountCard?.textContent).not.toContain('cmturtle');
 
     unmount();
   });

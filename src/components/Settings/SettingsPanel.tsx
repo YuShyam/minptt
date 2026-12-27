@@ -46,7 +46,7 @@ import {
   resolveDeviceSignatureLine,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.14';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.15';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -132,7 +132,13 @@ export function SettingsPanel({
 
   useEffect(() => {
     setAccountActionError(null);
-  }, [open, bbs.isAuthenticated, bbs.username]);
+  }, [open]);
+
+  useEffect(() => {
+    if (bbs.isAuthenticated) {
+      setAccountActionError(null);
+    }
+  }, [bbs.isAuthenticated, bbs.username]);
 
   useEffect(() => {
     if (!open || !accountActionUser) return;
@@ -218,7 +224,8 @@ export function SettingsPanel({
         onOpenLogin?.();
       }
     } catch (err) {
-      setAccountActionError(err instanceof Error ? err.message : '登入失敗');
+      const msg = err instanceof Error && err.message ? err.message : '登入失敗';
+      setAccountActionError(`登入 ${acc} 失敗：${msg}`);
     } finally {
       setAccountActionUser(null);
     }
@@ -236,7 +243,8 @@ export function SettingsPanel({
         onOpenLogin?.();
       }
     } catch (err) {
-      setAccountActionError(err instanceof Error ? err.message : '切換帳號失敗');
+      const msg = err instanceof Error && err.message ? err.message : '切換帳號失敗';
+      setAccountActionError(`切換至 ${acc} 失敗：${msg}`);
     } finally {
       setAccountActionUser(null);
     }
@@ -423,7 +431,10 @@ export function SettingsPanel({
                       <button
                         type="button"
                         disabled={accountOpBusy}
-                        onClick={() => void pttBbsSession.reconnectNow()}
+                        onClick={() => {
+                          setAccountActionError(null);
+                          void pttBbsSession.reconnectNow();
+                        }}
                         className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
@@ -432,7 +443,10 @@ export function SettingsPanel({
                       <button
                         type="button"
                         disabled={accountOpBusy}
-                        onClick={() => pttBbsSession.disconnect(false)}
+                        onClick={() => {
+                          setAccountActionError(null);
+                          pttBbsSession.disconnect(false);
+                        }}
                         className="inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-50"
                       >
                         登出

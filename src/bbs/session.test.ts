@@ -2570,7 +2570,9 @@ describe('PttBbsSession protocol state machine', () => {
         statusMessage: 'PTT 暫時限制連線',
       });
       expect(env.storageMap.get('minptt_bbs_saved_user')).toBe('cmturtle');
-      expect(env.storageMap.get('minptt_bbs_login_cooldown')).toBeTruthy();
+      const persistedCooldown = env.storageMap.get('minptt_bbs_login_cooldown_v2');
+      expect(persistedCooldown).toBeTruthy();
+      expect(JSON.parse(persistedCooldown!).cmturtle?.kind).toBe('ddos_bot');
 
       // 2. Background resume / silent tryAutoLogin / rapid reconnectNow MUST NOT hammer PTT again!
       await session.handleAppResume();
@@ -2589,7 +2591,7 @@ describe('PttBbsSession protocol state machine', () => {
       await coldSession.login('cmturtle', 'secret', { remember: true });
       expect(coldSession.getSnapshot().accountState).toBe('connected');
       expect(connectCount).toBe(2);
-      expect(env.storageMap.get('minptt_bbs_login_cooldown')).toBeUndefined();
+      expect(env.storageMap.get('minptt_bbs_login_cooldown_v2')).toBeUndefined();
       coldSession.disconnect(false);
       session.disconnect(false);
     });
@@ -2694,12 +2696,14 @@ describe('PttBbsSession protocol state machine', () => {
       const env = installNativeEnv({
         initialStorage: {
           minptt_bbs_saved_user: 'cmturtle',
-          // Corrupted / clock-skewed cooldown 30 days in the future
-          minptt_bbs_login_cooldown: JSON.stringify({
-            until: Date.now() + 30 * 86_400_000,
-            hardGuardUntil: Date.now() + 30 * 86_400_000,
-            reason: 'PTT 防護系統暫停連線',
-            kind: 'ddos_bot',
+          // Corrupted / clock-skewed cooldown 30 days in the future under v2 per-account map
+          minptt_bbs_login_cooldown_v2: JSON.stringify({
+            cmturtle: {
+              until: Date.now() + 30 * 86_400_000,
+              hardGuardUntil: Date.now() + 30 * 86_400_000,
+              reason: 'PTT 防護系統暫停連線',
+              kind: 'ddos_bot',
+            },
           }),
         },
         onConnect: (c) => {
@@ -2741,11 +2745,12 @@ describe('PttBbsSession protocol state machine', () => {
       const session = new PttBbsSession();
       // Hydrated skewed timestamps must be safely clamped to <= 60 min / 60s
       const internal = session as unknown as {
-        loginBlockCooldownUntil: number;
-        loginBlockHardGuardUntil: number;
+        loginBlocks: Map<string, { until: number; hardGuardUntil: number }>;
       };
-      expect(internal.loginBlockCooldownUntil - Date.now()).toBeLessThanOrEqual(60 * 60_000 + 1_000);
-      expect(internal.loginBlockHardGuardUntil - Date.now()).toBeLessThanOrEqual(60_000 + 1_000);
+      const block = internal.loginBlocks.get('cmturtle');
+      expect(block).toBeTruthy();
+      expect(block!.until - Date.now()).toBeLessThanOrEqual(60 * 60_000 + 1_000);
+      expect(block!.hardGuardUntil - Date.now()).toBeLessThanOrEqual(60_000 + 1_000);
 
       // Explicit manual login clears cooldown and succeeds despite maintenance announcements in banner + MOTD!
       await session.login('cmturtle', 'secret', { remember: true });
@@ -2976,15 +2981,15 @@ describe('PttBbsSession protocol state machine', () => {
       expect(await session.fetchFavorites()).toEqual(['Gossiping']);
 
       // 4. Per-account PTT DDoS/BOT cooldown isolation:
-      //    userA hits DDoS block -> persisted cooldown stores username: 'usera'.
+      //    userA hits DDoS block -> persisted cooldown stores under 'usera' in v2 map.
       //    Auto-login for userA is blocked, but switchAccount('userB') succeeds immediately!
       ddosUsers.add('usera');
       env.controls.emitClose();
       expect(await session.reconnectNow()).toBe(false);
       expect(session.getSnapshot().statusMessage).toBe('PTT 暫時限制連線');
-      const rawCooldown = env.storageMap.get('minptt_bbs_login_cooldown');
+      const rawCooldown = env.storageMap.get('minptt_bbs_login_cooldown_v2');
       expect(rawCooldown).toBeTruthy();
-      expect(JSON.parse(rawCooldown!).username).toBe('usera');
+      expect(JSON.parse(rawCooldown!).usera?.kind).toBe('ddos_bot');
 
       // userA auto-login blocked
       const countBeforeBlocked = connectCount;
@@ -2999,16 +3004,19 @@ describe('PttBbsSession protocol state machine', () => {
         savedUsername: 'userB',
         savedAccounts: ['userB', 'userA'],
       });
+      // userA's cooldown stays intact in v2 map when userB connects!
+      expect(JSON.parse(env.storageMap.get('minptt_bbs_login_cooldown_v2')!).usera).toBeTruthy();
 
       // Cold session with userB active must ALSO ignore userA's persisted cooldown
       env.storageMap.set(
-        'minptt_bbs_login_cooldown',
+        'minptt_bbs_login_cooldown_v2',
         JSON.stringify({
-          until: Date.now() + 30 * 60_000,
-          hardGuardUntil: Date.now() + 60_000,
-          reason: 'PTT 防護系統暫停連線',
-          kind: 'ddos_bot',
-          username: 'usera',
+          usera: {
+            until: Date.now() + 30 * 60_000,
+            hardGuardUntil: Date.now() + 60_000,
+            reason: 'PTT 防護系統暫停連線',
+            kind: 'ddos_bot',
+          },
         }),
       );
       (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
@@ -3055,6 +3063,178 @@ describe('PttBbsSession protocol state machine', () => {
       const refreshed = await coldSessionB.refreshSavedAccounts();
       expect(refreshed).toEqual(['userC']);
       coldSessionB.disconnect(true);
+    });
+
+    it('isolates failed switchAccount / manual login errors and per-account cooldowns so cmturtle DDoS never bleeds onto gorilla1234', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' = 'login_user';
+      let currentLoginUser = '';
+      let connectCount = 0;
+      const ddosHoursByUser = new Map<string, number>([['cmturtle', 1439]]);
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          connectCount++;
+          stage = 'login_user';
+          currentLoginUser = '';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            currentLoginUser = text.replace(/,\r$/, '').trim().toLowerCase();
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass') {
+            const hours = ddosHoursByUser.get(currentLoginUser);
+            if (hours !== undefined) {
+              emitScreen({
+                1: `[PTT DDoS/BOT 偵測系統] 帳號 ${currentLoginUser} 有疑似不當連續登入行為所以暫停連線，約 ${hours} 小時後恢復。`,
+                3: '過度頻繁的自動登入或重新連線會影響系統資源，本系統會自動偵測並暫停這類連線。',
+              });
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+
+      // Seed both saved accounts in native vault with gorilla1234 active
+      nativeBridge.vaultAccounts = [
+        { username: 'gorilla1234', password: 'pw-gorilla' },
+        { username: 'cmturtle', password: 'pw-cmturtle' },
+      ];
+      nativeBridge.activeUsername = 'gorilla1234';
+      nativeBridge.storedCreds = { username: 'gorilla1234', password: 'pw-gorilla' };
+
+      const session = new PttBbsSession();
+      await session.login('gorilla1234', 'pw-gorilla', { remember: true });
+      await session.refreshSavedAccounts();
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'gorilla1234',
+        savedUsername: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        lastError: null,
+      });
+
+      // Track every snapshot emitted during failed switchAccount('cmturtle') to ensure zero transient leaks!
+      const leakedErrors: Array<string | null> = [];
+      const unsub = session.subscribe((snap) => {
+        if (snap.effectiveUsername === 'gorilla1234' && snap.lastError !== null) {
+          leakedErrors.push(snap.lastError);
+        }
+      });
+
+      // 1. switchAccount('cmturtle') hits PTT DDoS/BOT (約 1439 小時後恢復)
+      await expect(session.switchAccount('cmturtle')).rejects.toThrow(
+        'PTT 防護系統暫停連線（約 1439 小時後恢復）',
+      );
+      unsub();
+
+      // NEVER leaked cmturtle's error onto gorilla1234 even transiently!
+      expect(leakedErrors).toEqual([]);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'disconnected',
+        username: null,
+        savedUsername: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        statusMessage: '已離線，操作時將自動重連',
+        lastError: null,
+      });
+
+      // cmturtle's cooldown is stored strictly under 'cmturtle' in v2 map
+      const v2MapAfterSwitch = JSON.parse(
+        env.storageMap.get('minptt_bbs_login_cooldown_v2') || '{}',
+      );
+      expect(v2MapAfterSwitch.cmturtle?.reason).toContain('約 1439 小時後恢復');
+      expect(v2MapAfterSwitch.gorilla1234).toBeUndefined();
+
+      // 2. reconnectNow() immediately reconnects gorilla1234 cleanly while cmturtle remains on cooldown!
+      expect(await session.reconnectNow()).toBe(true);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'gorilla1234',
+        savedUsername: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        lastError: null,
+      });
+      const v2MapAfterReconnect = JSON.parse(
+        env.storageMap.get('minptt_bbs_login_cooldown_v2') || '{}',
+      );
+      expect(v2MapAfterReconnect.cmturtle?.reason).toContain('約 1439 小時後恢復');
+      expect(v2MapAfterReconnect.gorilla1234).toBeUndefined();
+
+      // 3. Manual login('cmturtle', pass) failing while gorilla1234 is saved does NOT pollute gorilla1234's snapshot
+      await expect(
+        session.login('cmturtle', 'pw-cmturtle', { remember: true }),
+      ).rejects.toThrow('PTT 防護系統暫停連線（約 1439 小時後恢復）');
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'disconnected',
+        savedUsername: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        statusMessage: '已離線，操作時將自動重連',
+        lastError: null,
+      });
+
+      // 4. Two accounts' cooldowns in minptt_bbs_login_cooldown_v2 are completely independent
+      ddosHoursByUser.set('otheruser', 24);
+      await expect(
+        session.login('otheruser', 'pw-other', { remember: false }),
+      ).rejects.toThrow('約 24 小時後恢復');
+      const v2MapDual = JSON.parse(env.storageMap.get('minptt_bbs_login_cooldown_v2') || '{}');
+      expect(v2MapDual.cmturtle?.reason).toContain('約 1439 小時後恢復');
+      expect(v2MapDual.otheruser?.reason).toContain('約 24 小時後恢復');
+      expect(v2MapDual.gorilla1234).toBeUndefined();
+
+      // Reconnecting gorilla1234 succeeds & leaves BOTH cmturtle and otheruser cooldowns untouched!
+      expect(await session.reconnectNow()).toBe(true);
+      const v2MapStillDual = JSON.parse(env.storageMap.get('minptt_bbs_login_cooldown_v2') || '{}');
+      expect(v2MapStillDual.cmturtle).toBeTruthy();
+      expect(v2MapStillDual.otheruser).toBeTruthy();
+
+      // Removing cmturtle clears ONLY cmturtle's cooldown while preserving otheruser's cooldown
+      await session.removeSavedAccount('cmturtle');
+      const v2MapAfterRemove = JSON.parse(
+        env.storageMap.get('minptt_bbs_login_cooldown_v2') || '{}',
+      );
+      expect(v2MapAfterRemove.cmturtle).toBeUndefined();
+      expect(v2MapAfterRemove.otheruser).toBeTruthy();
+
+      // 5. Legacy v0.3.13 un-scoped minptt_bbs_login_cooldown is cleaned up on startup and NEVER blocks gorilla1234
+      (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
+      env.storageMap.delete('minptt_bbs_login_cooldown_v2');
+      env.storageMap.set(
+        'minptt_bbs_login_cooldown',
+        JSON.stringify({
+          until: Date.now() + 30 * 60_000,
+          hardGuardUntil: Date.now() + 60_000,
+          reason: 'PTT 防護系統暫停連線（約 1439 小時後恢復）',
+          kind: 'ddos_bot',
+        }),
+      );
+      env.storageMap.set('minptt_bbs_saved_user', 'gorilla1234');
+      nativeBridge.activeUsername = 'gorilla1234';
+      nativeBridge.storedCreds = { username: 'gorilla1234', password: 'pw-gorilla' };
+
+      const countBeforeLegacy = connectCount;
+      const upgradedSession = new PttBbsSession();
+      expect(env.storageMap.get('minptt_bbs_login_cooldown')).toBeUndefined();
+      expect(await upgradedSession.tryAutoLogin(true)).toBe(true);
+      expect(connectCount).toBe(countBeforeLegacy + 1);
+      expect(upgradedSession.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'gorilla1234',
+        effectiveUsername: 'gorilla1234',
+        lastError: null,
+      });
+
+      upgradedSession.disconnect(true);
     });
   });
 
