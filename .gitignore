@@ -1,9 +1,12 @@
 node_modules/
 dist/
+dist-demo/
+dist-demo-nightly/
 dist-server/
 _site/
 artifacts/
 ios/build/
+.cloudflare/
 .DS_Store
 *.log
 .env

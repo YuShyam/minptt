@@ -45,7 +45,12 @@ import {
   useAppStore,
   type FavoriteSyncDelegate,
 } from './useAppStore';
-import { BoardsPanel, type BoardTab } from '../components/Boards/BoardsPanel';
+import {
+  BoardsPanel,
+  FAV_LONG_PRESS_DELAY_MS,
+  type BoardTab,
+} from '../components/Boards/BoardsPanel';
+import { clearAllBackHandlers, dispatchBackButton } from '../lib/backButton';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -648,22 +653,114 @@ describe('useAppStore', () => {
         mounted.unmount();
       }
     });
+
+    it('reorders guest and PTT favorites instantaneously with reorderFavorite and moveFavoriteToTop', () => {
+      const mounted = mountStore();
+      try {
+        // 1. Guest mode reordering
+        const guestInit = [...mounted.store.favorites];
+        act(() => {
+          mounted.store.reorderFavorite(0, 3);
+        });
+        expect(mounted.store.favorites[3]).toBe(guestInit[0]);
+        expect(mounted.store.favorites[0]).toBe(guestInit[1]);
+
+        // Upward drag reorder
+        act(() => {
+          mounted.store.reorderFavorite(3, 1);
+        });
+        expect(mounted.store.favorites[1]).toBe(guestInit[0]);
+
+        // Out-of-bounds / no-op indices leave state untouched
+        const beforeNoOp = [...mounted.store.favorites];
+        act(() => {
+          mounted.store.reorderFavorite(2, 2);
+          mounted.store.reorderFavorite(-1, 2);
+          mounted.store.reorderFavorite(0, 999);
+          mounted.store.reorderFavorite(1.5, 2);
+        });
+        expect(mounted.store.favorites).toEqual(beforeNoOp);
+
+        // moveFavoriteToTop (case-insensitive)
+        const targetGuest = mounted.store.favorites[4];
+        act(() => {
+          mounted.store.moveFavoriteToTop(targetGuest.toLowerCase());
+        });
+        expect(mounted.store.favorites[0]).toBe(targetGuest);
+
+        const savedGuestOrder = [...mounted.store.guestFavorites];
+
+        // 2. Logged-in PTT favorites reorder must update pttFavorites without mutating guestFavorites
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+        expect(mounted.store.guestFavorites).toEqual(savedGuestOrder);
+
+        act(() => {
+          mounted.store.moveFavoriteToTop('nba');
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+        expect(mounted.store.guestFavorites).toEqual(savedGuestOrder);
+
+        flushStorage();
+        const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}');
+        expect(persisted.pttFavorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+      } finally {
+        mounted.unmount();
+      }
+    });
   });
 
   describe('BoardsPanel favorites UX, pull-to-refresh & horizontal swipe', () => {
-    function dispatchTouch(el: Element, type: string, clientX: number, clientY: number) {
-      const touch = { clientX, clientY } as Touch;
+    afterEach(() => {
+      clearAllBackHandlers();
+      vi.useRealTimers();
+    });
+
+    function dispatchTouch(el: EventTarget, type: string, clientX: number, clientY: number) {
+      const touch = { identifier: 1, clientX, clientY } as Touch;
       const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
       Object.defineProperty(ev, 'touches', {
         value: type === 'touchend' || type === 'touchcancel' ? [] : [touch],
+      });
+      Object.defineProperty(ev, 'changedTouches', {
+        value: [touch],
       });
       el.dispatchEvent(ev);
       return ev;
     }
 
+    function dispatchPointer(
+      el: EventTarget,
+      type: string,
+      clientX: number,
+      clientY: number,
+      opts: { button?: number; pointerType?: string; pointerId?: number } = {},
+    ) {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'clientY', { value: clientY });
+      Object.defineProperty(ev, 'button', { value: opts.button ?? 0 });
+      Object.defineProperty(ev, 'pointerType', { value: opts.pointerType ?? 'mouse' });
+      Object.defineProperty(ev, 'pointerId', { value: opts.pointerId ?? 1 });
+      el.dispatchEvent(ev);
+      return ev;
+    }
+
+    function getFavoriteBoardOrder(container: HTMLElement): string[] {
+      return Array.from(container.querySelectorAll<HTMLElement>('[data-favorite-board]')).map(
+        (el) => el.dataset.favoriteBoard || '',
+      );
+    }
+
     function mountBoardsPanel(props: {
       activeTab?: BoardTab;
       syncingFavorites?: boolean;
+      onSelectBoard?: (board: string) => void;
       onRefreshHot?: () => void | Promise<void>;
       onRefreshFavorites?: (opts?: { force?: boolean }) => void | Promise<void>;
       onTabChange?: (tab: BoardTab) => void;
@@ -679,7 +776,9 @@ describe('useAppStore', () => {
               <BoardsPanel
                 hotBoards={[
                   { name: 'Gossiping', className: '綜合', title: '八卦板', nuser: 8000, nuserRaw: '爆' },
+                  { name: 'C_Chat', className: '動畫', title: '希洽板', nuser: 4200, nuserRaw: '4200' },
                   { name: 'Stock', className: '學術', title: '股板', nuser: 2500, nuserRaw: '2500' },
+                  { name: 'NBA', className: '運動', title: 'NBA 板', nuser: 1800, nuserRaw: '1800' },
                 ]}
                 loadingHot={false}
                 hotError={null}
@@ -687,7 +786,7 @@ describe('useAppStore', () => {
                 selectedBoard="Gossiping"
                 activeTab={overrideProps.activeTab}
                 onTabChange={overrideProps.onTabChange}
-                onSelectBoard={() => {}}
+                onSelectBoard={overrideProps.onSelectBoard ?? (() => {})}
                 onSelectBookmark={() => {}}
                 onRefreshHot={overrideProps.onRefreshHot ?? (() => {})}
                 onRefreshFavorites={overrideProps.onRefreshFavorites}
@@ -830,6 +929,537 @@ describe('useAppStore', () => {
         expect(onTabChange).toHaveBeenLastCalledWith('hot');
       } finally {
         mounted.unmount();
+      }
+    });
+
+    it('removes the cluttered ↑↓ toggle button and ↑↓🗑 row wall in default view', () => {
+      const mounted = mountBoardsPanel();
+      try {
+        expect(mounted.container.querySelector('[aria-label="排序最愛"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label="完成排序"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label^="上移"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label^="下移"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label^="移除最愛"]')).toBeNull();
+        expect(mounted.container.querySelector('[data-drag-handle]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual(DEFAULT_FAVORITES);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('opens Board Action Sheet on 320ms long-press without drag (or right-click), suppresses ghost clicks, and supports top/remove/Back/Escape', () => {
+      vi.useFakeTimers();
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          favorites: ['Gossiping', 'C_Chat', 'Stock', 'NBA'],
+        }),
+      );
+      const onSelectBoard = vi.fn();
+      const mounted = mountBoardsPanel({ onSelectBoard });
+
+      try {
+        const stockRow = mounted.container.querySelector<HTMLElement>('[data-favorite-board="Stock"]')!;
+        expect(stockRow).not.toBeNull();
+
+        // 1. Moving > 8px before 320ms cancels hold cleanly (vertical scroll stays unaffected)
+        act(() => {
+          dispatchTouch(stockRow, 'touchstart', 120, 140);
+          dispatchTouch(window, 'touchmove', 120, 152);
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS + 40);
+          dispatchTouch(window, 'touchend', 120, 152);
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(mounted.container.querySelector('[data-dragging="true"]')).toBeNull();
+
+        // 2. Holding still for 320ms lifts row into live drag; releasing without drag opens Action Sheet
+        act(() => {
+          dispatchTouch(stockRow, 'touchstart', 120, 140);
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+        });
+        expect(stockRow.getAttribute('data-dragging')).toBe('true');
+        expect(mounted.container.querySelector('[data-drag-target-slot="2"]')).not.toBeNull();
+
+        let endEv!: TouchEvent;
+        act(() => {
+          endEv = dispatchTouch(window, 'touchend', 120, 143);
+        });
+        expect(endEv.defaultPrevented).toBe(true);
+
+        const dialog = mounted.container.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog).not.toBeNull();
+        expect(dialog.innerHTML).toContain('pb-safe-nav');
+        expect(dialog.textContent).toContain('Stock');
+        expect(dialog.textContent).toContain('股板');
+        expect(dialog.textContent).toContain('移至最愛頂端');
+        expect(dialog.textContent).toContain('批次拖曳排序');
+        expect(dialog.textContent).toContain('移出我的最愛');
+
+        // 3. Stray synthetic ghost click hitting the row or sheet backdrop is swallowed cleanly
+        act(() => {
+          stockRow.querySelector('button')!.click();
+        });
+        expect(onSelectBoard).not.toHaveBeenCalled();
+        expect(mounted.container.querySelector('[role="dialog"]')).not.toBeNull();
+
+        // 4. Deliberate tap on 移至最愛頂端 moves Stock straight to index 0
+        const moveTopBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('移至最愛頂端'),
+        )!;
+        act(() => {
+          dispatchTouch(moveTopBtn, 'touchstart', 120, 400);
+          moveTopBtn.click();
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'Stock',
+          'Gossiping',
+          'C_Chat',
+          'NBA',
+        ]);
+
+        // 5. Right-click on index-0 board (Stock) opens Action Sheet WITHOUT 移至最愛頂端
+        const topStockRow = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Stock"]',
+        )!;
+        vi.advanceTimersByTime(1_000); // pass touch suppression window for desktop right-click
+        act(() => {
+          topStockRow.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        const topDialog = mounted.container.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(topDialog).not.toBeNull();
+        expect(topDialog.textContent).not.toContain('移至最愛頂端');
+        expect(topDialog.textContent).toContain('批次拖曳排序');
+        expect(topDialog.textContent).toContain('移出我的最愛');
+
+        // Android Back dismisses Action Sheet (LIFO)
+        act(() => {
+          expect(dispatchBackButton()).toBe(true);
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+
+        // Right-click again -> Escape dismisses cleanly
+        act(() => {
+          topStockRow.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).not.toBeNull();
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+
+        // Right-click on NBA -> click 移出我的最愛 removes NBA cleanly
+        const nbaRow = mounted.container.querySelector<HTMLElement>('[data-favorite-board="NBA"]')!;
+        act(() => {
+          nbaRow.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        const removeBtn = Array.from(
+          mounted.container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+        ).find((b) => b.textContent?.includes('移出我的最愛'))!;
+        act(() => {
+          removeBtn.click();
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual(['Stock', 'Gossiping', 'C_Chat']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('directly drags to reorder via 320ms long-press (touch & mouse/pointer) with live slot tracking and edge auto-scroll', () => {
+      vi.useFakeTimers();
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          favorites: ['Gossiping', 'C_Chat', 'Stock', 'NBA'],
+        }),
+      );
+      const onSelectBoard = vi.fn();
+      const mounted = mountBoardsPanel({ onSelectBoard });
+
+      try {
+        // 1. Touch long-press on index 0 (Gossiping) + drag down 120px -> commits reorderFavorite(0, 2)
+        const gossipRow = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Gossiping"]',
+        )!;
+        act(() => {
+          dispatchTouch(gossipRow, 'touchstart', 100, 20);
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+        });
+        expect(gossipRow.getAttribute('data-dragging')).toBe('true');
+
+        act(() => {
+          dispatchTouch(window, 'touchmove', 100, 140); // +120px across rows 1 & 2 (56px stride)
+        });
+        expect(mounted.container.querySelector('[data-drag-target-slot="2"]')).not.toBeNull();
+
+        act(() => {
+          dispatchTouch(window, 'touchend', 100, 140);
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(mounted.container.querySelector('[data-dragging="true"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'C_Chat',
+          'Stock',
+          'Gossiping',
+          'NBA',
+        ]);
+
+        // Trailing synthetic click must not select the board
+        act(() => {
+          mounted.container
+            .querySelector<HTMLButtonElement>('[data-favorite-board="Gossiping"] button')!
+            .click();
+        });
+        expect(onSelectBoard).not.toHaveBeenCalled();
+
+        // Deliberate early tap (~150ms after drag release, with NO ghost click beforehand) MUST select immediately!
+        const cChatDragRow = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="C_Chat"]',
+        )!;
+        act(() => {
+          dispatchTouch(cChatDragRow, 'touchstart', 100, 20);
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+          dispatchTouch(window, 'touchmove', 100, 80);
+          dispatchTouch(window, 'touchend', 100, 80);
+        });
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'Stock',
+          'C_Chat',
+          'Gossiping',
+          'NBA',
+        ]);
+        // Only 150ms elapsed (< 500ms guard window): deliberate touch tap on NBA succeeds on first tap
+        vi.advanceTimersByTime(150);
+        const nbaBtnEarly = mounted.container.querySelector<HTMLButtonElement>(
+          '[data-favorite-board="NBA"] button',
+        )!;
+        act(() => {
+          dispatchTouch(nbaBtnEarly, 'touchstart', 120, 200);
+          dispatchTouch(window, 'touchend', 120, 200);
+          nbaBtnEarly.click();
+        });
+        expect(onSelectBoard).toHaveBeenCalledTimes(1);
+        expect(onSelectBoard).toHaveBeenLastCalledWith('NBA');
+
+        // Also verify early desktop pointer tap (~150ms after pointer drag release) selects immediately
+        vi.advanceTimersByTime(600);
+        const stockRowEarly = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Stock"]',
+        )!;
+        act(() => {
+          dispatchPointer(stockRowEarly, 'pointerdown', 120, 20, { pointerType: 'mouse' });
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+          dispatchPointer(window, 'pointermove', 120, 80, { pointerType: 'mouse' });
+          dispatchPointer(window, 'pointerup', 120, 80, { pointerType: 'mouse' });
+        });
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'C_Chat',
+          'Stock',
+          'Gossiping',
+          'NBA',
+        ]);
+        vi.advanceTimersByTime(150);
+        const gossipBtnEarly = mounted.container.querySelector<HTMLButtonElement>(
+          '[data-favorite-board="Gossiping"] button',
+        )!;
+        act(() => {
+          dispatchPointer(gossipBtnEarly, 'pointerdown', 120, 140, { pointerType: 'mouse' });
+          dispatchPointer(window, 'pointerup', 120, 140, { pointerType: 'mouse' });
+          gossipBtnEarly.click();
+        });
+        expect(onSelectBoard).toHaveBeenCalledTimes(2);
+        expect(onSelectBoard).toHaveBeenLastCalledWith('Gossiping');
+
+        // 2. Desktop pointer long-press on index 3 (NBA) + drag up -170px -> commits reorderFavorite(3, 0)
+        vi.advanceTimersByTime(600);
+        const nbaRow = mounted.container.querySelector<HTMLElement>('[data-favorite-board="NBA"]')!;
+        act(() => {
+          dispatchPointer(nbaRow, 'pointerdown', 120, 200, { pointerType: 'mouse' });
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+        });
+        expect(nbaRow.getAttribute('data-dragging')).toBe('true');
+
+        act(() => {
+          dispatchPointer(window, 'pointermove', 120, 30, { pointerType: 'mouse' });
+        });
+        expect(mounted.container.querySelector('[data-drag-target-slot="0"]')).not.toBeNull();
+
+        act(() => {
+          dispatchPointer(window, 'pointerup', 120, 30, { pointerType: 'mouse' });
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'NBA',
+          'C_Chat',
+          'Stock',
+          'Gossiping',
+        ]);
+
+        // 3. Dragging >= 10px then returning to original slot settles cleanly WITHOUT opening Action Sheet
+        vi.advanceTimersByTime(600);
+        const cChatRow = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="C_Chat"]',
+        )!;
+        act(() => {
+          dispatchPointer(cChatRow, 'pointerdown', 120, 80, { pointerType: 'mouse' });
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+          dispatchPointer(window, 'pointermove', 120, 125, { pointerType: 'mouse' });
+          dispatchPointer(window, 'pointermove', 120, 80, { pointerType: 'mouse' });
+          dispatchPointer(window, 'pointerup', 120, 80, { pointerType: 'mouse' });
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'NBA',
+          'C_Chat',
+          'Stock',
+          'Gossiping',
+        ]);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('enters clean Batch-Reorder Mode from Action Sheet with 0ms ≡ drag handles, single × remove, disabled PTR/swipe, and 完成/Back exit', () => {
+      vi.useFakeTimers();
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          favorites: ['Gossiping', 'C_Chat', 'Stock', 'NBA'],
+        }),
+      );
+      const onTabChange = vi.fn();
+      const onRefreshHot = vi.fn();
+      const mounted = mountBoardsPanel({ onTabChange, onRefreshHot });
+
+      try {
+        // Open Action Sheet via right-click -> tap 批次拖曳排序
+        const firstRow = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Gossiping"]',
+        )!;
+        act(() => {
+          firstRow.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        const batchBtn = Array.from(
+          mounted.container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+        ).find((b) => b.textContent?.includes('批次拖曳排序'))!;
+        expect(batchBtn).toBeTruthy();
+
+        act(() => {
+          batchBtn.click();
+        });
+
+        // Verify clean batch-reorder UI: compact 完成 pill, 4 ≡ handles, 4 × remove icons, ZERO ↑/↓/🗑 row wall!
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        const donePill = mounted.container.querySelector<HTMLButtonElement>(
+          '[aria-label="完成排序"]',
+        )!;
+        expect(donePill).not.toBeNull();
+        expect(donePill.textContent).toContain('完成');
+        expect(mounted.container.querySelectorAll('[data-drag-handle]')).toHaveLength(4);
+        expect(mounted.container.querySelectorAll('[aria-label^="移出我的最愛"]')).toHaveLength(4);
+        expect(mounted.container.querySelector('[aria-label^="上移"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label^="下移"]')).toBeNull();
+        expect(mounted.container.querySelector('[aria-label^="移除最愛"]')).toBeNull();
+
+        // PTR and horizontal swipe are disabled in batch-reorder mode
+        const scrollEl = mounted.container.querySelector('.overflow-y-auto')!;
+        act(() => {
+          dispatchTouch(scrollEl, 'touchstart', 260, 200);
+          dispatchTouch(scrollEl, 'touchmove', 230, 202);
+          dispatchTouch(scrollEl, 'touchmove', 140, 204);
+          dispatchTouch(scrollEl, 'touchend', 140, 204);
+        });
+        expect(onTabChange).not.toHaveBeenCalled();
+
+        act(() => {
+          dispatchTouch(scrollEl, 'touchstart', 180, 40);
+          dispatchTouch(scrollEl, 'touchmove', 180, 180);
+          dispatchTouch(scrollEl, 'touchend', 180, 180);
+        });
+        expect(onRefreshHot).not.toHaveBeenCalled();
+
+        // 0ms immediate drag via ≡ handle on Stock (index 2) up to index 0 (NO timer advance!)
+        const stockHandle = mounted.container.querySelector<HTMLButtonElement>(
+          '[data-drag-handle="Stock"]',
+        )!;
+        act(() => {
+          dispatchTouch(stockHandle, 'touchstart', 24, 140);
+        });
+        // Live drag starts IMMEDIATELY at 0ms!
+        expect(
+          mounted.container
+            .querySelector('[data-favorite-board="Stock"]')
+            ?.getAttribute('data-dragging'),
+        ).toBe('true');
+
+        act(() => {
+          dispatchTouch(window, 'touchmove', 24, 20); // -120px -> index 0
+          dispatchTouch(window, 'touchend', 24, 20);
+        });
+        expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual([
+          'Stock',
+          'Gossiping',
+          'C_Chat',
+          'NBA',
+        ]);
+
+        // Remove NBA via single right × button
+        const removeNbaBtn = mounted.container.querySelector<HTMLButtonElement>(
+          '[aria-label="移出我的最愛 NBA"]',
+        )!;
+        act(() => {
+          dispatchTouch(removeNbaBtn, 'touchstart', 280, 200);
+          removeNbaBtn.click();
+        });
+        expect(getFavoriteBoardOrder(mounted.container)).toEqual(['Stock', 'Gossiping', 'C_Chat']);
+
+        // Android Back exits batch-reorder mode cleanly and hides 完成 pill
+        act(() => {
+          expect(dispatchBackButton()).toBe(true);
+        });
+        expect(mounted.container.querySelector('[aria-label="完成排序"]')).toBeNull();
+        expect(mounted.container.querySelector('[data-drag-handle]')).toBeNull();
+
+        // Re-enter batch mode and exit via 完成 pill
+        const rowAfter = mounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Stock"]',
+        )!;
+        vi.advanceTimersByTime(1_000);
+        act(() => {
+          rowAfter.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        const reenterBatch = Array.from(
+          mounted.container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+        ).find((b) => b.textContent?.includes('批次拖曳排序'))!;
+        act(() => {
+          reenterBatch.click();
+        });
+        expect(mounted.container.querySelector('[aria-label="完成排序"]')).not.toBeNull();
+
+        act(() => {
+          mounted.container.querySelector<HTMLButtonElement>('[aria-label="完成排序"]')!.click();
+        });
+        expect(mounted.container.querySelector('[aria-label="完成排序"]')).toBeNull();
+        expect(mounted.container.querySelector('[data-drag-handle]')).toBeNull();
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('hides 移至最愛頂端 and 批次拖曳排序 when only 1 favorite remains and auto-scrolls near container edges while dragging', () => {
+      vi.useFakeTimers();
+
+      // 1. Single favorite hides both 移至最愛頂端 and 批次拖曳排序
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          favorites: ['Gossiping'],
+        }),
+      );
+      const singleMounted = mountBoardsPanel();
+      try {
+        const onlyRow = singleMounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Gossiping"]',
+        )!;
+        act(() => {
+          onlyRow.dispatchEvent(
+            new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+          );
+        });
+        const dialog = singleMounted.container.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog).not.toBeNull();
+        expect(dialog.textContent).not.toContain('移至最愛頂端');
+        expect(dialog.textContent).not.toContain('批次拖曳排序');
+        expect(dialog.textContent).toContain('移出我的最愛');
+      } finally {
+        singleMounted.unmount();
+      }
+
+      // 2. Smooth edge auto-scroll when dragging within 56px of scroll container bottom/top
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb: FrameRequestCallback) => {
+          rafCallbacks.push(cb);
+          return rafCallbacks.length;
+        });
+      const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          favorites: ['Gossiping', 'C_Chat', 'Stock', 'NBA', 'Baseball', 'iOS', 'Soft_Job'],
+        }),
+      );
+      const scrollMounted = mountBoardsPanel();
+      try {
+        const scrollEl = scrollMounted.container.querySelector<HTMLDivElement>('.overflow-y-auto')!;
+        Object.defineProperty(scrollEl, 'clientHeight', { configurable: true, value: 300 });
+        Object.defineProperty(scrollEl, 'scrollHeight', { configurable: true, value: 700 });
+        scrollEl.scrollTop = 0;
+        vi.spyOn(scrollEl, 'getBoundingClientRect').mockReturnValue({
+          top: 100,
+          bottom: 400,
+          left: 0,
+          right: 320,
+          width: 320,
+          height: 300,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        });
+
+        const firstRow = scrollMounted.container.querySelector<HTMLElement>(
+          '[data-favorite-board="Gossiping"]',
+        )!;
+        act(() => {
+          dispatchPointer(firstRow, 'pointerdown', 120, 120, { pointerType: 'mouse' });
+          vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+          // Move pointer to y=380 (20px from bottom edge 400 -> inside 56px auto-scroll zone)
+          dispatchPointer(window, 'pointermove', 120, 380, { pointerType: 'mouse' });
+        });
+
+        // Drive 3 animation frames and verify scrollTop advances smoothly
+        act(() => {
+          for (let i = 0; i < 3; i++) {
+            const cb = rafCallbacks.shift();
+            cb?.(i * 16);
+          }
+        });
+        expect(scrollEl.scrollTop).toBeGreaterThan(0);
+
+        // Move pointer to y=115 (15px from top edge 100 -> inside 56px top auto-scroll zone)
+        const scrolledDown = scrollEl.scrollTop;
+        act(() => {
+          dispatchPointer(window, 'pointermove', 120, 115, { pointerType: 'mouse' });
+          for (let i = 0; i < 3; i++) {
+            const cb = rafCallbacks.shift();
+            cb?.(100 + i * 16);
+          }
+        });
+        expect(scrollEl.scrollTop).toBeLessThan(scrolledDown);
+
+        // Release cleanly cancels RAF loop
+        act(() => {
+          dispatchPointer(window, 'pointerup', 120, 115, { pointerType: 'mouse' });
+        });
+        expect(cancelRafSpy).toHaveBeenCalled();
+      } finally {
+        rafSpy.mockRestore();
+        cancelRafSpy.mockRestore();
+        scrollMounted.unmount();
       }
     });
   });

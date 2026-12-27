@@ -2,11 +2,12 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { isNativeApp } from './native/pttNative';
+import { isDemoMode } from './lib/demoMode';
 import App from './App';
 import './index.css';
 
-// Register PWA Service Worker only on Web (not inside Capacitor native WebView)
-if (import.meta.env.PROD && !isNativeApp() && 'serviceWorker' in navigator) {
+// Register PWA Service Worker only on Web (not inside Capacitor native WebView or Demo builds)
+if (import.meta.env.PROD && !isNativeApp() && !isDemoMode() && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });

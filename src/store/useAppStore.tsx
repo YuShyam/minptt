@@ -213,6 +213,8 @@ interface AppStoreValue extends PersistedState {
   clearPttFavorites: () => void;
   setFavoriteSyncDelegate: (delegate: FavoriteSyncDelegate | null) => void;
   moveFavorite: (board: string, direction: -1 | 1) => void;
+  reorderFavorite: (fromIndex: number, toIndex: number) => void;
+  moveFavoriteToTop: (board: string) => void;
   isFavorite: (board: string) => boolean;
   toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
   isBookmarked: (board: string, id: string) => boolean;
@@ -487,16 +489,64 @@ export function AppStoreProvider({
     });
   }, []);
 
-  const moveFavorite = useCallback((board: string, direction: -1 | 1) => {
+  // Favorite ordering stays local with 0ms lag (updating pttFavorites when signed in or
+  // guestFavorites when signed out) rather than driving PTT's `(M)移動位置`, because PTT's
+  // top-level 1-based `.fav` indices interleave hidden folders/separators and depend on per-account
+  // sort/article-count modes where blind index shifts risk corrupting a user's `.fav` layout.
+  const reorderFavorite = useCallback((fromIndex: number, toIndex: number) => {
+    if (
+      !Number.isInteger(fromIndex) ||
+      !Number.isInteger(toIndex) ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
     setState((prev) => {
       const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
       const list = usePtt ? prev.pttFavorites! : prev.favorites;
-      const idx = list.indexOf(board);
+      if (
+        fromIndex < 0 ||
+        fromIndex >= list.length ||
+        toIndex < 0 ||
+        toIndex >= list.length
+      ) {
+        return prev;
+      }
+      const next = [...list];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
+    });
+  }, []);
+
+  const moveFavoriteToTop = useCallback((board: string) => {
+    const lower = board.trim().toLowerCase();
+    if (!lower) return;
+    setState((prev) => {
+      const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
+      const list = usePtt ? prev.pttFavorites! : prev.favorites;
+      const idx = list.findIndex((b) => b.toLowerCase() === lower);
+      if (idx <= 0) return prev;
+      const next = [...list];
+      const [moved] = next.splice(idx, 1);
+      next.unshift(moved);
+      return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
+    });
+  }, []);
+
+  const moveFavorite = useCallback((board: string, direction: -1 | 1) => {
+    const lower = board.trim().toLowerCase();
+    if (!lower) return;
+    setState((prev) => {
+      const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
+      const list = usePtt ? prev.pttFavorites! : prev.favorites;
+      const idx = list.findIndex((b) => b.toLowerCase() === lower);
       if (idx < 0) return prev;
       const target = idx + direction;
       if (target < 0 || target >= list.length) return prev;
       const next = [...list];
-      [next[idx], next[target]] = [next[target], next[idx]];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
       return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
     });
   }, []);
@@ -676,6 +726,8 @@ export function AppStoreProvider({
       clearPttFavorites,
       setFavoriteSyncDelegate,
       moveFavorite,
+      reorderFavorite,
+      moveFavoriteToTop,
       isFavorite,
       toggleBookmark,
       isBookmarked,
@@ -704,6 +756,8 @@ export function AppStoreProvider({
       clearPttFavorites,
       setFavoriteSyncDelegate,
       moveFavorite,
+      reorderFavorite,
+      moveFavoriteToTop,
       isFavorite,
       toggleBookmark,
       isBookmarked,

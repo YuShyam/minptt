@@ -8,7 +8,7 @@
 
 [繁體中文](README.md) · [English](README.en.md)
 
-**[Website](https://cmwang.dev/minptt/?lang=en)** · **[Download APK / IPA](https://github.com/chiehmin/minptt/releases/latest)** · **[Documentation Wiki](https://github.com/chiehmin/minptt/wiki)** · **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)**
+**[Website](https://cmwang.dev/minptt/?lang=en)** · **[Live Web Demo](https://cmwang.dev/minptt/demo/)** · **[Nightly Demo](https://cmwang.dev/minptt/demo/nightly/)** · **[Download APK / IPA](https://github.com/chiehmin/minptt/releases/latest)** · **[Documentation Wiki](https://github.com/chiehmin/minptt/wiki)** · **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)**
 
 [![Latest Release](https://img.shields.io/github/v/release/chiehmin/minptt?style=flat&label=Release&color=10b981)](https://github.com/chiehmin/minptt/releases/latest)
 [![Mobile CI](https://img.shields.io/github/actions/workflow/status/chiehmin/minptt/mobile.yml?style=flat&label=APK%20%26%20IPA)](https://github.com/chiehmin/minptt/actions/workflows/mobile.yml)
@@ -16,6 +16,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-6b7280?style=flat)](LICENSE)
 
 </div>
+
+---
+
+## Live Web Demo (Daily Real PTT Snapshot · No Install Needed)
+
+Powered by a daily GitHub Actions real PTT snapshot — try MinPtt's layout, Hot Feed, swipe tabs, 80-column NBA ANSI Board Mode, in-board search, and all 3 themes right in your browser:
+
+- 🌐 **[Stable Live Demo](https://cmwang.dev/minptt/demo/)** — Read-only daily PTT snapshot (download the iOS / Android App for live full-site browsing, login, pushes, posting, and mailbox)
+- 🧪 **[Nightly Live Demo](https://cmwang.dev/minptt/demo/nightly/)** — Continuously deployed from `main` to preview upcoming UI & features
 
 ---
 
@@ -32,7 +41,7 @@
 <p align="center">
   <img src="docs/screenshots/mobile-board-mode.png" alt="MinPtt 80-Column ANSI Board Mode (NBA Boxscore with zero line wrapping)" width="320" />
   <br />
-  <sub><b>80-Column ANSI Board Mode</b> · Auto-detects NBA boxscores &amp; ANSI art for full-width, zero-wrap viewing on mobile</sub>
+  <sub><b>Auto-Detected 80-Column ANSI Board Mode</b> · Detects ANSI color art, box-drawing frames &amp; wide multi-column stats (ignoring signatures) to auto-switch NBA boxscores into zero-wrap 80-col view, with one-tap toggle back to clean reading</sub>
 </p>
 
 ---
@@ -43,9 +52,9 @@
 - ✨ **[One-Tap Add to Obtainium (Stable)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D)** · JSON: `https://cmwang.dev/minptt/obtainium-stable.json`
 - 👉 **[Download Latest Signed APK](https://github.com/chiehmin/minptt/releases/latest)**
 
-### iOS / iPadOS (`.ipa` · Sideloadly Recommended, AltStore / SideStore Supported)
+### iOS / iPadOS (`.ipa` · Early Alpha Sideload via Sideloadly or AltStore / SideStore)
 
-No paid Apple Developer account required — sideload with a free Apple ID (see **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)** for details):
+> **Early Alpha Note:** MinPtt is not on the App Store or Google Play yet. Honestly, sideloading with a free Apple ID is a hassle — it takes a computer setup and requires 7-day re-signing. It's meant for early Alpha testing right now; if community feedback is positive and stability matures, we plan to consider an official **App Store** and **Google Play** release. Full steps in the **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)**.
 
 #### Option 1: Sideloadly (Recommended — No AltServer Needed, Windows / macOS)
 A reliable alternative when AltStore has issues:
@@ -61,6 +70,7 @@ A reliable alternative when AltStore has issues:
 <details>
 <summary><b>🧪 Nightly Preview Channel</b> — Obtainium &amp; AltStore</summary>
 
+- **Web Demo Nightly** *(daily real PTT snapshot preview of `main`)*: https://cmwang.dev/minptt/demo/nightly/
 - **Android Nightly (Obtainium):** [Add MinPtt Nightly](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D) · JSON: `https://cmwang.dev/minptt/obtainium-nightly.json`
 - **iOS Nightly (AltStore Source):** `https://cmwang.dev/minptt/altstore-nightly-source.json`
 
@@ -76,7 +86,8 @@ In the AI era, there still wasn't an open-source, ad-free PTT app — so I built
 
 - **100% Open Source & Ad-Free:** Clean MIT-licensed UI with zero ads or commercial trackers. Credentials stay encrypted locally in Apple Keychain / AndroidKeyStore (opt-out cookieless anonymous aggregate telemetry in Settings, zero PII).
 - **Ultra-Stable Connection (No Elevator / Wi-Fi ↔ 5G Disconnects):** Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi ↔ 5G handoffs, or app switches. Interactive actions use on-demand `wss://ws.ptt.cc/bbs` with heartbeat keepalive and silent background reconnect that preserves other active logins (never kicking your desktop session offline).
-- **80-Column ANSI Board Mode:** Auto-detects NBA boxscores, schedules, and ANSI art for one-tap 80-column full-width rendering with authentic colors and zero awkward line wrapping on mobile.
+- **Fluid Layout Across Phone, Tablet & Large Screens:** One responsive interface adapts naturally across every screen size — one-handed browsing on iPhone & Android, automatic 2-pane reading on iPad & tablets, and a 3-pane workspace on desktops and large displays.
+- **Auto-Detected 80-Column ANSI Board Mode:** Automatically detects ANSI color art, box-drawing tables, and wide multi-column stats (while ignoring signature blocks) — opening NBA boxscores or schedules switches straight into zero-wrap 80-column Board Mode, with one-tap toggle back to clean reading.
 - **Mobile-First Gestures & 3 Themes:** Horizontal swipe across tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`), pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.
 
 > **Complete Everyday PTT Toolkit:** Live pushes with auto-split & 15s Live mode · Board posting, replies with auto-saved drafts & 2-step delete · Full PTT Mailbox · Multi-page auto-synced PTT favorites & two-way star toggle · 280+ full-site board search & `#AID`/URL jump · Hot articles feed (`6h / 24h / 3d`) · Auto image previews & unified lightbox · Bookmarks, 100-item reading history, thread view & mute list.

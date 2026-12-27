@@ -1,0 +1,284 @@
+import type {
+  ArticleDetail,
+  ArticleSummary,
+  BoardInfo,
+  BoardPageResponse,
+  HotArticlesResponse,
+} from '../../shared/types';
+import {
+  DEMO_SNAPSHOT_MISSING_NOTICE,
+  getDemoSnapshotUrl,
+} from './demoMode';
+
+export interface DemoSnapshot {
+  version: 1;
+  generatedAt: string;
+  hotBoards: BoardInfo[];
+  hotArticles: HotArticlesResponse;
+  boards: Record<string, BoardPageResponse>;
+  articles: Record<string, ArticleDetail>;
+  stats?: {
+    boardCount: number;
+    hotArticleCount: number;
+    articleDetailCount: number;
+    pinnedCount?: number;
+  };
+}
+
+export interface DemoSnapshotMeta {
+  generatedAt: string;
+  boardCount: number;
+  articleDetailCount: number;
+}
+
+let cachedSnapshot: DemoSnapshot | null = null;
+let inflightSnapshot: Promise<DemoSnapshot> | null = null;
+const metaListeners = new Set<(meta: DemoSnapshotMeta | null) => void>();
+
+function extractMeta(snapshot: DemoSnapshot | null): DemoSnapshotMeta | null {
+  if (!snapshot) return null;
+  return {
+    generatedAt: snapshot.generatedAt,
+    boardCount: snapshot.stats?.boardCount ?? Object.keys(snapshot.boards || {}).length,
+    articleDetailCount:
+      snapshot.stats?.articleDetailCount ?? Object.keys(snapshot.articles || {}).length,
+  };
+}
+
+function notifyMetaListeners(): void {
+  const meta = extractMeta(cachedSnapshot);
+  for (const listener of metaListeners) {
+    try {
+      listener(meta);
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function getLoadedDemoSnapshotMeta(): DemoSnapshotMeta | null {
+  return extractMeta(cachedSnapshot);
+}
+
+export function subscribeDemoSnapshotMeta(
+  listener: (meta: DemoSnapshotMeta | null) => void,
+): () => void {
+  metaListeners.add(listener);
+  return () => {
+    metaListeners.delete(listener);
+  };
+}
+
+export function setDemoSnapshotForTests(snapshot: DemoSnapshot | null): void {
+  cachedSnapshot = snapshot;
+  inflightSnapshot = null;
+  notifyMetaListeners();
+}
+
+export function clearDemoSnapshotCacheForTests(): void {
+  cachedSnapshot = null;
+  inflightSnapshot = null;
+  notifyMetaListeners();
+}
+
+export async function loadDemoSnapshot(): Promise<DemoSnapshot> {
+  if (cachedSnapshot) return cachedSnapshot;
+  if (inflightSnapshot) return inflightSnapshot;
+
+  const url = getDemoSnapshotUrl();
+  const req = (async () => {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`無法載入試用快照 (${res.status})`);
+    }
+    const data = (await res.json()) as DemoSnapshot;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.hotBoards)) {
+      throw new Error('試用快照格式無效');
+    }
+    cachedSnapshot = data;
+    notifyMetaListeners();
+    return data;
+  })();
+
+  inflightSnapshot = req;
+  req.finally(() => {
+    if (inflightSnapshot === req) inflightSnapshot = null;
+  });
+  return req;
+}
+
+function normalizeThreadTitle(raw: string): string {
+  return raw
+    .replace(/^(?:(?:Re|Fw|R)\s*:\s*)+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function filterArticlesByQuery(articles: ArticleSummary[], rawQuery: string): ArticleSummary[] {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return articles;
+
+  const threadMatch = /^thread:(.+)$/i.exec(trimmed);
+  if (threadMatch) {
+    const needle = normalizeThreadTitle(threadMatch[1]);
+    if (!needle) return articles;
+    return articles.filter((a) => normalizeThreadTitle(a.title).includes(needle));
+  }
+
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  return articles.filter((a) => {
+    const titleLower = a.title.toLowerCase();
+    const authorLower = a.author.toLowerCase();
+    for (const token of tokens) {
+      const authorMatch = /^author:(.+)$/i.exec(token);
+      if (authorMatch) {
+        const target = authorMatch[1].trim().toLowerCase();
+        if (target && authorLower !== target) return false;
+        continue;
+      }
+      const recMatch = /^recommend:(-?\d+)$/i.exec(token);
+      if (recMatch) {
+        const minScore = Number.parseInt(recMatch[1], 10);
+        if (Number.isFinite(minScore) && a.pushScore < minScore) return false;
+        continue;
+      }
+      const q = token.toLowerCase();
+      if (!titleLower.includes(q) && !authorLower.includes(q)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+function collectBoardArticlesFromSnapshot(
+  snapshot: DemoSnapshot,
+  boardLower: string,
+): {
+  boardName: string;
+  boardPage: BoardPageResponse | null;
+  allArticles: ArticleSummary[];
+} {
+  const boardPage = snapshot.boards?.[boardLower] ?? null;
+  const seen = new Set<string>();
+  const allArticles: ArticleSummary[] = [];
+
+  const pushUnique = (art: ArticleSummary) => {
+    if (seen.has(art.id)) return;
+    seen.add(art.id);
+    allArticles.push(art);
+  };
+
+  if (boardPage) {
+    for (const art of boardPage.articles) pushUnique(art);
+    for (const art of boardPage.pinnedArticles) pushUnique(art);
+  }
+  for (const art of snapshot.hotArticles?.articles ?? []) {
+    if (art.board.toLowerCase() === boardLower) {
+      pushUnique(art);
+    }
+  }
+
+  const boardName =
+    boardPage?.board ||
+    allArticles[0]?.board ||
+    snapshot.hotBoards.find((b) => b.name.toLowerCase() === boardLower)?.name ||
+    boardLower;
+
+  return { boardName, boardPage, allArticles };
+}
+
+export async function getDemoHotBoards(): Promise<BoardInfo[]> {
+  const snapshot = await loadDemoSnapshot();
+  return snapshot.hotBoards;
+}
+
+export async function getDemoHotArticles(): Promise<HotArticlesResponse> {
+  const snapshot = await loadDemoSnapshot();
+  return snapshot.hotArticles;
+}
+
+export async function getDemoBoardPage(params: {
+  board: string;
+  page?: number | null;
+  query?: string | null;
+}): Promise<BoardPageResponse> {
+  const snapshot = await loadDemoSnapshot();
+  const boardLower = params.board.trim().toLowerCase();
+  const { boardName, boardPage, allArticles } = collectBoardArticlesFromSnapshot(
+    snapshot,
+    boardLower,
+  );
+
+  if (!boardPage && allArticles.length === 0) {
+    throw new Error(DEMO_SNAPSHOT_MISSING_NOTICE);
+  }
+
+  const trimmedQuery = params.query?.trim() || null;
+  if (trimmedQuery) {
+    const matched = filterArticlesByQuery(allArticles, trimmedQuery);
+    return {
+      board: boardName,
+      page: 1,
+      prevPage: null,
+      nextPage: null,
+      query: trimmedQuery,
+      articles: matched,
+      pinnedArticles: [],
+    };
+  }
+
+  if (params.page && params.page > 1) {
+    return {
+      board: boardName,
+      page: params.page,
+      prevPage: null,
+      nextPage: null,
+      query: null,
+      articles: [],
+      pinnedArticles: [],
+    };
+  }
+
+  if (boardPage) {
+    return {
+      ...boardPage,
+      prevPage: null,
+      nextPage: null,
+      query: null,
+    };
+  }
+
+  return {
+    board: boardName,
+    page: 1,
+    prevPage: null,
+    nextPage: null,
+    query: null,
+    articles: allArticles,
+    pinnedArticles: [],
+  };
+}
+
+export async function getDemoArticleDetail(params: {
+  board: string;
+  articleId: string;
+}): Promise<ArticleDetail> {
+  const snapshot = await loadDemoSnapshot();
+  const boardLower = params.board.trim().toLowerCase();
+  const cleanId = params.articleId.replace(/\.html$/i, '').trim();
+  const exactKey = `${boardLower}:${cleanId}`;
+  const detail = snapshot.articles?.[exactKey];
+  if (!detail) {
+    throw new Error(DEMO_SNAPSHOT_MISSING_NOTICE);
+  }
+  return detail;
+}
+
+export async function getDemoArticlePreviewDetail(params: {
+  board: string;
+  articleId: string;
+}): Promise<ArticleDetail> {
+  return getDemoArticleDetail(params);
+}

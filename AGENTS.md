@@ -74,6 +74,11 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
    - Master brand icon (`public/favicon.svg`, synced to `site/favicon.svg`) is a flat 2D dark-canvas (`#090E1A`) folded-ribbon mark regenerated across Web/PWA, opaque 1024px iOS AppIcon, and Android adaptive + monochrome mipmaps via `npm run icons`.
    - Settings footer stays clean and minimal (`© 2026 cmwang.dev · GitHub` / `MinPtt · vX.Y.Z`) without internal architecture jargon.
 
+### Self-Update Channels & Store Compliance (`src/lib/update/`, `src/components/Update/`)
+- Control self-update at build time via `VITE_DISTRIBUTION_CHANNEL=sideload|playstore|appstore|web` (defaults to `sideload` on native builds, `web` on browser/PWA) or hard-disable with `VITE_ENABLE_SELF_UPDATE=false`.
+- `playstore`, `appstore`, and `VITE_ENABLE_SELF_UPDATE=false` force `noopUpdateProvider` (zero network requests) and omit both `<UpdateBanner />` and the Settings「檢查更新」row for full store-policy compliance.
+- Fully removable without touching store or BBS logic: delete `src/lib/update/` + `src/components/Update/` and remove the single `useAppUpdate()` + `<UpdateBanner />` / `appUpdate` prop wiring in `src/App.tsx`.
+
 ### Copywriting & Security
 - **Never mention competing PTT clients** (e.g., JPTT, BePTT, MoPTT, PiTT) in `README*`, `site/`, `docs/`, AltStore/Obtainium metadata, UI strings, or code comments.
 - **Never commit or print signing keystores, passwords, or user PTT credentials.** Android release signing uses GitHub Actions Secrets (`ANDROID_KEYSTORE_*`).

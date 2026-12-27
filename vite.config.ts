@@ -1,25 +1,62 @@
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
-import fs from 'node:fs';
-import path from 'node:path';
 
 const isMobileBuild = process.env.VITE_MOBILE_BUILD === '1';
+const isDemoBuild =
+  process.env.VITE_DEMO_MODE === 'true' || process.env.VITE_DEMO_MODE === '1';
 const pkgVersion = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'),
 ).version;
 
+function normalizeBasePath(raw?: string): string {
+  const trimmed = (raw || '/').trim();
+  if (!trimmed || trimmed === '/') return '/';
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
+}
+
+function resolveAppVersion(): string {
+  if (process.env.VITE_APP_VERSION) {
+    return process.env.VITE_APP_VERSION.replace(/^v/i, '');
+  }
+  const base = String(pkgVersion || '0.3.5').replace(/^v/i, '');
+  const isNightly =
+    process.env.VITE_DEMO_CHANNEL === 'nightly' ||
+    process.env.VITE_NIGHTLY_BUILD === 'true';
+  if (isNightly) {
+    let sha = 'local';
+    try {
+      sha = execSync('git rev-parse --short=7 HEAD', {
+        cwd: __dirname,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+        .toString()
+        .trim();
+    } catch {
+      // fallback to local
+    }
+    return `${base}-nightly+${sha || 'local'}`;
+  }
+  return base;
+}
+
+const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
+const appVersion = resolveAppVersion();
+
 export default defineConfig({
+  base: basePath,
   define: {
-    'import.meta.env.VITE_APP_VERSION': JSON.stringify(
-      process.env.VITE_APP_VERSION || pkgVersion,
-    ),
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
   },
   plugins: [
     react(),
     tailwindcss(),
-    ...(!isMobileBuild
+    ...(!isMobileBuild && !isDemoBuild
       ? [
           VitePWA({
             registerType: 'autoUpdate',
@@ -38,25 +75,25 @@ export default defineConfig({
               background_color: '#0b0f17',
               display: 'standalone',
               orientation: 'any',
-              start_url: '/',
-              scope: '/',
+              start_url: basePath,
+              scope: basePath,
               lang: 'zh-Hant-TW',
               categories: ['social', 'news', 'utilities'],
               icons: [
                 {
-                  src: '/icons/icon-192.png',
+                  src: `${basePath}icons/icon-192.png`,
                   sizes: '192x192',
                   type: 'image/png',
                   purpose: 'any',
                 },
                 {
-                  src: '/icons/icon-512.png',
+                  src: `${basePath}icons/icon-512.png`,
                   sizes: '512x512',
                   type: 'image/png',
                   purpose: 'any',
                 },
                 {
-                  src: '/icons/icon-maskable-512.png',
+                  src: `${basePath}icons/icon-maskable-512.png`,
                   sizes: '512x512',
                   type: 'image/png',
                   purpose: 'maskable',
@@ -65,7 +102,7 @@ export default defineConfig({
             },
             workbox: {
               globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-              navigateFallback: '/index.html',
+              navigateFallback: `${basePath}index.html`,
               navigateFallbackDenylist: [
                 /^\/api\//,
                 /^\/sw\.js$/,
@@ -94,6 +131,10 @@ export default defineConfig({
         ]
       : []),
   ],
+  build: {
+    outDir: process.env.VITE_OUT_DIR || 'dist',
+    emptyOutDir: true,
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),

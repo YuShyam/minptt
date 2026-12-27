@@ -1,5 +1,11 @@
 import { isValidArticleId, isValidBoardName } from '../shared/aid.js';
-import { getHotSearchQuery, rankHotArticles, selectHotScanBoards } from '../shared/hotRank.js';
+import {
+  getBoardHotSearchQuery,
+  prioritizeFavoriteBoards,
+  rankHotArticles,
+  selectHotScanBoards,
+  type HotScanMode,
+} from '../shared/hotRank.js';
 import type {
   ArticleDetail,
   ArticleSummary,
@@ -305,23 +311,28 @@ export async function getArticleDetail(options: {
 }
 
 const HOT_ARTICLES_TTL_MS = 180_000;
-const HOT_CONCURRENCY = 5;
+const HOT_CONCURRENCY = 6;
 
 export async function getHotArticles(options: {
-  mode: HotArticlesMode;
+  mode: HotScanMode;
   favorites?: string[];
   over18?: boolean;
   refresh?: boolean;
 }): Promise<HotArticlesResponse> {
   const { mode, favorites = [], over18 = true, refresh = false } = options;
-  const cleanFavs = favorites
-    .map((f) => f.trim())
-    .filter((f) => f.length > 0 && isValidBoardName(f))
-    .slice(0, 20);
+  const responseMode: HotArticlesMode = mode === 'favorites' ? 'favorites' : 'all';
 
+  let hotBoards: BoardInfo[] = [];
+  try {
+    hotBoards = await getHotBoards(false);
+  } catch {
+    hotBoards = [];
+  }
+
+  const cleanFavs = prioritizeFavoriteBoards(favorites, hotBoards).slice(0, 20);
   const favKey =
-    mode === 'favorites'
-      ? cleanFavs.map((f) => f.toLowerCase()).join(',')
+    mode === 'favorites' || mode === 'unified'
+      ? cleanFavs.map((f) => f.toLowerCase()).sort().join(',')
       : '';
   const cacheKey = `hot-articles:${mode}:over18=${over18 ? 1 : 0}:fav=${favKey}`;
 
@@ -330,19 +341,10 @@ export async function getHotArticles(options: {
     if (cached) return cached;
   }
 
-  let hotBoards: BoardInfo[] = [];
-  if (mode !== 'favorites') {
-    try {
-      hotBoards = await getHotBoards(false);
-    } catch {
-      hotBoards = [];
-    }
-  }
-
   const targetBoards = selectHotScanBoards({ mode, hotBoards, favorites: cleanFavs });
   if (targetBoards.length === 0) {
     return {
-      mode,
+      mode: responseMode,
       articles: [],
       scannedBoards: [],
       skippedOver18Boards: [],
@@ -351,11 +353,11 @@ export async function getHotArticles(options: {
     };
   }
 
-  const query = getHotSearchQuery(mode);
   const boardNuserMap = new Map<string, number>();
   for (const b of hotBoards) {
     boardNuserMap.set(b.name.toLowerCase(), b.nuser);
   }
+  const favoriteSet = new Set(cleanFavs.map((f) => f.toLowerCase()));
 
   const collected: ArticleSummary[] = [];
   const scannedBoards: string[] = [];
@@ -367,6 +369,8 @@ export async function getHotArticles(options: {
     await Promise.all(
       batch.map(async (board) => {
         try {
+          const isFav = favoriteSet.has(board.toLowerCase());
+          const query = getBoardHotSearchQuery(board, boardNuserMap, isFav);
           const page = await getBoardArticles({
             board,
             query,
@@ -391,8 +395,12 @@ export async function getHotArticles(options: {
   }
 
   const result: HotArticlesResponse = {
-    mode,
-    articles: rankHotArticles(collected, { mode, boardNuserMap }),
+    mode: responseMode,
+    articles: rankHotArticles(collected, {
+      mode,
+      boardNuserMap,
+      favoriteBoards: cleanFavs,
+    }),
     scannedBoards,
     skippedOver18Boards,
     failedBoards,

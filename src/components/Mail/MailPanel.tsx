@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Download,
   Loader2,
   Mail,
   MailOpen,
@@ -18,6 +19,11 @@ import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useAppStore } from '../../store/useAppStore';
 import { openExternalUrl } from '../../native/pttNative';
+import {
+  DEMO_APP_DOWNLOAD_URL,
+  DEMO_READONLY_NOTICE,
+  isDemoMode,
+} from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import {
@@ -596,16 +602,35 @@ export function MailPanel({
                   <Mail className="h-6 w-6" />
                 </div>
                 <h2 className="text-base font-bold text-[var(--text-primary)]">PTT 站內信</h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  登入你的 PTT 帳號後，即可直接在 App 內閱讀、回覆與寄送站內信。
-                </p>
-                <button
-                  type="button"
-                  onClick={onOpenLogin}
-                  className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
-                >
-                  登入 PTT 帳號
-                </button>
+                {isDemoMode() ? (
+                  <>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {DEMO_READONLY_NOTICE}。
+                    </p>
+                    <a
+                      href={DEMO_APP_DOWNLOAD_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                    >
+                      <Download className="h-4 w-4" />
+                      下載 iOS / Android App
+                    </a>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      登入你的 PTT 帳號後，即可直接在 App 內閱讀、回覆與寄送站內信。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenLogin}
+                      className="mt-5 w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                    >
+                      登入 PTT 帳號
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ) : (

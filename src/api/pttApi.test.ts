@@ -21,11 +21,20 @@ vi.mock('../native/pttNative', async (importOriginal) => {
 });
 
 import {
+  clearPttApiCacheForTests,
   extractArticlePollingMeta,
   fetchArticleDetail,
+  fetchArticlePreviewDetail,
   fetchBoardPage,
+  fetchHotArticles,
+  fetchHotBoards,
   splicePollingContentHtml,
 } from './pttApi';
+import {
+  DEMO_SNAPSHOT_MISSING_NOTICE,
+  setDemoModeOverrideForTests,
+} from '../lib/demoMode';
+import { clearDemoSnapshotCacheForTests } from '../lib/demoSnapshot';
 import {
   formatOptimisticPushTime,
   reconcileOptimisticPushes,
@@ -49,6 +58,9 @@ describe('PTT live push polling hydration & cache-busting', () => {
   afterEach(() => {
     mockNativeState.isNative = false;
     mockNativeState.httpGet.mockReset();
+    setDemoModeOverrideForTests(null);
+    clearDemoSnapshotCacheForTests();
+    clearPttApiCacheForTests();
     vi.restoreAllMocks();
   });
 
@@ -285,5 +297,145 @@ describe('ArticleReader optimistic push reconciliation', () => {
   it('formats optimistic push timestamp as MM/DD HH:mm', () => {
     const sample = new Date(2026, 11, 27, 1, 5);
     expect(formatOptimisticPushTime(sample)).toBe('12/27 01:05');
+  });
+});
+
+describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => {
+  afterEach(() => {
+    mockNativeState.isNative = false;
+    setDemoModeOverrideForTests(null);
+    clearDemoSnapshotCacheForTests();
+    clearPttApiCacheForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('serves hotboards, hotArticles, board lists, in-memory search, and article details from demo-snapshot.json with a single fetch', async () => {
+    mockNativeState.isNative = false;
+    setDemoModeOverrideForTests({
+      demoMode: true,
+      channel: 'stable',
+      baseUrl: '/minptt/demo/',
+    });
+
+    const snapshotPayload = {
+      version: 1,
+      generatedAt: '2026-12-27T03:30:00.000Z',
+      hotBoards: [
+        { name: 'NBA', nuser: 4321, nuserRaw: '4321', className: '籃球', title: '◎[NBA] 季後賽' },
+      ],
+      hotArticles: {
+        mode: 'all',
+        articles: [
+          {
+            id: 'M.1798265140.A.C62',
+            board: 'NBA',
+            title: '[BOX ] Nuggets 116:108 Warriors',
+            category: 'BOX',
+            cleanTitle: 'Nuggets 116:108 Warriors',
+            isReply: false,
+            author: 'Rambo',
+            date: '12/27',
+            pushRaw: '爆',
+            pushScore: 100,
+            url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+            aid: '#1hBraqnY',
+            isPinned: false,
+            isDeleted: false,
+            createdAt: 1798265140,
+            ageHours: 1.5,
+            hotScore: 98,
+          },
+        ],
+        scannedBoards: ['NBA'],
+        skippedOver18Boards: [],
+        failedBoards: [],
+        updatedAt: 1798342200000,
+      },
+      boards: {
+        nba: {
+          board: 'NBA',
+          page: 1,
+          prevPage: null,
+          nextPage: null,
+          query: null,
+          articles: [
+            {
+              id: 'M.1798265140.A.C62',
+              board: 'NBA',
+              title: '[BOX ] Nuggets 116:108 Warriors',
+              category: 'BOX',
+              cleanTitle: 'Nuggets 116:108 Warriors',
+              isReply: false,
+              author: 'Rambo',
+              date: '12/27',
+              pushRaw: '爆',
+              pushScore: 100,
+              url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+              aid: '#1hBraqnY',
+              isPinned: false,
+              isDeleted: false,
+            },
+          ],
+          pinnedArticles: [],
+        },
+      },
+      articles: {
+        'nba:M.1798265140.A.C62': {
+          id: 'M.1798265140.A.C62',
+          board: 'NBA',
+          aid: '#1hBraqnY',
+          author: 'Rambo',
+          authorId: 'Rambo',
+          title: '[BOX ] Nuggets 116:108 Warriors',
+          category: 'BOX',
+          cleanTitle: 'Nuggets 116:108 Warriors',
+          date: 'Sun Dec 27 00:00:00 2026',
+          url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+          lines: [{ segments: [{ type: 'text', text: 'Nuggets 116:108', colorClass: 'f3 b4 hl' }] }],
+          pushes: [],
+          media: [],
+          stats: { total: 100, push: 95, boo: 2, arrow: 3, score: 93 },
+          hasAnsiArt: true,
+        },
+      },
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(snapshotPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const boards = await fetchHotBoards(false);
+    expect(boards).toHaveLength(1);
+    expect(boards[0]).toMatchObject({ name: 'NBA', nuser: 4321 });
+
+    const hot = await fetchHotArticles({ over18: true });
+    expect(hot.articles).toHaveLength(1);
+
+    const page = await fetchBoardPage({ board: 'NBA', query: 'Nuggets' });
+    expect(page.articles).toHaveLength(1);
+
+    const detail = await fetchArticleDetail({
+      board: 'NBA',
+      articleId: 'M.1798265140.A.C62',
+      refresh: true,
+    });
+    expect(detail.hasAnsiArt).toBe(true);
+
+    const preview = await fetchArticlePreviewDetail({
+      board: 'NBA',
+      articleId: 'M.1798265140.A.C62',
+    });
+    expect(preview.id).toBe('M.1798265140.A.C62');
+
+    await expect(
+      fetchArticleDetail({ board: 'NBA', articleId: 'M.1798265999.A.999' }),
+    ).rejects.toThrow(DEMO_SNAPSHOT_MISSING_NOTICE);
+
+    // Strictly ONE static snapshot request; zero /api or external proxy calls!
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe('/minptt/demo/demo-snapshot.json');
   });
 });

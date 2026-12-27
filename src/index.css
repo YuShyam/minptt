@@ -390,7 +390,7 @@ html[data-platform="ios"] .pb-safe-nav {
   font-family:
     "Sarasa Mono TC", "Noto Sans Mono CJK TC", "MingLiU", "細明體", "AR PL UMing TW",
     ui-monospace, "SFMono-Regular", Menlo, "Roboto Mono", Consolas, monospace;
-  line-height: 1.15;
+  line-height: 1.25;
   white-space: pre;
   word-break: normal;
   overflow-wrap: normal;
@@ -410,8 +410,8 @@ html[data-platform="ios"] .pb-safe-nav {
   display: inline-block;
   min-width: 100%;
   width: max-content;
-  font-size: clamp(0.3125rem, 1.96cqi, 0.9375rem);
-  line-height: 1.15;
+  font-size: clamp(5px, 1.96cqi, 0.9375rem);
+  line-height: 1.25;
   white-space: pre;
   letter-spacing: 0;
 }
@@ -422,10 +422,42 @@ html[data-platform="ios"] .pb-safe-nav {
 
 .ptt-board-mode-line {
   display: block;
-  min-height: 1.15em;
+  height: 1.25em;
+  line-height: 1.25em;
+  white-space: pre;
+}
+
+.ptt-board-seg {
+  display: inline-block;
+  height: 1.25em;
+  line-height: 1.25em;
+  vertical-align: top;
+  white-space: pre;
+}
+
+.ptt-board-svg {
+  display: inline-block;
+  width: 2ch;
+  height: 1.25em;
+  vertical-align: top;
+  flex-shrink: 0;
+}
+
+.ptt-board-wide {
+  display: inline-block;
+  width: 2ch;
+  height: 1.25em;
+  line-height: 1.25em;
+  text-align: center;
+  vertical-align: top;
+  flex-shrink: 0;
 }
 
 .ptt-board-mode a {
+  display: inline-block;
+  height: 1.25em;
+  line-height: 1.25em;
+  vertical-align: top;
   color: #38bdf8;
   text-decoration: underline;
   text-underline-offset: 2px;

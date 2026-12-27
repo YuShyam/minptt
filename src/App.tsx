@@ -31,6 +31,7 @@ import {
   fetchBoardPage,
   fetchHotArticles,
   fetchHotBoards,
+  fetchMissingFavoriteHotBoards,
   getStaleHotArticles,
   getStaleHotBoards,
 } from './api/pttApi';
@@ -45,6 +46,10 @@ import type {
   PublishedArticleInfo,
 } from './components/Composer/PostComposerModal';
 import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
+import { DemoBanner } from './components/Layout/DemoBanner';
+import { isDemoMode } from './lib/demoMode';
+import { useAppUpdate } from './lib/update';
+import { UpdateBanner } from './components/Update/UpdateBanner';
 
 const LoginModal = React.lazy(() =>
   import('./components/Terminal/LoginModal').then((m) => ({ default: m.LoginModal })),
@@ -300,6 +305,26 @@ function MinPttAppShell() {
     setFavoriteSyncDelegate,
   } = useAppStore();
   const bbs = useBbsSession();
+  const appUpdate = useAppUpdate();
+  const demoMode = isDemoMode();
+  const settingsAppUpdate = useMemo(
+    () => ({
+      enabled: appUpdate.enabled,
+      status: appUpdate.status,
+      update: appUpdate.update,
+      currentVersion: appUpdate.currentVersion,
+      checkNow: appUpdate.checkNow,
+      openDownload: appUpdate.openDownload,
+    }),
+    [
+      appUpdate.enabled,
+      appUpdate.status,
+      appUpdate.update,
+      appUpdate.currentVersion,
+      appUpdate.checkNow,
+      appUpdate.openDownload,
+    ],
+  );
 
   // Hot boards (SWR instant hydrate from last session)
   const [hotBoards, setHotBoards] = useState<BoardInfo[]>(() => getStaleHotBoards());
@@ -318,16 +343,21 @@ function MinPttAppShell() {
     [],
   );
   const [selectedBoard, setSelectedBoard] = useState<string>(initialRoute.board);
-  const [hotMode, setHotMode] = useState<HotArticlesMode>('all');
+  const [hotMode, setHotMode] = useState<HotArticlesMode>(() =>
+    favorites.length > 0 ? 'favorites' : 'all',
+  );
   const [hotMeta, setHotMeta] = useState<HotFeedMeta | null>(() =>
     initialStaleHot
       ? {
           scannedCount: initialStaleHot.scannedBoards.length,
+          scannedBoards: initialStaleHot.scannedBoards,
           skippedOver18Boards: initialStaleHot.skippedOver18Boards,
           updatedAt: initialStaleHot.updatedAt,
         }
       : null,
   );
+  const hotMetaRef = useRef(hotMeta);
+  hotMetaRef.current = hotMeta;
   const [activeQuery, setActiveQuery] = useState<string>('');
   const [articles, setArticles] = useState<ArticleSummary[]>(() => initialStaleHot?.articles ?? []);
   const [pinnedArticles, setPinnedArticles] = useState<ArticleSummary[]>([]);
@@ -629,7 +659,6 @@ function MinPttAppShell() {
         refresh?: boolean;
         silent?: boolean;
         over18Override?: boolean;
-        hotModeOverride?: HotArticlesMode;
       } = {},
     ) => {
       const seq = ++boardReqSeqRef.current;
@@ -643,11 +672,9 @@ function MinPttAppShell() {
       }
       try {
         if (board === HOT_ARTICLES_BOARD) {
-          const mode = opts.hotModeOverride ?? hotMode;
           const hadExistingHot =
             articlesRef.current.length > 0 && selectedBoardRef.current === HOT_ARTICLES_BOARD;
           const res = await fetchHotArticles({
-            mode,
             hotBoards: hotBoardsRef.current,
             favorites: favoritesRef.current,
             over18,
@@ -663,6 +690,7 @@ function MinPttAppShell() {
               }
               setHotMeta({
                 scannedCount: partial.scannedBoards.length,
+                scannedBoards: partial.scannedBoards,
                 skippedOver18Boards: partial.skippedOver18Boards,
                 updatedAt: partial.updatedAt,
               });
@@ -672,6 +700,7 @@ function MinPttAppShell() {
           const nextArticles = filterRecentlyDeleted(res.articles);
           const nextMeta: HotFeedMeta = {
             scannedCount: res.scannedBoards.length,
+            scannedBoards: res.scannedBoards,
             skippedOver18Boards: res.skippedOver18Boards,
             updatedAt: res.updatedAt,
           };
@@ -738,7 +767,7 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed, hotMode, filterRecentlyDeleted],
+    [settings.over18Confirmed, filterRecentlyDeleted],
   );
 
   useEffect(() => {
@@ -751,15 +780,86 @@ function MinPttAppShell() {
     void loadBoard(selectedBoard, { query: activeQuery, refresh });
   }, [selectedBoard, activeQuery, loadBoard]);
 
-  // Reload hot favorites feed when the user edits favorites while viewing it
-  const prevFavKeyRef = useRef(favoritesKey);
+  // Fall back to 全站 cleanly if the user's favorites list becomes empty
   useEffect(() => {
-    if (prevFavKeyRef.current === favoritesKey) return;
-    prevFavKeyRef.current = favoritesKey;
-    if (selectedBoard === HOT_ARTICLES_BOARD && hotMode === 'favorites') {
-      void loadBoard(HOT_ARTICLES_BOARD, { hotModeOverride: 'favorites' });
+    if (favorites.length === 0 && hotMode === 'favorites') {
+      setHotMode('all');
     }
-  }, [favoritesKey, selectedBoard, hotMode, loadBoard]);
+  }, [favorites.length, hotMode]);
+
+  // Silently scan newly-synced active favorite boards not yet covered in the unified hot pool
+  const prevFavKeyRef = useRef(favoritesKey);
+  const pendingFavCoverageCheckRef = useRef(false);
+  const favSupplementSeqRef = useRef(0);
+  useEffect(() => {
+    if (prevFavKeyRef.current !== favoritesKey) {
+      prevFavKeyRef.current = favoritesKey;
+      pendingFavCoverageCheckRef.current = true;
+    }
+    if (
+      !pendingFavCoverageCheckRef.current ||
+      selectedBoard !== HOT_ARTICLES_BOARD ||
+      loadingBoard
+    ) {
+      return;
+    }
+    pendingFavCoverageCheckRef.current = false;
+
+    const baseReqSeq = boardReqSeqRef.current;
+    const suppSeq = ++favSupplementSeqRef.current;
+    const baseArticles = pendingHotUpdateRef.current?.articles ?? articlesRef.current;
+    const baseMeta = pendingHotUpdateRef.current?.meta ?? hotMetaRef.current;
+
+    void fetchMissingFavoriteHotBoards({
+      existingArticles: baseArticles,
+      scannedBoards: baseMeta?.scannedBoards ?? [],
+      skippedOver18Boards: baseMeta?.skippedOver18Boards ?? [],
+      hotBoards: hotBoardsRef.current,
+      favorites: favoritesRef.current,
+      over18: settings.over18Confirmed,
+    })
+      .then((merged) => {
+        if (
+          !merged ||
+          suppSeq !== favSupplementSeqRef.current ||
+          baseReqSeq !== boardReqSeqRef.current ||
+          selectedBoardRef.current !== HOT_ARTICLES_BOARD
+        ) {
+          return;
+        }
+        const nextArticles = filterRecentlyDeleted(merged.articles);
+        const nextMeta: HotFeedMeta = {
+          scannedCount: merged.scannedBoards.length,
+          scannedBoards: merged.scannedBoards,
+          skippedOver18Boards: merged.skippedOver18Boards,
+          updatedAt: merged.updatedAt,
+        };
+        const hadExistingHot = articlesRef.current.length > 0;
+        if (
+          shouldDeferHotFeedUpdate(
+            hadExistingHot,
+            feedScrollTopRef.current,
+            articlesRef.current,
+            nextArticles,
+          )
+        ) {
+          setPendingHotUpdate({ articles: nextArticles, meta: nextMeta });
+        } else {
+          setPendingHotUpdate(null);
+          setArticles(nextArticles);
+          setHotMeta(nextMeta);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep existing unified pool intact on background supplemental sync failure
+      });
+  }, [
+    favoritesKey,
+    selectedBoard,
+    loadingBoard,
+    settings.over18Confirmed,
+    filterRecentlyDeleted,
+  ]);
 
   const loadMoreArticles = useCallback(async () => {
     if (selectedBoard === HOT_ARTICLES_BOARD || !prevPage || loadingMore) return;
@@ -957,12 +1057,13 @@ function MinPttAppShell() {
       setPendingHotUpdate(null);
       feedScrollTopRef.current = 0;
       if (board === HOT_ARTICLES_BOARD) {
-        const staleHot = getStaleHotArticles(hotMode, settings.over18Confirmed);
+        const staleHot = getStaleHotArticles('all', settings.over18Confirmed);
         setArticles(staleHot ? filterRecentlyDeleted(staleHot.articles) : []);
         setHotMeta(
           staleHot
             ? {
                 scannedCount: staleHot.scannedBoards.length,
+                scannedBoards: staleHot.scannedBoards,
                 skippedOver18Boards: staleHot.skippedOver18Boards,
                 updatedAt: staleHot.updatedAt,
               }
@@ -989,19 +1090,6 @@ function MinPttAppShell() {
 
   const handleHotModeChange = (nextMode: HotArticlesMode) => {
     if (nextMode === hotMode) return;
-    setPendingHotUpdate(null);
-    feedScrollTopRef.current = 0;
-    const stale = getStaleHotArticles(nextMode, settings.over18Confirmed);
-    setArticles(stale ? filterRecentlyDeleted(stale.articles) : []);
-    setHotMeta(
-      stale
-        ? {
-            scannedCount: stale.scannedBoards.length,
-            skippedOver18Boards: stale.skippedOver18Boards,
-            updatedAt: stale.updatedAt,
-          }
-        : null,
-    );
     setHotMode(nextMode);
   };
 
@@ -1198,14 +1286,21 @@ function MinPttAppShell() {
     setMobileScreen('articles');
   };
 
-  const handleSendMailToUser = useCallback((userId: string, subjectHint?: string) => {
-    setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
-    if (window.innerWidth < 768) {
-      setMobileScreen('mail');
-    } else {
-      setMailModalOpen(true);
-    }
-  }, []);
+  const handleSendMailToUser = useCallback(
+    (userId: string, subjectHint?: string) => {
+      if (demoMode) {
+        setLoginOpen(true);
+        return;
+      }
+      setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
+      if (window.innerWidth < 768) {
+        setMobileScreen('mail');
+      } else {
+        setMailModalOpen(true);
+      }
+    },
+    [demoMode],
+  );
 
   const handleConsumeMailPrefill = useCallback(() => {
     setMailPrefill(null);
@@ -1488,6 +1583,7 @@ function MinPttAppShell() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
+      <DemoBanner />
       <PwaInstallPrompt />
 
       {/* Main Responsive Workspace */}
@@ -1523,7 +1619,11 @@ function MinPttAppShell() {
                 }`}
               />
               <span className="truncate font-semibold text-[var(--text-primary)]">
-                {bbs.isAuthenticated && bbs.username ? bbs.username : '登入 PTT 帳號'}
+                {demoMode
+                  ? '試用版 · 下載 App'
+                  : bbs.isAuthenticated && bbs.username
+                    ? bbs.username
+                    : '登入 PTT 帳號'}
               </span>
             </button>
             <button
@@ -1577,7 +1677,11 @@ function MinPttAppShell() {
                   className="flex flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
                 >
                   <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                  {bbs.isAuthenticated && bbs.username ? bbs.username : '登入 PTT'}
+                  {demoMode
+                    ? '試用版 · 下載 App'
+                    : bbs.isAuthenticated && bbs.username
+                      ? bbs.username
+                      : '登入 PTT'}
                 </button>
                 <button
                   type="button"
@@ -1662,6 +1766,7 @@ function MinPttAppShell() {
                 open={true}
                 asModal={false}
                 onOpenLogin={() => setLoginOpen(true)}
+                appUpdate={settingsAppUpdate}
               />
             </Suspense>
           </div>
@@ -1689,8 +1794,10 @@ function MinPttAppShell() {
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
+            hotBoards={hotBoards}
             hasPendingHotUpdate={isHotFeed && pendingHotUpdate !== null}
             isVisible={mobileScreen === 'articles' || isDesktopViewport}
+            canSwipeBackToBoards={!isDesktopViewport && mobileScreen === 'articles'}
             scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
             onApplyPendingHotUpdate={handleApplyPendingHotUpdate}
@@ -1708,7 +1815,13 @@ function MinPttAppShell() {
             onLoadMore={loadMoreArticles}
             onSearch={handleSearchInBoard}
             onConfirmOver18={handleConfirmOver18}
-            onComposePost={(targetBoard) => setComposerTarget({ kind: 'post', board: targetBoard })}
+            onComposePost={(targetBoard) => {
+              if (demoMode) {
+                setLoginOpen(true);
+                return;
+              }
+              setComposerTarget({ kind: 'post', board: targetBoard });
+            }}
             onJumpToArticle={handleSelectBookmark}
             onArticleDeleted={handleArticleDeleted}
             onNotify={handleNotify}
@@ -1745,6 +1858,10 @@ function MinPttAppShell() {
             onSearchInBoard={handleSearchInBoard}
             onSelectBoard={handleSelectBoard}
             onComposeReply={(art) => {
+              if (demoMode) {
+                setLoginOpen(true);
+                return;
+              }
               if (!art.aid) return;
               setComposerTarget({
                 kind: 'reply',
@@ -1833,6 +1950,16 @@ function MinPttAppShell() {
         </nav>
       )}
 
+      {/* Dismissible Self-Update Notification Banner (auto-disabled on Play Store / App Store) */}
+      <UpdateBanner
+        enabled={appUpdate.enabled}
+        update={appUpdate.update}
+        dismissed={appUpdate.dismissed}
+        yieldOnMobile={mobileScreen === 'reader' || mobileScreen === 'settings'}
+        onDismiss={appUpdate.dismissUpdate}
+        onOpenDownload={appUpdate.openDownload}
+      />
+
       {/* Global Toast */}
       {globalToast && (
         <div
@@ -1880,6 +2007,7 @@ function MinPttAppShell() {
             onClose={() => setSettingsOpen(false)}
             onOpenLogin={() => setLoginOpen(true)}
             asModal={true}
+            appUpdate={settingsAppUpdate}
           />
         </Suspense>
       )}

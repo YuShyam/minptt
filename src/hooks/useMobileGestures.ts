@@ -2,9 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 
 export const PTR_THRESHOLD = 56;
 export const PTR_MAX_PULL = 88;
+export const PULL_UP_BOTTOM_TOLERANCE = 24;
 export const SWIPE_BACK_DISTANCE = 84;
 export const SWIPE_BACK_FAST_DISTANCE = 44;
 export const SWIPE_BACK_FAST_VELOCITY = 0.45; // px/ms
+
+/**
+ * True when a scroll container is within `tolerance` px of its bottom edge.
+ */
+export function isScrolledNearBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  tolerance = PULL_UP_BOTTOM_TOLERANCE,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= tolerance;
+}
 
 /**
  * Compute damped pull distance for pull-to-refresh so the gesture feels elastic.
@@ -168,6 +181,136 @@ export function usePullToRefresh(options: {
       reset();
     };
   }, [target, enabled]);
+
+  const state: PullRefreshState = refreshing
+    ? 'refreshing'
+    : pullDistance >= PTR_THRESHOLD
+      ? 'ready'
+      : pullDistance > 0
+        ? 'pulling'
+        : 'idle';
+
+  return {
+    pullDistance: refreshing ? Math.max(pullDistance, 44) : pullDistance,
+    state,
+    isDragging,
+  };
+}
+
+/**
+ * Elastic bottom Pull-Up-to-Refresh for Live threads when already scrolled to the bottom.
+ */
+export function usePullUpToRefresh(options: {
+  target: HTMLElement | null;
+  onRefresh: () => void | Promise<void>;
+  refreshing?: boolean;
+  enabled?: boolean;
+  bottomTolerance?: number;
+}): PullToRefreshResult {
+  const {
+    target,
+    onRefresh,
+    refreshing = false,
+    enabled = true,
+    bottomTolerance = PULL_UP_BOTTOM_TOLERANCE,
+  } = options;
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const refreshingRef = useRef(refreshing);
+  refreshingRef.current = refreshing;
+
+  useEffect(() => {
+    const el = target;
+    if (!enabled || !el) return;
+
+    let active = false;
+    let locked = false;
+    let startX = 0;
+    let startY = 0;
+    let currentPull = 0;
+    let startTarget: EventTarget | null = null;
+
+    const reset = () => {
+      active = false;
+      locked = false;
+      currentPull = 0;
+      startTarget = null;
+      setIsDragging(false);
+      setPullDistance(0);
+    };
+
+    const nearBottom = () =>
+      isScrolledNearBottom(el.scrollTop, el.clientHeight, el.scrollHeight, bottomTolerance);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (refreshingRef.current || e.touches.length !== 1) return;
+      if (!nearBottom()) return;
+      if (isInteractiveControl(e.target)) return;
+      active = true;
+      locked = false;
+      currentPull = 0;
+      startTarget = e.target;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+
+      if (!locked) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        // Abort if dragging downward, moved away from bottom, horizontal swipe dominates, or inside horizontal scroller
+        if (
+          dy >= 0 ||
+          !nearBottom() ||
+          Math.abs(dx) > Math.abs(dy) * 0.85 ||
+          isInsideInteractiveHorizontal(startTarget, el)
+        ) {
+          active = false;
+          return;
+        }
+        locked = true;
+        setIsDragging(true);
+      }
+
+      if (dy >= 0) {
+        currentPull = 0;
+        setPullDistance(0);
+        return;
+      }
+
+      e.preventDefault();
+      currentPull = computeDampedPull(-dy);
+      setPullDistance(currentPull);
+    };
+
+    const onTouchEnd = () => {
+      if (!active) return;
+      const triggered = locked && currentPull >= PTR_THRESHOLD && !refreshingRef.current;
+      reset();
+      if (triggered) {
+        void onRefreshRef.current();
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', reset, { passive: true });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', reset);
+      reset();
+    };
+  }, [target, enabled, bottomTolerance]);
 
   const state: PullRefreshState = refreshing
     ? 'refreshing'

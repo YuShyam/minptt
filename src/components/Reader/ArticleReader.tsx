@@ -40,10 +40,20 @@ import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
+import {
+  DEMO_APP_DOWNLOAD_URL,
+  isDemoMode,
+} from '../../lib/demoMode';
 import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
 import { AutoImage, ImageLightbox, YouTubeCard } from './MediaWidgets';
-import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import { renderBoardModeText } from './boardModeCells';
+import {
+  isScrolledNearBottom,
+  usePullToRefresh,
+  usePullUpToRefresh,
+  useSwipeBack,
+} from '../../hooks/useMobileGestures';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -54,6 +64,8 @@ type PushFilter = 'all' | 'op' | 'push' | 'boo' | 'media';
 const INITIAL_PUSH_BATCH = 180;
 const PUSH_BATCH_STEP = 200;
 const LIVE_REFRESH_INTERVAL_MS = 15_000;
+const BOTTOM_NEAR_THRESHOLD_PX = 48;
+const BOTTOM_FEEDBACK_DURATION_MS = 2500;
 
 export interface OptimisticPushEntry {
   id: string;
@@ -252,9 +264,13 @@ function renderBoardModeSegments(
 ) {
   return segments.map((seg, idx) => {
     if (seg.type === 'text') {
+      const ansiCss = ansiClassToCss(seg.colorClass);
       return (
-        <span key={idx} className={ansiClassToCss(seg.colorClass)}>
-          {seg.text}
+        <span
+          key={idx}
+          className={ansiCss ? `ptt-board-seg ${ansiCss}` : 'ptt-board-seg'}
+        >
+          {renderBoardModeText(seg.text)}
         </span>
       );
     }
@@ -300,7 +316,7 @@ function renderBoardModeSegments(
             void openExternalUrl(seg.url);
           }}
         >
-          {seg.label}
+          {renderBoardModeText(seg.label)}
         </a>
       );
     }
@@ -681,7 +697,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
 
   const handlePushSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bbs.isAuthenticated && !bbs.hasSavedCredentials) {
+    if (isDemoMode() || (!bbs.isAuthenticated && !bbs.hasSavedCredentials)) {
       onOpenLogin();
       return;
     }
@@ -805,71 +821,89 @@ const QuickPushBar = React.memo(function QuickPushBar({
           </button>
         </div>
 
-        {/* Push Type Selector */}
-        <div className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold">
-          {(
-            [
-              { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
-              { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
-              { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setPushType(opt.id)}
-              className={`rounded-lg px-2 py-1.5 transition ${
-                pushType === opt.id
-                  ? opt.activeCls
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Comment Input (with auto multi-line badge!) */}
-        <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
-          <div className="relative flex-1">
-            <input
-              ref={pushInputRef}
-              type="text"
-              value={pushText}
-              onChange={(e) => setPushText(e.target.value)}
-              onFocus={() => onInputFocusChange(true)}
-              onBlur={() => onInputFocusChange(false)}
-              placeholder={
-                bbs.isAuthenticated && bbs.username
-                  ? `以 ${bbs.username} 推文...`
-                  : '輸入推文...'
-              }
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
-            />
-            <span
-              className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
-                splitLineCount > 1
-                  ? 'font-bold text-[var(--accent-strong)]'
-                  : 'text-[var(--text-muted)]'
-              }`}
-            >
-              {pushProgress
-                ? pushProgress
-                : splitLineCount > 1
-                  ? `分 ${splitLineCount} 行`
-                  : `${pushBytes}/${byteLimit}B`}
+        {isDemoMode() ? (
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
+            <span className="truncate text-[var(--text-secondary)]">
+              網頁試用版僅供純瀏覽；推文與互動請下載 App
             </span>
+            <a
+              href={DEMO_APP_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+            >
+              下載 App
+            </a>
           </div>
-          <button
-            type="submit"
-            aria-label="送出推文"
-            disabled={pushing || (bbs.isAuthenticated && !pushText.trim())}
-            className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">{pushing ? '送出中' : '送出'}</span>
-          </button>
-        </form>
+        ) : (
+          <>
+            {/* Push Type Selector */}
+            <div className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold">
+              {(
+                [
+                  { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
+                  { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
+                  { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPushType(opt.id)}
+                  className={`rounded-lg px-2 py-1.5 transition ${
+                    pushType === opt.id
+                      ? opt.activeCls
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Comment Input (with auto multi-line badge!) */}
+            <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
+              <div className="relative flex-1">
+                <input
+                  ref={pushInputRef}
+                  type="text"
+                  value={pushText}
+                  onChange={(e) => setPushText(e.target.value)}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => onInputFocusChange(false)}
+                  placeholder={
+                    bbs.isAuthenticated && bbs.username
+                      ? `以 ${bbs.username} 推文...`
+                      : '輸入推文...'
+                  }
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
+                />
+                <span
+                  className={`font-mono-num pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[0.625rem] ${
+                    splitLineCount > 1
+                      ? 'font-bold text-[var(--accent-strong)]'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {pushProgress
+                    ? pushProgress
+                    : splitLineCount > 1
+                      ? `分 ${splitLineCount} 行`
+                      : `${pushBytes}/${byteLimit}B`}
+                </span>
+              </div>
+              <button
+                type="submit"
+                aria-label="送出推文"
+                disabled={pushing || (bbs.isAuthenticated && !pushText.trim())}
+                className="flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">{pushing ? '送出中' : '送出'}</span>
+              </button>
+            </form>
+          </>
+        )}
       </div>
     </div>
   );
@@ -894,6 +928,7 @@ export function ArticleReader({
   const bbs = useBbsSession();
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const [articleContentEl, setArticleContentEl] = useState<HTMLElement | null>(null);
   const pushSectionRef = useRef<HTMLDivElement | null>(null);
   const pushMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -909,11 +944,18 @@ export function ArticleReader({
   const [deletingArticle, setDeletingArticle] = useState(false);
   const [deleteArticleError, setDeleteArticleError] = useState<string | null>(null);
   const [inPushZone, setInPushZone] = useState(false);
+  const [isAtBottom, setIsAtBottom] = useState(false);
+  const isAtBottomRef = useRef(false);
   const [pushInputFocused, setPushInputFocused] = useState(false);
   const [pushFeedbackVisible, setPushFeedbackVisible] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
   const [boardModeZoomed, setBoardModeZoomed] = useState(false);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
+  const [bottomRefreshing, setBottomRefreshing] = useState(false);
+  const [bottomFeedback, setBottomFeedback] = useState<{
+    kind: 'new' | 'latest' | 'demo';
+    text: string;
+  } | null>(null);
 
   // Incremental push rendering + Live 15s mode + New Push floor divider + Optimistic pushes
   const [visiblePushLimit, setVisiblePushLimit] = useState(INITIAL_PUSH_BATCH);
@@ -922,6 +964,19 @@ export function ArticleReader({
   const [optimisticPushes, setOptimisticPushes] = useState<OptimisticPushEntry[]>([]);
   const trackedArticleKeyRef = useRef<string | null>(null);
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bottomRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bottomRefreshPendingRef = useRef<{
+    active: boolean;
+    sawLoading: boolean;
+    prevCount: number;
+    wasAtBottom: boolean;
+    articleKey: string;
+  } | null>(null);
+  const prevLivePushCountRef = useRef<{ articleKey: string; count: number }>({
+    articleKey: '',
+    count: 0,
+  });
   const articlePushCountRef = useRef(0);
   articlePushCountRef.current = article?.pushes.length ?? 0;
 
@@ -932,7 +987,48 @@ export function ArticleReader({
     postPushTimersRef.current = [];
   }, []);
 
-  useEffect(() => clearPostPushTimers, [clearPostPushTimers]);
+  const clearBottomTimers = useCallback(() => {
+    if (bottomFeedbackTimerRef.current) {
+      clearTimeout(bottomFeedbackTimerRef.current);
+      bottomFeedbackTimerRef.current = null;
+    }
+    if (bottomRefreshFallbackTimerRef.current) {
+      clearTimeout(bottomRefreshFallbackTimerRef.current);
+      bottomRefreshFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPostPushTimers();
+      clearBottomTimers();
+    };
+  }, [clearPostPushTimers, clearBottomTimers]);
+
+  const showBottomFeedback = useCallback(
+    (kind: 'new' | 'latest' | 'demo', text: string) => {
+      if (bottomFeedbackTimerRef.current) {
+        clearTimeout(bottomFeedbackTimerRef.current);
+      }
+      setBottomFeedback({ kind, text });
+      bottomFeedbackTimerRef.current = setTimeout(() => {
+        setBottomFeedback(null);
+        bottomFeedbackTimerRef.current = null;
+      }, BOTTOM_FEEDBACK_DURATION_MS);
+    },
+    [],
+  );
+
+  const scrollToBottomSmooth = useCallback(() => {
+    requestAnimationFrame(() => {
+      const t = setTimeout(() => {
+        if (scrollEl) {
+          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+        }
+      }, 40);
+      postPushTimersRef.current.push(t);
+    });
+  }, [scrollEl]);
 
   const {
     settings,
@@ -959,10 +1055,99 @@ export function ArticleReader({
     }
   }, [ptrRefreshing, loading]);
 
+  const articleKey = article ? `${article.board.toLowerCase()}:${article.id}` : '';
+
+  const finalizeBottomRefresh = useCallback(
+    (currentPushCount: number) => {
+      const pending = bottomRefreshPendingRef.current;
+      if (!pending || !pending.active) return;
+      bottomRefreshPendingRef.current = null;
+      if (bottomRefreshFallbackTimerRef.current) {
+        clearTimeout(bottomRefreshFallbackTimerRef.current);
+        bottomRefreshFallbackTimerRef.current = null;
+      }
+      setBottomRefreshing(false);
+      if (pending.articleKey !== trackedArticleKeyRef.current) return;
+
+      const delta = Math.max(0, currentPushCount - pending.prevCount);
+      if (delta > 0) {
+        showBottomFeedback('new', `+${delta} 則新推文`);
+        if (pending.wasAtBottom) {
+          setVisiblePushLimit((cur) => Math.max(cur, currentPushCount + 10));
+          scrollToBottomSmooth();
+        }
+      } else {
+        showBottomFeedback('latest', '已是最新推文');
+      }
+    },
+    [showBottomFeedback, scrollToBottomSmooth],
+  );
+
+  const handleBottomRefresh = useCallback(() => {
+    if (!article) return;
+    if (isDemoMode()) {
+      showBottomFeedback('demo', '試用快照為每日定時更新');
+      return;
+    }
+    if (bottomRefreshing || loading) return;
+
+    const currentKey = `${article.board.toLowerCase()}:${article.id}`;
+    bottomRefreshPendingRef.current = {
+      active: true,
+      sawLoading: false,
+      prevCount: article.pushes.length,
+      wasAtBottom: isAtBottomRef.current,
+      articleKey: currentKey,
+    };
+    setBottomRefreshing(true);
+    setBottomFeedback(null);
+    onRefresh();
+
+    if (bottomRefreshFallbackTimerRef.current) {
+      clearTimeout(bottomRefreshFallbackTimerRef.current);
+    }
+    // Safety fallback if parent onRefresh completes synchronously without toggling `loading`
+    bottomRefreshFallbackTimerRef.current = setTimeout(() => {
+      bottomRefreshFallbackTimerRef.current = null;
+      const pending = bottomRefreshPendingRef.current;
+      if (pending && pending.active && !pending.sawLoading) {
+        finalizeBottomRefresh(articlePushCountRef.current);
+      }
+    }, 350);
+  }, [article, bottomRefreshing, loading, onRefresh, showBottomFeedback, finalizeBottomRefresh]);
+
+  useEffect(() => {
+    const pending = bottomRefreshPendingRef.current;
+    if (!pending || !pending.active) return;
+    if (!article || pending.articleKey !== articleKey) {
+      bottomRefreshPendingRef.current = null;
+      setBottomRefreshing(false);
+      return;
+    }
+    if (loading) {
+      pending.sawLoading = true;
+      if (bottomRefreshFallbackTimerRef.current) {
+        clearTimeout(bottomRefreshFallbackTimerRef.current);
+        bottomRefreshFallbackTimerRef.current = null;
+      }
+      return;
+    }
+    if (pending.sawLoading || article.pushes.length > pending.prevCount) {
+      finalizeBottomRefresh(article.pushes.length);
+    }
+  }, [loading, article, articleKey, finalizeBottomRefresh]);
+
   const ptr = usePullToRefresh({
     target: scrollEl,
     onRefresh: handlePtrRefresh,
     refreshing: ptrRefreshing && loading,
+    enabled: isVisible && Boolean(article) && lightboxIdx === null && !pushUserSheet,
+  });
+
+  const pullUp = usePullUpToRefresh({
+    target: scrollEl,
+    onRefresh: handleBottomRefresh,
+    refreshing: bottomRefreshing && loading,
     enabled: isVisible && Boolean(article) && lightboxIdx === null && !pushUserSheet,
   });
 
@@ -1016,8 +1201,6 @@ export function ArticleReader({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pushUserSheet, showMoreMenu, showAuthorMenu, deletingArticle]);
 
-  const articleKey = article ? `${article.board.toLowerCase()}:${article.id}` : '';
-
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
     if (!article) return;
@@ -1025,6 +1208,9 @@ export function ArticleReader({
     if (trackedArticleKeyRef.current !== key) {
       trackedArticleKeyRef.current = key;
       clearPostPushTimers();
+      clearBottomTimers();
+      bottomRefreshPendingRef.current = null;
+      prevLivePushCountRef.current = { articleKey: key, count: article.pushes.length };
       const prevSeen = getLastReadFloor(article.board, article.id);
       setBaselineFloor(prevSeen);
       setOptimisticPushes([]);
@@ -1038,6 +1224,10 @@ export function ArticleReader({
       setDeleteArticleError(null);
       setLiveMode(false);
       setInPushZone(false);
+      isAtBottomRef.current = false;
+      setIsAtBottom(false);
+      setBottomRefreshing(false);
+      setBottomFeedback(null);
       setPushInputFocused(false);
       setBoardMode(Boolean(article.hasAnsiArt));
       setBoardModeZoomed(false);
@@ -1051,7 +1241,7 @@ export function ArticleReader({
     if (article.pushes.length > 0) {
       setLastReadFloor(article.board, article.id, article.pushes.length);
     }
-  }, [article, scrollEl, getLastReadFloor, setLastReadFloor, clearPostPushTimers]);
+  }, [article, scrollEl, getLastReadFloor, setLastReadFloor, clearPostPushTimers, clearBottomTimers]);
 
   // Prune optimistic pushes cleanly once the refreshed article includes them
   useEffect(() => {
@@ -1068,12 +1258,28 @@ export function ArticleReader({
 
   // Live 15s auto-refresh mode for NBA / Baseball / Stock live threads
   useEffect(() => {
-    if (!liveMode || !article) return;
+    if (!liveMode || !article || isDemoMode()) return;
     const timer = setInterval(() => {
       onRefresh();
     }, LIVE_REFRESH_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [liveMode, article?.id, article?.board, onRefresh]);
+
+  // When Live mode is active and user is at the bottom, gently follow newly arriving pushes
+  useEffect(() => {
+    if (!article) return;
+    const prev = prevLivePushCountRef.current;
+    const count = article.pushes.length;
+    if (prev.articleKey === articleKey && count > prev.count) {
+      if (liveMode && isAtBottomRef.current && !bottomRefreshPendingRef.current?.active) {
+        const delta = count - prev.count;
+        setVisiblePushLimit((cur) => Math.max(cur, count + 10));
+        showBottomFeedback('new', `+${delta} 則新推文`);
+        scrollToBottomSmooth();
+      }
+    }
+    prevLivePushCountRef.current = { articleKey, count };
+  }, [article, articleKey, liveMode, showBottomFeedback, scrollToBottomSmooth]);
 
   const { mergedPushes, mergedStats } = useMemo(() => {
     if (!article) {
@@ -1152,6 +1358,11 @@ export function ArticleReader({
 
   const mediaPushCount = useMemo(
     () => mergedPushes.filter((p) => p.media.length > 0).length,
+    [mergedPushes],
+  );
+
+  const opPushCount = useMemo(
+    () => mergedPushes.filter((p) => p.isOp).length,
     [mergedPushes],
   );
 
@@ -1241,6 +1452,60 @@ export function ArticleReader({
       });
     }, 60);
   };
+
+  const handleToggleLiveMode = useCallback(() => {
+    setLiveMode((prev) => {
+      const next = !prev;
+      if (next && isDemoMode()) {
+        showBottomFeedback('demo', '試用快照為每日定時更新');
+      }
+      return next;
+    });
+  }, [showBottomFeedback]);
+
+  const syncScrollMetrics = useCallback((scroller: HTMLDivElement | null) => {
+    if (!scroller) return;
+    const pushEl = pushSectionRef.current;
+    if (pushEl) {
+      const threshold = pushEl.offsetTop - scroller.clientHeight * 0.45;
+      const nextInPush = scroller.scrollTop >= Math.max(120, threshold);
+      setInPushZone((prev) => (prev === nextInPush ? prev : nextInPush));
+    }
+    const nextAtBottom = isScrolledNearBottom(
+      scroller.scrollTop,
+      scroller.clientHeight,
+      scroller.scrollHeight,
+      BOTTOM_NEAR_THRESHOLD_PX,
+    );
+    isAtBottomRef.current = nextAtBottom;
+    setIsAtBottom((prev) => (prev === nextAtBottom ? prev : nextAtBottom));
+  }, []);
+
+  // Keep `isAtBottom` and `inPushZone` accurate across push updates, board-mode toggles, and content resizes
+  useEffect(() => {
+    if (!scrollEl || !article) return;
+    const raf = requestAnimationFrame(() => syncScrollMetrics(scrollEl));
+    if (typeof ResizeObserver === 'undefined' || !articleContentEl) {
+      return () => cancelAnimationFrame(raf);
+    }
+    const observer = new ResizeObserver(() => syncScrollMetrics(scrollEl));
+    observer.observe(articleContentEl);
+    observer.observe(scrollEl);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [
+    scrollEl,
+    articleContentEl,
+    article,
+    articleKey,
+    filteredPushes.length,
+    visiblePushLimit,
+    boardMode,
+    loading,
+    syncScrollMetrics,
+  ]);
 
   const handleScrollTop = useCallback(() => {
     scrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1697,14 +1962,7 @@ export function ArticleReader({
         <div
           ref={setScrollEl}
           style={{ overflowAnchor: 'auto' }}
-          onScroll={(e) => {
-            const scroller = e.currentTarget;
-            const pushEl = pushSectionRef.current;
-            if (!pushEl) return;
-            const threshold = pushEl.offsetTop - scroller.clientHeight * 0.45;
-            const nextInPush = scroller.scrollTop >= Math.max(120, threshold);
-            setInPushZone((prev) => (prev === nextInPush ? prev : nextInPush));
-          }}
+          onScroll={(e) => syncScrollMetrics(e.currentTarget)}
           className="flex-1 overflow-y-auto overscroll-y-contain"
         >
           <PullToRefreshIndicator
@@ -1741,7 +1999,10 @@ export function ArticleReader({
           )}
 
           {article && (
-            <article className="mx-auto max-w-3xl px-4 pt-5 pb-24 sm:px-6 sm:pb-12">
+            <article
+              ref={setArticleContentEl}
+              className="mx-auto max-w-3xl px-4 pt-5 pb-24 sm:px-6 sm:pb-12"
+            >
               {/* Inline error banner when a refresh or article switch fails while showing content */}
               {error && (
                 <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
@@ -1868,100 +2129,156 @@ export function ArticleReader({
                 onOpenLightbox={openLightboxByUrl}
               />
 
-              {/* Clean Push Section (includes Live 15s toggle!) */}
+              {/* Clean Push Section */}
               <section
                 ref={pushSectionRef}
                 id="minptt-pushes"
                 className="mt-8 border-t border-[var(--border-strong)] pt-5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    <h2 className="text-sm font-bold text-[var(--text-primary)]">推文討論</h2>
-                    <span className="font-mono-num rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-semibold text-[var(--text-secondary)]">
-                      {mergedStats.total} 則
-                    </span>
-                    <div className="font-mono-num flex items-center gap-1.5 text-[0.6875rem]">
-                      <span className="text-emerald-400">推 {mergedStats.push}</span>
-                      <span className="text-rose-400">噓 {mergedStats.boo}</span>
-                      <span className="text-[var(--text-muted)]">→ {mergedStats.arrow}</span>
-                    </div>
-                  </div>
+                  <h2 className="text-[0.9375rem] font-bold tracking-tight text-[var(--text-primary)]">
+                    推文
+                  </h2>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {filteredPushes.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {filteredPushes.length > 5 && (
                       <button
                         type="button"
                         onClick={handleScrollToLatestPushes}
-                        title="直接跳到底部看最新推文"
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                        title="捲動至最新推文"
+                        className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        <ArrowDownToLine className="h-3 w-3 text-[var(--accent-strong)]" />
+                        <ArrowDownToLine className="h-3.5 w-3.5" />
                         <span>到底</span>
                       </button>
                     )}
                     {/* Live 15s Auto-Refresh Toggle */}
                     <button
                       type="button"
-                      onClick={() => setLiveMode((v) => !v)}
+                      onClick={handleToggleLiveMode}
+                      aria-pressed={liveMode}
                       title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold transition active:scale-95 ${
+                      className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition active:scale-95 ${
                         liveMode
-                          ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          ? 'bg-emerald-500/12 font-semibold text-emerald-400'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <Radio className={`h-3 w-3 ${liveMode ? 'animate-pulse text-rose-400' : ''}`} />
+                      {liveMode ? (
+                        <span className="relative flex h-2 w-2 shrink-0">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                        </span>
+                      ) : (
+                        <Radio className="h-3.5 w-3.5 opacity-75" />
+                      )}
                       <span>{liveMode ? 'Live 追文中' : 'Live'}</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Push Filter Chips */}
-                <div className="no-scrollbar mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-                  {(
-                    [
-                      { id: 'all', label: `全部 ${mergedStats.total}` },
-                      { id: 'op', label: '原PO' },
-                      { id: 'push', label: `推 ${mergedStats.push}` },
-                      { id: 'boo', label: `噓 ${mergedStats.boo}` },
-                      ...(mediaPushCount > 0
-                        ? ([{ id: 'media', label: `有圖 ${mediaPushCount}` }] as const)
-                        : []),
-                    ] as const
-                  ).map((chip) => (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => {
-                        setFilterUserId(null);
-                        setPushFilter(chip.id);
-                      }}
-                      className={`shrink-0 rounded-full px-2.5 py-1 text-[0.6875rem] font-medium transition ${
-                        pushFilter === chip.id && !filterUserId
-                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
+                {/* Single Unified Segmented Filter Bar (shown only when pushes exist) */}
+                {mergedPushes.length > 0 && (
+                  <div
+                    role="tablist"
+                    aria-label="篩選推文"
+                    className="no-scrollbar mt-2.5 flex items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-segment-track)] p-1"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'all',
+                          label: '全部',
+                          count: mergedStats.total,
+                          activeText: 'text-[var(--text-primary)]',
+                          countTone: 'text-[var(--text-muted)]',
+                        },
+                        {
+                          id: 'push',
+                          label: '推',
+                          count: mergedStats.push,
+                          activeText: 'text-emerald-400',
+                          countTone: 'text-emerald-400 opacity-80',
+                        },
+                        {
+                          id: 'boo',
+                          label: '噓',
+                          count: mergedStats.boo,
+                          activeText: 'text-rose-400',
+                          countTone: 'text-rose-400 opacity-80',
+                        },
+                        {
+                          id: 'op',
+                          label: '原PO',
+                          count: opPushCount > 0 ? opPushCount : null,
+                          activeText: 'text-[var(--text-primary)]',
+                          countTone: 'text-[var(--text-muted)]',
+                        },
+                        ...(mediaPushCount > 0
+                          ? ([
+                              {
+                                id: 'media',
+                                label: '有圖',
+                                count: mediaPushCount,
+                                activeText: 'text-sky-400',
+                                countTone: 'text-sky-400 opacity-80',
+                              },
+                            ] as const)
+                          : []),
+                      ] as const
+                    ).map((tab) => {
+                      const isActive = pushFilter === tab.id && !filterUserId;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setFilterUserId(null);
+                            setPushFilter(tab.id);
+                          }}
+                          className={`flex min-h-[2.25rem] flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs transition ${
+                            isActive
+                              ? `segment-active bg-[var(--bg-segment-active)] font-semibold shadow-xs ${tab.activeText}`
+                              : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{tab.label}</span>
+                          {tab.count !== null && (
+                            <span
+                              className={`font-mono-num text-[0.6875rem] ${
+                                isActive ? tab.activeText : tab.countTone
+                              }`}
+                            >
+                              {tab.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                  {filterUserId && (
-                    <button
-                      type="button"
-                      onClick={() => setFilterUserId(null)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[0.6875rem] font-semibold text-sky-300"
-                    >
-                      ID: {filterUserId}
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                  {hiddenBlockedPushCount > 0 && (
-                    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] text-[var(--text-muted)]">
-                      已隱藏 {hiddenBlockedPushCount} 則黑名單推文
-                    </span>
-                  )}
-                </div>
+                {(filterUserId || hiddenBlockedPushCount > 0) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    {filterUserId && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterUserId(null)}
+                        className="inline-flex min-h-[1.75rem] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 transition active:scale-95"
+                      >
+                        <span>只看 {filterUserId}</span>
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                    {hiddenBlockedPushCount > 0 && (
+                      <span className="text-[0.6875rem] text-[var(--text-muted)]">
+                        已隱藏 {hiddenBlockedPushCount} 則黑名單推文
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Memoized, Incrementally Rendered Push Items */}
                 <div className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -2013,6 +2330,114 @@ export function ArticleReader({
                     </>
                   )}
                 </div>
+
+                {/* Subtle Bottom Live-Thread Footer Strip */}
+                <div
+                  data-testid="live-bottom-footer"
+                  className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-3 py-1.5 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={handleBottomRefresh}
+                    disabled={bottomRefreshing}
+                    aria-label="更新最新推文"
+                    className="flex min-h-[2rem] min-w-0 flex-1 items-center gap-1.5 text-left transition active:scale-[0.99] disabled:opacity-70"
+                  >
+                    {bottomRefreshing ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
+                        <span className="truncate font-medium text-[var(--text-secondary)]">
+                          載入最新推文中…
+                        </span>
+                      </>
+                    ) : bottomFeedback ? (
+                      <>
+                        {bottomFeedback.kind === 'new' ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        )}
+                        <span
+                          className={`truncate ${
+                            bottomFeedback.kind === 'new'
+                              ? 'font-semibold text-emerald-400'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {bottomFeedback.text}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span className="truncate text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                          上拉或點擊更新推文
+                        </span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleLiveMode}
+                    aria-pressed={liveMode}
+                    aria-label={liveMode ? '關閉 Live 自動更新' : '開啟 Live 自動更新'}
+                    title="開啟後每 15 秒自動更新最新推文"
+                    className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition active:scale-95 ${
+                      liveMode
+                        ? 'bg-emerald-500/12 font-semibold text-emerald-400'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {liveMode ? (
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                      </span>
+                    ) : (
+                      <Radio className="h-3.5 w-3.5 opacity-75" />
+                    )}
+                    <span>Live</span>
+                  </button>
+                </div>
+
+                {/* Elastic Bottom Pull-Up-to-Refresh Indicator */}
+                <div
+                  data-testid="pull-up-indicator"
+                  aria-hidden={!(pullUp.pullDistance > 2 || pullUp.state === 'refreshing')}
+                  style={{
+                    height: `${
+                      pullUp.pullDistance > 2 || pullUp.state === 'refreshing'
+                        ? Math.max(pullUp.pullDistance, pullUp.state === 'refreshing' ? 40 : 0)
+                        : 0
+                    }px`,
+                    transition: pullUp.isDragging
+                      ? 'none'
+                      : 'height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                  className="flex items-center justify-center overflow-hidden"
+                >
+                  {(pullUp.pullDistance > 2 || pullUp.state === 'refreshing') && (
+                    <div className="flex items-center gap-1.5 text-[0.71875rem] font-medium text-[var(--text-secondary)]">
+                      {pullUp.state === 'refreshing' ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-strong)]" />
+                          <span>載入最新推文中…</span>
+                        </>
+                      ) : pullUp.state === 'ready' ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                          <span className="text-[var(--accent-strong)]">放開載入最新推文</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          <span>上拉更新最新推文</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </section>
             </article>
           )}
@@ -2052,15 +2477,29 @@ export function ArticleReader({
               )}
             </button>
 
-            {filteredPushes.length > 0 && (
+            {(filteredPushes.length > 0 || isAtBottom) && (
               <button
                 type="button"
-                onClick={handleScrollToLatestPushes}
-                aria-label="直接到底看最新推文"
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95"
+                onClick={isAtBottom ? handleBottomRefresh : handleScrollToLatestPushes}
+                disabled={isAtBottom && bottomRefreshing}
+                aria-label={isAtBottom ? '更新最新推文' : '直接到底看最新推文'}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-2 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md transition active:scale-95 disabled:opacity-75"
               >
-                <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                <span>最新</span>
+                {isAtBottom ? (
+                  <>
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 text-[var(--accent-strong)] ${
+                        bottomRefreshing ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>{bottomRefreshing ? '更新中' : '更新'}</span>
+                  </>
+                ) : (
+                  <>
+                    <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                    <span>最新</span>
+                  </>
+                )}
               </button>
             )}
           </div>

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getArticleDetail, getBoardArticles, getHotArticles, getHotBoards } from './pttClient.js';
-import type { HotArticlesMode } from '../shared/types.js';
+import type { HotScanMode } from '../shared/hotRank.js';
 import { attachPttWsRelay } from './wsRelay.js';
 
 const app = new Hono();
@@ -63,8 +63,9 @@ app.get('/api/boards/hot', async (c) => {
 
 app.get('/api/articles/hot', async (c) => {
   try {
-    const rawMode = c.req.query('mode') || 'all';
-    const mode: HotArticlesMode = rawMode === 'favorites' ? 'favorites' : 'all';
+    const rawMode = c.req.query('mode') || 'unified';
+    const mode: HotScanMode =
+      rawMode === 'favorites' ? 'favorites' : rawMode === 'all' ? 'all' : 'unified';
     const over18 = c.req.query('over18') !== '0';
     const refresh = c.req.query('refresh') === '1';
     const favParam = c.req.query('favorites') || '';

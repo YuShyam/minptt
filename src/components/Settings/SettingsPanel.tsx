@@ -4,11 +4,14 @@ import {
   Check,
   ChevronDown,
   Database,
+  Download,
+  ExternalLink,
   Eye,
   LogIn,
   LogOut,
   Moon,
   Plus,
+  RefreshCw,
   Server,
   ShieldCheck,
   Sparkles,
@@ -23,21 +26,52 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 import {
+  DEMO_APP_DOWNLOAD_URL,
+  DEMO_READONLY_NOTICE,
+  DEMO_SITE_URL,
+  formatSnapshotTimestamp,
+  getDemoChannel,
+  isDemoMode,
+} from '../../lib/demoMode';
+import { getLoadedDemoSnapshotMeta } from '../../lib/demoSnapshot';
+import {
   isAnalyticsDisabledByBuild,
   isAnalyticsOptedOut,
   setAnalyticsOptOut,
 } from '../../lib/analytics';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.5';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.6';
+
+export interface SettingsAppUpdateOption {
+  enabled: boolean;
+  status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'error';
+  update: {
+    latestVersion: string;
+    downloadLabel?: string;
+    downloadHint?: string;
+    assetSizeLabel?: string | null;
+    releaseUrl?: string;
+  } | null;
+  currentVersion?: string;
+  checkNow: () => Promise<unknown>;
+  openDownload: (target?: 'download' | 'release') => void | Promise<void>;
+}
 
 interface SettingsPanelProps {
   open: boolean;
   onClose?: () => void;
   onOpenLogin?: () => void;
   asModal?: boolean;
+  appUpdate?: SettingsAppUpdateOption;
 }
 
-export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: SettingsPanelProps) {
+export function SettingsPanel({
+  open,
+  onClose,
+  onOpenLogin,
+  asModal = true,
+  appUpdate,
+}: SettingsPanelProps) {
   const bbs = useBbsSession();
   const {
     settings,
@@ -142,23 +176,41 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-[0.84375rem] font-bold text-[var(--text-primary)]">
-                    {bbs.isAuthenticated && bbs.username ? bbs.username : '尚未登入 PTT'}
+                    {isDemoMode()
+                      ? getDemoChannel() === 'nightly'
+                        ? 'Nightly 試用版（純瀏覽）'
+                        : '網頁試用版（純瀏覽）'
+                      : bbs.isAuthenticated && bbs.username
+                        ? bbs.username
+                        : '尚未登入 PTT'}
                   </span>
-                  {bbs.isAuthenticated && (
+                  {bbs.isAuthenticated && !isDemoMode() && (
                     <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
                   )}
                 </div>
                 <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
-                  {bbs.isAuthenticated
-                    ? bbs.hasSavedCredentials
-                      ? '已連線 · 已啟用本機加密自動登入'
-                      : '已連線 · 可推文、收發信箱與同步最愛'
-                    : '登入後可使用推文、信箱與同步最愛'}
+                  {isDemoMode()
+                    ? DEMO_READONLY_NOTICE
+                    : bbs.isAuthenticated
+                      ? bbs.hasSavedCredentials
+                        ? '已連線 · 已啟用本機加密自動登入'
+                        : '已連線 · 可推文、收發信箱與同步最愛'
+                      : '登入後可使用推文、信箱與同步最愛'}
                 </div>
               </div>
             </div>
 
-            {bbs.isAuthenticated ? (
+            {isDemoMode() ? (
+              <a
+                href={DEMO_APP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+              >
+                <Download className="h-3.5 w-3.5" />
+                下載 App
+              </a>
+            ) : bbs.isAuthenticated ? (
               <button
                 type="button"
                 onClick={() => pttBbsSession.disconnect(true)}
@@ -529,8 +581,8 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
           </div>
         </section>
 
-        {/* Self-Hosted Relay Configuration (Web/PWA only) */}
-        {!isNativeApp() && (
+        {/* Self-Hosted Relay Configuration (Web/PWA only, hidden in static Demo mode) */}
+        {!isNativeApp() && !isDemoMode() && (
           <section>
             <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               <Server className="h-3.5 w-3.5" />
@@ -553,6 +605,113 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
             </form>
           </section>
         )}
+
+        {/* About MinPtt — Optional Self-Update Row (hidden on Play Store / App Store builds) */}
+        {appUpdate?.enabled && (() => {
+          const displayVersion = appUpdate.currentVersion || APP_VERSION;
+          const isChecking = appUpdate.status === 'checking';
+          const hasUpdate = appUpdate.status === 'available' && Boolean(appUpdate.update);
+          const isUpToDate = appUpdate.status === 'up-to-date';
+          const isError = appUpdate.status === 'error';
+
+          return (
+            <section className="space-y-2.5" aria-label="關於 MinPtt">
+              <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                <Download className="h-3.5 w-3.5" />
+                關於 MinPtt
+              </h3>
+              <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[0.8125rem] font-semibold">檢查更新</span>
+                      <span className="font-mono-num rounded-md bg-[var(--bg-app)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-secondary)]">
+                        v{displayVersion}
+                      </span>
+                    </div>
+                    <div
+                      className={`mt-0.5 flex items-center gap-1 text-[0.6875rem] leading-relaxed ${
+                        isError
+                          ? 'text-rose-400'
+                          : isUpToDate || hasUpdate
+                            ? 'text-emerald-400'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {isUpToDate && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      <span className="min-w-0 break-words">
+                        {isChecking
+                          ? '檢查中…'
+                          : isUpToDate
+                            ? `已是最新版本 (v${displayVersion})`
+                            : isError
+                              ? '檢查失敗，請稍後重試'
+                              : hasUpdate && appUpdate.update
+                                ? `發現新版本 v${appUpdate.update.latestVersion}（前往下載）`
+                                : '手動檢查 GitHub Releases 是否有新版本'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {hasUpdate && appUpdate.update ? (
+                    <button
+                      type="button"
+                      onClick={() => void appUpdate.openDownload('download')}
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      前往下載
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isChecking}
+                      onClick={() => void appUpdate.checkNow()}
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          isChecking ? 'animate-spin text-[var(--accent-strong)]' : ''
+                        }`}
+                      />
+                      {isChecking ? '檢查中…' : '檢查更新'}
+                    </button>
+                  )}
+                </div>
+
+                {hasUpdate && appUpdate.update && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-emerald-500/10 px-3.5 py-2.5 text-[0.6875rem] text-emerald-300">
+                    <span className="min-w-0 flex-1 leading-snug">
+                      {appUpdate.update.downloadHint || `發現新版本 v${appUpdate.update.latestVersion}`}
+                      {appUpdate.update.assetSizeLabel ? ` (${appUpdate.update.assetSizeLabel})` : ''}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {appUpdate.update.releaseUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void appUpdate.openDownload('release')}
+                          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 transition hover:opacity-80"
+                        >
+                          更新日誌
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void appUpdate.checkNow()}
+                        aria-label="重新檢查更新"
+                        title="重新檢查更新"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg opacity-80 transition active:scale-95 hover:bg-emerald-500/15 hover:opacity-100"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Minimal Footer (miband-pulse style) */}
         <footer className="border-t border-[var(--border-subtle)] pt-4 pb-6 text-center text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
@@ -586,6 +745,22 @@ export function SettingsPanel({ open, onClose, onOpenLogin, asModal = true }: Se
           </div>
           <div className="font-mono-num mt-1 text-[0.65625rem] opacity-80">
             MinPtt · v{APP_VERSION}
+            {isDemoMode() && (() => {
+              const snapshotTime = formatSnapshotTimestamp(getLoadedDemoSnapshotMeta()?.generatedAt);
+              const label =
+                getDemoChannel() === 'nightly' ? 'Nightly 試用快照' : '試用快照';
+              return (
+                <>
+                  {' · '}
+                  <a
+                    href={DEMO_SITE_URL}
+                    className="font-sans font-medium text-[var(--accent-strong)] underline-offset-2 hover:underline"
+                  >
+                    {snapshotTime ? `${label} (${snapshotTime}) · 返回官網` : `${label} · 返回官網`}
+                  </a>
+                </>
+              );
+            })()}
           </div>
         </footer>
       </div>

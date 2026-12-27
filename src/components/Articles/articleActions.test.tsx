@@ -949,6 +949,13 @@ describe('Mobile navigation chrome, hot feed stability, and zero-shift media', (
     expect(tabletMenuBtn?.className).toContain('hidden');
     expect(tabletMenuBtn?.className).toContain('md:flex');
 
+    // Hot Feed defaults to 我的最愛 first, followed by 全站
+    const filterStrip = hotRender.container.querySelector('[data-testid="hot-filter-strip"]');
+    const stripBtns = Array.from(filterStrip?.querySelectorAll('button') ?? []);
+    expect(stripBtns[0]?.textContent).toContain('我的最愛');
+    expect(stripBtns[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(stripBtns[1]?.textContent?.trim()).toBe('全站');
+
     // Zero-shift hairline indeterminate bar inside header while refreshing existing items
     expect(hotRender.container.querySelector('.minptt-indeterminate')).not.toBeNull();
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Download,
   Loader2,
   LogIn,
   PenSquare,
@@ -13,6 +14,11 @@ import { pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useBackHandler } from '../../lib/backButton';
+import {
+  DEMO_APP_DOWNLOAD_URL,
+  DEMO_READONLY_NOTICE,
+  isDemoMode,
+} from '../../lib/demoMode';
 
 export type PostComposerTarget =
   | { kind: 'post'; board: string }
@@ -148,7 +154,8 @@ export function PostComposerModal({
       : title.trim();
   const titleBytes = getBig5ByteLength(effectiveTitle);
   const titleTooLong = titleBytes > 44;
-  const needsLogin = !bbs.isAuthenticated && !bbs.hasSavedCredentials;
+  const demoMode = isDemoMode();
+  const needsLogin = !demoMode && !bbs.isAuthenticated && !bbs.hasSavedCredentials;
 
   const handleClearDraft = () => {
     try {
@@ -165,7 +172,7 @@ export function PostComposerModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    if (needsLogin) {
+    if (demoMode || needsLogin) {
       onOpenLogin();
       return;
     }
@@ -284,7 +291,9 @@ export function PostComposerModal({
             )}
             <button
               type="submit"
-              disabled={submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong}
+              disabled={
+                demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong
+              }
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-40"
             >
               {submitting ? (
@@ -304,6 +313,21 @@ export function PostComposerModal({
 
         {/* Body Area */}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
+          {demoMode && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+              <span>{DEMO_READONLY_NOTICE}</span>
+              <a
+                href={DEMO_APP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.75rem] font-bold text-[var(--accent-fg)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                下載 App
+              </a>
+            </div>
+          )}
+
           {needsLogin && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
               <span>發表或回覆文章需要先登入 PTT 帳號</span>

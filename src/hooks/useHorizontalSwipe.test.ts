@@ -660,7 +660,15 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     isDeleted: false,
   };
 
-  function mountHotArticleList(initialMode: HotArticlesMode = 'all', isHotFeed = true) {
+  function mountHotArticleList(
+    initialMode: HotArticlesMode = 'favorites',
+    isHotFeed = true,
+    extraProps: {
+      articles?: ArticleSummary[];
+      onOpenBoardsDrawer?: () => void;
+      canSwipeBackToBoards?: boolean;
+    } = {},
+  ) {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root: Root = createRoot(container);
@@ -673,8 +681,8 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
         AppStoreProvider,
         null,
         createElement(ArticleList, {
-          board: isHotFeed ? HOT_ARTICLES_BOARD : 'Gossiping',
-          articles: [sampleHotArticle],
+          board: isHotFeed ? HOT_ARTICLES_BOARD : 'Stock',
+          articles: extraProps.articles ?? [sampleHotArticle],
           pinnedArticles: [],
           selectedArticleKey: null,
           loading: false,
@@ -685,6 +693,8 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
           hasMore: false,
           isHotFeed,
           hotMode: mode,
+          canSwipeBackToBoards: extraProps.canSwipeBackToBoards,
+          onOpenBoardsDrawer: extraProps.onOpenBoardsDrawer,
           onHotModeChange: (next) => {
             onHotModeChange(next);
             setMode(next);
@@ -715,8 +725,45 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     };
   }
 
-  it('switches 全站熱門 ⇄ 最愛熱門 via horizontal swipe, animates both swipe & pill clicks, and cancels row long-press', () => {
-    const { container, onHotModeChange, onSelectArticle, unmount } = mountHotArticleList('all', true);
+  it('defaults to 我的最愛 first, switches 我的最愛 ⇄ 全站 via horizontal swipe & pills, and clears single-board filter on swipe', () => {
+    const multiBoardArticles: ArticleSummary[] = [
+      sampleHotArticle,
+      {
+        ...sampleHotArticle,
+        id: 'M.1735280001.A.124',
+        board: 'NBA',
+        title: '[情報] NBA 單看板篩選文章',
+      },
+      {
+        ...sampleHotArticle,
+        id: 'M.1735280002.A.125',
+        board: 'KoreaStar',
+        title: '[閒聊] 非最愛熱門看板文章',
+      },
+    ];
+    const { container, onHotModeChange, onSelectArticle, unmount } = mountHotArticleList(
+      'favorites',
+      true,
+      { articles: multiBoardArticles },
+    );
+
+    // Old redundant segmented tabs are removed
+    const allButtonTexts = Array.from(container.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(allButtonTexts).not.toContain('全站熱門');
+    expect(allButtonTexts).not.toContain('最愛熱門');
+
+    // Filter strip puts 我的最愛 FIRST on the left and 全站 SECOND
+    const filterStrip = container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
+    const stripButtons = Array.from(filterStrip.querySelectorAll('button'));
+    expect(stripButtons[0].textContent).toContain('我的最愛');
+    expect(stripButtons[0].getAttribute('aria-pressed')).toBe('true');
+    expect(stripButtons[1].textContent?.trim()).toBe('全站');
+    expect(stripButtons[1].getAttribute('aria-pressed')).toBe('false');
+
+    // Initial 我的最愛 landing screen filters out non-favorite KoreaStar instantaneously
+    expect(container.textContent).not.toContain('非最愛熱門看板文章');
 
     const getRow = () =>
       Array.from(container.querySelectorAll('button')).find((b) =>
@@ -727,66 +774,219 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     expect(getSlideEl().getAttribute('data-hot-tab-slide')).toBe('none');
     expect(getSlideEl().className).toBe('');
 
-    // 1. Swipe left on an article row -> switches all -> favorites, cancels long-press, swallows stray click
-    const row = getRow();
+    // Swiping right on 我的最愛 (first/leftmost boundary) does NOT call onHotModeChange
     act(() => {
-      dispatchSingleTouch(row, 'touchstart', 260, 220);
+      const r0 = getRow();
+      dispatchSingleTouch(r0, 'touchstart', 80, 220);
       vi.advanceTimersByTime(40);
-      dispatchSingleTouch(row, 'touchmove', 170, 222); // dx = -90
+      dispatchSingleTouch(r0, 'touchmove', 190, 220);
+      dispatchSingleTouch(r0, 'touchend', 190, 220);
+    });
+    expect(onHotModeChange).not.toHaveBeenCalled();
+
+    // Select a single board (NBA) first, then swipe left -> clears single-board filter & switches favorites -> all
+    const nbaQuickChip = container.querySelector('[data-quick-hot-board="NBA"]') as HTMLButtonElement;
+    expect(nbaQuickChip).toBeTruthy();
+    act(() => {
+      nbaQuickChip.click();
+    });
+    expect(container.querySelector('button[aria-label="清除 NBA 看板篩選"]')).not.toBeNull();
+
+    const nbaRow = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('NBA 單看板篩選文章'),
+    )!;
+    act(() => {
+      dispatchSingleTouch(nbaRow, 'touchstart', 260, 220);
       vi.advanceTimersByTime(40);
-      dispatchSingleTouch(row, 'touchend', 170, 222);
-      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      dispatchSingleTouch(nbaRow, 'touchmove', 170, 222); // dx = -90
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(nbaRow, 'touchend', 170, 222);
+      nbaRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
     });
 
-    expect(onHotModeChange).toHaveBeenCalledWith('favorites');
+    expect(onHotModeChange).toHaveBeenCalledWith('all');
     expect(onSelectArticle).not.toHaveBeenCalled();
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="清除 NBA 看板篩選"]')).toBeNull();
+    expect(getSlideEl().className).toContain('animate-tab-slide-left');
+    // 全站 view reveals non-favorite KoreaStar immediately
+    expect(container.textContent).toContain('非最愛熱門看板文章');
+
+    // 2. Swiping left again on 全站 (last/rightmost boundary) does NOT call onHotModeChange
+    onHotModeChange.mockClear();
+    const rowInAll = getRow();
+    act(() => {
+      dispatchSingleTouch(rowInAll, 'touchstart', 260, 220);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(rowInAll, 'touchmove', 150, 220);
+      dispatchSingleTouch(rowInAll, 'touchend', 150, 220);
+    });
+    expect(onHotModeChange).not.toHaveBeenCalled();
+
+    // 3. Right-swipe from left edge (x = 18 <= 28) on 全站 is ignored
+    act(() => {
+      dispatchSingleTouch(rowInAll, 'touchstart', 18, 220);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(rowInAll, 'touchmove', 150, 220);
+      dispatchSingleTouch(rowInAll, 'touchend', 150, 220);
+    });
+    expect(onHotModeChange).not.toHaveBeenCalled();
+
+    // 4. Right-swipe from x = 80 on 全站 switches all -> favorites with animate-tab-slide-right
+    act(() => {
+      dispatchSingleTouch(rowInAll, 'touchstart', 80, 220);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(rowInAll, 'touchmove', 180, 220);
+      dispatchSingleTouch(rowInAll, 'touchend', 180, 220);
+    });
+    expect(onHotModeChange).toHaveBeenCalledWith('favorites');
+    expect(getSlideEl().className).toContain('animate-tab-slide-right');
+    expect(container.textContent).not.toContain('非最愛熱門看板文章');
+
+    // 5. Clicking 全站 pill triggers smooth directional slide-left; clicking 我的最愛 triggers slide-right
+    const allPill = Array.from(filterStrip.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '全站',
+    )!;
+    act(() => {
+      allPill.click();
+    });
     expect(getSlideEl().className).toContain('animate-tab-slide-left');
 
-    // 2. Swiping left again on 最愛熱門 (last tab boundary) does NOT call onHotModeChange
-    onHotModeChange.mockClear();
-    const rowInFav = getRow();
-    act(() => {
-      dispatchSingleTouch(rowInFav, 'touchstart', 260, 220);
-      vi.advanceTimersByTime(40);
-      dispatchSingleTouch(rowInFav, 'touchmove', 150, 220);
-      dispatchSingleTouch(rowInFav, 'touchend', 150, 220);
-    });
-    expect(onHotModeChange).not.toHaveBeenCalled();
-
-    // 3. Right-swipe from left edge (x = 18 <= 28) on 最愛熱門 is ignored
-    act(() => {
-      dispatchSingleTouch(rowInFav, 'touchstart', 18, 220);
-      vi.advanceTimersByTime(40);
-      dispatchSingleTouch(rowInFav, 'touchmove', 150, 220);
-      dispatchSingleTouch(rowInFav, 'touchend', 150, 220);
-    });
-    expect(onHotModeChange).not.toHaveBeenCalled();
-
-    // 4. Right-swipe from x = 80 on 最愛熱門 switches favorites -> all with animate-tab-slide-right
-    act(() => {
-      dispatchSingleTouch(rowInFav, 'touchstart', 80, 220);
-      vi.advanceTimersByTime(40);
-      dispatchSingleTouch(rowInFav, 'touchmove', 180, 220);
-      dispatchSingleTouch(rowInFav, 'touchend', 180, 220);
-    });
-    expect(onHotModeChange).toHaveBeenCalledWith('all');
-    expect(getSlideEl().className).toContain('animate-tab-slide-right');
-
-    // 5. Clicking segmented control pill ALSO triggers smooth directional slide animation
-    const favPill = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === '最愛熱門',
+    const favPill = Array.from(filterStrip.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('我的最愛'),
     )!;
     act(() => {
       favPill.click();
     });
-    expect(getSlideEl().className).toContain('animate-tab-slide-left');
+    expect(getSlideEl().className).toContain('animate-tab-slide-right');
 
     unmount();
   });
 
-  it('does not enable horizontal tab swipe on regular board views (isHotFeed = false)', () => {
+  it('falls back cleanly to 全站 when user has 0 favorites and offers 1-tap 改看全站熱門 CTA when favorites have 0 matches', () => {
+    const nonFavOnly: ArticleSummary[] = [
+      {
+        ...sampleHotArticle,
+        id: 'M.1735280009.A.999',
+        board: 'KoreaStar',
+        title: '[閒聊] 僅非最愛看板有熱文',
+      },
+    ];
+
+    // 1. User has favorites (default), but none match -> offers 1-tap 改看全站熱門 CTA
+    const withEmptyMatches = mountHotArticleList('favorites', true, { articles: nonFavOnly });
+    const switchAllBtn = Array.from(withEmptyMatches.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '改看全站熱門',
+    )!;
+    expect(switchAllBtn).toBeTruthy();
+    act(() => {
+      switchAllBtn.click();
+    });
+    expect(withEmptyMatches.onHotModeChange).toHaveBeenCalledWith('all');
+    expect(withEmptyMatches.container.textContent).toContain('僅非最愛看板有熱文');
+    withEmptyMatches.unmount();
+
+    // 2. User has 0 favorites -> falls back cleanly to 全站 and hides empty 我的最愛 pill
+    window.localStorage.setItem('minptt_state_v1', JSON.stringify({ favorites: [] }));
+    const zeroFavs = mountHotArticleList('favorites', true, { articles: nonFavOnly });
+    const strip = zeroFavs.container.querySelector('[data-testid="hot-filter-strip"]') as HTMLElement;
+    expect(strip.textContent).not.toContain('我的最愛');
+    expect(strip.textContent).toContain('全站');
+    expect(zeroFavs.container.textContent).toContain('僅非最愛看板有熱文');
+    zeroFavs.unmount();
+  });
+
+  it('caps quick board chips to <= 3 and supports grouped searchable BoardFilterSheet with removable board pill', () => {
+    const boardNames = [
+      'Gossiping',
+      'Stock',
+      'NBA',
+      'C_Chat',
+      'Baseball',
+      'HatePolitics',
+      'KoreaStar',
+      'Boy-Girl',
+    ];
+    const articles: ArticleSummary[] = boardNames.flatMap((bName, bIdx) =>
+      Array.from({ length: boardNames.length - bIdx }, (_, i) => ({
+        ...sampleHotArticle,
+        id: `M.${1735280000 - bIdx * 100 - i}.A.${String(bIdx * 10 + i).padStart(3, '0')}`,
+        board: bName,
+        title: `[討論] ${bName} 文章 #${i}`,
+      })),
+    );
+
+    const { container, unmount } = mountHotArticleList('all', true, { articles });
+
+    // Strictly capped to <= 3 quick board pills in Row 2
+    const quickChips = container.querySelectorAll('[data-quick-hot-board]');
+    expect(quickChips.length).toBe(3);
+
+    // Open BoardFilterSheet via 依看板 (8)
+    const pickerTrigger = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('依看板') && b.textContent?.includes('(8)'),
+    )!;
+    expect(pickerTrigger).toBeTruthy();
+
+    act(() => {
+      pickerTrigger.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="依看板篩選"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('我的最愛看板');
+    expect(dialog.textContent).toContain('其他熱門看板');
+
+    // Search inside sheet filters down to KoreaStar
+    const searchInput = dialog.querySelector('input[aria-label="篩選看板"]') as HTMLInputElement;
+    act(() => {
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setVal.call(searchInput, 'korea');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(dialog.textContent).toContain('KoreaStar');
+    expect(dialog.textContent).not.toContain('HatePolitics');
+
+    // 1-tap selection picks KoreaStar, closes sheet, shows removable pill, and filters list
+    const koreaBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('KoreaStar'),
+    )!;
+    act(() => {
+      koreaBtn.click();
+    });
+
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+    const clearBtn = container.querySelector(
+      'button[aria-label="清除 KoreaStar 看板篩選"]',
+    ) as HTMLButtonElement;
+    expect(clearBtn).not.toBeNull();
+    expect(container.textContent).toContain('KoreaStar 文章 #0');
+    expect(container.textContent).not.toContain('Gossiping 文章 #0');
+
+    // Clicking × clears back to previous scope (全站)
+    act(() => {
+      clearBtn.click();
+    });
+    expect(container.querySelector('button[aria-label="清除 KoreaStar 看板篩選"]')).toBeNull();
+    expect(container.textContent).toContain('Gossiping 文章 #0');
+
+    // Reopening sheet auto-cleared the search input
+    const reopenBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('依看板'),
+    )!;
+    act(() => {
+      reopenBtn.click();
+    });
+    const reopenedInput = container.querySelector(
+      'input[aria-label="篩選看板"]',
+    ) as HTMLInputElement;
+    expect(reopenedInput.value).toBe('');
+
+    unmount();
+  });
+
+  it('does not enable hot-tab swipe on regular board views (isHotFeed = false)', () => {
     const { container, onHotModeChange, unmount } = mountHotArticleList('all', false);
     const row = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('熱門滑動切換測試文章'),
@@ -803,5 +1003,88 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     expect(container.querySelector('[data-hot-tab-slide]')).toBeNull();
 
     unmount();
+  });
+
+  it('supports right-swipe back to Boards list on regular mobile boards (left edge x=10 & mid-screen x=120) without hijacking category chips or desktop split-pane', () => {
+    const onOpenBoardsDrawer = vi.fn();
+    const { container, onSelectArticle, unmount } = mountHotArticleList('all', false, {
+      onOpenBoardsDrawer,
+      canSwipeBackToBoards: true,
+    });
+
+    const row = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('熱門滑動切換測試文章'),
+    )!;
+    expect(row).toBeTruthy();
+
+    // 1. Left-edge right-swipe (x = 10 -> 110) invokes onOpenBoardsDrawer once
+    act(() => {
+      dispatchSingleTouch(row, 'touchstart', 10, 240);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(row, 'touchmove', 110, 242);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(row, 'touchend', 110, 242);
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+    });
+    expect(onOpenBoardsDrawer).toHaveBeenCalledTimes(1);
+    expect(onSelectArticle).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // 2. Mid-screen right-swipe (x = 120 -> 220) ALSO invokes onOpenBoardsDrawer once
+    onOpenBoardsDrawer.mockClear();
+    act(() => {
+      dispatchSingleTouch(row, 'touchstart', 120, 240);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(row, 'touchmove', 220, 244);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(row, 'touchend', 220, 244);
+    });
+    expect(onOpenBoardsDrawer).toHaveBeenCalledTimes(1);
+
+    // 3. Left-swipe on a regular board does NOT invoke onOpenBoardsDrawer
+    onOpenBoardsDrawer.mockClear();
+    act(() => {
+      dispatchSingleTouch(row, 'touchstart', 260, 240);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(row, 'touchmove', 140, 240);
+      dispatchSingleTouch(row, 'touchend', 140, 240);
+    });
+    expect(onOpenBoardsDrawer).not.toHaveBeenCalled();
+
+    // 4. Right-swipe starting on the horizontally scrollable category chip bar is IGNORED
+    const chipStrip = container.querySelector('[data-testid="board-category-strip"]') as HTMLDivElement;
+    expect(chipStrip).not.toBeNull();
+    Object.defineProperty(chipStrip, 'scrollWidth', { value: 640, configurable: true });
+    Object.defineProperty(chipStrip, 'clientWidth', { value: 320, configurable: true });
+    const chipBtn = chipStrip.querySelector('button') as HTMLButtonElement;
+
+    act(() => {
+      dispatchSingleTouch(chipBtn, 'touchstart', 120, 100);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(chipBtn, 'touchmove', 240, 100);
+      dispatchSingleTouch(chipBtn, 'touchend', 240, 100);
+    });
+    expect(onOpenBoardsDrawer).not.toHaveBeenCalled();
+
+    unmount();
+
+    // 5. Desktop split-pane (canSwipeBackToBoards = false) does NOT swipe-back
+    const desktopOnOpenBoards = vi.fn();
+    const desktop = mountHotArticleList('all', false, {
+      onOpenBoardsDrawer: desktopOnOpenBoards,
+      canSwipeBackToBoards: false,
+    });
+    const desktopRow = Array.from(desktop.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('熱門滑動切換測試文章'),
+    )!;
+    act(() => {
+      dispatchSingleTouch(desktopRow, 'touchstart', 120, 240);
+      vi.advanceTimersByTime(40);
+      dispatchSingleTouch(desktopRow, 'touchmove', 240, 240);
+      dispatchSingleTouch(desktopRow, 'touchend', 240, 240);
+    });
+    expect(desktopOnOpenBoards).not.toHaveBeenCalled();
+    desktop.unmount();
   });
 });

@@ -3,9 +3,12 @@ import type { ArticleSummary, BoardInfo } from './types';
 import {
   extractArticleTimestamp,
   formatRelativeAge,
+  getBoardHotSearchQuery,
   getHotSearchQuery,
+  prioritizeFavoriteBoards,
   rankHotArticles,
   selectHotScanBoards,
+  selectUnifiedHotScanBoards,
 } from './hotRank';
 
 function makeArticle(overrides: Partial<ArticleSummary> = {}): ArticleSummary {
@@ -140,5 +143,93 @@ describe('rankHotArticles', () => {
     const ranked = rankHotArticles([fiveDaysAgo], { mode: 'favorites', nowSec, maxAgeHours: 48 });
     expect(ranked).toHaveLength(1);
     expect(ranked[0].board).toBe('Coffee');
+  });
+
+  it('retains mid-sized favorite boards inside the unified pool even when mega boards dominate top ranks', () => {
+    const megaArticles = Array.from({ length: 260 }, (_, i) =>
+      makeArticle({
+        id: `M.${nowSec - 600 - i * 10}.A.${(0x100 + i).toString(16).toUpperCase().slice(-3)}`,
+        board: i % 2 === 0 ? 'Gossiping' : 'C_Chat',
+        pushRaw: '爆',
+        pushScore: 100,
+      }),
+    );
+    const favMidArticles = Array.from({ length: 6 }, (_, i) =>
+      makeArticle({
+        id: `M.${nowSec - 3600 * 10 - i * 60}.A.F0${i}`,
+        board: 'iOS',
+        pushRaw: '15',
+        pushScore: 15,
+      }),
+    );
+
+    const ranked = rankHotArticles([...megaArticles, ...favMidArticles], {
+      mode: 'unified',
+      nowSec,
+      limit: 240,
+      favoriteBoards: ['iOS'],
+    });
+
+    const iosItems = ranked.filter((a) => a.board === 'iOS');
+    expect(iosItems).toHaveLength(6);
+    expect(ranked[0].pushScore).toBe(100);
+  });
+
+  it('prioritizes favorites by live nuser desc and adapts search threshold per board traffic', () => {
+    const hotBoards: BoardInfo[] = [
+      { name: 'Gossiping', nuser: 10000, nuserRaw: '10000', className: '綜合', title: '' },
+      { name: 'Stock', nuser: 4500, nuserRaw: '4500', className: '學術', title: '' },
+      { name: 'iOS', nuser: 600, nuserRaw: '600', className: '資訊', title: '' },
+    ];
+    expect(prioritizeFavoriteBoards(['Quiet1', 'iOS', 'Quiet2', 'Stock', 'Gossiping'], hotBoards)).toEqual([
+      'Gossiping',
+      'Stock',
+      'iOS',
+      'Quiet1',
+      'Quiet2',
+    ]);
+    expect(
+      selectUnifiedHotScanBoards({
+        hotBoards,
+        favorites: ['Quiet1', 'iOS', 'Stock'],
+        maxGlobalBoards: 2,
+        maxFavoriteBoards: 3,
+        maxTotalBoards: 5,
+      }),
+    ).toEqual(['Stock', 'iOS', 'Quiet1', 'Gossiping']);
+
+    // Batch-1 priority: top 6 live-nuser favorites come first even when disjoint from global top boards
+    const manyHot: BoardInfo[] = [
+      { name: 'Gossiping', nuser: 12000, nuserRaw: '12000', className: '綜合', title: '' },
+      { name: 'C_Chat', nuser: 7000, nuserRaw: '7000', className: '閒談', title: '' },
+      { name: 'HatePolitics', nuser: 4000, nuserRaw: '4000', className: '政治', title: '' },
+      { name: 'iOS', nuser: 900, nuserRaw: '900', className: '資訊', title: '' },
+      { name: 'Japan_Travel', nuser: 850, nuserRaw: '850', className: '旅遊', title: '' },
+      { name: 'MacShop', nuser: 600, nuserRaw: '600', className: '買賣', title: '' },
+      { name: 'Soft_Job', nuser: 420, nuserRaw: '420', className: '工作', title: '' },
+      { name: 'Coffee', nuser: 200, nuserRaw: '200', className: '飲食', title: '' },
+      { name: 'Audio', nuser: 150, nuserRaw: '150', className: '視聽', title: '' },
+    ];
+    const batchOrder = selectUnifiedHotScanBoards({
+      hotBoards: manyHot,
+      favorites: ['Audio', 'Coffee', 'Soft_Job', 'MacShop', 'Japan_Travel', 'iOS'],
+      maxGlobalBoards: 3,
+      maxFavoriteBoards: 6,
+      maxTotalBoards: 9,
+    });
+    expect(batchOrder.slice(0, 6)).toEqual([
+      'iOS',
+      'Japan_Travel',
+      'MacShop',
+      'Soft_Job',
+      'Coffee',
+      'Audio',
+    ]);
+    expect(batchOrder.slice(6)).toEqual(['Gossiping', 'C_Chat', 'HatePolitics']);
+
+    const nuserMap = new Map(hotBoards.map((b) => [b.name.toLowerCase(), b.nuser]));
+    expect(getBoardHotSearchQuery('Gossiping', nuserMap, true)).toBe('recommend:30');
+    expect(getBoardHotSearchQuery('iOS', nuserMap, true)).toBe('recommend:10');
+    expect(getBoardHotSearchQuery('Quiet1', nuserMap, true)).toBe('recommend:5');
   });
 });

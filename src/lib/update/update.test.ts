@@ -1,0 +1,1090 @@
+// @vitest-environment happy-dom
+import React, { StrictMode, act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const openExternalUrlMock = vi.fn<(url: string) => Promise<void>>(async () => {});
+
+vi.mock('../../native/pttNative', () => ({
+  isNativeApp: () => false,
+  getNativePlatform: () => 'web',
+  openExternalUrl: (url: string) => openExternalUrlMock(url),
+}));
+
+import {
+  ALTSTORE_SOURCE_FEED_URL,
+  GITHUB_LATEST_RELEASE_API,
+  LATEST_RELEASE_FEED_URL,
+  UPDATE_DISMISSED_VERSION_KEY,
+  UPDATE_LAST_CHECKED_AT_KEY,
+  clearUpdateStorage,
+  compareSemver,
+  createGitHubReleaseProvider,
+  createStaticFeedProvider,
+  formatAssetSize,
+  getDismissedVersion,
+  getLastCheckedAt,
+  githubReleaseUpdateProvider,
+  hasNewerUpdate,
+  isGitHubApiRateLimited,
+  isNightlyVersion,
+  isSelfUpdateEnabled,
+  isValidSemver,
+  noopUpdateProvider,
+  parseAltStoreSourceFeed,
+  parseGitHubReleasePayload,
+  parseLatestReleaseFeed,
+  parseSemver,
+  registerUpdateProvider,
+  resetAppUpdateStateForTests,
+  resetGitHubProviderStateForTests,
+  resetUpdateProvidersForTests,
+  resolveDistributionChannel,
+  resolveUpdateProvider,
+  setUpdateConfigOverrideForTests,
+  unregisterUpdateProvider,
+  useAppUpdate,
+  type UpdateInfo,
+  type UpdateProvider,
+  type UseAppUpdateOptions,
+  type UseAppUpdateResult,
+} from './index';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function makeGitHubReleaseJson(version: string, opts?: { includeApk?: boolean; includeIpa?: boolean; notes?: string }) {
+  const assets: Array<Record<string, unknown>> = [];
+  if (opts?.includeApk !== false) {
+    assets.push({
+      name: `minptt-${version}-android.apk`,
+      size: 3_955_618,
+      browser_download_url: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-android.apk`,
+    });
+  }
+  if (opts?.includeIpa !== false) {
+    assets.push({
+      name: `minptt-${version}-ios-unsigned.ipa`,
+      size: 1_572_864,
+      browser_download_url: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-ios-unsigned.ipa`,
+    });
+  }
+  return {
+    tag_name: `v${version}`,
+    html_url: `https://github.com/chiehmin/minptt/releases/tag/v${version}`,
+    published_at: '2026-12-27T03:00:00Z',
+    body: opts?.notes ?? '## Highlights\n- Faster hot article loading',
+    draft: false,
+    prerelease: false,
+    assets,
+  };
+}
+
+function makeLatestReleaseFeedJson(version: string) {
+  return {
+    version,
+    tag: `v${version}`,
+    publishedAt: '2026-12-27T03:00:00Z',
+    releaseUrl: `https://github.com/chiehmin/minptt/releases/tag/v${version}`,
+    apkUrl: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-android.apk`,
+    apkName: `minptt-${version}-android.apk`,
+    apkVersion: version,
+    apkSizeBytes: 3_955_618,
+    ipaUrl: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-ios-unsigned.ipa`,
+    ipaName: `minptt-${version}-ios-unsigned.ipa`,
+    ipaVersion: version,
+    ipaSizeBytes: 916_575,
+  };
+}
+
+function makeAltStoreSourceJson(version: string) {
+  return {
+    name: 'MinPtt',
+    identifier: 'dev.cmwang.minptt.source',
+    apps: [
+      {
+        name: 'MinPtt',
+        bundleIdentifier: 'dev.cmwang.minptt',
+        version,
+        versionDate: '2026-12-27T03:00:00Z',
+        versionDescription: `MinPtt v${version} release notes from AltStore`,
+        downloadURL: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-ios-unsigned.ipa`,
+        size: 916_575,
+        versions: [
+          {
+            version,
+            date: '2026-12-27T03:00:00Z',
+            localizedDescription: `MinPtt v${version} release notes from AltStore`,
+            downloadURL: `https://github.com/chiehmin/minptt/releases/download/v${version}/minptt-${version}-ios-unsigned.ipa`,
+            size: 916_575,
+          },
+        ],
+      },
+    ],
+    news: [
+      {
+        title: `MinPtt v${version} 已發佈`,
+        url: `https://github.com/chiehmin/minptt/releases/tag/v${version}`,
+      },
+    ],
+  };
+}
+
+function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+}
+
+function mountHook(options: UseAppUpdateOptions = {}, strict = false) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  let latest: UseAppUpdateResult | null = null;
+
+  function Harness({ hookOptions }: { hookOptions: UseAppUpdateOptions }) {
+    latest = useAppUpdate(hookOptions);
+    return null;
+  }
+
+  const renderWith = (nextOptions: UseAppUpdateOptions) => {
+    const node = createElement(Harness, { hookOptions: nextOptions });
+    act(() => {
+      root.render(strict ? createElement(StrictMode, null, node) : node);
+    });
+  };
+
+  renderWith(options);
+
+  return {
+    get current(): UseAppUpdateResult {
+      if (!latest) throw new Error('Hook did not render');
+      return latest;
+    },
+    rerender: renderWith,
+    unmount: () => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+describe('semver utilities', () => {
+  it('parses strict 3-part SemVer strings with optional v-prefix, prerelease, and build metadata', () => {
+    expect(parseSemver('0.3.5')).toEqual({
+      major: 0,
+      minor: 3,
+      patch: 5,
+      prerelease: null,
+      build: null,
+    });
+    expect(parseSemver('v1.2.3-rc.1+42.abc')).toEqual({
+      major: 1,
+      minor: 2,
+      patch: 3,
+      prerelease: ['rc', '1'],
+      build: '42.abc',
+    });
+
+    expect(isValidSemver('0.3.5')).toBe(true);
+    expect(isValidSemver('V2.0.0-beta.2')).toBe(true);
+    expect(isValidSemver('')).toBe(false);
+    expect(isValidSemver('0.3')).toBe(false);
+    expect(isValidSemver('0.3.5.1')).toBe(false);
+    expect(isValidSemver('0.3.5-')).toBe(false);
+    expect(isValidSemver('0.3.5+')).toBe(false);
+    expect(isValidSemver('not-a-version')).toBe(false);
+  });
+
+  it('compares SemVer versions accurately including prerelease precedence', () => {
+    expect(compareSemver('0.3.6', '0.3.5')).toBe(1);
+    expect(compareSemver('v1.0.0', '0.9.9')).toBe(1);
+    expect(compareSemver('0.3.5', 'v0.3.5')).toBe(0);
+    expect(compareSemver('0.3.4', '0.3.5')).toBe(-1);
+
+    // Stable > prerelease of same core version
+    expect(compareSemver('0.3.7', '0.3.7-rc.1')).toBe(1);
+    expect(compareSemver('0.3.7-rc.1', '0.3.7')).toBe(-1);
+
+    // Numeric & lexical prerelease ordering
+    expect(compareSemver('0.3.7-beta.10', '0.3.7-beta.2')).toBe(1);
+    expect(compareSemver('0.3.7-alpha', '0.3.7-beta')).toBe(-1);
+    expect(compareSemver('0.3.7-1', '0.3.7-alpha')).toBe(-1);
+    expect(compareSemver('0.3.7-alpha.1', '0.3.7-alpha')).toBe(1);
+
+    // Build metadata does not affect precedence
+    expect(compareSemver('0.3.5+10', '0.3.5+99')).toBe(0);
+
+    // Invalid inputs return 0 safely
+    expect(compareSemver('invalid', '0.3.5')).toBe(0);
+  });
+
+  it('handles nightly versions without prompting downgrades to the same base stable version', () => {
+    expect(isNightlyVersion('0.3.5-nightly+42.abc1234')).toBe(true);
+    expect(isNightlyVersion('v0.3.5-nightly')).toBe(true);
+    expect(isNightlyVersion('0.3.5')).toBe(false);
+    expect(isNightlyVersion('0.3.5-rc.1')).toBe(false);
+
+    expect(hasNewerUpdate('0.3.5', '0.3.5-nightly+42.abc1234')).toBe(false);
+    expect(hasNewerUpdate('0.3.4', '0.3.5-nightly+42.abc1234')).toBe(false);
+    expect(hasNewerUpdate('0.3.6', '0.3.5-nightly+42.abc1234')).toBe(true);
+
+    // Normal versions & malformed inputs
+    expect(hasNewerUpdate('0.3.6', '0.3.5')).toBe(true);
+    expect(hasNewerUpdate('0.3.5', '0.3.5')).toBe(false);
+    expect(hasNewerUpdate('bad', '0.3.5')).toBe(false);
+    expect(hasNewerUpdate('0.3.6', 'bad')).toBe(false);
+  });
+
+  it('formats asset byte sizes cleanly', () => {
+    expect(formatAssetSize(3_955_618)).toBe('3.8 MB');
+    expect(formatAssetSize(916_575)).toBe('0.9 MB');
+    expect(formatAssetSize(51_200)).toBe('50 KB');
+    expect(formatAssetSize(0)).toBeNull();
+    expect(formatAssetSize(null)).toBeNull();
+  });
+});
+
+describe('channel gating & pluggable provider registry', () => {
+  beforeEach(() => {
+    setUpdateConfigOverrideForTests(null);
+    resetUpdateProvidersForTests();
+    resetGitHubProviderStateForTests();
+  });
+
+  afterEach(() => {
+    setUpdateConfigOverrideForTests(null);
+    resetUpdateProvidersForTests();
+    resetGitHubProviderStateForTests();
+  });
+
+  it('disables self-update automatically on playstore, appstore, and VITE_ENABLE_SELF_UPDATE=false', () => {
+    expect(isSelfUpdateEnabled('playstore')).toBe(false);
+    expect(isSelfUpdateEnabled('playstore', 'true')).toBe(false);
+    expect(isSelfUpdateEnabled('appstore')).toBe(false);
+    expect(isSelfUpdateEnabled('appstore', true)).toBe(false);
+
+    expect(isSelfUpdateEnabled('sideload')).toBe(true);
+    expect(isSelfUpdateEnabled('web')).toBe(true);
+    expect(isSelfUpdateEnabled('sideload', 'false')).toBe(false);
+    expect(isSelfUpdateEnabled('sideload', '0')).toBe(false);
+    expect(isSelfUpdateEnabled('web', 'false')).toBe(false);
+  });
+
+  it('resolves default distribution channels from native/web runtime or explicit env flag', () => {
+    expect(resolveDistributionChannel(undefined, true)).toBe('sideload');
+    expect(resolveDistributionChannel(undefined, false)).toBe('web');
+    expect(resolveDistributionChannel('PlayStore', true)).toBe('playstore');
+    expect(resolveDistributionChannel('appstore', true)).toBe('appstore');
+    expect(resolveDistributionChannel('sideload', false)).toBe('sideload');
+    expect(resolveDistributionChannel('unknown-channel', true)).toBe('sideload');
+  });
+
+  it('resolves store channels and disabled builds to noopUpdateProvider with zero network calls', async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    const playProvider = resolveUpdateProvider({ channel: 'playstore' });
+    const appStoreProvider = resolveUpdateProvider({ channel: 'appstore' });
+    const disabledSideload = resolveUpdateProvider({ channel: 'sideload', envFlag: 'false' });
+
+    expect(playProvider).toBe(noopUpdateProvider);
+    expect(appStoreProvider).toBe(noopUpdateProvider);
+    expect(disabledSideload).toBe(noopUpdateProvider);
+    expect(noopUpdateProvider.supportsAutoCheck).toBe(false);
+
+    const r1 = await playProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'android',
+      channel: 'playstore',
+      fetchImpl: fetchSpy,
+    });
+    const r2 = await appStoreProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'ios',
+      channel: 'appstore',
+      fetchImpl: fetchSpy,
+    });
+
+    expect(r1).toBeNull();
+    expect(r2).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('supports registering and resolving pluggable custom providers cleanly', () => {
+    expect(resolveUpdateProvider({ channel: 'sideload' })).toBe(githubReleaseUpdateProvider);
+
+    const futurePlayProvider: UpdateProvider = {
+      id: 'play-in-app-update',
+      supportsAutoCheck: true,
+      async checkForUpdate() {
+        return null;
+      },
+    };
+
+    registerUpdateProvider(futurePlayProvider, { channels: ['playstore'] });
+    expect(resolveUpdateProvider({ channel: 'playstore' })).toBe(futurePlayProvider);
+    // Kill switch still overrides even explicitly registered store providers
+    expect(resolveUpdateProvider({ channel: 'playstore', envFlag: 'false' })).toBe(
+      noopUpdateProvider,
+    );
+
+    unregisterUpdateProvider('play-in-app-update');
+    expect(resolveUpdateProvider({ channel: 'playstore' })).toBe(noopUpdateProvider);
+  });
+});
+
+describe('GitHub Releases & zero-rate-limit static feed providers', () => {
+  beforeEach(() => {
+    resetGitHubProviderStateForTests();
+  });
+
+  it('parses GitHub release payloads and selects platform-appropriate download URLs', async () => {
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse(makeGitHubReleaseJson('0.3.7')),
+    );
+
+    const androidUpdate = await githubReleaseUpdateProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'android',
+      channel: 'sideload',
+      fetchImpl: mockFetch,
+    });
+    expect(androidUpdate).not.toBeNull();
+    expect(androidUpdate?.latestVersion).toBe('0.3.7');
+    expect(androidUpdate?.downloadUrl).toBe(
+      'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-android.apk',
+    );
+    expect(androidUpdate?.downloadLabel).toBe('下載新版 APK');
+    expect(androidUpdate?.assetSizeLabel).toBe('3.8 MB');
+    expect(androidUpdate?.releaseNotes).toContain('Faster hot article loading');
+
+    const iosUpdate = await githubReleaseUpdateProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'ios',
+      channel: 'sideload',
+      fetchImpl: mockFetch,
+    });
+    expect(iosUpdate?.downloadUrl).toBe(
+      'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-ios-unsigned.ipa',
+    );
+    expect(iosUpdate?.downloadLabel).toBe('下載新版 IPA');
+    expect(iosUpdate?.downloadHint).toContain('AltStore');
+    expect(iosUpdate?.assetSizeLabel).toBe('1.5 MB');
+
+    const webUpdate = await githubReleaseUpdateProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'web',
+      channel: 'web',
+      fetchImpl: mockFetch,
+    });
+    expect(webUpdate?.downloadUrl).toBe(
+      'https://github.com/chiehmin/minptt/releases/tag/v0.3.7',
+    );
+    expect(webUpdate?.assetSizeBytes).toBeNull();
+  });
+
+  it('falls back to releaseUrl when platform asset is missing and strips untrusted external URLs', () => {
+    const parsed = parseGitHubReleasePayload({
+      tag_name: 'v0.4.0',
+      html_url: 'https://evil.example.com/phish',
+      assets: [
+        {
+          name: 'minptt-0.4.0-android.apk',
+          size: 12345,
+          browser_download_url: 'https://evil.example.com/malware.apk',
+        },
+        {
+          name: 'minptt-0.4.0-ios-unsigned.ipa',
+          size: 12345,
+          browser_download_url: 'https://evil.example.com/malware.ipa',
+        },
+      ],
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.releaseUrl).toBe('https://github.com/chiehmin/minptt/releases/tag/v0.4.0');
+    expect(parsed?.apkUrl).toBeNull();
+    expect(parsed?.ipaUrl).toBeNull();
+
+    // Draft releases are ignored
+    expect(
+      parseGitHubReleasePayload({ ...makeGitHubReleaseJson('0.4.0'), draft: true }),
+    ).toBeNull();
+  });
+
+  it('transparently fails over to latest-release.json on GitHub 403 rate limit and skips GitHub while rate-limited', async () => {
+    const requestedUrls: string[] = [];
+    const t0 = 1_760_000_000_000;
+    const resetSec = Math.floor((t0 + 20 * 60_000) / 1000);
+
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === GITHUB_LATEST_RELEASE_API) {
+        return new Response('API rate limit exceeded', {
+          status: 403,
+          headers: { 'x-ratelimit-reset': String(resetSec) },
+        });
+      }
+      if (url === LATEST_RELEASE_FEED_URL) {
+        return jsonResponse(makeLatestReleaseFeedJson('0.3.8'));
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const provider = createGitHubReleaseProvider();
+    const first = await provider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'android',
+      channel: 'sideload',
+      fetchImpl: mockFetch,
+      nowMs: t0,
+    });
+
+    expect(first).not.toBeNull();
+    expect(first?.latestVersion).toBe('0.3.8');
+    expect(first?.providerId).toBe('static-feed');
+    expect(first?.downloadUrl).toContain('minptt-0.3.8-android.apk');
+    expect(requestedUrls).toEqual([GITHUB_LATEST_RELEASE_API, LATEST_RELEASE_FEED_URL]);
+    expect(isGitHubApiRateLimited(t0 + 5_000)).toBe(true);
+
+    // During active rate-limit window, goes straight to CDN without hitting GitHub API again
+    requestedUrls.length = 0;
+    const second = await provider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'ios',
+      channel: 'sideload',
+      fetchImpl: mockFetch,
+      nowMs: t0 + 5 * 60_000,
+    });
+    expect(second?.latestVersion).toBe('0.3.8');
+    expect(second?.downloadUrl).toContain('minptt-0.3.8-ios-unsigned.ipa');
+    expect(requestedUrls).toEqual([LATEST_RELEASE_FEED_URL]);
+  });
+
+  it('falls back to altstore-source.json when both GitHub API and latest-release.json fail', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === GITHUB_LATEST_RELEASE_API) {
+        return new Response('Rate limited', { status: 429 });
+      }
+      if (url === LATEST_RELEASE_FEED_URL) {
+        return new Response('Service unavailable', { status: 503 });
+      }
+      if (url === ALTSTORE_SOURCE_FEED_URL) {
+        return jsonResponse(makeAltStoreSourceJson('0.3.9'));
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const iosUpdate = await githubReleaseUpdateProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'ios',
+      channel: 'sideload',
+      fetchImpl: mockFetch,
+    });
+    expect(iosUpdate?.latestVersion).toBe('0.3.9');
+    expect(iosUpdate?.downloadUrl).toContain('minptt-0.3.9-ios-unsigned.ipa');
+    expect(iosUpdate?.releaseNotes).toContain('AltStore');
+    expect(requestedUrls).toEqual([
+      GITHUB_LATEST_RELEASE_API,
+      LATEST_RELEASE_FEED_URL,
+      ALTSTORE_SOURCE_FEED_URL,
+    ]);
+
+    // On Android, altstore-source.json has no APK so it safely falls back to releaseUrl
+    const staticProvider = createStaticFeedProvider();
+    const androidFromAltStore = await staticProvider.checkForUpdate({
+      currentVersion: '0.3.5',
+      platform: 'android',
+      channel: 'sideload',
+      fetchImpl: async (input) => {
+        if (String(input) === ALTSTORE_SOURCE_FEED_URL) {
+          return jsonResponse(makeAltStoreSourceJson('0.3.9'));
+        }
+        throw new TypeError('network down');
+      },
+    });
+    expect(androidFromAltStore?.downloadUrl).toBe(
+      'https://github.com/chiehmin/minptt/releases/tag/v0.3.9',
+    );
+  });
+
+  it('parses static feed payloads directly and guards version-mismatched binary assets', () => {
+    const feed = parseLatestReleaseFeed({
+      ...makeLatestReleaseFeedJson('0.3.8'),
+      apkVersion: '0.3.7', // stale APK from an older tag must not be offered for 0.3.8
+    });
+    expect(feed?.version).toBe('0.3.8');
+    expect(feed?.apkUrl).toBeNull();
+    expect(feed?.ipaUrl).toContain('minptt-0.3.8-ios-unsigned.ipa');
+
+    const alt = parseAltStoreSourceFeed(makeAltStoreSourceJson('0.3.8'));
+    expect(alt?.version).toBe('0.3.8');
+    expect(alt?.ipaUrl).toContain('minptt-0.3.8-ios-unsigned.ipa');
+    expect(alt?.apkUrl).toBeNull();
+  });
+
+  it('does not invoke fallback fetches when aborted by caller signal', async () => {
+    const fallbackSpy = vi.fn<UpdateProvider['checkForUpdate']>(async () => null);
+    const provider = createGitHubReleaseProvider({
+      fallbackProvider: {
+        id: 'spy-fallback',
+        supportsAutoCheck: true,
+        checkForUpdate: fallbackSpy,
+      },
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+
+    const fetchSpy = vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.signal?.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return jsonResponse(makeGitHubReleaseJson('0.3.9'));
+    });
+
+    await expect(
+      provider.checkForUpdate({
+        currentVersion: '0.3.5',
+        platform: 'android',
+        channel: 'sideload',
+        signal: controller.signal,
+        fetchImpl: fetchSpy,
+      }),
+    ).rejects.toThrow();
+
+    expect(fallbackSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () => {
+  let memoryStorage: Storage;
+
+  beforeEach(() => {
+    memoryStorage = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: memoryStorage,
+      configurable: true,
+      writable: true,
+    });
+    clearUpdateStorage();
+    setUpdateConfigOverrideForTests(null);
+    resetUpdateProvidersForTests();
+    resetGitHubProviderStateForTests();
+    resetAppUpdateStateForTests();
+    openExternalUrlMock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearUpdateStorage();
+    setUpdateConfigOverrideForTests(null);
+    resetUpdateProvidersForTests();
+    resetGitHubProviderStateForTests();
+    resetAppUpdateStateForTests();
+  });
+
+  it('makes zero network calls and stays disabled on playstore, appstore, and VITE_ENABLE_SELF_UPDATE=false', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    for (const testCase of [
+      { channel: 'playstore' as const, envFlag: undefined },
+      { channel: 'appstore' as const, envFlag: undefined },
+      { channel: 'sideload' as const, envFlag: 'false' },
+    ]) {
+      setUpdateConfigOverrideForTests({
+        channel: testCase.channel,
+        envFlag: testCase.envFlag,
+        platform: testCase.channel === 'appstore' ? 'ios' : 'android',
+        currentVersion: '0.3.5',
+      });
+
+      const hook = mountHook({ fetchImpl: fetchSpy, startupDelayMs: 500 });
+      expect(hook.current.enabled).toBe(false);
+      expect(hook.current.status).toBe('idle');
+      expect(hook.current.update).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        const res = await hook.current.checkNow();
+        expect(res).toBeNull();
+      });
+
+      hook.unmount();
+    }
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('auto-checks after startup delay, respects 6h cooldown, and avoids double-firing in StrictMode', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_760_000_000_000;
+    const checkSpy = vi.fn<UpdateProvider['checkForUpdate']>(async (ctx) => ({
+      currentVersion: ctx.currentVersion,
+      latestVersion: '0.3.7',
+      releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.3.7',
+      downloadUrl:
+        'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-android.apk',
+      downloadLabel: '下載新版 APK',
+      downloadHint: '點此下載簽章版 APK',
+      assetSizeBytes: 3_955_618,
+      assetSizeLabel: '3.8 MB',
+      releaseNotes: 'Bug fixes',
+      publishedAt: '2026-12-27T03:00:00Z',
+      channel: ctx.channel,
+      providerId: 'mock-provider',
+    }));
+
+    const provider: UpdateProvider = {
+      id: 'mock-provider',
+      supportsAutoCheck: true,
+      checkForUpdate: checkSpy,
+    };
+
+    // Mount inside React.StrictMode to verify zero double-firing
+    const hook1 = mountHook(
+      {
+        channel: 'sideload',
+        platform: 'android',
+        currentVersion: '0.3.5',
+        provider,
+        startupDelayMs: 2_500,
+        cooldownMs: 6 * 60 * 60 * 1000,
+        now: () => nowMs,
+      },
+      true,
+    );
+
+    expect(checkSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_500);
+      await Promise.resolve();
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(hook1.current.status).toBe('available');
+    expect(hook1.current.update?.latestVersion).toBe('0.3.7');
+    expect(getLastCheckedAt()).toBe(nowMs);
+    expect(memoryStorage.getItem(UPDATE_LAST_CHECKED_AT_KEY)).toBe(String(nowMs));
+    hook1.unmount();
+
+    // Re-mount 1 hour later (within 6h cooldown): hydrates cached update with ZERO network calls
+    nowMs += 60 * 60 * 1000;
+    const hook2 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 2_500,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    expect(hook2.current.status).toBe('available');
+    expect(hook2.current.update?.latestVersion).toBe('0.3.7');
+
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+      await Promise.resolve();
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(1); // still throttled by cooldown
+    hook2.unmount();
+
+    // After 7 hours (cooldown expired): auto-check fires again
+    nowMs += 7 * 60 * 60 * 1000;
+    const hook3 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 2_500,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_500);
+      await Promise.resolve();
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(2);
+    hook3.unmount();
+  });
+
+  it('persists per-version dismiss across reloads and automatically re-shows on a newer version', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_760_000_000_000;
+    let remoteVersion = '0.3.7';
+
+    const provider: UpdateProvider = {
+      id: 'versioned-mock',
+      supportsAutoCheck: true,
+      async checkForUpdate(ctx): Promise<UpdateInfo | null> {
+        return {
+          currentVersion: ctx.currentVersion,
+          latestVersion: remoteVersion,
+          releaseUrl: `https://github.com/chiehmin/minptt/releases/tag/v${remoteVersion}`,
+          downloadUrl: `https://github.com/chiehmin/minptt/releases/download/v${remoteVersion}/minptt-${remoteVersion}-android.apk`,
+          downloadLabel: '下載新版 APK',
+          downloadHint: '點此下載簽章版 APK',
+          assetSizeBytes: 3_955_618,
+          assetSizeLabel: '3.8 MB',
+          releaseNotes: '',
+          publishedAt: '2026-12-27T03:00:00Z',
+          channel: ctx.channel,
+          providerId: 'versioned-mock',
+        };
+      },
+    };
+
+    const hook1 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+
+    expect(hook1.current.update?.latestVersion).toBe('0.3.7');
+    expect(hook1.current.dismissed).toBe(false);
+
+    // Dismiss 0.3.7
+    act(() => {
+      hook1.current.dismissUpdate();
+    });
+    expect(hook1.current.dismissed).toBe(true);
+    expect(getDismissedVersion()).toBe('0.3.7');
+    expect(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)).toBe('0.3.7');
+    hook1.unmount();
+
+    // Reload while still on 0.3.7 -> remains dismissed
+    nowMs += 30 * 60 * 1000;
+    const hook2 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+    expect(hook2.current.update?.latestVersion).toBe('0.3.7');
+    expect(hook2.current.dismissed).toBe(true);
+    hook2.unmount();
+
+    // Newer version 0.3.8 ships after cooldown -> banner automatically re-appears!
+    remoteVersion = '0.3.8';
+    nowMs += 7 * 60 * 60 * 1000;
+    const hook3 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+
+    expect(hook3.current.update?.latestVersion).toBe('0.3.8');
+    expect(hook3.current.dismissed).toBe(false);
+    hook3.unmount();
+  });
+
+  it('manual checkNow bypasses cooldown & dismissed flag, handles up-to-date and errors cleanly, and opens downloads safely', async () => {
+    let nowMs = 1_760_000_000_000;
+    let mode: 'update' | 'up-to-date' | 'error' = 'update';
+
+    const checkSpy = vi.fn<UpdateProvider['checkForUpdate']>(async (ctx) => {
+      if (mode === 'error') {
+        throw new Error('Network unreachable');
+      }
+      if (mode === 'up-to-date') {
+        return null;
+      }
+      return {
+        currentVersion: ctx.currentVersion,
+        latestVersion: '0.3.7',
+        releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.3.7',
+        downloadUrl:
+          'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-ios-unsigned.ipa',
+        downloadLabel: '下載新版 IPA',
+        downloadHint: '下載新版 IPA（支援 AltStore / Sideloadly）',
+        assetSizeBytes: 916_575,
+        assetSizeLabel: '0.9 MB',
+        releaseNotes: 'Fixes',
+        publishedAt: '2026-12-27T03:00:00Z',
+        channel: ctx.channel,
+        providerId: 'manual-mock',
+      };
+    });
+
+    const provider: UpdateProvider = {
+      id: 'manual-mock',
+      supportsAutoCheck: true,
+      checkForUpdate: checkSpy,
+    };
+
+    const hook = mountHook({
+      channel: 'sideload',
+      platform: 'ios',
+      currentVersion: '0.3.5',
+      provider,
+      autoCheck: false,
+      cooldownMs: 6 * 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    // First manual check discovers 0.3.7
+    await act(async () => {
+      const info = await hook.current.checkNow();
+      expect(info?.latestVersion).toBe('0.3.7');
+    });
+    expect(hook.current.status).toBe('available');
+    expect(hook.current.dismissed).toBe(false);
+
+    // Dismiss 0.3.7
+    act(() => {
+      hook.current.dismissUpdate();
+    });
+    expect(hook.current.dismissed).toBe(true);
+
+    // Manual checkNow 10 seconds later bypasses 6h cooldown AND re-shows dismissed update!
+    nowMs += 10_000;
+    await act(async () => {
+      await hook.current.checkNow();
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(2);
+    expect(hook.current.dismissed).toBe(false);
+    expect(getDismissedVersion()).toBeNull();
+
+    // openDownload opens direct IPA by default, and releaseUrl with 'release'
+    await act(async () => {
+      await hook.current.openDownload();
+      await hook.current.openDownload('release');
+    });
+    expect(openExternalUrlMock).toHaveBeenNthCalledWith(
+      1,
+      'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-ios-unsigned.ipa',
+    );
+    expect(openExternalUrlMock).toHaveBeenNthCalledWith(
+      2,
+      'https://github.com/chiehmin/minptt/releases/tag/v0.3.7',
+    );
+
+    // Up-to-date response clears update and sets status='up-to-date'
+    mode = 'up-to-date';
+    await act(async () => {
+      const res = await hook.current.checkNow();
+      expect(res).toBeNull();
+    });
+    expect(hook.current.status).toBe('up-to-date');
+    expect(hook.current.update).toBeNull();
+
+    // Error response sets status='error' without rejecting
+    mode = 'error';
+    await act(async () => {
+      const res = await hook.current.checkNow();
+      expect(res).toBeNull();
+    });
+    expect(hook.current.status).toBe('error');
+    expect(hook.current.error).toContain('Network unreachable');
+
+    hook.unmount();
+  });
+
+  it('background auto-check fails silently without surfacing error state and respects error backoff', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_760_000_000_000;
+    const checkSpy = vi.fn<UpdateProvider['checkForUpdate']>(async () => {
+      throw new Error('Offline');
+    });
+
+    const provider: UpdateProvider = {
+      id: 'flaky-mock',
+      supportsAutoCheck: true,
+      checkForUpdate: checkSpy,
+    };
+
+    const hook1 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      errorBackoffMs: 30 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(hook1.current.status).toBe('idle');
+    expect(hook1.current.error).toBeNull();
+    hook1.unmount();
+
+    // 5 minutes later (still within 30m error backoff): auto-check does not spam network
+    nowMs += 5 * 60 * 1000;
+    const hook2 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      errorBackoffMs: 30 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    hook2.unmount();
+  });
+
+  it('auto-clears cached update once the user upgrades to that version', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_760_000_000_000;
+    const provider: UpdateProvider = {
+      id: 'upgrade-mock',
+      supportsAutoCheck: true,
+      async checkForUpdate(ctx) {
+        return {
+          currentVersion: ctx.currentVersion,
+          latestVersion: '0.3.7',
+          releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.3.7',
+          downloadUrl:
+            'https://github.com/chiehmin/minptt/releases/download/v0.3.7/minptt-0.3.7-android.apk',
+          downloadLabel: '下載新版 APK',
+          downloadHint: '點此下載簽章版 APK',
+          assetSizeBytes: 3_955_618,
+          assetSizeLabel: '3.8 MB',
+          releaseNotes: '',
+          publishedAt: '2026-12-27T03:00:00Z',
+          channel: ctx.channel,
+          providerId: 'upgrade-mock',
+        };
+      },
+    };
+
+    const hook1 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      startupDelayMs: 100,
+      now: () => nowMs,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+    expect(hook1.current.update?.latestVersion).toBe('0.3.7');
+    hook1.unmount();
+
+    // User installs 0.3.7 and re-opens within cooldown: cached 0.3.7 must not display
+    nowMs += 60_000;
+    const hook2 = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.7',
+      provider,
+      startupDelayMs: 100,
+      now: () => nowMs,
+    });
+    expect(hook2.current.update).toBeNull();
+    expect(hook2.current.status).toBe('idle');
+    hook2.unmount();
+  });
+
+  it('aborts cleanly on unmount without firing post-unmount state updates', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const pendingRef: { resolve?: (v: UpdateInfo | null) => void } = {};
+
+    const provider: UpdateProvider = {
+      id: 'slow-mock',
+      supportsAutoCheck: true,
+      checkForUpdate: (ctx) => {
+        capturedSignal = ctx.signal;
+        return new Promise((resolve) => {
+          pendingRef.resolve = resolve;
+        });
+      },
+    };
+
+    const hook = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      autoCheck: false,
+    });
+
+    let pendingPromise: Promise<UpdateInfo | null> | null = null;
+    act(() => {
+      pendingPromise = hook.current.checkNow();
+    });
+
+    expect(capturedSignal?.aborted).toBe(false);
+    hook.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    pendingRef.resolve?.(null);
+    await pendingPromise;
+  });
+});

@@ -6,7 +6,7 @@
     <title>MinPtt — 純淨、開源的現代化 PTT App（iOS / Android / Web）</title>
     <meta
       name="description"
-      content="開源、無廣告的現代化 PTT App（iOS IPA / Android APK / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，支援 80 欄 ANSI 計分板看板模式、流暢左右滑動手勢與 Sideloadly／Obtainium 安裝更新。"
+      content="開源、無廣告的現代化 PTT App（iOS IPA / Android APK / Web）。手機、平板與大螢幕自然伸縮，進電梯或切換 Wi-Fi / 5G 也不斷線，支援 80 欄 ANSI 計分板看板模式與流暢手勢。"
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="MinPtt — 純淨、開源的現代化 PTT App" />
@@ -109,6 +109,7 @@
         --emerald: #34d399;
         --cyan: #22d3ee;
         --indigo: #818cf8;
+        --violet: #a78bfa;
         --amber: #fbbf24;
         --rose: #fb7185;
         --code-bg: #0c0c0f;
@@ -126,6 +127,7 @@
         --emerald: #059669;
         --cyan: #0891b2;
         --indigo: #4f46e5;
+        --violet: #7c3aed;
         --amber: #d97706;
         --rose: #e11d48;
         --code-bg: #18181b;
@@ -149,6 +151,21 @@
       }
       a { color: inherit; text-decoration: none; }
       img { max-width: 100%; display: block; }
+      code {
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        font-size: 0.88em;
+        padding: 1px 5px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--text) 8%, transparent);
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      .code pre code,
+      pre code {
+        padding: 0;
+        background: transparent;
+        font-size: inherit;
+      }
       .wrap { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
 
       .glow {
@@ -185,6 +202,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
+        min-height: 44px;
         font-weight: 750;
         letter-spacing: -0.015em;
         font-size: 17px;
@@ -200,8 +218,8 @@
       .nav-links a:hover { color: var(--text); }
       .nav-actions { display: flex; gap: 8px; align-items: center; }
       .icon-btn {
-        height: 38px;
-        min-width: 38px;
+        height: 40px;
+        min-width: 40px;
         padding: 0 12px;
         border-radius: 10px;
         border: 1px solid var(--border);
@@ -215,12 +233,17 @@
         align-items: center;
         justify-content: center;
         gap: 6px;
+        flex-shrink: 0;
+        touch-action: manipulation;
       }
       .icon-btn svg { width: 16px; height: 16px; }
       .icon-btn:hover { background: color-mix(in srgb, var(--card) 75%, var(--text) 8%); }
       [data-theme='light'] .icon-sun { display: none; }
       [data-theme='dark'] .icon-moon { display: none; }
-      @media (max-width: 780px) { .nav-links { display: none; } }
+      @media (max-width: 780px) {
+        .nav-links { display: none; }
+        .icon-btn { height: 44px; min-width: 44px; }
+      }
 
       /* Hero */
       header.hero { position: relative; padding: 72px 0 32px; text-align: center; }
@@ -229,14 +252,17 @@
         display: inline-flex;
         align-items: center;
         gap: 8px;
+        max-width: 100%;
         padding: 6px 14px;
         border-radius: 999px;
         border: 1px solid var(--border);
         background: var(--card);
         color: var(--muted);
         font-size: 13px;
+        line-height: 1.4;
       }
       .pill .dot {
+        flex: none;
         width: 7px;
         height: 7px;
         border-radius: 50%;
@@ -246,7 +272,7 @@
       h1 {
         margin: 22px auto 0;
         max-width: 840px;
-        font-size: clamp(36px, 6vw, 64px);
+        font-size: clamp(32px, 6vw, 64px);
         line-height: 1.14;
         letter-spacing: -0.02em;
         font-weight: 800;
@@ -275,17 +301,20 @@
         align-items: center;
         justify-content: center;
         gap: 8px;
-        height: 46px;
-        padding: 0 22px;
+        min-height: 46px;
+        padding: 10px 22px;
         border-radius: 14px;
         font-weight: 650;
         font-size: 15px;
+        line-height: 1.3;
+        text-align: center;
         border: 1px solid transparent;
         cursor: pointer;
+        touch-action: manipulation;
         transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s;
       }
       .btn:hover { transform: translateY(-1px); }
-      .btn svg { width: 18px; height: 18px; }
+      .btn svg { width: 18px; height: 18px; flex: none; }
       .btn-primary {
         background: linear-gradient(135deg, #34d399, #22d3ee);
         color: #052e2b;
@@ -297,8 +326,11 @@
         color: #ffffff;
         box-shadow: 0 8px 22px -10px rgba(139, 92, 246, 0.55);
       }
-      .btn-sm { min-height: 40px; height: auto; padding: 8px 16px; border-radius: 12px; font-size: 14px; }
-      .btn-xs { min-height: 36px; height: auto; padding: 6px 12px; border-radius: 10px; font-size: 13px; }
+      .btn-sm { min-height: 44px; padding: 10px 18px; border-radius: 12px; font-size: 14px; }
+      .btn-xs { min-height: 40px; padding: 8px 14px; border-radius: 10px; font-size: 13px; }
+      @media (max-width: 760px) {
+        .btn-xs { min-height: 44px; padding: 10px 14px; }
+      }
       .hero-note { margin: 14px 0 0; font-size: 13px; color: var(--faint); }
 
       /* Hero Showcase Stage */
@@ -330,6 +362,10 @@
       .browser .bar i:nth-child(3) { background: #22c55e; }
       .browser .bar-url {
         margin-left: 10px;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: 12px;
         color: var(--faint);
         font-family: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -373,21 +409,29 @@
         padding-top: 14px;
         background: #0b0f17;
       }
+      @media (max-width: 1040px) {
+        .phone { right: 8px; bottom: -24px; }
+      }
       @media (max-width: 760px) {
-        header.hero { padding: 48px 0 20px; }
-        .showcase { margin-top: 32px; padding-bottom: 16px; }
-        .phone { width: 108px; right: 4px; bottom: -18px; border-radius: 20px; padding: 4px; }
+        header.hero { padding: 42px 0 18px; }
+        .showcase { margin-top: 30px; padding-bottom: 18px; }
+        .phone { width: 106px; right: 6px; bottom: -18px; border-radius: 20px; padding: 4px; }
         .phone .screen { border-radius: 16px; }
         .phone .island { width: 32px; height: 7px; top: 4px; }
       }
       @media (max-width: 600px) {
         .wrap { width: calc(100% - 32px); }
-        .hero .cta { display: grid; grid-template-columns: 1fr; }
-        .hero .cta .btn { width: 100%; }
+        .hero .cta,
+        .final .cta { display: grid; grid-template-columns: 1fr; }
+        .hero .cta .btn,
+        .final .cta .btn { width: 100%; }
       }
 
       /* Sections */
       section { padding: 92px 0 0; position: relative; z-index: 1; }
+      @media (max-width: 760px) {
+        section { padding: 64px 0 0; }
+      }
       section[id], #android-download, #altstore-source, #sideloadly, #nightly-channel, #docker-deploy {
         scroll-margin-top: 90px;
       }
@@ -501,6 +545,10 @@
         padding: 24px;
         transition: transform 0.2s ease, border-color 0.2s ease;
       }
+      @media (max-width: 600px) {
+        .feat { padding: 20px; }
+        .everyday-box { padding: 18px 16px; }
+      }
       .feat:hover {
         transform: translateY(-3px);
         border-color: color-mix(in srgb, var(--c, var(--emerald)) 45%, transparent);
@@ -575,17 +623,30 @@
         gap: 18px;
         align-items: start;
       }
+      .gallery-hint {
+        display: none;
+        margin: 12px 0 0;
+        text-align: center;
+        font-size: 12.5px;
+        color: var(--faint);
+      }
       @media (max-width: 960px) { .gallery { grid-template-columns: repeat(2, 1fr); } }
       @media (max-width: 760px) {
         .gallery {
+          margin-top: 28px;
+          margin-inline: -16px;
+          padding: 4px 16px 12px;
           display: flex;
           overflow-x: auto;
           scroll-snap-type: x mandatory;
+          scroll-padding-inline: 16px;
           gap: 14px;
-          padding-bottom: 8px;
+          scrollbar-width: none;
           -webkit-overflow-scrolling: touch;
         }
-        .gallery figure { flex: 0 0 74%; scroll-snap-align: center; }
+        .gallery::-webkit-scrollbar { display: none; }
+        .gallery figure { flex: 0 0 72%; scroll-snap-align: start; }
+        .gallery-hint { display: block; }
       }
       .gallery figure { margin: 0; }
       .gallery .frame {
@@ -610,7 +671,7 @@
       .platform-grid {
         margin-top: 32px;
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 18px;
         align-items: stretch;
       }
@@ -623,9 +684,13 @@
         background: var(--card);
         display: flex;
         flex-direction: column;
-        justify-content: space-between;
-        gap: 18px;
+        height: 100%;
         min-width: 0;
+      }
+      .platform-body {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
       }
       .platform-card.android {
         border-color: rgba(16, 185, 129, 0.32);
@@ -634,6 +699,9 @@
       .platform-card.ios {
         border-color: rgba(34, 211, 238, 0.32);
         background: radial-gradient(380px 180px at 100% 0%, rgba(34, 211, 238, 0.14), transparent 72%), var(--card);
+      }
+      [data-theme='light'] .platform-card.ios {
+        border-color: rgba(8, 145, 178, 0.3);
       }
       .platform-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
       .platform-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 20px; font-weight: 750; }
@@ -655,7 +723,7 @@
         background: rgba(34, 211, 238, 0.12);
         border-color: rgba(34, 211, 238, 0.28);
       }
-      .platform-desc { margin: 12px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.65; }
+      .platform-desc { margin: 14px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.65; }
       .mini-steps { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; color: var(--muted); }
       .mini-steps li { display: flex; gap: 8px; align-items: flex-start; }
       .mini-steps li > span:not(.n) { min-width: 0; flex: 1; }
@@ -667,11 +735,7 @@
       }
       .mini-steps a:hover { color: var(--text); }
       .mini-steps code {
-        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
         font-size: 12px;
-        padding: 1px 5px;
-        border-radius: 6px;
-        background: color-mix(in srgb, var(--text) 8%, transparent);
         word-break: break-all;
       }
       .mini-steps .n {
@@ -709,9 +773,11 @@
         font: inherit;
         font-size: 13px;
         font-weight: 650;
-        padding: 7px 10px;
+        min-height: 44px;
+        padding: 8px 10px;
         border-radius: 9px;
         cursor: pointer;
+        touch-action: manipulation;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -738,23 +804,28 @@
       .ios-panel {
         display: flex;
         flex-direction: column;
-        justify-content: space-between;
-        gap: 18px;
-        flex: 1;
+        flex: 1 1 auto;
       }
-      .ios-panel[hidden] { display: none; }
-      @media (max-width: 420px) {
-        .ios-tab { padding: 7px 6px; font-size: 12px; gap: 4px; }
-        .tab-badge { font-size: 10px; padding: 2px 5px; }
+      .ios-panel[hidden] { display: none !important; }
+      .platform-btns {
+        margin-top: auto;
+        padding-top: 22px;
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        align-items: center;
       }
-      .platform-actions { display: flex; flex-direction: column; gap: 10px; }
-      .platform-btns { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
       .platform-foot {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+        min-height: 36px;
         font-size: 12.5px;
+        line-height: 1.5;
         color: var(--faint);
         display: flex;
         flex-wrap: wrap;
-        gap: 6px 12px;
+        gap: 4px 10px;
         align-items: center;
       }
       .platform-foot a,
@@ -764,12 +835,27 @@
         text-underline-offset: 3px;
         background: none;
         border: 0;
-        padding: 0;
+        padding: 4px 0;
         font: inherit;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        touch-action: manipulation;
       }
       .platform-foot a:hover,
       .platform-foot .foot-btn:hover { color: var(--text); }
+      @media (max-width: 600px) {
+        .platform-card { padding: 20px 18px; }
+        .platform-btns { display: grid; grid-template-columns: 1fr; }
+        .platform-btns .btn { width: 100%; }
+        .platform-foot { gap: 0 8px; }
+        .platform-foot a,
+        .platform-foot .foot-btn { min-height: 44px; padding: 8px 2px; }
+      }
+      @media (max-width: 420px) {
+        .ios-tab { padding: 8px 6px; font-size: 12.5px; gap: 4px; }
+        .tab-badge { font-size: 10px; padding: 2px 5px; }
+      }
 
       /* Nightly Box */
       details.nightly-box {
@@ -817,10 +903,10 @@
         padding-top: 16px;
         border-top: 1px solid var(--border);
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 14px;
       }
-      @media (max-width: 900px) { .nightly-grid { grid-template-columns: 1fr; } }
+      @media (max-width: 760px) { .nightly-grid { grid-template-columns: 1fr; } }
       .nightly-col {
         border: 1px solid var(--border);
         background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
@@ -843,8 +929,10 @@
         padding: 18px 22px;
       }
       .selfhost-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-      .selfhost-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; }
+      .selfhost-head h3 { margin: 0; font-size: 15.5px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
       .selfhost-pill {
+        flex: none;
+        white-space: nowrap;
         font-size: 11px;
         font-weight: 600;
         color: var(--cyan);
@@ -854,10 +942,30 @@
         padding: 2px 8px;
       }
       .selfhost-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
-      details.selfhost-details { margin-top: 10px; }
-      details.selfhost-details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); }
+      details.selfhost-details { margin-top: 8px; }
+      details.selfhost-details summary {
+        cursor: pointer;
+        list-style: none;
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--muted);
+        touch-action: manipulation;
+      }
+      details.selfhost-details summary::-webkit-details-marker { display: none; }
+      details.selfhost-details summary::before {
+        content: '▸';
+        font-size: 12px;
+        color: var(--cyan);
+        transition: transform 0.15s ease;
+      }
+      details.selfhost-details[open] summary::before { transform: rotate(90deg); }
+      details.selfhost-details summary:hover { color: var(--text); }
       .code {
-        margin-top: 12px;
+        margin-top: 10px;
         border-radius: 14px;
         background: var(--code-bg);
         border: 1px solid rgba(255, 255, 255, 0.08);
@@ -867,7 +975,7 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 9px 14px;
+        padding: 8px 14px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         color: #a1a1aa;
         font-size: 12px;
@@ -878,10 +986,15 @@
         background: rgba(255, 255, 255, 0.06);
         color: #e4e4e7;
         border-radius: 8px;
-        padding: 4px 10px;
+        min-height: 36px;
+        padding: 6px 12px;
         font: inherit;
         font-size: 12px;
         cursor: pointer;
+        touch-action: manipulation;
+      }
+      @media (max-width: 760px) {
+        .copy { min-height: 44px; padding: 8px 14px; }
       }
       .code pre {
         margin: 0;
@@ -899,23 +1012,31 @@
         border: 1px solid var(--border);
         border-radius: 16px;
         background: var(--card);
-        padding: 16px 20px;
+        overflow: hidden;
       }
       details.faq-item[open] { border-color: rgba(52, 211, 153, 0.38); }
       details.faq-item summary {
         cursor: pointer;
         list-style: none;
+        min-height: 54px;
+        padding: 16px 20px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
         font-size: 15.5px;
         font-weight: 600;
+        line-height: 1.45;
+        touch-action: manipulation;
       }
       details.faq-item summary::-webkit-details-marker { display: none; }
-      details.faq-item summary::after { content: '+'; font-size: 18px; color: var(--muted); }
+      details.faq-item summary::after { content: '+'; flex: none; font-size: 19px; line-height: 1; color: var(--muted); }
       details.faq-item[open] summary::after { content: '−'; color: var(--emerald); }
-      details.faq-item p { margin: 12px 0 2px; font-size: 14px; line-height: 1.7; color: var(--muted); }
+      details.faq-item p { margin: 0; padding: 0 20px 18px; font-size: 14.5px; line-height: 1.75; color: var(--muted); }
+      @media (max-width: 600px) {
+        details.faq-item summary { padding: 14px 16px; font-size: 15px; }
+        details.faq-item p { padding: 0 16px 16px; font-size: 14px; }
+      }
 
       /* Final CTA & Footer */
       .final {
@@ -933,13 +1054,21 @@
         border-top: 1px solid var(--border);
         display: flex;
         justify-content: space-between;
+        align-items: center;
         flex-wrap: wrap;
         gap: 14px;
         font-size: 13.5px;
         color: var(--faint);
       }
-      .footer-links { display: flex; gap: 18px; flex-wrap: wrap; }
+      .footer-links { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+      .footer-links a { display: inline-flex; align-items: center; }
       .footer-links a:hover { color: var(--text); }
+      @media (max-width: 760px) {
+        .final { margin-top: 64px; padding: 36px 20px; border-radius: 22px; }
+        footer { margin-top: 48px; padding: 24px 0 40px; }
+        .footer-links { gap: 4px 16px; }
+        .footer-links a { min-height: 44px; padding: 6px 0; }
+      }
     </style>
   </head>
   <body>
@@ -958,6 +1087,7 @@
           <a href="#features"><span lang="zh-TW">功能亮點</span><span lang="en">Features</span></a>
           <a href="#direct-engine"><span lang="zh-TW">不斷線架構</span><span lang="en">Reliability</span></a>
           <a href="#preview"><span lang="zh-TW">介面預覽</span><span lang="en">Preview</span></a>
+          <a href="./demo/" data-umami-event="minptt-nav-demo"><span lang="zh-TW">線上試用</span><span lang="en">Live Demo</span></a>
           <a href="#download"><span lang="zh-TW">下載安裝</span><span lang="en">Download</span></a>
           <a href="#faq">FAQ</a>
         </div>
@@ -1006,9 +1136,10 @@
             <span lang="zh-TW">下載 Android / iOS App</span>
             <span lang="en">Download Android / iOS</span>
           </a>
-          <a class="btn btn-ghost" href="#sideloadly" data-umami-event="minptt-hero-sources">
-            <span lang="zh-TW">iOS Sideloadly / AltStore</span>
-            <span lang="en">iOS Sideloadly / AltStore</span>
+          <a class="btn btn-ghost" href="./demo/" data-umami-event="minptt-hero-demo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <span lang="zh-TW">免安裝線上試用</span>
+            <span lang="en">Try Live Demo</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">
             <span lang="zh-TW">技術與協議 Wiki</span>
@@ -1017,8 +1148,8 @@
         </div>
 
         <p class="hero-note">
-          <span lang="zh-TW">支援 Android 7.0+、iOS / iPadOS 15.0+（免付費開發者帳號，支援 Sideloadly / AltStore）與桌面／平板 Web PWA</span>
-          <span lang="en">Supports Android 7.0+, iOS / iPadOS 15.0+ (free Apple ID via Sideloadly / AltStore), and Desktop/Tablet PWA</span>
+          <span lang="zh-TW">線上試用採每日 GitHub Actions 自動更新的真實 PTT 靜態快照，免安裝即可體驗介面、左右滑動與 80 欄 NBA 看板模式（登入、推文、發文與站內信請下載 App）</span>
+          <span lang="en">Live Demo runs on a daily GitHub Actions PTT snapshot — try the UI, swipe tabs &amp; 80-col NBA Board Mode with zero install (download the App for login, pushes, posting &amp; mail)</span>
         </p>
       </div>
 
@@ -1029,7 +1160,7 @@
             <div class="browser">
               <div class="bar">
                 <i></i><i></i><i></i>
-                <span class="bar-url">MinPtt · 三欄桌面 / 平板雙欄 / 手機單欄</span>
+                <span class="bar-url"><span lang="zh-TW">MinPtt · 三欄桌面 / 平板雙欄 / 手機單欄</span><span lang="en">MinPtt · Desktop 3-Pane / Tablet 2-Pane / Phone</span></span>
               </div>
               <div class="shot">
                 <picture>
@@ -1074,10 +1205,10 @@
       <div class="wrap">
         <div class="center">
           <div class="eyebrow"><span lang="zh-TW">為什麼選 MinPtt</span><span lang="en">What Sets MinPtt Apart</span></div>
-          <h2><span lang="zh-TW">真正有感的 4 個核心體驗</span><span lang="en">Four things you notice immediately</span></h2>
+          <h2><span lang="zh-TW">真正有感的 6 個核心體驗</span><span lang="en">Six things you notice immediately</span></h2>
         </div>
 
-        <div class="grid grid-2">
+        <div class="grid">
           <div class="feat" style="--c:var(--emerald)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
             <h3><span lang="zh-TW">100% 開源、零廣告與商業追蹤</span><span lang="en">100% Open Source &amp; Ad-Free</span></h3>
@@ -1087,19 +1218,31 @@
           <div class="feat" style="--c:var(--cyan)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
             <h3><span lang="zh-TW">進電梯、切 Wi-Fi / 5G 也不斷線</span><span lang="en">Never Drops in Elevators or Wi-Fi ↔ 5G</span></h3>
-            <p><span lang="zh-TW">閱讀與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；互動操作才按需啟用 BBS 連線並於背景靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions reconnect silently without kicking desktop logins.</span></p>
+            <p><span lang="zh-TW">閱讀與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；互動操作按需啟用 BBS 連線並靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions reconnect silently without kicking desktop logins.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--indigo)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg></div>
+            <h3><span lang="zh-TW">手機、平板與大螢幕自然伸縮</span><span lang="en">Fluid Phone, Tablet &amp; Large-Screen Layout</span></h3>
+            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：iPhone / Android 單手俐落瀏覽、iPad / 平板自動展開雙欄閱讀、桌面與大螢幕自然伸縮三欄，直拿橫拿或拉動視窗都自然順眼。</span><span lang="en">One responsive interface adapts naturally to every display: one-handed flow on iPhone &amp; Android, automatic 2-pane reading on iPad &amp; tablets, and a 3-pane workspace on desktops and large screens.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg></div>
-            <h3><span lang="zh-TW">80 欄 ANSI 看板模式（Boxscore 不折行）</span><span lang="en">80-Col ANSI Board Mode (No Wrapped Boxscores)</span></h3>
-            <p><span lang="zh-TW">自動偵測 NBA 計分板、賽程表與 ANSI 色塊畫，一鍵切換 80 欄原色全寬檢視；手機橫向比例完整呈現、絕不亂折行也不裁切。</span><span lang="en">Auto-detects NBA boxscores, schedules, and ANSI art for one-tap 80-column full-width rendering with authentic colors and zero awkward line wrapping on mobile.</span></p>
+            <h3><span lang="zh-TW">自動偵測 80 欄 ANSI 看板模式</span><span lang="en">Auto-Detected 80-Col ANSI Board Mode</span></h3>
+            <p><span lang="zh-TW">自動偵測 ANSI 色塊／繪圖、製表框線與寬版多欄數據表（並避開簽名檔誤判），點開 NBA Boxscore 或賽程戰績文即自動切換 80 欄原色零折行檢視，亦可隨時一鍵切回純淨閱讀。</span><span lang="en">Automatically detects ANSI color art, box-drawing tables, and wide multi-column stats (ignoring signature blocks) — opening NBA boxscores or standings switches straight to zero-wrap 80-column mode, with one-tap toggle back to clean reading.</span></p>
           </div>
 
-          <div class="feat" style="--c:var(--indigo)">
+          <div class="feat" style="--c:var(--violet)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></div>
-            <h3><span lang="zh-TW">Mobile-First 原生手勢與三主題</span><span lang="en">Mobile-First Gestures &amp; 3 Themes</span></h3>
-            <p><span lang="zh-TW">左右滑動流暢切換分頁（熱門／看板）、下拉自動同步最愛、右滑返回、長按快捷選單與 iOS 動態字級；深邃暗黑、純黑 OLED 與 WCAG 高對比淺色隨心切換。</span><span lang="en">Swipe left/right across tabs, pull-to-refresh auto-synced favorites, swipe-right back, long-press shortcuts, iOS Dynamic Type, and Dark / OLED / High-Contrast Light themes.</span></p>
+            <h3><span lang="zh-TW">Mobile-First 原生手勢體驗</span><span lang="en">Mobile-First Native Gestures</span></h3>
+            <p><span lang="zh-TW">左右滑動流暢切換分頁（熱門／看板）、下拉自動同步 PTT 我的最愛、右滑返回文章列表與長按快捷選單，單手操作滑順跟手。</span><span lang="en">Swipe left/right across Hot &amp; Board tabs, pull-to-refresh auto-synced PTT favorites, swipe-right back, and long-press shortcuts — tuned for effortless one-handed reading.</span></p>
+          </div>
+
+          <div class="feat" style="--c:var(--rose)">
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" fill-opacity="0.22"/><path d="M12 3v18"/></svg></div>
+            <h3><span lang="zh-TW">三主題與舒適動態字級排版</span><span lang="en">3 Themes &amp; Dynamic Typography</span></h3>
+            <p><span lang="zh-TW">深邃暗黑、純黑 OLED 與 WCAG 高對比淺色三主題隨心切換，支援 iOS 動態字級、文章圖片自動預覽與集中相冊燈箱，白天黑夜久讀都舒適。</span><span lang="en">Switch cleanly between Deep Dark, Pure Black OLED, and WCAG High-Contrast Light themes, complete with iOS Dynamic Type, inline image previews, and a unified photo lightbox.</span></p>
           </div>
         </div>
 
@@ -1153,8 +1296,8 @@
 
           <div class="term-preview" style="background:#f4f6fa;">
             <div class="term-bar" style="background:#ffffff;color:#475569;border-bottom:1px solid rgba(15,23,42,0.1);">
-              <span>MinPtt · 日間高對比淺色三欄</span>
-              <span style="color:#047857">● Auto-Reconnect</span>
+              <span><span lang="zh-TW">MinPtt · 日間高對比淺色三欄</span><span lang="en">MinPtt · High-Contrast Light 3-Pane</span></span>
+              <span style="color:#047857;flex:none;">● Auto-Reconnect</span>
             </div>
             <picture>
               <source srcset="./screenshots/desktop-light.webp" type="image/webp" />
@@ -1223,6 +1366,10 @@
             <figcaption><span lang="zh-TW">日間高對比淺色閱讀與推文</span><span lang="en">High-Contrast Light Reader</span></figcaption>
           </figure>
         </div>
+        <p class="gallery-hint">
+          <span lang="zh-TW">← 左右滑動瀏覽更多畫面 →</span>
+          <span lang="en">← Swipe to browse more screens →</span>
+        </p>
       </div>
     </section>
 
@@ -1231,17 +1378,17 @@
       <div class="wrap">
         <div class="center">
           <div class="eyebrow"><span lang="zh-TW">下載與自動更新</span><span lang="en">Install &amp; Auto-Updates</span></div>
-          <h2><span lang="zh-TW">選擇你的裝置，30 秒開始滑 PTT</span><span lang="en">Install on your device in 30 seconds</span></h2>
+          <h2><span lang="zh-TW">選擇你的裝置，下載安裝 MinPtt</span><span lang="en">Choose your platform and get started</span></h2>
           <p class="sub">
-            <span lang="zh-TW">Android 與 iOS 皆由 GitHub Actions 公開自動編譯；Android 推薦 Obtainium 自動更新，iOS 推薦使用 Sideloadly（亦支援 AltStore / SideStore）。</span>
-            <span lang="en">Both APK and unsigned ARM64 IPA are built transparently via GitHub Actions — Obtainium on Android, and Sideloadly (recommended) or AltStore / SideStore on iOS.</span>
+            <span lang="zh-TW">目前處於早期 Alpha 階段，Android 與 iOS 皆由 GitHub Actions 公開自動編譯；Android 推薦 Obtainium 自動更新，iOS 現階段提供 Sideloadly／AltStore 側載試用（未來視反饋與穩定度規劃上架商店）。</span>
+            <span lang="en">MinPtt is currently in early Alpha with transparent GitHub Actions builds — Obtainium on Android, and early-access iOS sideloading via Sideloadly or AltStore (App Store &amp; Google Play planned as feedback and stability mature).</span>
           </p>
         </div>
 
         <div class="platform-grid">
           <!-- Android Card -->
           <div id="android-download" class="platform-card android">
-            <div>
+            <div class="platform-body">
               <div class="platform-head">
                 <h3 class="platform-title">
                   <span class="platform-icon">
@@ -1261,58 +1408,54 @@
                 <li><span class="n">3</span><span lang="zh-TW">開啟即可登入滑 PTT，登入後自動同步我的最愛</span><span lang="en">Open and sign in — your PTT favorites sync automatically</span></li>
               </ol>
             </div>
-            <div class="platform-actions">
-              <div class="platform-btns">
-                <a class="btn btn-primary btn-sm" data-umami-event="minptt-obtainium-stable" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
-                  <span lang="zh-TW">一鍵加入 Obtainium</span><span lang="en">Add to Obtainium</span>
-                </a>
-                <a class="btn btn-ghost btn-sm" data-umami-event="minptt-download-apk" href="__LATEST_APK_URL__">
-                  <span lang="zh-TW">直接下載 APK</span><span lang="en">Download APK</span>
-                </a>
-              </div>
-              <div class="platform-foot">
-                <button type="button" class="foot-btn" data-umami-event="minptt-copy-obtainium-stable" data-copy="https://cmwang.dev/minptt/obtainium-stable.json">
-                  <span lang="zh-TW">複製 Obtainium JSON 網址</span><span lang="en">Copy Obtainium JSON URL</span>
-                </button>
-                <span>·</span>
-                <a href="https://cmwang.dev/minptt/obtainium-stable.json" target="_blank" rel="noopener">obtainium-stable.json</a>
-                <span>·</span>
-                <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">Releases</a>
-              </div>
+            <div class="platform-btns">
+              <a class="btn btn-primary btn-sm" data-umami-event="minptt-obtainium-stable" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">
+                <span lang="zh-TW">一鍵加入 Obtainium</span><span lang="en">Add to Obtainium</span>
+              </a>
+              <a class="btn btn-ghost btn-sm" data-umami-event="minptt-download-apk" href="__LATEST_APK_URL__">
+                <span lang="zh-TW">直接下載 APK</span><span lang="en">Download APK</span>
+              </a>
+            </div>
+            <div class="platform-foot">
+              <button type="button" class="foot-btn" data-umami-event="minptt-copy-obtainium-stable" data-copy="https://cmwang.dev/minptt/obtainium-stable.json">
+                <span lang="zh-TW">複製 Obtainium JSON</span><span lang="en">Copy Obtainium JSON</span>
+              </button>
+              <span>·</span>
+              <a href="https://cmwang.dev/minptt/obtainium-stable.json" target="_blank" rel="noopener">JSON</a>
+              <span>·</span>
+              <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">Releases</a>
             </div>
           </div>
 
           <!-- iOS / Sideloadly & AltStore Card -->
           <div id="altstore-source" class="platform-card ios">
             <span id="sideloadly" style="position:absolute;top:0;left:0;" aria-hidden="true"></span>
-            <div>
-              <div class="platform-head">
-                <h3 class="platform-title">
-                  <span class="platform-icon">
-                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.67-.81 1.12-1.94.99-3.08-.96.04-2.13.64-2.82 1.45-.61.7-.115 1.85-1 2.96 1.07.08 2.16-.52 2.83-1.33Z"/></svg>
-                  </span>
-                  <span>iOS / iPadOS</span>
-                </h3>
-                <span class="ver-pill">__LATEST_IPA_VERSION__</span>
-              </div>
+            <div class="platform-head">
+              <h3 class="platform-title">
+                <span class="platform-icon">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.67-.81 1.12-1.94.99-3.08-.96.04-2.13.64-2.82 1.45-.61.7-.115 1.85-1 2.96 1.07.08 2.16-.52 2.83-1.33Z"/></svg>
+                </span>
+                <span>iOS / iPadOS</span>
+              </h3>
+              <span class="ver-pill">__LATEST_IPA_VERSION__</span>
+            </div>
 
-              <div class="ios-tabs" role="tablist" aria-label="iOS Sideload Method">
-                <button type="button" class="ios-tab is-active" role="tab" id="tab-sideloadly" aria-selected="true" aria-controls="panel-sideloadly" data-ios-tab="sideloadly">
-                  <span>Sideloadly</span>
-                  <span class="tab-badge"><span lang="zh-TW">推薦</span><span lang="en">Recommended</span></span>
-                </button>
-                <button type="button" class="ios-tab" role="tab" id="tab-altstore" aria-selected="false" aria-controls="panel-altstore" data-ios-tab="altstore">
-                  <span>AltStore / SideStore</span>
-                </button>
-              </div>
+            <div class="ios-tabs" role="tablist" aria-label="iOS Sideload Method">
+              <button type="button" class="ios-tab is-active" role="tab" id="tab-sideloadly" aria-selected="true" aria-controls="panel-sideloadly" data-ios-tab="sideloadly">
+                <span>Sideloadly</span>
+                <span class="tab-badge"><span lang="zh-TW">推薦</span><span lang="en">Recommended</span></span>
+              </button>
+              <button type="button" class="ios-tab" role="tab" id="tab-altstore" aria-selected="false" aria-controls="panel-altstore" data-ios-tab="altstore">
+                <span>AltStore / SideStore</span>
+              </button>
             </div>
 
             <!-- Sideloadly Panel (Default) -->
             <div class="ios-panel" role="tabpanel" id="panel-sideloadly" aria-labelledby="tab-sideloadly" data-ios-panel="sideloadly">
-              <div>
-                <p class="platform-desc" style="margin-top:0;">
-                  <span lang="zh-TW">未簽章 ARM64 <code>.ipa</code>（iOS 15.0+），免付費開發者帳號、免架設 AltServer，支援 Windows / macOS；若近期 AltStore 異常建議優先使用。</span>
-                  <span lang="en">Unsigned ARM64 <code>.ipa</code> (iOS 15.0+) with a free Apple ID. No AltServer needed on Windows / macOS — recommended when AltStore has issues.</span>
+              <div class="platform-body">
+                <p class="platform-desc">
+                  <span lang="zh-TW">早期 Alpha 側載試用版（未簽章 ARM64 <code>.ipa</code>，iOS 15.0+）；使用免費 Apple ID 需每 7 天續簽，免架設 AltServer，支援 Windows / macOS。</span>
+                  <span lang="en">Early Alpha sideload build (unsigned ARM64 <code>.ipa</code>, iOS 15.0+); free Apple IDs require 7-day re-signing. Works on Windows / macOS with no AltServer needed.</span>
                 </p>
                 <ol class="mini-steps">
                   <li>
@@ -1349,10 +1492,10 @@
 
             <!-- AltStore / SideStore Panel -->
             <div class="ios-panel" role="tabpanel" id="panel-altstore" aria-labelledby="tab-altstore" data-ios-panel="altstore" hidden>
-              <div>
-                <p class="platform-desc" style="margin-top:0;">
-                  <span lang="zh-TW">透過 <strong>AltStore / SideStore</strong> 訂閱官方軟體源即可 Wi-Fi 自動續簽與一鍵更新（亦支援 LiveContainer 匯入 <code>.ipa</code>）。</span>
-                  <span lang="en">Subscribe via <strong>AltStore / SideStore</strong> for one-tap updates and Wi-Fi refreshes with a free Apple ID (also works with LiveContainer).</span>
+              <div class="platform-body">
+                <p class="platform-desc">
+                  <span lang="zh-TW">透過 <strong>AltStore / SideStore</strong> 訂閱官方軟體源即可於同區網 Wi-Fi 續簽與更新（亦支援 LiveContainer 匯入 <code>.ipa</code>）。</span>
+                  <span lang="en">Subscribe via <strong>AltStore / SideStore</strong> for one-tap updates and same-network Wi-Fi refreshes with a free Apple ID (also works with LiveContainer).</span>
                 </p>
                 <ol class="mini-steps">
                   <li>
@@ -1384,7 +1527,7 @@
 
             <div class="platform-foot">
               <button type="button" class="foot-btn" data-umami-event="minptt-copy-altstore-stable" data-copy="https://cmwang.dev/minptt/altstore-source.json">
-                <span lang="zh-TW">複製 AltStore 軟體源網址</span><span lang="en">Copy AltStore Source URL</span>
+                <span lang="zh-TW">複製 AltStore 軟體源</span><span lang="en">Copy AltStore Source</span>
               </button>
               <span>·</span>
               <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">Releases</a>
@@ -1435,6 +1578,17 @@
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
                 <a class="btn btn-violet btn-xs" data-umami-event="minptt-altstore-nightly" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">AltStore Nightly</a>
                 <button type="button" class="btn btn-ghost btn-xs" data-umami-event="minptt-copy-altstore-nightly" data-copy="https://cmwang.dev/minptt/altstore-nightly-source.json"><span lang="zh-TW">複製網址</span><span lang="en">Copy URL</span></button>
+              </div>
+            </div>
+
+            <div class="nightly-col">
+              <div>
+                <h3><span lang="zh-TW">網頁版 Nightly Demo</span><span lang="en">Web Demo Nightly</span></h3>
+                <p><span lang="zh-TW">每日透過 GitHub Actions 自動更新真實 PTT 靜態快照，免安裝即可搶先檢驗 main 最新介面、左右滑動與 80 欄 NBA 看板模式（登入推文請下載 App）。</span><span lang="en">Powered by a daily GitHub Actions real PTT snapshot — preview the latest main UI, swipe gestures &amp; 80-col NBA Board Mode right in your browser (login &amp; pushes require the App).</span></p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <a class="btn btn-violet btn-xs" data-umami-event="minptt-demo-nightly" href="./demo/nightly/"><span lang="zh-TW">開啟 Nightly Demo</span><span lang="en">Open Nightly Demo</span></a>
+                <a class="btn btn-ghost btn-xs" data-umami-event="minptt-demo-stable-from-nightly" href="./demo/"><span lang="zh-TW">正式版 Demo</span><span lang="en">Stable Demo</span></a>
               </div>
             </div>
 
@@ -1500,8 +1654,8 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
             <p><span lang="zh-TW">完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。</span><span lang="en">Yes. MinPtt is 100% open source and communicates over TLS with PTT's official endpoints — credentials are never uploaded to any cloud, and saved logins are encrypted locally in Apple Keychain (iOS) or hardware-backed AndroidKeyStore (Android).</span></p>
           </details>
           <details class="faq-item">
-            <summary><span lang="zh-TW">iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？</span><span lang="en">Is sideloading on iOS with a free Apple ID difficult?</span></summary>
-            <p><span lang="zh-TW">不會。推薦直接使用 <strong>Sideloadly</strong>（支援 Windows / macOS、免架設 AltServer）：下載最新 <code>.ipa</code> 後用 USB 連接 iPhone / iPad，拖入 Sideloadly 登入 Apple ID 點擊 Start 即可安裝（支援同區網 Wi-Fi 自動續簽）；首次安裝請至「設定 → 一般 → VPN 與裝置管理」信任憑證（iOS 16+ 需開啟開發者模式）。也可搭配 <strong>AltStore / SideStore</strong> 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code>。</span><span lang="en">Not at all. We recommend <strong>Sideloadly</strong> (Windows / macOS, no AltServer required): download the latest <code>.ipa</code>, connect via USB, drag it into Sideloadly, sign in with your Apple ID, and click Start (automatic Wi-Fi refresh on the same network is supported). On first install, trust the certificate in Settings → General → VPN &amp; Device Management (and enable Developer Mode on iOS 16+). You can also subscribe via <strong>AltStore / SideStore</strong> using <code>https://cmwang.dev/minptt/altstore-source.json</code>.</span></p>
+            <summary><span lang="zh-TW">iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？</span><span lang="en">Why isn't MinPtt on the App Store yet? Is iOS sideloading a hassle?</span></summary>
+            <p><span lang="zh-TW">老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定 Sideloadly 或 AltStore、手動信任開發者憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，現階段先透過側載讓願意嘗鮮的朋友幫忙測試與提供意見；如果大家反饋不錯、穩定度也更成熟，我們就會考慮正式上架 <strong>App Store</strong>（以及 Google Play）。現階段想先試用的話，建議優先用 <strong>Sideloadly</strong>（接電腦拖入 <code>.ipa</code> 安裝，支援同區網 Wi-Fi 自動續簽），或搭配 <strong>AltStore / SideStore</strong> 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code>。</span><span lang="en">Honestly, yes — it is a hassle right now. Sideloading with a free Apple ID requires a computer for Sideloadly or AltStore setup, trusting a developer certificate, and dealing with Apple's 7-day re-signing limit. MinPtt is currently in early Alpha, so sideloading is just for early testing and feedback — if community feedback is positive and stability matures, we plan to consider an official <strong>App Store</strong> (and Google Play) release. In the meantime, <strong>Sideloadly</strong> is the easiest way to try it (drag the <code>.ipa</code> over USB with optional same-network Wi-Fi refresh), or subscribe via <strong>AltStore / SideStore</strong> at <code>https://cmwang.dev/minptt/altstore-source.json</code>.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">每次重新打開 App 都要重新輸入帳號密碼嗎？</span><span lang="en">Do I have to type my PTT password every time I open the app?</span></summary>
@@ -1529,6 +1683,7 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
         </p>
         <div class="cta">
           <a class="btn btn-primary" href="#download" data-umami-event="minptt-footer-download"><span lang="zh-TW">立即下載 MinPtt</span><span lang="en">Download MinPtt</span></a>
+          <a class="btn btn-ghost" href="./demo/" data-umami-event="minptt-footer-demo"><span lang="zh-TW">免安裝線上試用</span><span lang="en">Try Live Demo</span></a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub Repo</a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">Wiki</a>
         </div>
@@ -1537,6 +1692,8 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
       <footer>
         <span>MinPtt · MIT License · Crafted for clean PTT reading</span>
         <div class="footer-links">
+          <a href="./demo/"><span lang="zh-TW">線上試用 Demo</span><span lang="en">Live Demo</span></a>
+          <a href="./demo/nightly/">Nightly Demo</a>
           <a href="https://cmwang.dev/minptt/altstore-source.json">AltStore JSON</a>
           <a href="https://cmwang.dev/minptt/obtainium-stable.json">Obtainium JSON</a>
           <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md">iOS Sideload</a>
@@ -1567,6 +1724,10 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
             var next = root.dataset.lang === 'en' ? 'zh-TW' : 'en';
             root.dataset.lang = next;
             root.lang = next === 'en' ? 'en' : 'zh-Hant';
+            document.title =
+              next === 'en'
+                ? 'MinPtt — Clean, Open-Source PTT Client for iOS, Android & Web'
+                : 'MinPtt — 純淨、開源的現代化 PTT App（iOS / Android / Web）';
             try { localStorage.setItem('minptt-site-lang', next); } catch (_) {}
           });
         }

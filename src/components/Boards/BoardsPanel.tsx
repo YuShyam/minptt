@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
+  ArrowUpToLine,
   Bookmark,
   Check,
   CheckCircle2,
   Clock,
   CornerDownRight,
   Flame,
+  GripVertical,
   Loader2,
   RefreshCw,
   Search,
@@ -22,6 +21,7 @@ import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
+import { useBackHandler } from '../../lib/backButton';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
@@ -29,6 +29,205 @@ import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizon
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
+
+export const FAV_LONG_PRESS_DELAY_MS = 320;
+export const FAV_HOLD_CANCEL_MOVE_PX = 8;
+export const FAV_DRAG_COMMIT_THRESHOLD_PX = 10;
+export const FAV_AUTOSCROLL_EDGE_PX = 56;
+const DEFAULT_FAV_ROW_STRIDE_PX = 56;
+const DEFAULT_FAV_ROW_HEIGHT_PX = 54;
+
+interface MeasuredRowSlot {
+  top: number;
+  localTop: number;
+  height: number;
+  midY: number;
+}
+
+interface ActiveDragVisualState {
+  board: string;
+  fromIndex: number;
+  toIndex: number;
+  translateY: number;
+  draggedHeight: number;
+  draggedStride: number;
+  targetSlotTop: number;
+  hasMovedForDrag: boolean;
+}
+
+interface ActiveDragSession {
+  board: string;
+  fromIndex: number;
+  toIndex: number;
+  fromBatchHandle: boolean;
+  channel: 'touch' | 'pointer' | 'mouse';
+  pointerId: number | null;
+  touchId: number | null;
+  startClientX: number;
+  startClientY: number;
+  lastClientY: number;
+  startScrollTop: number;
+  rows: MeasuredRowSlot[];
+  draggedHeight: number;
+  draggedStride: number;
+  fromMidY: number;
+  minDy: number;
+  maxDy: number;
+  maxAbsDragDy: number;
+}
+
+interface PendingHoldSession {
+  board: string;
+  index: number;
+  channel: 'touch' | 'pointer' | 'mouse';
+  pointerId: number | null;
+  touchId: number | null;
+  startClientX: number;
+  startClientY: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function tryVibrate(ms: number): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(ms);
+    }
+  } catch {
+    // ignore unsupported haptics
+  }
+}
+
+function getTouchPoint(
+  e: TouchEvent,
+  expectedId: number | null,
+): { x: number; y: number } | null {
+  const lists = [e.touches, e.changedTouches];
+  for (const list of lists) {
+    if (!list || list.length === 0) continue;
+    if (expectedId !== null) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === expectedId) {
+          return { x: list[i].clientX, y: list[i].clientY };
+        }
+      }
+    }
+    return { x: list[0].clientX, y: list[0].clientY };
+  }
+  return null;
+}
+
+function measureFavoriteRows(
+  favs: readonly string[],
+  rowMap: Map<string, HTMLDivElement>,
+  scrollEl: HTMLDivElement | null,
+  listEl: HTMLDivElement | null,
+): { rows: MeasuredRowSlot[]; stride: number } {
+  const scrollTop = scrollEl?.scrollTop ?? 0;
+  const scrollRectTop = scrollEl?.getBoundingClientRect().top ?? 0;
+  const listRectTop = listEl?.getBoundingClientRect().top ?? scrollRectTop;
+
+  const rawRects = favs.map((name) => {
+    const el = rowMap.get(name.toLowerCase());
+    return el ? el.getBoundingClientRect() : null;
+  });
+
+  const hasMeasuredLayout = rawRects.some((r) => r !== null && r.height > 0);
+  if (!hasMeasuredLayout) {
+    const rows: MeasuredRowSlot[] = favs.map((_, i) => {
+      const localTop = i * DEFAULT_FAV_ROW_STRIDE_PX;
+      return {
+        top: localTop,
+        localTop,
+        height: DEFAULT_FAV_ROW_HEIGHT_PX,
+        midY: localTop + DEFAULT_FAV_ROW_HEIGHT_PX / 2,
+      };
+    });
+    return { rows, stride: DEFAULT_FAV_ROW_STRIDE_PX };
+  }
+
+  let measuredStride = 0;
+  for (let i = 1; i < rawRects.length; i++) {
+    const prev = rawRects[i - 1];
+    const cur = rawRects[i];
+    if (prev && cur && prev.height > 0 && cur.height > 0) {
+      const diff = cur.top - prev.top;
+      if (diff > 0) {
+        measuredStride = diff;
+        break;
+      }
+    }
+  }
+
+  const rows: MeasuredRowSlot[] = rawRects.map((rect, i) => {
+    if (rect && rect.height > 0) {
+      const top = rect.top - scrollRectTop + scrollTop;
+      const localTop = rect.top - listRectTop;
+      return {
+        top,
+        localTop,
+        height: rect.height,
+        midY: top + rect.height / 2,
+      };
+    }
+    const fallbackStride = measuredStride || DEFAULT_FAV_ROW_STRIDE_PX;
+    const localTop = i * fallbackStride;
+    return {
+      top: localTop,
+      localTop,
+      height: DEFAULT_FAV_ROW_HEIGHT_PX,
+      midY: localTop + DEFAULT_FAV_ROW_HEIGHT_PX / 2,
+    };
+  });
+
+  const stride =
+    measuredStride > 0
+      ? measuredStride
+      : (rows[0]?.height ?? DEFAULT_FAV_ROW_HEIGHT_PX) + 2;
+
+  return { rows, stride };
+}
+
+function computeTargetIndex(
+  rows: readonly MeasuredRowSlot[],
+  fromIndex: number,
+  fromMidY: number,
+  contentDy: number,
+): number {
+  const currentMidY = fromMidY + contentDy;
+  let target = fromIndex;
+  if (contentDy > 0) {
+    for (let i = fromIndex + 1; i < rows.length; i++) {
+      if (currentMidY >= rows[i].midY) {
+        target = i;
+      } else {
+        break;
+      }
+    }
+  } else if (contentDy < 0) {
+    for (let i = fromIndex - 1; i >= 0; i--) {
+      if (currentMidY <= rows[i].midY) {
+        target = i;
+      } else {
+        break;
+      }
+    }
+  }
+  return target;
+}
+
+function computeTargetSlotTop(
+  rows: readonly MeasuredRowSlot[],
+  fromIndex: number,
+  toIndex: number,
+  draggedHeight: number,
+): number {
+  const target = rows[toIndex];
+  if (!target) return 0;
+  if (toIndex > fromIndex) {
+    return target.localTop + target.height - draggedHeight;
+  }
+  return target.localTop;
+}
 
 const BOARD_TABS: readonly BoardTab[] = ['favorites', 'hot', 'bookmarks', 'history'];
 
@@ -116,9 +315,23 @@ export function BoardsPanel({
   const tabIndex = Math.max(0, BOARD_TABS.indexOf(tab));
 
   const [filter, setFilter] = useState('');
-  const [editMode, setEditMode] = useState(false);
+  const [batchReorderMode, setBatchReorderMode] = useState(false);
+  const [actionSheetBoard, setActionSheetBoard] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveDragVisualState | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
+  const listScrollElRef = useRef<HTMLDivElement | null>(null);
+  listScrollElRef.current = listScrollEl;
+  const favListRef = useRef<HTMLDivElement | null>(null);
+  const favRowElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingHoldRef = useRef<PendingHoldSession | null>(null);
+  const activeDragRef = useRef<ActiveDragSession | null>(null);
+  const windowListenersCleanupRef = useRef<(() => void) | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const ghostClickCleanupRef = useRef<(() => void) | null>(null);
+  const suppressRowClickUntilRef = useRef(0);
+  const lastTouchTimeRef = useRef(0);
+  const lastPointerDownAtRef = useRef(0);
   const [liveProbe, setLiveProbe] = useState<LiveBoardProbe | null>(null);
   const liveProbeCacheRef = useRef<Map<string, LiveBoardProbe>>(new Map());
   const probeSeqRef = useRef(0);
@@ -132,13 +345,594 @@ export function BoardsPanel({
     bookmarks,
     history,
     toggleFavorite,
-    moveFavorite,
+    reorderFavorite,
+    moveFavoriteToTop,
     isFavorite,
     toggleBookmark,
     removeHistoryItem,
     clearHistory,
   } = useAppStore();
   const bbs = useBbsSession();
+  const favoritesRef = useRef(favorites);
+  favoritesRef.current = favorites;
+  const reorderFavoriteRef = useRef(reorderFavorite);
+  reorderFavoriteRef.current = reorderFavorite;
+
+  const isDragging = dragState !== null;
+
+  const disarmGhostClickGuard = useCallback(() => {
+    if (ghostClickCleanupRef.current) {
+      ghostClickCleanupRef.current();
+      ghostClickCleanupRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Capture-phase window click suppressor after long-press or drag release:
+   * swallows a single synthetic ghost `click` so it can neither trigger board selection
+   * nor immediately dismiss/click the newly mounted Board Action Sheet. Disarms
+   * immediately on that ghost click, on any deliberate next touch/pointer press, or on timeout.
+   */
+  const armGhostClickGuard = useCallback(
+    (windowMs: number) => {
+      disarmGhostClickGuard();
+      const expiresAt = Date.now() + windowMs;
+      suppressRowClickUntilRef.current = expiresAt;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        suppressRowClickUntilRef.current = 0;
+        window.removeEventListener('click', onCaptureClick, true);
+        window.removeEventListener('touchstart', onNextTouchStart, true);
+        window.removeEventListener('pointerdown', onNextPointerDown, true);
+        window.removeEventListener('mousedown', onNextMouseDown, true);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (ghostClickCleanupRef.current === cleanup) {
+          ghostClickCleanupRef.current = null;
+        }
+      };
+
+      const onCaptureClick = (ev: MouseEvent) => {
+        if (Date.now() <= expiresAt) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+        }
+        cleanup();
+      };
+
+      const onNextTouchStart = () => {
+        cleanup();
+      };
+
+      const onNextPointerDown = (ev: PointerEvent) => {
+        if (ev.pointerType !== 'touch') {
+          cleanup();
+        }
+      };
+
+      const onNextMouseDown = () => {
+        if (Date.now() - lastTouchTimeRef.current >= 600) {
+          cleanup();
+        }
+      };
+
+      window.addEventListener('click', onCaptureClick, true);
+      window.addEventListener('touchstart', onNextTouchStart, true);
+      window.addEventListener('pointerdown', onNextPointerDown, true);
+      window.addEventListener('mousedown', onNextMouseDown, true);
+      timer = setTimeout(cleanup, windowMs);
+      ghostClickCleanupRef.current = cleanup;
+    },
+    [disarmGhostClickGuard],
+  );
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const detachWindowListeners = useCallback(() => {
+    if (windowListenersCleanupRef.current) {
+      windowListenersCleanupRef.current();
+      windowListenersCleanupRef.current = null;
+    }
+  }, []);
+
+  const cancelPendingHold = useCallback(() => {
+    const hold = pendingHoldRef.current;
+    if (hold) {
+      clearTimeout(hold.timer);
+      pendingHoldRef.current = null;
+    }
+  }, []);
+
+  const cancelAllDrag = useCallback(() => {
+    cancelPendingHold();
+    stopAutoScroll();
+    detachWindowListeners();
+    if (activeDragRef.current !== null) {
+      activeDragRef.current = null;
+      setDragState(null);
+    }
+  }, [cancelPendingHold, stopAutoScroll, detachWindowListeners]);
+
+  const updateActiveDragPosition = useCallback((clientY: number) => {
+    const session = activeDragRef.current;
+    if (!session) return;
+    session.lastClientY = clientY;
+    const scrollEl = listScrollElRef.current;
+    const scrollDelta = (scrollEl?.scrollTop ?? session.startScrollTop) - session.startScrollTop;
+    const contentDy = clientY - session.startClientY + scrollDelta;
+    const absDy = Math.abs(contentDy);
+    if (absDy > session.maxAbsDragDy) {
+      session.maxAbsDragDy = absDy;
+    }
+
+    const clampedDy = Math.max(session.minDy, Math.min(session.maxDy, contentDy));
+    const nextToIndex = computeTargetIndex(
+      session.rows,
+      session.fromIndex,
+      session.fromMidY,
+      contentDy,
+    );
+    if (nextToIndex !== session.toIndex) {
+      session.toIndex = nextToIndex;
+      tryVibrate(6);
+    }
+
+    const targetSlotTop = computeTargetSlotTop(
+      session.rows,
+      session.fromIndex,
+      session.toIndex,
+      session.draggedHeight,
+    );
+
+    setDragState({
+      board: session.board,
+      fromIndex: session.fromIndex,
+      toIndex: session.toIndex,
+      translateY: clampedDy,
+      draggedHeight: session.draggedHeight,
+      draggedStride: session.draggedStride,
+      targetSlotTop,
+      hasMovedForDrag: session.maxAbsDragDy >= FAV_DRAG_COMMIT_THRESHOLD_PX,
+    });
+  }, []);
+
+  const startAutoScrollLoop = useCallback(() => {
+    stopAutoScroll();
+    const tick = () => {
+      const session = activeDragRef.current;
+      const scrollEl = listScrollElRef.current;
+      if (!session || !scrollEl) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const rect = scrollEl.getBoundingClientRect();
+      if (rect.height > 0 && scrollEl.scrollHeight > scrollEl.clientHeight + 1) {
+        const distTop = session.lastClientY - rect.top;
+        const distBottom = rect.bottom - session.lastClientY;
+        let step = 0;
+        if (distTop < FAV_AUTOSCROLL_EDGE_PX && scrollEl.scrollTop > 0) {
+          const intensity = Math.max(
+            0.15,
+            Math.min(1, (FAV_AUTOSCROLL_EDGE_PX - distTop) / FAV_AUTOSCROLL_EDGE_PX),
+          );
+          step = -Math.ceil(intensity * 10);
+        } else if (
+          distBottom < FAV_AUTOSCROLL_EDGE_PX &&
+          scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight
+        ) {
+          const intensity = Math.max(
+            0.15,
+            Math.min(1, (FAV_AUTOSCROLL_EDGE_PX - distBottom) / FAV_AUTOSCROLL_EDGE_PX),
+          );
+          step = Math.ceil(intensity * 10);
+        }
+        if (step !== 0) {
+          const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+          const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollEl.scrollTop + step));
+          if (nextScrollTop !== scrollEl.scrollTop) {
+            scrollEl.scrollTop = nextScrollTop;
+            updateActiveDragPosition(session.lastClientY);
+          }
+        }
+      }
+      autoScrollRafRef.current = requestAnimationFrame(tick);
+    };
+    autoScrollRafRef.current = requestAnimationFrame(tick);
+  }, [stopAutoScroll, updateActiveDragPosition]);
+
+  const finishActiveDrag = useCallback(
+    (commit: boolean) => {
+      const session = activeDragRef.current;
+      cancelPendingHold();
+      stopAutoScroll();
+      detachWindowListeners();
+      if (!session) return;
+      activeDragRef.current = null;
+      setDragState(null);
+
+      if (!commit) return;
+
+      armGhostClickGuard(500);
+
+      if (session.maxAbsDragDy >= FAV_DRAG_COMMIT_THRESHOLD_PX) {
+        if (session.fromIndex !== session.toIndex) {
+          reorderFavoriteRef.current(session.fromIndex, session.toIndex);
+        }
+      } else if (!session.fromBatchHandle) {
+        setActionSheetBoard(session.board);
+      }
+    },
+    [armGhostClickGuard, cancelPendingHold, detachWindowListeners, stopAutoScroll],
+  );
+
+  const attachChannelListeners = useCallback(
+    (channel: 'touch' | 'pointer' | 'mouse') => {
+      detachWindowListeners();
+
+      if (channel === 'touch') {
+        const onTouchMove = (ev: TouchEvent) => {
+          const active = activeDragRef.current;
+          if (active) {
+            if (ev.touches.length > 1) {
+              finishActiveDrag(false);
+              return;
+            }
+            if (ev.cancelable) ev.preventDefault();
+            ev.stopPropagation();
+            const pt = getTouchPoint(ev, active.touchId);
+            if (pt) {
+              updateActiveDragPosition(pt.y);
+            }
+            return;
+          }
+
+          const hold = pendingHoldRef.current;
+          if (!hold) return;
+          if (ev.touches.length !== 1) {
+            cancelPendingHold();
+            detachWindowListeners();
+            return;
+          }
+          const pt = getTouchPoint(ev, hold.touchId);
+          if (!pt) return;
+          const dx = pt.x - hold.startClientX;
+          const dy = pt.y - hold.startClientY;
+          if (dx * dx + dy * dy > FAV_HOLD_CANCEL_MOVE_PX * FAV_HOLD_CANCEL_MOVE_PX) {
+            cancelPendingHold();
+            detachWindowListeners();
+          }
+        };
+
+        const onTouchEnd = (ev: TouchEvent) => {
+          lastTouchTimeRef.current = Date.now();
+          if (activeDragRef.current) {
+            if (ev.cancelable) ev.preventDefault();
+            ev.stopPropagation();
+            const pt = getTouchPoint(ev, activeDragRef.current.touchId);
+            if (pt) {
+              updateActiveDragPosition(pt.y);
+            }
+            finishActiveDrag(true);
+            return;
+          }
+          cancelPendingHold();
+          detachWindowListeners();
+        };
+
+        const onTouchCancel = () => {
+          lastTouchTimeRef.current = Date.now();
+          if (activeDragRef.current) {
+            finishActiveDrag(false);
+            return;
+          }
+          cancelPendingHold();
+          detachWindowListeners();
+        };
+
+        window.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+        window.addEventListener('touchend', onTouchEnd, { passive: false, capture: true });
+        window.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
+        windowListenersCleanupRef.current = () => {
+          window.removeEventListener('touchmove', onTouchMove, true);
+          window.removeEventListener('touchend', onTouchEnd, true);
+          window.removeEventListener('touchcancel', onTouchCancel, true);
+        };
+        return;
+      }
+
+      if (channel === 'pointer') {
+        const onPointerMove = (ev: PointerEvent) => {
+          const active = activeDragRef.current;
+          if (active) {
+            if (active.pointerId !== null && ev.pointerId !== active.pointerId) return;
+            if (ev.cancelable) ev.preventDefault();
+            updateActiveDragPosition(ev.clientY);
+            return;
+          }
+          const hold = pendingHoldRef.current;
+          if (!hold) return;
+          if (hold.pointerId !== null && ev.pointerId !== hold.pointerId) return;
+          const dx = ev.clientX - hold.startClientX;
+          const dy = ev.clientY - hold.startClientY;
+          if (dx * dx + dy * dy > FAV_HOLD_CANCEL_MOVE_PX * FAV_HOLD_CANCEL_MOVE_PX) {
+            cancelPendingHold();
+            detachWindowListeners();
+          }
+        };
+
+        const onPointerUp = (ev: PointerEvent) => {
+          const active = activeDragRef.current;
+          if (active) {
+            if (active.pointerId !== null && ev.pointerId !== active.pointerId) return;
+            updateActiveDragPosition(ev.clientY);
+            finishActiveDrag(true);
+            return;
+          }
+          const hold = pendingHoldRef.current;
+          if (hold && hold.pointerId !== null && ev.pointerId !== hold.pointerId) return;
+          cancelPendingHold();
+          detachWindowListeners();
+        };
+
+        const onPointerCancel = (ev: PointerEvent) => {
+          const active = activeDragRef.current;
+          if (active) {
+            if (active.pointerId !== null && ev.pointerId !== active.pointerId) return;
+            finishActiveDrag(false);
+            return;
+          }
+          cancelPendingHold();
+          detachWindowListeners();
+        };
+
+        window.addEventListener('pointermove', onPointerMove, { passive: false, capture: true });
+        window.addEventListener('pointerup', onPointerUp, { capture: true });
+        window.addEventListener('pointercancel', onPointerCancel, { capture: true });
+        windowListenersCleanupRef.current = () => {
+          window.removeEventListener('pointermove', onPointerMove, true);
+          window.removeEventListener('pointerup', onPointerUp, true);
+          window.removeEventListener('pointercancel', onPointerCancel, true);
+        };
+        return;
+      }
+
+      const onMouseMove = (ev: MouseEvent) => {
+        const active = activeDragRef.current;
+        if (active) {
+          if (ev.cancelable) ev.preventDefault();
+          updateActiveDragPosition(ev.clientY);
+          return;
+        }
+        const hold = pendingHoldRef.current;
+        if (!hold) return;
+        const dx = ev.clientX - hold.startClientX;
+        const dy = ev.clientY - hold.startClientY;
+        if (dx * dx + dy * dy > FAV_HOLD_CANCEL_MOVE_PX * FAV_HOLD_CANCEL_MOVE_PX) {
+          cancelPendingHold();
+          detachWindowListeners();
+        }
+      };
+
+      const onMouseUp = (ev: MouseEvent) => {
+        if (activeDragRef.current) {
+          updateActiveDragPosition(ev.clientY);
+          finishActiveDrag(true);
+          return;
+        }
+        cancelPendingHold();
+        detachWindowListeners();
+      };
+
+      window.addEventListener('mousemove', onMouseMove, { passive: false, capture: true });
+      window.addEventListener('mouseup', onMouseUp, { capture: true });
+      windowListenersCleanupRef.current = () => {
+        window.removeEventListener('mousemove', onMouseMove, true);
+        window.removeEventListener('mouseup', onMouseUp, true);
+      };
+    },
+    [cancelPendingHold, detachWindowListeners, finishActiveDrag, updateActiveDragPosition],
+  );
+
+  const beginLiveDrag = useCallback(
+    (params: {
+      board: string;
+      fromIndex: number;
+      channel: 'touch' | 'pointer' | 'mouse';
+      pointerId: number | null;
+      touchId: number | null;
+      clientX: number;
+      clientY: number;
+      fromBatchHandle: boolean;
+    }) => {
+      const currentFavs = favoritesRef.current;
+      if (
+        params.fromIndex < 0 ||
+        params.fromIndex >= currentFavs.length ||
+        currentFavs[params.fromIndex]?.toLowerCase() !== params.board.toLowerCase()
+      ) {
+        detachWindowListeners();
+        return;
+      }
+
+      const scrollEl = listScrollElRef.current;
+      const { rows, stride } = measureFavoriteRows(
+        currentFavs,
+        favRowElsRef.current,
+        scrollEl,
+        favListRef.current,
+      );
+      const originSlot = rows[params.fromIndex];
+      if (!originSlot) {
+        detachWindowListeners();
+        return;
+      }
+
+      const firstSlot = rows[0];
+      const lastSlot = rows[rows.length - 1];
+      const session: ActiveDragSession = {
+        board: params.board,
+        fromIndex: params.fromIndex,
+        toIndex: params.fromIndex,
+        fromBatchHandle: params.fromBatchHandle,
+        channel: params.channel,
+        pointerId: params.pointerId,
+        touchId: params.touchId,
+        startClientX: params.clientX,
+        startClientY: params.clientY,
+        lastClientY: params.clientY,
+        startScrollTop: scrollEl?.scrollTop ?? 0,
+        rows,
+        draggedHeight: originSlot.height,
+        draggedStride: stride,
+        fromMidY: originSlot.midY,
+        minDy: firstSlot.top - originSlot.top - 12,
+        maxDy: lastSlot.top - originSlot.top + 12,
+        maxAbsDragDy: 0,
+      };
+
+      activeDragRef.current = session;
+      tryVibrate(12);
+      setDragState({
+        board: session.board,
+        fromIndex: session.fromIndex,
+        toIndex: session.toIndex,
+        translateY: 0,
+        draggedHeight: session.draggedHeight,
+        draggedStride: session.draggedStride,
+        targetSlotTop: originSlot.localTop,
+        hasMovedForDrag: false,
+      });
+      startAutoScrollLoop();
+    },
+    [detachWindowListeners, startAutoScrollLoop],
+  );
+
+  const startFavoritePress = useCallback(
+    (params: {
+      board: string;
+      index: number;
+      channel: 'touch' | 'pointer' | 'mouse';
+      pointerId: number | null;
+      touchId: number | null;
+      clientX: number;
+      clientY: number;
+      immediate: boolean;
+    }) => {
+      cancelAllDrag();
+      attachChannelListeners(params.channel);
+
+      if (params.immediate) {
+        beginLiveDrag({
+          board: params.board,
+          fromIndex: params.index,
+          channel: params.channel,
+          pointerId: params.pointerId,
+          touchId: params.touchId,
+          clientX: params.clientX,
+          clientY: params.clientY,
+          fromBatchHandle: true,
+        });
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        const hold = pendingHoldRef.current;
+        if (!hold) return;
+        pendingHoldRef.current = null;
+        beginLiveDrag({
+          board: hold.board,
+          fromIndex: hold.index,
+          channel: hold.channel,
+          pointerId: hold.pointerId,
+          touchId: hold.touchId,
+          clientX: hold.startClientX,
+          clientY: hold.startClientY,
+          fromBatchHandle: false,
+        });
+      }, FAV_LONG_PRESS_DELAY_MS);
+
+      pendingHoldRef.current = {
+        board: params.board,
+        index: params.index,
+        channel: params.channel,
+        pointerId: params.pointerId,
+        touchId: params.touchId,
+        startClientX: params.clientX,
+        startClientY: params.clientY,
+        timer,
+      };
+    },
+    [attachChannelListeners, beginLiveDrag, cancelAllDrag],
+  );
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (activeDragRef.current || pendingHoldRef.current) {
+        cancelAllDrag();
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      cancelAllDrag();
+      disarmGhostClickGuard();
+    };
+  }, [cancelAllDrag, disarmGhostClickGuard]);
+
+  // Cancel active drag safely if favorites list mutates mid-drag (e.g., background PTT sync)
+  useEffect(() => {
+    const session = activeDragRef.current;
+    if (!session) return;
+    if (
+      session.fromIndex >= favorites.length ||
+      favorites[session.fromIndex]?.toLowerCase() !== session.board.toLowerCase()
+    ) {
+      cancelAllDrag();
+    }
+  }, [favorites, cancelAllDrag]);
+
+  const closeActionSheet = useCallback(() => {
+    setActionSheetBoard(null);
+  }, []);
+
+  // Android hardware / gesture Back button LIFO handlers:
+  // Action Sheet dismisses before Batch-Reorder Mode; Batch-Reorder Mode exits before leaving panel.
+  useBackHandler(batchReorderMode, () => {
+    cancelAllDrag();
+    setBatchReorderMode(false);
+  });
+  useBackHandler(actionSheetBoard !== null, () => {
+    setActionSheetBoard(null);
+  });
+
+  // Escape dismisses active drag, Action Sheet, or Batch-Reorder Mode
+  useEffect(() => {
+    if (!isDragging && actionSheetBoard === null && !batchReorderMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (activeDragRef.current) {
+        e.preventDefault();
+        cancelAllDrag();
+      } else if (actionSheetBoard !== null) {
+        e.preventDefault();
+        setActionSheetBoard(null);
+      } else if (batchReorderMode) {
+        e.preventDefault();
+        setBatchReorderMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDragging, actionSheetBoard, batchReorderMode, cancelAllDrag]);
 
   const handleCombinedRefresh = useCallback(async () => {
     if (tab === 'favorites') {
@@ -165,7 +959,12 @@ export function BoardsPanel({
     target: listScrollEl,
     onRefresh: handlePullRefresh,
     refreshing: tab === 'favorites' ? ptrRefreshing : ptrRefreshing || loadingHot,
-    enabled: (tab === 'favorites' || tab === 'hot') && !trimmed,
+    enabled:
+      (tab === 'favorites' || tab === 'hot') &&
+      !trimmed &&
+      !batchReorderMode &&
+      !isDragging &&
+      actionSheetBoard === null,
   });
 
   const hotMap = useMemo(() => {
@@ -202,7 +1001,7 @@ export function BoardsPanel({
     onSwipeRight: handleSwipeRight,
     canSwipeLeft: tabIndex < BOARD_TABS.length - 1,
     canSwipeRight: tabIndex > 0,
-    enabled: !isBoardSearchMode && !editMode,
+    enabled: !isBoardSearchMode && !batchReorderMode && !isDragging && actionSheetBoard === null,
   });
   const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
 
@@ -342,9 +1141,11 @@ export function BoardsPanel({
 
   useEffect(() => {
     if (tab !== 'favorites' || isBoardSearchMode || favorites.length === 0) {
-      setEditMode(false);
+      cancelAllDrag();
+      setBatchReorderMode(false);
+      setActionSheetBoard(null);
     }
-  }, [tab, isBoardSearchMode, favorites.length]);
+  }, [tab, isBoardSearchMode, favorites.length, cancelAllDrag]);
 
   const headerRefreshSpinning = loadingHot || (tab === 'favorites' && syncingFavorites);
 
@@ -469,7 +1270,7 @@ export function BoardsPanel({
           </div>
         </div>
 
-        {/* Search / Direct Board & #AID Jump Input + Inline Sort Toggle */}
+        {/* Search / Direct Board & #AID Jump Input (compact 完成 pill shown ONLY in batch-reorder mode) */}
         {tab !== 'bookmarks' && (
           <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
             <div className="flex items-stretch gap-1.5">
@@ -501,29 +1302,24 @@ export function BoardsPanel({
                 )}
               </div>
 
-              {tab === 'favorites' && !isBoardSearchMode && favorites.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setEditMode((v) => !v)}
-                  title={editMode ? '完成排序' : '排序或管理最愛'}
-                  aria-label={editMode ? '完成排序' : '排序最愛'}
-                  aria-pressed={editMode}
-                  className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition active:scale-95 ${
-                    editMode
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {editMode ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 shrink-0" />
-                      <span>完成</span>
-                    </>
-                  ) : (
-                    <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                </button>
-              )}
+              {tab === 'favorites' &&
+                !isBoardSearchMode &&
+                batchReorderMode &&
+                favorites.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelAllDrag();
+                      setBatchReorderMode(false);
+                    }}
+                    title="完成排序"
+                    aria-label="完成排序"
+                    className="inline-flex shrink-0 items-center justify-center gap-1 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+                  >
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span>完成</span>
+                  </button>
+                )}
             </div>
             {parsedJump && parsedJump.board && (
               <button
@@ -813,7 +1609,24 @@ export function BoardsPanel({
         )}
 
         {tab === 'favorites' && !isBoardSearchMode && (
-          <div className="space-y-0.5">
+          <div ref={favListRef} className="relative space-y-0.5">
+            {batchReorderMode && favorites.length > 0 && (
+              <div className="px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
+                拖曳左側把手調整順序，或點右側 × 移出最愛
+              </div>
+            )}
+            {dragState && (
+              <div
+                aria-hidden="true"
+                data-drag-target-slot={dragState.toIndex}
+                style={{
+                  top: `${dragState.targetSlotTop}px`,
+                  height: `${dragState.draggedHeight}px`,
+                  transition: 'top 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+                className="pointer-events-none absolute inset-x-0 z-0 rounded-xl border border-dashed border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 motion-reduce:transition-none"
+              />
+            )}
             {favorites.length === 0 ? (
               syncingFavorites && !isPttFavorites ? (
                 <div className="space-y-2 p-2">
@@ -838,73 +1651,285 @@ export function BoardsPanel({
                 </div>
               )
             ) : (
-              favorites.map((name) => {
+              favorites.map((name, idx) => {
                 const info = hotMap.get(name.toLowerCase()) ?? getDirectoryBoard(name);
+                const displayName = info?.name || name;
                 const active = selectedBoard.toLowerCase() === name.toLowerCase();
+                const isDraggedRow = dragState !== null && dragState.fromIndex === idx;
+
+                let siblingShiftY = 0;
+                if (dragState !== null && !isDraggedRow) {
+                  if (
+                    dragState.fromIndex < dragState.toIndex &&
+                    idx > dragState.fromIndex &&
+                    idx <= dragState.toIndex
+                  ) {
+                    siblingShiftY = -dragState.draggedStride;
+                  } else if (
+                    dragState.fromIndex > dragState.toIndex &&
+                    idx >= dragState.toIndex &&
+                    idx < dragState.fromIndex
+                  ) {
+                    siblingShiftY = dragState.draggedStride;
+                  }
+                }
+
+                const rowTransformStyle: React.CSSProperties = isDraggedRow
+                  ? {
+                      transform: `translate3d(0, ${dragState.translateY}px, 0) scale(1.015)`,
+                      transition: 'none',
+                      zIndex: 30,
+                      position: 'relative',
+                      willChange: 'transform',
+                      WebkitTouchCallout: 'none',
+                      WebkitUserSelect: 'none',
+                      userSelect: 'none',
+                    }
+                  : dragState !== null
+                    ? {
+                        transform: `translate3d(0, ${siblingShiftY}px, 0)`,
+                        transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                        zIndex: 1,
+                        position: 'relative',
+                        WebkitTouchCallout: 'none',
+                        WebkitUserSelect: 'none',
+                        userSelect: 'none',
+                      }
+                    : {
+                        WebkitTouchCallout: 'none',
+                        WebkitUserSelect: 'none',
+                        userSelect: 'none',
+                      };
+
+                const rowPressHandlers = batchReorderMode
+                  ? {}
+                  : {
+                      onTouchStart: (e: React.TouchEvent) => {
+                        if (e.touches.length !== 1) {
+                          cancelPendingHold();
+                          return;
+                        }
+                        lastTouchTimeRef.current = Date.now();
+                        const touch = e.touches[0];
+                        startFavoritePress({
+                          board: name,
+                          index: idx,
+                          channel: 'touch',
+                          pointerId: null,
+                          touchId: typeof touch.identifier === 'number' ? touch.identifier : null,
+                          clientX: touch.clientX,
+                          clientY: touch.clientY,
+                          immediate: false,
+                        });
+                      },
+                      onPointerDown: (e: React.PointerEvent) => {
+                        if (e.pointerType === 'touch' || e.button !== 0) return;
+                        lastPointerDownAtRef.current = Date.now();
+                        startFavoritePress({
+                          board: name,
+                          index: idx,
+                          channel: 'pointer',
+                          pointerId: e.pointerId,
+                          touchId: null,
+                          clientX: e.clientX,
+                          clientY: e.clientY,
+                          immediate: false,
+                        });
+                      },
+                      onMouseDown: (e: React.MouseEvent) => {
+                        if (
+                          e.button !== 0 ||
+                          activeDragRef.current !== null ||
+                          pendingHoldRef.current !== null ||
+                          Date.now() - lastTouchTimeRef.current < 600 ||
+                          Date.now() - lastPointerDownAtRef.current < 50
+                        ) {
+                          return;
+                        }
+                        startFavoritePress({
+                          board: name,
+                          index: idx,
+                          channel: 'mouse',
+                          pointerId: null,
+                          touchId: null,
+                          clientX: e.clientX,
+                          clientY: e.clientY,
+                          immediate: false,
+                        });
+                      },
+                      onContextMenu: (e: React.MouseEvent) => {
+                        e.preventDefault();
+                        // Suppress touch-synthesized Android/iOS contextmenu during or right after touch hold/drag
+                        if (
+                          activeDragRef.current !== null ||
+                          pendingHoldRef.current !== null ||
+                          Date.now() - lastTouchTimeRef.current < 800
+                        ) {
+                          return;
+                        }
+                        setActionSheetBoard(name);
+                      },
+                    };
+
+                const handleDragStartProps = {
+                  onTouchStart: (e: React.TouchEvent) => {
+                    if (e.touches.length !== 1) return;
+                    e.stopPropagation();
+                    lastTouchTimeRef.current = Date.now();
+                    const touch = e.touches[0];
+                    startFavoritePress({
+                      board: name,
+                      index: idx,
+                      channel: 'touch',
+                      pointerId: null,
+                      touchId: typeof touch.identifier === 'number' ? touch.identifier : null,
+                      clientX: touch.clientX,
+                      clientY: touch.clientY,
+                      immediate: true,
+                    });
+                  },
+                  onPointerDown: (e: React.PointerEvent) => {
+                    if (e.pointerType === 'touch' || e.button !== 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    lastPointerDownAtRef.current = Date.now();
+                    startFavoritePress({
+                      board: name,
+                      index: idx,
+                      channel: 'pointer',
+                      pointerId: e.pointerId,
+                      touchId: null,
+                      clientX: e.clientX,
+                      clientY: e.clientY,
+                      immediate: true,
+                    });
+                  },
+                  onMouseDown: (e: React.MouseEvent) => {
+                    if (
+                      e.button !== 0 ||
+                      activeDragRef.current !== null ||
+                      Date.now() - lastTouchTimeRef.current < 600 ||
+                      Date.now() - lastPointerDownAtRef.current < 50
+                    ) {
+                      return;
+                    }
+                    e.preventDefault();
+                    e.stopPropagation();
+                    startFavoritePress({
+                      board: name,
+                      index: idx,
+                      channel: 'mouse',
+                      pointerId: null,
+                      touchId: null,
+                      clientX: e.clientX,
+                      clientY: e.clientY,
+                      immediate: true,
+                    });
+                  },
+                };
+
                 return (
                   <div
                     key={name}
-                    className={`group flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
-                      active
-                        ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                        : 'hover:bg-[var(--bg-hover)]'
+                    ref={(el) => {
+                      const k = name.toLowerCase();
+                      if (el) {
+                        favRowElsRef.current.set(k, el);
+                      } else {
+                        favRowElsRef.current.delete(k);
+                      }
+                    }}
+                    data-favorite-board={name}
+                    data-dragging={isDraggedRow ? 'true' : undefined}
+                    style={rowTransformStyle}
+                    {...rowPressHandlers}
+                    className={`group flex select-none items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 motion-reduce:transition-none ${
+                      isDraggedRow
+                        ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
+                        : active && !batchReorderMode
+                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] transition-colors'
+                          : 'transition-colors hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onSelectBoard(info?.name || name)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`truncate text-sm font-semibold ${
-                            active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {info?.name || name}
-                        </span>
-                        {info?.className && (
-                          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                            {info.className}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-                        {info?.title || '自訂最愛看板'}
-                      </p>
-                    </button>
+                    {batchReorderMode && (
+                      <button
+                        type="button"
+                        data-drag-handle={name}
+                        data-no-gesture="true"
+                        data-no-swipe="true"
+                        style={{ touchAction: 'none' }}
+                        title="拖曳調整順序"
+                        aria-label={`拖曳排序 ${displayName}`}
+                        {...handleDragStartProps}
+                        className="-ml-1 flex h-9 w-8 shrink-0 cursor-grab items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] active:cursor-grabbing active:text-[var(--accent-strong)]"
+                      >
+                        <GripVertical className="h-4 w-4" />
+                      </button>
+                    )}
 
-                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
-                      {editMode ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => moveFavorite(name, -1)}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-elevated)]"
-                            title="上移"
-                            aria-label={`上移 ${name}`}
+                    {batchReorderMode ? (
+                      <div className="min-w-0 flex-1 text-left">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                            {displayName}
+                          </span>
+                          {info?.className && (
+                            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                              {info.className}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                          {info?.title || '自訂最愛看板'}
+                        </p>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          if (
+                            Date.now() < suppressRowClickUntilRef.current ||
+                            activeDragRef.current !== null
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            return;
+                          }
+                          onSelectBoard(displayName);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`truncate text-sm font-semibold ${
+                              active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
+                            }`}
                           >
-                            <ArrowUp className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => moveFavorite(name, 1)}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-elevated)]"
-                            title="下移"
-                            aria-label={`下移 ${name}`}
-                          >
-                            <ArrowDown className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleFavorite(name)}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-400 transition active:scale-95 hover:bg-rose-500/15"
-                            title="移除最愛"
-                            aria-label={`移除最愛 ${name}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </>
+                            {displayName}
+                          </span>
+                          {info?.className && (
+                            <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                              {info.className}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                          {info?.title || '自訂最愛看板'}
+                        </p>
+                      </button>
+                    )}
+
+                    <div className="ml-1 flex shrink-0 items-center">
+                      {batchReorderMode ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleFavorite(name)}
+                          title="移出我的最愛"
+                          aria-label={`移出我的最愛 ${displayName}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
                       ) : (
                         info?.nuserRaw && (
                           <span
@@ -1119,6 +2144,115 @@ export function BoardsPanel({
           </div>
         </div>
       </div>
+
+      {/* Long-Press / Right-Click Favorite Board Action Bottom Sheet */}
+      {actionSheetBoard && (() => {
+        const boardIdx = favorites.findIndex(
+          (b) => b.toLowerCase() === actionSheetBoard.toLowerCase(),
+        );
+        if (boardIdx < 0) return null;
+        const boardName = favorites[boardIdx];
+        const info = hotMap.get(boardName.toLowerCase()) ?? getDirectoryBoard(boardName);
+        const displayName = info?.name || boardName;
+        const subtitle = info?.title || '自訂最愛看板';
+        const showMoveToTop = boardIdx > 0;
+        const showBatchReorder = favorites.length > 1;
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="看板快捷選單"
+            className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+            onClick={closeActionSheet}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="minptt-sheet-up pb-safe-nav w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 shadow-2xl sm:rounded-2xl sm:border sm:pb-4"
+            >
+              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+
+              {/* Header */}
+              <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
+                      {displayName}
+                    </h2>
+                    {info?.className && (
+                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                        {info.className}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                    {subtitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeActionSheet}
+                  aria-label="關閉看板選單"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Actions */}
+              <div className="mt-2.5 space-y-1 pb-3 sm:pb-0">
+                {showMoveToTop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      moveFavoriteToTop(boardName);
+                      closeActionSheet();
+                    }}
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ArrowUpToLine className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                    移至最愛頂端
+                  </button>
+                )}
+
+                {showBatchReorder && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeActionSheet();
+                      setBatchReorderMode(true);
+                    }}
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <GripVertical className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                    批次拖曳排序
+                  </button>
+                )}
+
+                <div
+                  className={
+                    showMoveToTop || showBatchReorder
+                      ? 'mt-1.5 border-t border-[var(--border-subtle)] pt-1.5'
+                      : ''
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleFavorite(boardName);
+                      closeActionSheet();
+                    }}
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                  >
+                    <Trash2 className="h-4 w-4 shrink-0" />
+                    移出我的最愛
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

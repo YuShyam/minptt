@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { isNativeApp } from '../../native/pttNative';
+import { isDemoMode } from '../../lib/demoMode';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -34,7 +35,7 @@ export function PwaInstallPrompt() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  if (isNativeApp() || isStandalone || settings.pwaBannerDismissed) return null;
+  if (isNativeApp() || isDemoMode() || isStandalone || settings.pwaBannerDismissed) return null;
   if (!deferredPrompt && !isIosSafari) return null;
 
   const handleInstall = async () => {
