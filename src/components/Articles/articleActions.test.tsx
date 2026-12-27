@@ -30,6 +30,9 @@ const mocks = vi.hoisted(() => ({
       quoteOriginal?: boolean;
     }) => Promise<{ aid?: string; articleId?: string }>
   >(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
+  editArticle: vi.fn<
+    (params: { board: string; aid: string; title?: string; body?: string }) => Promise<void>
+  >(async () => {}),
   shareArticleNative: vi.fn<
     (opts: { title: string; url: string; text?: string }) => Promise<'shared' | 'copied' | 'cancelled'>
   >(async () => 'copied'),
@@ -68,6 +71,8 @@ vi.mock('../../bbs/session', () => ({
       body: string;
       quoteOriginal?: boolean;
     }) => mocks.replyArticle(params),
+    editArticle: (params: { board: string; aid: string; title?: string; body?: string }) =>
+      mocks.editArticle(params),
     pushArticle: vi.fn(async () => 1),
     tryAutoLogin: vi.fn(async () => {}),
     handleAppResume: vi.fn(async () => {}),
@@ -93,6 +98,7 @@ vi.mock('../../native/pttNative', async () => {
 });
 
 import { AppStoreProvider } from '../../store/useAppStore';
+import { setDemoModeOverrideForTests } from '../../lib/demoMode';
 import {
   ArticleList,
   LONG_PRESS_DELAY_MS,
@@ -104,12 +110,16 @@ import {
   type PublishedArticleInfo,
 } from '../Composer/PostComposerModal';
 import {
+  applyRecentlyEditedArticle,
+  applyRecentlyEditedSummaries,
   createOptimisticArticle,
   formatOptimisticArticleDate,
   HOT_UPDATE_SCROLL_DEFER_THRESHOLD,
+  RECENTLY_EDITED_TTL_MS,
   reconcileOptimisticArticles,
   shouldDeferHotFeedUpdate,
   type OptimisticPublishedArticle,
+  type RecentlyEditedArticleEntry,
 } from '../../App';
 import { AutoImage } from '../Reader/MediaWidgets';
 
@@ -725,8 +735,183 @@ describe('ArticleReader More menu delete article', () => {
       moreBtn.click();
     });
     expect(container.textContent).not.toContain('刪除文章');
+    expect(container.textContent).not.toContain('編輯文章');
 
     unmount();
+  });
+
+  it('shows 編輯文章 right above 刪除文章 ONLY for own articles (case-insensitive) and hides for others & demo mode in both ArticleReader and ArticleActionSheet', () => {
+    const onEditReader = vi.fn();
+    const onEditList = vi.fn();
+
+    // Case-insensitive match via effectiveUsername (MyUser vs myuser)
+    mocks.bbsSnapshot = {
+      status: 'logged_in',
+      statusText: '已登入 PTT（MyUser）',
+      username: 'MyUser',
+      isAuthenticated: true,
+      hasSavedCredentials: true,
+      lastError: null,
+    };
+
+    const ownDetail = makeDetail({ author: 'myuser (我)', authorId: 'myuser' });
+    const readerView = renderWithStore(
+      <ArticleReader
+        article={ownDetail}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onEditArticle={onEditReader}
+        onOpenLogin={() => {}}
+      />,
+    );
+
+    const openMore = () => {
+      const moreBtn = readerView.container.querySelector(
+        'button[aria-label="更多功能"]',
+      ) as HTMLButtonElement;
+      act(() => moreBtn.click());
+      return readerView.container.querySelector('[role="dialog"][aria-label="文章更多功能"]')!;
+    };
+
+    const moreDialog = openMore();
+    const menuButtons = Array.from(moreDialog.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    const editIdx = menuButtons.indexOf('編輯文章');
+    const delIdx = menuButtons.indexOf('刪除文章');
+    expect(editIdx).toBeGreaterThanOrEqual(0);
+    expect(delIdx).toBeGreaterThan(editIdx);
+
+    // Clicking 編輯文章 closes More menu and invokes onEditArticle(article)
+    const editBtn = Array.from(moreDialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '編輯文章',
+    ) as HTMLButtonElement;
+    act(() => editBtn.click());
+    expect(onEditReader).toHaveBeenCalledWith(ownDetail);
+    expect(readerView.container.querySelector('[role="dialog"][aria-label="文章更多功能"]')).toBeNull();
+    readerView.unmount();
+
+    // Demo mode hides 編輯文章 even for own article in ArticleReader
+    setDemoModeOverrideForTests({ demoMode: true });
+    const demoReader = renderWithStore(
+      <ArticleReader
+        article={ownDetail}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onEditArticle={onEditReader}
+        onOpenLogin={() => {}}
+      />,
+    );
+    act(() => {
+      (demoReader.container.querySelector('button[aria-label="更多功能"]') as HTMLButtonElement).click();
+    });
+    expect(demoReader.container.textContent).not.toContain('編輯文章');
+    expect(demoReader.container.textContent).not.toContain('刪除文章');
+    demoReader.unmount();
+    setDemoModeOverrideForTests(null);
+
+    // ArticleActionSheet: own article (case-insensitive, aid derived from article.id) shows 編輯文章 above 刪除文章
+    const ownSummary = makeSummary({
+      id: 'M.1419434423.A.DF0',
+      aid: null,
+      author: 'myuser',
+      title: '[測試] 列表編輯測試',
+    });
+    const otherSummary = makeSummary({
+      id: 'M.1419434500.A.123',
+      author: 'someoneElse',
+      title: '[測試] 別人不可編輯',
+    });
+    const listView = renderWithStore(
+      <ArticleList
+        board="Test"
+        articles={[ownSummary, otherSummary]}
+        pinnedArticles={[]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+        onEditArticle={onEditList}
+      />,
+    );
+
+    // Other author -> hidden
+    const otherRow = Array.from(listView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('別人不可編輯'),
+    )!;
+    act(() => {
+      otherRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(listView.container.querySelector('[role="dialog"]')?.textContent).not.toContain('編輯文章');
+    act(() => dispatchBackButton());
+
+    // Own author -> shown right above 刪除文章, clicking closes sheet & invokes onEditArticle
+    const ownRow = Array.from(listView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('列表編輯測試'),
+    )!;
+    act(() => {
+      ownRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const sheet = listView.container.querySelector('[role="dialog"][aria-label="文章快捷選單"]')!;
+    const sheetLabels = Array.from(sheet.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(sheetLabels.indexOf('編輯文章')).toBeGreaterThanOrEqual(0);
+    expect(sheetLabels.indexOf('刪除文章')).toBeGreaterThan(sheetLabels.indexOf('編輯文章'));
+
+    const sheetEditBtn = Array.from(sheet.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '編輯文章',
+    ) as HTMLButtonElement;
+    act(() => sheetEditBtn.click());
+    expect(onEditList).toHaveBeenCalledWith(ownSummary);
+    expect(listView.container.querySelector('[role="dialog"][aria-label="文章快捷選單"]')).toBeNull();
+    listView.unmount();
+
+    // Demo mode hides 編輯文章 in ArticleActionSheet
+    setDemoModeOverrideForTests({ demoMode: true });
+    const demoListView = renderWithStore(
+      <ArticleList
+        board="Test"
+        articles={[ownSummary]}
+        pinnedArticles={[]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+        onEditArticle={onEditList}
+      />,
+    );
+    const demoRow = Array.from(demoListView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('列表編輯測試'),
+    )!;
+    act(() => {
+      demoRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(demoListView.container.querySelector('[role="dialog"]')?.textContent).not.toContain(
+      '編輯文章',
+    );
+    demoListView.unmount();
+    setDemoModeOverrideForTests(null);
   });
 });
 
@@ -898,6 +1083,99 @@ describe('PostComposerModal metadata callback & App optimistic post reconciliati
     expect(matchedFallback.mergedArticles).toHaveLength(1);
     expect(matchedFallback.mergedArticles[0].id).toBe('M.1419439999.A.BBB');
     expect(matchedFallback.remainingOptimistic).toHaveLength(0);
+  });
+
+  it('applyRecentlyEditedArticle & applyRecentlyEditedSummaries protect against stale www.ptt.cc CDN cache within TTL and hydrate once CDN catches up', () => {
+    const editedAt = 10_000;
+    const staleDetail = makeDetail({
+      board: 'Test',
+      id: 'M.1419434423.A.DF0',
+      title: '[舊分類] 舊標題',
+      category: '舊分類',
+      cleanTitle: '舊標題',
+      lines: [
+        { segments: [{ type: 'text', text: '舊內文' }] },
+        { segments: [{ type: 'text', text: '--' }], isSignature: true },
+        { segments: [{ type: 'text', text: '※ 發信站: 批踢踢實業坊(ptt.cc)' }], isMeta: true },
+      ],
+      pushes: [
+        {
+          floor: 1,
+          tag: '推',
+          userId: 'friend',
+          content: '最新推文',
+          segments: [{ type: 'text', text: '最新推文' }],
+          ipDatetime: '1.2.3.4 12/27 10:00',
+          isOp: false,
+          media: [],
+        },
+      ],
+    });
+
+    const entry: RecentlyEditedArticleEntry = {
+      title: '[新分類] 修改後標題',
+      body: '修改後第一行\n修改後第二行',
+      editedAt,
+    };
+
+    // 1. Within 15-min TTL with stale HTML: overrides stale title & body while preserving fresh pushes & origin footer
+    const overlaid = applyRecentlyEditedArticle(staleDetail, entry, editedAt + 900);
+    expect(overlaid.title).toBe('[新分類] 修改後標題');
+    expect(overlaid.category).toBe('新分類');
+    expect(overlaid.cleanTitle).toBe('[新分類] 修改後標題');
+    expect(overlaid.pushes).toHaveLength(1);
+    expect(overlaid.pushes[0].content).toBe('最新推文');
+    expect(overlaid.lines[0].segments).toEqual([{ type: 'text', text: '修改後第一行' }]);
+    expect(overlaid.lines[1].segments).toEqual([{ type: 'text', text: '修改後第二行' }]);
+    expect(overlaid.lines[2].isSignature).toBe(true);
+    expect(overlaid.lines[3].isMeta).toBe(true);
+
+    // 2. Once www.ptt.cc CDN catches up with matching body: keeps rich parsed lines (links/images/※ 編輯:) while still keeping edited title
+    const freshDetail = makeDetail({
+      board: 'Test',
+      id: 'M.1419434423.A.DF0',
+      title: '[舊分類] 舊標題', // PTT T never updates M.*.html header
+      lines: [
+        { segments: [{ type: 'text', text: '修改後第一行' }] },
+        { segments: [{ type: 'link', url: 'https://example.com', label: '修改後第二行' }] },
+        { segments: [{ type: 'text', text: '--' }], isSignature: true },
+        { segments: [{ type: 'text', text: '※ 發信站: 批踢踢實業坊(ptt.cc)' }], isMeta: true },
+        { segments: [{ type: 'text', text: '※ 編輯: myuser (1.2.3.4)' }], isMeta: true },
+      ],
+    });
+    const hydrated = applyRecentlyEditedArticle(freshDetail, entry, editedAt + 60_000);
+    expect(hydrated.title).toBe('[新分類] 修改後標題');
+    expect(hydrated.lines).toBe(freshDetail.lines); // exact rich parsed lines preserved!
+
+    // 3. After TTL expires -> returns detail untouched
+    const expired = applyRecentlyEditedArticle(
+      staleDetail,
+      entry,
+      editedAt + RECENTLY_EDITED_TTL_MS + 1,
+    );
+    expect(expired).toBe(staleDetail);
+
+    // 4. applyRecentlyEditedSummaries overlays stale board/hot list titles & prunes expired entries
+    const map = new Map<string, RecentlyEditedArticleEntry>([
+      ['test:M.1419434423.A.DF0', entry],
+    ]);
+    const staleSummary = makeSummary({
+      board: 'Test',
+      id: 'M.1419434423.A.DF0',
+      title: '[舊分類] 舊標題',
+      category: '舊分類',
+    });
+    const patchedList = applyRecentlyEditedSummaries([staleSummary], map, editedAt + 900);
+    expect(patchedList[0].title).toBe('[新分類] 修改後標題');
+    expect(patchedList[0].category).toBe('新分類');
+
+    const expiredList = applyRecentlyEditedSummaries(
+      [staleSummary],
+      map,
+      editedAt + RECENTLY_EDITED_TTL_MS + 1,
+    );
+    expect(expiredList[0].title).toBe('[舊分類] 舊標題');
+    expect(map.size).toBe(0);
   });
 });
 

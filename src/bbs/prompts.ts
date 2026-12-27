@@ -49,9 +49,12 @@ function hasBoardListChrome(lines: string[]): boolean {
 
 /**
  * Matches both classic and 2026 ptt/pttbbs board list screens using header (0..2) and footer (23).
+ * Excludes interactive row-22 overlays (such as `T` edit-title input/confirm prompts) that draw
+ * over row 22 while leaving row 23's board footer visible.
  */
 export function isBoardListScreen(lines: string[]): boolean {
   if (isMainMenuScreen(lines)) return false;
+  if (isEditTitlePrompt(lines) || isEditTitleConfirmPrompt(lines)) return false;
   const line0 = lines[0] ?? '';
   const line1 = lines[1] ?? '';
   const line2 = lines[2] ?? '';
@@ -318,6 +321,199 @@ export function detectDeleteRejection(lines: string[]): string | null {
     return '目前狀態無法刪除文章，請稍後重試';
   }
   return null;
+}
+
+const EDIT_TITLE_PROMPT_RE = /^\s*(?:請輸入)?(?:新)?標\s*題\s*[:：]/;
+const EDIT_TITLE_CONFIRM_ANCHORED_RE =
+  /^\s*(?:◆\s*)?(?:確定\s*\(\s*Y\s*\/\s*N\s*\)\s*\??\s*(?:\[[yYnN]\])?|確定要?修改標題|確定\s*\[[yY]\/[nN]\])/;
+
+/**
+ * Matches PTT's `T` (edit_title) bottom-line title input prompt (`標題：...` / `新標題：...`)
+ * strictly on bottom rows 22..23 (never scanning article rows 3..21, and anchoring at line start
+ * so a pinned notice on row 22 whose title contains `標題：` can NEVER false-match).
+ */
+export function isEditTitlePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isEditorScreen(lines)) return false;
+  if (lines.slice(18, 22).join('\n').includes('發表文章於【')) return false;
+  const row22 = lines[22] ?? '';
+  const row23 = lines[23] ?? '';
+  return EDIT_TITLE_PROMPT_RE.test(row22) || EDIT_TITLE_PROMPT_RE.test(row23);
+}
+
+/**
+ * Matches PTT's `T` (edit_title) confirmation prompt (`確定(Y/N)?[n]` on row 22 in 2026 pttbbs,
+ * or `確定要修改標題嗎` / `確定[y/N]` on row 22..23). Strictly anchored on row 22 so article titles
+ * on rows 3..22 can NEVER trigger false confirmations.
+ */
+export function isEditTitleConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isEditorScreen(lines)) return false;
+  const row22 = lines[22] ?? '';
+  const row23 = lines[23] ?? '';
+  if (EDIT_TITLE_CONFIRM_ANCHORED_RE.test(row22)) return true;
+  if (EDIT_TITLE_CONFIRM_ANCHORED_RE.test(row23)) return true;
+  return (
+    row23.includes('確定要修改標題') ||
+    row23.includes('確定修改標題') ||
+    row23.includes('確定(Y/N)') ||
+    row23.includes('確定[y/N]') ||
+    row23.includes('確定[Y/n]')
+  );
+}
+
+/**
+ * Detects PTT edit-title / edit-body rejection banners strictly on row 23 when board chrome
+ * is present (or rows 22..23 otherwise), never scanning article titles on rows 3..21.
+ */
+export function detectEditRejection(lines: string[]): string | null {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
+  const promptLine = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+
+  if (
+    promptLine.includes('禁止修改') ||
+    promptLine.includes('禁止編輯') ||
+    promptLine.includes('不可修改') ||
+    promptLine.includes('不可編輯')
+  ) {
+    return '此看板或文章禁止編輯';
+  }
+  if (promptLine.includes('已鎖定') || promptLine.includes('已被鎖定')) {
+    return '此文章已被鎖定，無法編輯';
+  }
+  if (
+    promptLine.includes('無權修改') ||
+    promptLine.includes('無權編輯') ||
+    promptLine.includes('這不是您的文章') ||
+    promptLine.includes('非本人')
+  ) {
+    return '無權編輯此文章，請確認您為該篇文章作者';
+  }
+  if (promptLine.includes('文章已不存在')) {
+    return '文章已不存在或已被刪除';
+  }
+  if (promptLine.includes('唯讀')) {
+    return '此看板目前為唯讀狀態，無法編輯';
+  }
+  if (promptLine.includes('無法修改') || promptLine.includes('無法編輯')) {
+    return '無法編輯此文章，請確認您為該篇文章作者';
+  }
+  return null;
+}
+
+/**
+ * Strips visible `*[...m` ANSI escape markers rendered inside PTT's `vedit` editor
+ * (e.g. `*[1;31m→ *[33muser*[m: comment` -> `→ user: comment`).
+ */
+export function stripVeditAnsiEscapes(line: string): string {
+  return line.replace(/\*\[[0-9;]*[A-Za-z]/g, '');
+}
+
+const VEDIT_ORIGIN_PREFIXES = [
+  '※ 發信站:',
+  '※ 發信站：',
+  '※ 文章網址:',
+  '※ 文章網址：',
+  '※ 編輯:',
+  '※ 編輯：',
+  '※ 轉錄者:',
+  '※ 轉錄者：',
+];
+
+const VEDIT_PUSH_LINE_RE = /^(?:推|噓|→)\s+[A-Za-z0-9_]{2,16}\s*[:：]/;
+
+function isOriginMetadataText(trimmed: string): boolean {
+  return VEDIT_ORIGIN_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
+/**
+ * Returns true when `row` (0..22) inside `vedit` is at or past the protected origin/footer/push
+ * boundary (`--` followed immediately by `※ 發信站:` / origin metadata, or fallback `※ 發信站:` /
+ * `※ 文章網址:` / `※ 編輯:` / `※ 轉錄者:` / push line `^(?:推|噓|→)\s+<id>:`).
+ *
+ * ABSOLUTE SAFETY INVARIANT: `editArticleBody` must NEVER delete this row or anything below it.
+ */
+export function isVeditOriginBoundary(lines: string[], row: number): boolean {
+  if (row < 0 || row > 22) return false;
+  const trimmed = stripVeditAnsiEscapes(lines[row] ?? '').trim();
+
+  if (trimmed === '--') {
+    if (row + 1 <= 22) {
+      const nextTrimmed = stripVeditAnsiEscapes(lines[row + 1] ?? '').trim();
+      if (isOriginMetadataText(nextTrimmed)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (isOriginMetadataText(trimmed)) {
+    return true;
+  }
+
+  if (VEDIT_PUSH_LINE_RE.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when `row` (0..22) is part of `vedit`'s trailing end-of-file `~` filler rows
+ * (every visible row from `row` through row 22 is `~`).
+ */
+export function isVeditEofTilde(lines: string[], row: number): boolean {
+  if (row < 0 || row > 22) return false;
+  if ((lines[row] ?? '').trim() !== '~') return false;
+  for (let r = row + 1; r <= 22; r++) {
+    if ((lines[r] ?? '').trim() !== '~') return false;
+  }
+  return true;
+}
+
+/**
+ * Detects the 0-based row where the editable article body begins on the initial `vedit` screen,
+ * stepping strictly past contiguous PTT header lines (`作者:`, `標題:`, `時間:`) plus at most
+ * one immediately following blank separator line. Never steps past a protected origin boundary.
+ */
+export function detectVeditBodyStartRow(lines: string[]): number {
+  let row = 0;
+  let matchedHeader = false;
+
+  if (/^作者\s*[:：]/.test(stripVeditAnsiEscapes(lines[row] ?? '').trim())) {
+    matchedHeader = true;
+    row++;
+  }
+  if (row <= 2 && /^標題\s*[:：]/.test(stripVeditAnsiEscapes(lines[row] ?? '').trim())) {
+    matchedHeader = true;
+    row++;
+  }
+  if (row <= 3 && /^時間\s*[:：]/.test(stripVeditAnsiEscapes(lines[row] ?? '').trim())) {
+    matchedHeader = true;
+    row++;
+  }
+  if (
+    matchedHeader &&
+    row <= 4 &&
+    (lines[row] ?? '').trim() === '' &&
+    !isVeditOriginBoundary(lines, row) &&
+    !isVeditEofTilde(lines, row)
+  ) {
+    row++;
+  }
+
+  return row;
+}
+
+/**
+ * Parses 1-based `{ line, col }` from `vedit`'s row-23 status bar (e.g. `║插入│aipr║  5:  1`).
+ */
+export function parseVeditStatusPosition(lines: string[]): { line: number; col: number } | null {
+  const row23 = lines[23] ?? '';
+  const match = /(\d+)\s*:\s*(\d+)\s*$/.exec(row23);
+  if (!match) return null;
+  const line = parseInt(match[1], 10);
+  const col = parseInt(match[2], 10);
+  if (!Number.isFinite(line) || !Number.isFinite(col)) return null;
+  return { line, col };
 }
 
 /**

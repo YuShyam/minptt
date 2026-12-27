@@ -479,6 +479,29 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
       action: 'delete_post',
       status: 'ok',
     });
+
+    const editTitleOk = await trackBbsAction('edit_title', 'ok', undefined, {
+      platform: 'ios',
+      appVersion: '0.3.3',
+    });
+    const editBodyOk = await trackBbsAction('edit_body', 'error', 'permission_denied', {
+      platform: 'android',
+      appVersion: '0.3.3',
+    });
+    expect(editTitleOk).toBe(true);
+    expect(editBodyOk).toBe(true);
+    expect(parseCall(fetchMock.mock.calls[fetchMock.mock.calls.length - 2]).body.payload.data).toMatchObject({
+      action: 'edit_title',
+      status: 'ok',
+    });
+    expect(parseCall(fetchMock.mock.calls[fetchMock.mock.calls.length - 1]).body.payload.data).toMatchObject({
+      action: 'edit_body',
+      status: 'error',
+      error_code: 'permission_denied',
+    });
+    expect(classifyBbsError(new Error('無法修改標題，請確認您為該篇文章作者'))).toBe('permission_denied');
+    expect(classifyBbsError(new Error('無法編輯內文，請確認您為該篇文章作者'))).toBe('permission_denied');
+    expect(classifyBbsError(new Error('文章標題過長（PTT 上限為 32 個中文字／64 Bytes）'))).toBe('validation_error');
   });
 
   it('binds globalThis.fetch safely for WKWebView Illegal Invocation protection', async () => {

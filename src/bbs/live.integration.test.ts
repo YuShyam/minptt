@@ -240,7 +240,7 @@ async function loginWithCooldownRetry(
 const creds = RUN_LIVE ? loadPttCredentials() : null;
 
 describe.skipIf(!RUN_LIVE || !creds)(
-  'Live PTT E2E (post, push, reply, delete, favorites move/reconnect, hot feed, mail read, NBA ANSI)',
+  'Live PTT E2E (post, push, reply, edit title/body, delete, favorites move/reconnect, hot feed, mail read, NBA ANSI)',
   () => {
     let restoreShim: (() => void) | null = null;
     let session: PttBbsSession;
@@ -695,6 +695,175 @@ describe.skipIf(!RUN_LIVE || !creds)(
         );
       },
       60_000,
+    );
+
+    it(
+      'edits article body (E), title (T), and combined editArticle on Test board while preserving header, origin, and pushes, then cleans up 100%',
+      async () => {
+        const editToken = `ed${Date.now().toString(36).slice(-5)}`;
+        const oldBodyA = `OLD_BODY_A_${editToken}`;
+        const pushA = `keep-push-a-${editToken}`;
+        const bodyV2Cn = `繁體中文內文更新驗證 ${editToken}`;
+        const bodyV2En = `English multiline body v2 (${editToken})`;
+        const titleV2Token = `t2${editToken}`;
+        const titleV2 = `[測試] 標題修改 ${titleV2Token}`;
+
+        const oldBodyB = `OLD_BODY_B_${editToken}`;
+        const pushB = `keep-push-b-${editToken}`;
+        const titleV3Token = `t3${editToken}`;
+        const titleV3 = `[測試] 合併修改 ${titleV3Token}`;
+        const bodyV3Cn = `合併更新內文第三版 ${editToken}`;
+        const bodyV3En = `Combined editArticle body v3 (${editToken})`;
+
+        const joinArticleBody = (d: Awaited<ReturnType<typeof getArticleDetail>>): string =>
+          d.lines
+            .map((l) =>
+              l.segments
+                .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+                .join(''),
+            )
+            .join('\n');
+
+        const createdForCleanup: Array<{ aid: string; articleId: string; verifyQuery: string }> = [];
+
+        try {
+          // --- Part A: editArticleBody (E) + editArticleTitle (T) ---
+          // Avoid fetching M.*.html on www.ptt.cc BEFORE editing body because www.ptt.cc caches
+          // static article HTML server-side for 900s regardless of ?_t= query strings.
+          const pubA = await session.postArticle({
+            board: 'Test',
+            category: '測試',
+            title: `EditA ${editToken}`,
+            body: `${oldBodyA}\nInitial second line for edit test (${editToken}).`,
+          });
+          expect(pubA.aid).toMatch(/^#[A-Za-z0-9_-]{8}$/);
+          expect(pubA.articleId).toMatch(/^M\.\d+\.A\.[0-9A-F]{3}$/);
+          const aidA = pubA.aid!;
+          const articleIdA = pubA.articleId!;
+          pendingCleanupAids.add(aidA);
+          createdForCleanup.push({
+            aid: aidA,
+            articleId: articleIdA,
+            verifyQuery: `標題修改 ${titleV2Token}`,
+          });
+          console.log(`[live-e2e] Edit test post A published: ${articleIdA} (${aidA})`);
+
+          // Push a real comment onto post A that MUST survive body & title edits
+          await session.pushArticle('Test', aidA, 'arrow', pushA);
+
+          // Edit post A body via `editArticleBody` (E)
+          await session.editArticleBody({
+            board: 'Test',
+            aid: aidA,
+            body: `${bodyV2Cn}\n${bodyV2En}`,
+          });
+
+          // Edit post A title via `editArticleTitle` (T)
+          await session.editArticleTitle({
+            board: 'Test',
+            aid: aidA,
+            title: titleV2,
+          });
+
+          // Verify post A on www.ptt.cc: updated board-index title + fresh uncached article page!
+          const [boardAfterA, detailAfterA] = await Promise.all([
+            pollForArticleOnBoard('Test', titleV2Token, 45_000),
+            getArticleDetail({ board: 'Test', articleId: articleIdA, over18: true, refresh: true }),
+          ]);
+          expect(boardAfterA.id).toBe(articleIdA);
+          expect(boardAfterA.title).toBe(titleV2);
+
+          const joinedA = joinArticleBody(detailAfterA);
+          expect(joinedA).toContain(bodyV2Cn);
+          expect(joinedA).toContain(bodyV2En);
+          expect(joinedA).not.toContain(oldBodyA);
+          expect(joinedA).toContain('※ 發信站:');
+          expect(joinedA).toContain('※ 編輯:');
+          expect(detailAfterA.pushes.some((p) => p.content.includes(pushA))).toBe(true);
+          console.log(
+            `[live-e2e] editArticleBody + editArticleTitle verified on ${articleIdA}: boardTitle="${boardAfterA.title}", ※ 編輯: present, ${detailAfterA.pushes.length} push(es) preserved`,
+          );
+
+          // --- Part B: combined `editArticle({ board, aid, title, body })` ---
+          const pubB = await session.postArticle({
+            board: 'Test',
+            category: '測試',
+            title: `EditB ${editToken}`,
+            body: `${oldBodyB}\nInitial line for combined edit (${editToken}).`,
+          });
+          expect(pubB.aid).toMatch(/^#[A-Za-z0-9_-]{8}$/);
+          expect(pubB.articleId).toMatch(/^M\.\d+\.A\.[0-9A-F]{3}$/);
+          const aidB = pubB.aid!;
+          const articleIdB = pubB.articleId!;
+          pendingCleanupAids.add(aidB);
+          createdForCleanup.push({
+            aid: aidB,
+            articleId: articleIdB,
+            verifyQuery: `合併修改 ${titleV3Token}`,
+          });
+          console.log(`[live-e2e] Edit test post B published: ${articleIdB} (${aidB})`);
+
+          // Push a real comment onto post B that MUST survive combined editArticle
+          await session.pushArticle('Test', aidB, 'arrow', pushB);
+
+          await session.editArticle({
+            board: 'Test',
+            aid: aidB,
+            title: titleV3,
+            body: `${bodyV3Cn}\n${bodyV3En}`,
+          });
+
+          const [boardAfterB, detailAfterB] = await Promise.all([
+            pollForArticleOnBoard('Test', titleV3Token, 45_000),
+            getArticleDetail({ board: 'Test', articleId: articleIdB, over18: true, refresh: true }),
+          ]);
+          expect(boardAfterB.id).toBe(articleIdB);
+          expect(boardAfterB.title).toBe(titleV3);
+
+          const joinedB = joinArticleBody(detailAfterB);
+          expect(joinedB).toContain(bodyV3Cn);
+          expect(joinedB).toContain(bodyV3En);
+          expect(joinedB).not.toContain(oldBodyB);
+          expect(joinedB).toContain('※ 發信站:');
+          expect(joinedB).toContain('※ 編輯:');
+          expect(detailAfterB.pushes.some((p) => p.content.includes(pushB))).toBe(true);
+          console.log(
+            `[live-e2e] Combined editArticle verified on ${articleIdB}: boardTitle="${boardAfterB.title}", body v3 + ※ 編輯: + ${detailAfterB.pushes.length} push(es) intact`,
+          );
+        } finally {
+          // ALWAYS delete every test article in try/finally so 0 test articles remain on Test board
+          if (createdForCleanup.length > 0 && !session.getSnapshot().isAuthenticated) {
+            await loginWithCooldownRetry(session, creds!.username, creds!.password).catch(() => {});
+          }
+          for (const item of createdForCleanup) {
+            try {
+              await session.deleteArticle('Test', item.aid);
+              pendingCleanupAids.delete(item.aid);
+              console.log(`[live-e2e] Cleaned up edit test post ${item.articleId} (${item.aid})`);
+            } catch (cleanupErr) {
+              console.error(`[live-e2e] Failed to clean up ${item.aid}:`, cleanupErr);
+            }
+          }
+        }
+
+        // Verify on live PTT BBS + fresh unseen www.ptt.cc search queries that 0 leftovers remain
+        for (const item of createdForCleanup) {
+          await expect(session.deleteArticle('Test', item.aid)).rejects.toThrow(
+            /找不到文章代碼|無權刪除/,
+          );
+          const searchRes = await getBoardArticles({
+            board: 'Test',
+            query: item.verifyQuery,
+            over18: true,
+            refresh: true,
+          });
+          const leftovers = searchRes.articles.filter(
+            (a) => !a.isDeleted && a.id === item.articleId,
+          );
+          expect(leftovers).toHaveLength(0);
+        }
+      },
+      150_000,
     );
   },
 );

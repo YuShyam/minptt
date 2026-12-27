@@ -2392,5 +2392,395 @@ describe('PttBbsSession protocol state machine', () => {
       expect(sentAll).toContain('1');
       expect(sentAll).toContain('\x03');
     });
+
+    it('edits article title via T (row 22 標題： -> Ctrl-Y -> new title -> 確定(Y/N)?[n] -> y), validates limits, and handles permission denial', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'edit_title' | 'edit_confirm' =
+        'login_user';
+      let mode: 'ok' | 'not_author' | 'locked' = 'ok';
+      let currentTitle = '[測試] Original Title';
+      let editBuf = '';
+      const seenCommands: string[] = [];
+
+      const renderBoard = (overrides: Record<number, string> = {}): Record<number, string> => ({
+        ...BOARD_LIST_SCREEN,
+        18: `●  707    12/27 demo         □ ${currentTitle}`,
+        ...overrides,
+      });
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(renderBoard());
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen(renderBoard({ 23: '搜尋文章代碼(AID): #1Kd-77xF' }));
+            setTimeout(() => ws.emitScreen(renderBoard()), 15);
+          } else if (text === 'T') {
+            if (mode === 'not_author') {
+              // Real pttbbs silently returns DONOTHING when not author
+              return;
+            }
+            if (mode === 'locked') {
+              ws.emitScreen(renderBoard({ 23: '此文章已被鎖定，無法修改' }));
+              return;
+            }
+            stage = 'edit_title';
+            editBuf = currentTitle;
+            ws.emitScreen(renderBoard({ 22: `標題：${editBuf}` }));
+          } else if (text === ' ') {
+            ws.emitScreen(renderBoard());
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'edit_title') {
+          if (text === '\x19') {
+            editBuf = '';
+            ws.emitScreen(renderBoard({ 22: '標題：' }));
+          } else if (text === '\x19\r') {
+            editBuf = '';
+            stage = 'board';
+            ws.emitScreen(renderBoard());
+          } else if (text.endsWith('\r')) {
+            editBuf += text.slice(0, -1);
+            stage = 'edit_confirm';
+            ws.emitScreen(renderBoard({ 22: '確定(Y/N)?[n]' }));
+          }
+          return;
+        }
+        if (stage === 'edit_confirm') {
+          if (text === 'y\r') {
+            currentTitle = editBuf;
+          }
+          stage = 'board';
+          ws.emitScreen(renderBoard());
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      // 1. Validation rejects empty & >64 Big5 bytes BEFORE touching BBS
+      await expect(
+        session.editArticleTitle({ board: 'Test', aid: '#1Kd-77xF', title: '  \n\r  ' }),
+      ).rejects.toThrow('不可為空');
+      await expect(
+        session.editArticleTitle({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          title: '中'.repeat(33), // 66 Big5 bytes > 64 limit
+        }),
+      ).rejects.toThrow('64 Bytes');
+      expect(seenCommands.filter((c) => c === 'T')).toHaveLength(0);
+
+      // 2. Happy path: T -> Ctrl-Y -> UTF-8 title -> y\r (never sends Ctrl-U \x15!)
+      await session.editArticleTitle({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        title: '[測試] 修改後新標題 New\nLine',
+      });
+      expect(currentTitle).toBe('[測試] 修改後新標題 New Line');
+      expect(seenCommands).toContain('T');
+      expect(seenCommands).toContain('\x19');
+      expect(seenCommands).not.toContain('\x15');
+      expect(seenCommands).toContain('[測試] 修改後新標題 New Line\r');
+      expect(seenCommands).toContain('y\r');
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      // 3. Explicit row-23 rejection (locked article)
+      mode = 'locked';
+      await expect(
+        session.editArticleTitle({ board: 'Test', aid: '#1Kd-77xF', title: '[測試] Locked' }),
+      ).rejects.toThrow('鎖定');
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      // 4. Silent non-author DONOTHING rejection
+      mode = 'not_author';
+      vi.useFakeTimers();
+      const denyP = session.editArticleTitle({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        title: '[測試] NotAuthor',
+      });
+      const denyErr = denyP.catch((e) => e as Error);
+      await vi.advanceTimersByTimeAsync(6_000);
+      vi.useRealTimers();
+      const err = await denyErr;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('無法修改標題，請確認您為該篇文章作者');
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      session.disconnect(false);
+    });
+
+    it('edits article body via E (vedit) preserving header, body dividers, origin footer, and pushes on both short and multi-screen posts', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'vedit' | 'save_menu' =
+        'login_user';
+      let mode: 'ok' | 'not_author' = 'ok';
+      let fileLines: string[] = [
+        '作者: demo () 看板: Test',
+        '標題: [測試] Original',
+        '時間: Sun Dec 27 16:12:49 2026',
+        '',
+        'Old body line 1',
+        '--',
+        'Body divider paragraph (not origin)',
+        'Old body line 3',
+        '',
+        '--',
+        '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)',
+        '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+        '*[1;31m→ *[33mdemo*[m*[33m: push that MUST survive',
+      ];
+      let savedLines: string[] = [];
+      let editLines: string[] = [];
+      let cursorLine = 0; // 0-based index into editLines
+      let topLine = 0;
+
+      const emitVedit = (ws: FakePttWebSocket) => {
+        if (cursorLine < topLine) topLine = cursorLine;
+        if (cursorLine >= topLine + 23) topLine = cursorLine - 22;
+        const chunks = ['\x1b[2J'];
+        for (let r = 0; r < 23; r++) {
+          const idx = topLine + r;
+          const text = idx < editLines.length ? editLines[idx] : '~';
+          chunks.push(`\x1b[${r + 1};1H${text}`);
+        }
+        chunks.push(
+          `\x1b[24;1H 編輯文章  (^X)存檔 (^C)色碼         (Esc-h)按鍵 (^Z)說明║插入│aipr║${String(cursorLine + 1).padStart(3, ' ')}:  1`,
+        );
+        // Place terminal cursor on exact editing row (matches real pttbbs vedit!)
+        const screenRow = cursorLine - topLine + 1;
+        chunks.push(`\x1b[${screenRow};1H`);
+        const bytes = new TextEncoder().encode(chunks.join(''));
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        ws.onmessage?.({ data: ab });
+      };
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+          } else if (text === 'E') {
+            if (mode === 'not_author') return;
+            stage = 'vedit';
+            editLines = [...fileLines];
+            cursorLine = 0;
+            topLine = 0;
+            emitVedit(ws);
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'vedit') {
+          if (text === '\x1b[B') {
+            if (cursorLine + 1 < editLines.length) cursorLine++;
+            emitVedit(ws);
+          } else if (/^\x19+$/.test(text)) {
+            for (let i = 0; i < text.length; i++) {
+              if (cursorLine < editLines.length) {
+                editLines.splice(cursorLine, 1);
+                if (cursorLine >= editLines.length && editLines.length > 0) {
+                  cursorLine = editLines.length - 1;
+                }
+              }
+            }
+            emitVedit(ws);
+          } else if (text === '\x18') {
+            stage = 'save_menu';
+            ws.emitScreen({
+              0: '【檔案處理】',
+              1: '[S/V]儲存 (U)上傳資料 (T)改標題 (A)放棄 (E)繼續',
+              2: '確定要儲存檔案嗎？',
+            });
+          } else if (text.endsWith('\r')) {
+            // Insert new line cleanly ABOVE cursorLine (exact vedit insert-mode behavior at col 0)
+            const inserted = text.slice(0, -1);
+            editLines.splice(cursorLine, 0, inserted);
+            cursorLine++;
+            emitVedit(ws);
+          }
+          return;
+        }
+        if (stage === 'save_menu') {
+          if (text === 's\r') {
+            savedLines = [
+              ...editLines,
+              '※ 編輯: demo (114.34.238.12 臺灣), 12/27/2026 16:30:00',
+            ];
+            fileLines = [...savedLines];
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (text === 'a\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      // 1. Short post with body `--` divider + origin `--` + push
+      await session.editArticleBody({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: '全新第一行中文\r\nNew English line 2',
+      });
+
+      expect(savedLines).toEqual([
+        '作者: demo () 看板: Test',
+        '標題: [測試] Original',
+        '時間: Sun Dec 27 16:12:49 2026',
+        '',
+        '全新第一行中文',
+        'New English line 2',
+        '--',
+        '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)',
+        '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+        '*[1;31m→ *[33mdemo*[m*[33m: push that MUST survive',
+        '※ 編輯: demo (114.34.238.12 臺灣), 12/27/2026 16:30:00',
+      ]);
+
+      // 2. Long multi-screen post (30 body lines -> origin `--` starts OFF-SCREEN beyond row 22!)
+      const longBody = Array.from({ length: 30 }, (_, i) => `Old long line #${i + 1}`);
+      fileLines = [
+        '作者: demo () 看板: Test',
+        '標題: [測試] Long Post',
+        '時間: Sun Dec 27 16:12:49 2026',
+        '',
+        ...longBody,
+        '--',
+        '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)',
+        '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+        '*[1;37m推 *[33malice*[m*[33m: long post push intact',
+      ];
+      await session.editArticleBody({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: 'Concise replacement after long body',
+      });
+      expect(savedLines.slice(0, 6)).toEqual([
+        '作者: demo () 看板: Test',
+        '標題: [測試] Long Post',
+        '時間: Sun Dec 27 16:12:49 2026',
+        '',
+        'Concise replacement after long body',
+        '--',
+      ]);
+      expect(savedLines).toContain('※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)');
+      expect(savedLines).toContain('*[1;37m推 *[33malice*[m*[33m: long post push intact');
+      expect(savedLines.some((l) => l.startsWith('Old long line'))).toBe(false);
+
+      // 3. Permission denial when not author (E produces no screen change)
+      mode = 'not_author';
+      vi.useFakeTimers();
+      const denyP = session.editArticleBody({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: 'Should fail',
+      });
+      const denyErr = denyP.catch((e) => e as Error);
+      await vi.advanceTimersByTimeAsync(6_000);
+      vi.useRealTimers();
+      const err = await denyErr;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('無法編輯內文，請確認您為該篇文章作者');
+
+      // 4. Combined editArticle validation & dispatch order (body then title)
+      await expect(session.editArticle({ board: 'Test', aid: '#1Kd-77xF' })).rejects.toThrow(
+        '請提供要修改的標題或內文',
+      );
+      const spyBody = vi.spyOn(session, 'editArticleBody').mockResolvedValue();
+      const spyTitle = vi.spyOn(session, 'editArticleTitle').mockResolvedValue();
+      // Overlong title must fail BEFORE calling editArticleBody!
+      await expect(
+        session.editArticle({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          title: '長'.repeat(33),
+          body: 'Should not mutate body',
+        }),
+      ).rejects.toThrow('64 Bytes');
+      expect(spyBody).not.toHaveBeenCalled();
+
+      const callOrder: string[] = [];
+      spyBody.mockImplementation(async () => {
+        callOrder.push('body');
+      });
+      spyTitle.mockImplementation(async () => {
+        callOrder.push('title');
+      });
+      await session.editArticle({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        title: '[測試] Combined',
+        body: 'Combined body',
+      });
+      expect(callOrder).toEqual(['body', 'title']);
+      expect(spyBody).toHaveBeenCalledWith({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: 'Combined body',
+      });
+      expect(spyTitle).toHaveBeenCalledWith({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        title: '[測試] Combined',
+      });
+
+      session.disconnect(false);
+    });
   });
 });

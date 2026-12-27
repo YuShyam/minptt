@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Monitor,
   MoreHorizontal,
+  Pencil,
   Radio,
   RefreshCw,
   Reply,
@@ -167,6 +168,7 @@ interface ArticleReaderProps {
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
   onComposeReply?: (article: ArticleDetail) => void;
+  onEditArticle?: (article: ArticleDetail) => void;
   onSendMailToUser?: (userId: string, subjectHint?: string) => void;
   onArticleDeleted?: (board: string, articleId: string) => void;
   onNotify?: (kind: 'ok' | 'err', message: string) => void;
@@ -1014,6 +1016,7 @@ export function ArticleReader({
   onSearchInBoard,
   onSelectBoard,
   onComposeReply,
+  onEditArticle,
   onSendMailToUser,
   onArticleDeleted,
   onNotify,
@@ -1882,13 +1885,14 @@ export function ArticleReader({
     readerAccountState !== 'logged_out' && readerEffectiveUser
       ? readerEffectiveUser.trim().toLowerCase()
       : '';
-  const canDeleteCurrentArticle = Boolean(
+  const isOwnArticle = Boolean(
     article &&
       article.aid &&
       signedInUserLower &&
       articleOwnerId &&
       articleOwnerId.toLowerCase() === signedInUserLower,
   );
+  const canManageCurrentArticle = Boolean(isOwnArticle && !isDemoMode());
 
   const handleConfirmDeleteArticle = async () => {
     if (!article || !article.aid || deletingArticle) return;
@@ -2733,8 +2737,22 @@ export function ArticleReader({
                   複製代碼 ({article.aid})
                 </button>
               )}
-              {canDeleteCurrentArticle && article.aid && (
-                <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+              {canManageCurrentArticle && article.aid && (
+                <div className="mt-1 space-y-1 border-t border-[var(--border-subtle)] pt-1 sm:space-y-0.5">
+                  {!confirmDeleteArticle && (
+                    <button
+                      type="button"
+                      disabled={deletingArticle}
+                      onClick={() => {
+                        closeMoreMenu();
+                        onEditArticle?.(article);
+                      }}
+                      className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                    >
+                      <Pencil className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                      編輯文章
+                    </button>
+                  )}
                   {!confirmDeleteArticle ? (
                     <button
                       type="button"

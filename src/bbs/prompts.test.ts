@@ -3,10 +3,14 @@ import {
   choosePushOptionKey,
   detectBbsRestriction,
   detectDeleteRejection,
+  detectEditRejection,
+  detectVeditBodyStartRow,
   findLatestRegularBoardArticle,
   isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
+  isEditTitleConfirmPrompt,
+  isEditTitlePrompt,
   isFavoriteDeleteConfirmPrompt,
   isFavoritesScreen,
   isModRemovalFormScreen,
@@ -20,9 +24,13 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isVeditEofTilde,
+  isVeditOriginBoundary,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
   parseFavoritesScreen,
+  parseVeditStatusPosition,
+  stripVeditAnsiEscapes,
 } from './prompts';
 
 function makeScreen(overrides: Record<number, string>): string[] {
@@ -483,5 +491,130 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(parsed.cursorEntry?.board).toBe('Gossiping');
     expect(parsed.minIndex).toBeNull();
     expect(parsed.maxIndex).toBeNull();
+  });
+
+  it('detects edit-title (T) prompts & confirmations strictly on bottom rows without false-matching article titles', () => {
+    // Board with tricky article titles containing 標題： and 確定(Y/N)?[n] on rows 5, 6, and 22 (pinned)
+    const trickyBoard = makeScreen({
+      0: '【板主:hank2579】         [測試] 每週定期清除本板文章              看板《Test》',
+      1: '[→]閱讀 [z]精華區 [Tab]文摘 [s]選擇看板 [b]進板 [i]看板設定',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:2',
+      5: '   770    12/27 alice        □ 標題：假冒標題提示 確定(Y/N)?[n]',
+      6: '   771    12/27 bob          □ 確定要修改標題嗎 禁止修改 已鎖定',
+      22: '    ★  m17 9/25 hank2579     □ [公告] 標題：測試 確定(Y/N)?[n] 無權修改',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(isBoardListScreen(trickyBoard)).toBe(true);
+    expect(isEditTitlePrompt(trickyBoard)).toBe(false);
+    expect(isEditTitleConfirmPrompt(trickyBoard)).toBe(false);
+    expect(detectEditRejection(trickyBoard)).toBeNull();
+
+    // Real 2026 pttbbs `T` title input prompt on row 22 (board footer stays on row 23)
+    const editTitleInput = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      22: '標題：[測試] Original Title',
+    });
+    expect(isEditTitlePrompt(editTitleInput)).toBe(true);
+    expect(isEditTitleConfirmPrompt(editTitleInput)).toBe(false);
+    expect(isBoardListScreen(editTitleInput)).toBe(false);
+
+    // Cleared prompt after Ctrl-Y
+    const editTitleCleared = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      22: '標題：',
+    });
+    expect(isEditTitlePrompt(editTitleCleared)).toBe(true);
+    expect(isBoardListScreen(editTitleCleared)).toBe(false);
+
+    // Real 2026 pttbbs `T` confirmation prompt on row 22
+    const editTitleConfirm = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      22: '確定(Y/N)?[n]',
+    });
+    expect(isEditTitleConfirmPrompt(editTitleConfirm)).toBe(true);
+    expect(isEditTitlePrompt(editTitleConfirm)).toBe(false);
+    expect(isBoardListScreen(editTitleConfirm)).toBe(false);
+
+    // Classic variant on row 23
+    const classicConfirm = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '確定要修改標題嗎(Y/N)?[N]',
+    });
+    expect(isEditTitleConfirmPrompt(classicConfirm)).toBe(true);
+
+    // Rejection on row 23 (never false-matched from row 22)
+    const lockedReject = makeScreen({
+      ...Object.fromEntries(trickyBoard.map((v, i) => [i, v])),
+      23: '此文章已被鎖定，無法修改',
+    });
+    expect(detectEditRejection(lockedReject)).toContain('鎖定');
+    expect(detectEditRejection(makeScreen({ 23: '此看板禁止修改文章' }))).toContain('禁止編輯');
+    expect(detectEditRejection(makeScreen({ 23: '這不是您的文章，無權編輯' }))).toContain('無權編輯');
+  });
+
+  it('accurately detects vedit header end, origin boundary (including ANSI pushes), EOF tildes, and status position', () => {
+    const veditScreen = makeScreen({
+      0: '作者: CMturtle () 看板: Test',
+      1: '標題: [測試] Probe',
+      2: '時間: Sun Dec 27 16:12:49 2026',
+      3: '',
+      4: 'Body line 1',
+      5: '--',
+      6: 'Just a horizontal divider in body, not origin!',
+      7: '',
+      8: '--',
+      9: '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)',
+      10: '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+      11: '*[1;31m→ *[33mCMturtle*[m*[33m: probe push text',
+      12: '※ 編輯: CMturtle (114.34.238.12 臺灣), 12/27/2026 16:14:04',
+      13: '~',
+      14: '~',
+      15: '~',
+      16: '~',
+      17: '~',
+      18: '~',
+      19: '~',
+      20: '~',
+      21: '~',
+      22: '~',
+      23: ' 編輯文章  (^X)存檔 (^C)色碼         (Esc-h)按鍵 (^Z)說明║插入│aipr║  5:  1',
+    });
+
+    expect(detectVeditBodyStartRow(veditScreen)).toBe(4);
+    expect(isVeditOriginBoundary(veditScreen, 4)).toBe(false);
+    // Body `--` NOT followed by `※ 發信站:` must NOT stop deletion prematurely
+    expect(isVeditOriginBoundary(veditScreen, 5)).toBe(false);
+    expect(isVeditOriginBoundary(veditScreen, 6)).toBe(false);
+    // Real origin `--` followed by `※ 發信站:` MUST be detected as boundary
+    expect(isVeditOriginBoundary(veditScreen, 8)).toBe(true);
+    expect(isVeditOriginBoundary(veditScreen, 9)).toBe(true);
+    expect(isVeditOriginBoundary(veditScreen, 10)).toBe(true);
+    // Escaped ANSI push line MUST be detected as protected boundary
+    expect(stripVeditAnsiEscapes(veditScreen[11])).toBe('→ CMturtle: probe push text');
+    expect(isVeditOriginBoundary(veditScreen, 11)).toBe(true);
+    expect(isVeditOriginBoundary(veditScreen, 12)).toBe(true);
+    expect(isVeditEofTilde(veditScreen, 13)).toBe(true);
+    expect(isVeditEofTilde(veditScreen, 12)).toBe(false);
+    expect(parseVeditStatusPosition(veditScreen)).toEqual({ line: 5, col: 1 });
+
+    // No blank separator after 時間: -> starts at row 3
+    const noBlankSep = makeScreen({
+      0: '作者: demo () 看板: Test',
+      1: '標題: [測試] Compact',
+      2: '時間: Sun Dec 27 16:12:49 2026',
+      3: '--',
+      4: '※ 發信站: 批踢踢實業坊(ptt.cc)',
+    });
+    expect(detectVeditBodyStartRow(noBlankSep)).toBe(3);
+    expect(isVeditOriginBoundary(noBlankSep, 3)).toBe(true);
+
+    // Headerless article -> starts at row 0
+    const headerless = makeScreen({
+      0: 'Raw body line 1',
+      1: '推 alice: nice post',
+    });
+    expect(detectVeditBodyStartRow(headerless)).toBe(0);
+    expect(isVeditOriginBoundary(headerless, 0)).toBe(false);
+    expect(isVeditOriginBoundary(headerless, 1)).toBe(true);
   });
 });

@@ -35,6 +35,8 @@ export type BbsTelemetryAction =
   | 'push'
   | 'post'
   | 'reply'
+  | 'edit_title'
+  | 'edit_body'
   | 'delete_post'
   | 'favorites_sync'
   | 'mail_list'
@@ -64,6 +66,8 @@ const ALLOWED_BBS_ACTIONS = new Set<string>([
   'push',
   'post',
   'reply',
+  'edit_title',
+  'edit_body',
   'delete_post',
   'favorites_sync',
   'mail_list',
@@ -206,7 +210,12 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
   ) {
     return 'board_restricted';
   }
-  if (msg.includes('權限') || msg.includes('無權') || msg.includes('permission')) {
+  if (
+    msg.includes('權限') ||
+    msg.includes('無權') ||
+    msg.includes('permission') ||
+    msg.includes('文章作者')
+  ) {
     return 'permission_denied';
   }
   if (msg.includes('找不到') || msg.includes('不存在') || msg.includes('已刪除') || msg.includes('404')) {
@@ -221,7 +230,13 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
   ) {
     return 'connection_failed';
   }
-  if (msg.includes('字數') || msg.includes('無效') || msg.includes('空白') || msg.includes('不可為空')) {
+  if (
+    msg.includes('字數') ||
+    msg.includes('過長') ||
+    msg.includes('無效') ||
+    msg.includes('空白') ||
+    msg.includes('不可為空')
+  ) {
     return 'validation_error';
   }
   return 'protocol_error';

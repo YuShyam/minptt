@@ -56,6 +56,10 @@ const mocks = vi.hoisted(() => ({
   replyArticle: vi.fn<(opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) => Promise<{ aid: string; articleId: string }>>(
     async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' }),
   ),
+  editArticle: vi.fn<(opts: { board: string; aid: string; title?: string; body?: string }) => Promise<void>>(
+    async () => {},
+  ),
+  fetchArticleDetail: vi.fn<(params: { board: string; articleId: string; over18?: boolean; refresh?: boolean; signal?: AbortSignal }) => Promise<ArticleDetail>>(),
   getNativeDeviceInfo: vi.fn<() => Promise<{ platform: 'ios' | 'android'; model: string } | null>>(
     async () => null,
   ),
@@ -102,11 +106,27 @@ vi.mock('../bbs/session', () => ({
       mocks.postArticle(opts),
     replyArticle: (opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) =>
       mocks.replyArticle(opts),
+    editArticle: (opts: { board: string; aid: string; title?: string; body?: string }) =>
+      mocks.editArticle(opts),
     pushArticle: (...args: unknown[]) => mocks.pushArticle(...args),
     tryAutoLogin: vi.fn(async () => false),
     handleAppResume: vi.fn(async () => {}),
   },
 }));
+
+vi.mock('../api/pttApi', async () => {
+  const actual = await vi.importActual<typeof import('../api/pttApi')>('../api/pttApi');
+  return {
+    ...actual,
+    fetchArticleDetail: (params: {
+      board: string;
+      articleId: string;
+      over18?: boolean;
+      refresh?: boolean;
+      signal?: AbortSignal;
+    }) => mocks.fetchArticleDetail(params),
+  };
+});
 
 vi.mock('../lib/hotThumbnailHydrator', () => ({
   getThumbCacheKey: (board: string, id: string) => `${board.toLowerCase()}:${id}`,
@@ -139,7 +159,11 @@ import {
 } from './Reader/MediaWidgets';
 import { LoginModal } from './Terminal/LoginModal';
 import { MailPanel } from './Mail/MailPanel';
-import { PostComposerModal } from './Composer/PostComposerModal';
+import {
+  extractEditableArticleBody,
+  PostComposerModal,
+  type EditedArticleInfo,
+} from './Composer/PostComposerModal';
 import { SettingsPanel } from './Settings/SettingsPanel';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -347,6 +371,10 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     mocks.postArticle.mockResolvedValue({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
     mocks.replyArticle.mockReset();
     mocks.replyArticle.mockResolvedValue({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' });
+    mocks.editArticle.mockReset();
+    mocks.editArticle.mockResolvedValue(undefined);
+    mocks.fetchArticleDetail.mockReset();
+    mocks.fetchArticleDetail.mockResolvedValue(makeDetail());
     mocks.getNativeDeviceInfo.mockReset();
     mocks.getNativeDeviceInfo.mockResolvedValue(null);
     resetDeviceSignatureCacheForTests();
@@ -2383,5 +2411,409 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       expect(dispatchBackButton()).toBe(false);
     });
     boardsView.unmount();
+  });
+
+  it('PostComposerModal edit mode supports title-only, body-only, combined edits, unchanged guard, no duplicate signature, and draft non-resurrection', async () => {
+    const draftKey = 'minptt_draft_edit_test_#1Kcjcttm';
+    const onEdited = vi.fn<(info: EditedArticleInfo) => void>();
+
+    function EditHarness({
+      originalTitle = '[測試] 原始標題',
+      originalBody = '第一行\n第二行',
+    }: {
+      originalTitle?: string;
+      originalBody?: string;
+    }) {
+      const [open, setOpen] = React.useState(true);
+      const target = React.useMemo(
+        () => ({
+          kind: 'edit' as const,
+          board: 'Test',
+          aid: '#1Kcjcttm',
+          articleId: 'M.1419434423.A.DF0',
+          originalTitle,
+          originalBody,
+        }),
+        [originalTitle, originalBody],
+      );
+      return open ? (
+        <PostComposerModal
+          target={target}
+          onClose={() => setOpen(false)}
+          onOpenLogin={() => {}}
+          onPublished={() => {}}
+          onEdited={onEdited}
+        />
+      ) : null;
+    }
+
+    // 1. Initial unchanged state: header shows 編輯文章 + board/#aid pill, 64 bytes counter, no signature toggle, submit disabled
+    const view1 = renderWithStore(<EditHarness />);
+    const dialog1 = view1.container.querySelector('[role="dialog"][aria-label="編輯文章 · Test"]') as HTMLElement;
+    expect(dialog1).not.toBeNull();
+    expect(dialog1.textContent).toContain('編輯文章');
+    expect(dialog1.textContent).toContain('Test · #1Kcjcttm');
+    expect(dialog1.textContent).toContain('/ 64 bytes');
+    expect(dialog1.textContent).toContain('保留原有推文與發信站資訊，僅更新標題或內文');
+    expect(dialog1.textContent).not.toContain('附上簽名檔');
+    expect(dialog1.textContent).not.toContain('Sent from MinPtt');
+
+    const submitBtn1 = dialog1.querySelector('button[type="submit"]') as HTMLButtonElement;
+    expect(submitBtn1.disabled).toBe(true);
+
+    // Unchanged state never writes draft to localStorage
+    act(() => vi.advanceTimersByTime(400));
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+
+    // 2. Title-only edit sends ONLY { board, aid, title } (no body!) and clears draft without resurrection
+    const titleInput1 = dialog1.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(titleInput1, '[測試] 修改後標題');
+      vi.advanceTimersByTime(350);
+    });
+    expect(submitBtn1.disabled).toBe(false);
+    expect(window.localStorage.getItem(draftKey)).toContain('修改後標題');
+
+    await act(async () => {
+      dialog1.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.editArticle).toHaveBeenCalledTimes(1);
+    const titleOnlyPayload = mocks.editArticle.mock.calls[0][0];
+    expect(titleOnlyPayload).toEqual({
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: '[測試] 修改後標題',
+    });
+    expect('body' in titleOnlyPayload).toBe(false);
+    expect(onEdited).toHaveBeenCalledWith({
+      board: 'Test',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+      title: '[測試] 修改後標題',
+      titleChanged: true,
+      bodyChanged: false,
+    });
+    expect(view1.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    view1.unmount();
+
+    // 3. Body-only edit sends ONLY { board, aid, body } with NO signature appended
+    mocks.editArticle.mockClear();
+    onEdited.mockClear();
+    const view2 = renderWithStore(<EditHarness />);
+    const dialog2 = view2.container.querySelector('[role="dialog"]') as HTMLElement;
+    const bodyTa2 = dialog2.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(bodyTa2, '第一行\n更新後第二行');
+    });
+    await act(async () => {
+      dialog2.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.editArticle).toHaveBeenCalledTimes(1);
+    const bodyOnlyPayload = mocks.editArticle.mock.calls[0][0];
+    expect(bodyOnlyPayload).toEqual({
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      body: '第一行\n更新後第二行',
+    });
+    expect('title' in bodyOnlyPayload).toBe(false);
+    expect(bodyOnlyPayload.body).not.toContain('Sent from MinPtt');
+    expect(onEdited).toHaveBeenCalledWith({
+      board: 'Test',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+      title: '[測試] 原始標題',
+      titleChanged: false,
+      body: '第一行\n更新後第二行',
+      bodyChanged: true,
+    });
+    view2.unmount();
+
+    // 4. Combined title + body edit sends both, and >64 bytes title disables submit
+    mocks.editArticle.mockClear();
+    onEdited.mockClear();
+    const view3 = renderWithStore(<EditHarness />);
+    const dialog3 = view3.container.querySelector('[role="dialog"]') as HTMLElement;
+    const titleInput3 = dialog3.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa3 = dialog3.querySelector('textarea') as HTMLTextAreaElement;
+    const submitBtn3 = dialog3.querySelector('button[type="submit"]') as HTMLButtonElement;
+
+    act(() => {
+      setNativeInputValue(titleInput3, '這是一個超過六十四位元組限制的非常非常非常非常非常非常非常長的文章標題測試');
+    });
+    expect(submitBtn3.disabled).toBe(true);
+
+    act(() => {
+      setNativeInputValue(titleInput3, '[測試] 雙修改標題');
+      setNativeInputValue(bodyTa3, '全新內文內容');
+    });
+    expect(submitBtn3.disabled).toBe(false);
+    await act(async () => {
+      dialog3.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.editArticle).toHaveBeenCalledWith({
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: '[測試] 雙修改標題',
+      body: '全新內文內容',
+    });
+    expect(onEdited).toHaveBeenCalledWith({
+      board: 'Test',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+      title: '[測試] 雙修改標題',
+      titleChanged: true,
+      body: '全新內文內容',
+      bodyChanged: true,
+    });
+    view3.unmount();
+
+    // 5. Discard draft in edit mode clears draft without resurrection on unmount
+    const view4 = renderWithStore(<EditHarness />);
+    const dialog4 = view4.container.querySelector('[role="dialog"]') as HTMLElement;
+    act(() => {
+      setNativeInputValue(dialog4.querySelector('input[type="text"]') as HTMLInputElement, '[測試] 捨棄的標題');
+      vi.advanceTimersByTime(350);
+    });
+    expect(window.localStorage.getItem(draftKey)).toContain('捨棄的標題');
+    act(() => dialog4.click());
+    const discardBtn = Array.from(dialog4.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '捨棄草稿',
+    ) as HTMLButtonElement;
+    act(() => discardBtn.click());
+    expect(view4.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    view4.unmount();
+  });
+
+  it('PostComposerModal edit mode fetches body via fetchArticleDetail when originalBody is omitted, supports title-only fallback on fetch failure, and renders 4-state accountState UX', async () => {
+    // 1. Opening without originalBody loads via fetchArticleDetail & strips trailing PTT origin footer cleanly
+    let resolveDetail!: (d: ArticleDetail) => void;
+    mocks.fetchArticleDetail.mockImplementationOnce(
+      () =>
+        new Promise<ArticleDetail>((resolve) => {
+          resolveDetail = resolve;
+        }),
+    );
+
+    const listEditTarget = {
+      kind: 'edit' as const,
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      articleId: 'M.1419434423.A.DF0',
+      originalTitle: '[測試] 列表開啟標題',
+    };
+
+    const view = renderWithStore(
+      <PostComposerModal
+        target={listEditTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+
+    expect(mocks.fetchArticleDetail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        board: 'Test',
+        articleId: 'M.1419434423.A.DF0',
+        over18: true,
+        refresh: true,
+      }),
+    );
+    expect(view.container.querySelector('[data-testid="edit-body-loading"]')).not.toBeNull();
+    // Title input stays immediately usable while body loads
+    const titleInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(titleInput.disabled).toBe(false);
+
+    await act(async () => {
+      resolveDetail(
+        makeDetail({
+          lines: [
+            { segments: [{ type: 'text', text: '載入的第一行' }] },
+            { segments: [{ type: 'link', url: 'https://example.com', label: 'https://example.com' }] },
+            { segments: [{ type: 'text', text: '--' }], isSignature: true },
+            { segments: [{ type: 'text', text: '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4' }], isMeta: true },
+            { segments: [{ type: 'text', text: '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1419434423.A.DF0.html' }], isMeta: true },
+          ],
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(view.container.querySelector('[data-testid="edit-body-loading"]')).toBeNull();
+    const ta = view.container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(ta.disabled).toBe(false);
+    expect(ta.value).toBe('載入的第一行\nhttps://example.com');
+    expect(ta.value).not.toContain('※ 發信站:');
+    view.unmount();
+
+    // 2. Body fetch failure shows gentle warning + retry button while STILL allowing title-only editing
+    mocks.fetchArticleDetail.mockRejectedValueOnce(new Error('網路逾時'));
+    const failView = renderWithStore(
+      <PostComposerModal
+        target={listEditTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(failView.container.querySelector('[data-testid="edit-body-load-error"]')?.textContent).toContain(
+      '網路逾時',
+    );
+    const failTitle = failView.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const failSubmit = failView.container.querySelector('button[type="submit"]') as HTMLButtonElement;
+    act(() => setNativeInputValue(failTitle, '[測試] 僅改標題成功'));
+    expect(failSubmit.disabled).toBe(false);
+
+    // Retry loads body cleanly
+    mocks.fetchArticleDetail.mockResolvedValueOnce(
+      makeDetail({ lines: [{ segments: [{ type: 'text', text: '重試成功內文' }] }] }),
+    );
+    const retryBtn = Array.from(failView.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重試載入'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      retryBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((failView.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe(
+      '重試成功內文',
+    );
+    failView.unmount();
+
+    // 3. 4-state accountState UX in edit mode: reconnecting, offline_ready, logged_out, submitting
+    const onOpenLogin = vi.fn();
+    const inlineTarget = {
+      kind: 'edit' as const,
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      articleId: 'M.1419434423.A.DF0',
+      originalTitle: '[測試] 狀態測試',
+      originalBody: '原文',
+    };
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'connecting',
+      username: null,
+      effectiveUsername: 'myuser',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+    };
+    const stateView = renderWithStore(
+      <PostComposerModal
+        target={inlineTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    expect(stateView.container.textContent).toContain('連線中，將自動儲存…');
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      isReconnecting: false,
+      accountState: 'offline_ready',
+    };
+    stateView.rerender(
+      <PostComposerModal
+        target={inlineTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    expect(stateView.container.textContent).toContain('離線，點擊後自動重連並儲存');
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    stateView.rerender(
+      <PostComposerModal
+        target={inlineTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    expect(stateView.container.textContent).toContain('編輯文章需要先登入 PTT 帳號');
+
+    // Connected + submitting -> shows 正在儲存修改…
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'myuser',
+      effectiveUsername: 'myuser',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+    let resolveEdit!: () => void;
+    mocks.editArticle.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveEdit = resolve;
+        }),
+    );
+    stateView.rerender(
+      <PostComposerModal
+        target={inlineTarget}
+        onClose={() => {}}
+        onOpenLogin={onOpenLogin}
+        onPublished={() => {}}
+      />,
+    );
+    act(() => {
+      setNativeInputValue(stateView.container.querySelector('textarea') as HTMLTextAreaElement, '修改後內文');
+    });
+    act(() => {
+      stateView.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(stateView.container.querySelector('[data-testid="composer-submitting-status"]')?.textContent).toContain(
+      '正在儲存修改…',
+    );
+    await act(async () => {
+      resolveEdit();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    stateView.unmount();
+
+    // 4. extractEditableArticleBody preserves user's own signature while stripping only PTT's origin footer
+    expect(
+      extractEditableArticleBody([
+        { segments: [{ type: 'text', text: '正文' }] },
+        { segments: [{ type: 'text', text: '--' }], isSignature: true },
+        { segments: [{ type: 'text', text: 'Sent from MinPtt' }], isSignature: true },
+        { segments: [{ type: 'text', text: '--' }], isSignature: true },
+        { segments: [{ type: 'text', text: '※ 發信站: 批踢踢實業坊(ptt.cc)' }], isMeta: true },
+        { segments: [{ type: 'text', text: '※ 編輯: myuser (1.2.3.4)' }], isMeta: true },
+      ]),
+    ).toBe('正文\n--\nSent from MinPtt');
   });
 });

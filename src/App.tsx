@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type {
   ArticleDetail,
+  ArticleLine,
   ArticleSummary,
   BoardInfo,
   HotArticlesMode,
@@ -43,6 +44,7 @@ import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList
 import { ArticleReader } from './components/Reader/ArticleReader';
 import type { MailComposePrefill } from './components/Mail/MailPanel';
 import type {
+  EditedArticleInfo,
   PostComposerTarget,
   PublishedArticleInfo,
 } from './components/Composer/PostComposerModal';
@@ -106,7 +108,14 @@ export interface OptimisticPublishedArticle {
 
 const OPTIMISTIC_ARTICLE_TTL_MS = 120_000;
 const RECENTLY_DELETED_TTL_MS = 20_000;
+export const RECENTLY_EDITED_TTL_MS = 900_000;
 export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
+
+export interface RecentlyEditedArticleEntry {
+  title?: string;
+  body?: string;
+  editedAt: number;
+}
 
 export function shouldDeferHotFeedUpdate(
   hadExistingArticles: boolean,
@@ -262,6 +271,143 @@ export function reconcileOptimisticArticles(
     mergedArticles: [...prependForBoard, ...dedupedReal],
     remainingOptimistic,
   };
+}
+
+const ORIGIN_META_PREFIXES = ['※ 發信站:', '※ 文章網址:', '※ 編輯:', '※ 轉錄者:'];
+
+function getLinePlainTextForEdit(line: ArticleLine): string {
+  return line.segments
+    .map((seg) => {
+      if (seg.type === 'text') return seg.text;
+      if (seg.type === 'link') return seg.label;
+      if (seg.type === 'image') return seg.originalUrl || seg.url;
+      return seg.url;
+    })
+    .join('');
+}
+
+function findOriginFooterIndex(plainLines: string[]): number {
+  let idx = plainLines.length - 1;
+  while (idx >= 0 && plainLines[idx].trim() === '') {
+    idx--;
+  }
+  let footerStart = -1;
+  while (idx >= 0) {
+    const trimmed = plainLines[idx].trim();
+    if (ORIGIN_META_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+      footerStart = idx;
+      idx--;
+      continue;
+    }
+    break;
+  }
+  if (footerStart < 0) return -1;
+  if (footerStart > 0 && plainLines[footerStart - 1].trim() === '--') {
+    footerStart--;
+  }
+  return footerStart;
+}
+
+function extractEditableBodyFromLines(lines: ArticleLine[]): string {
+  const plainLines = lines.map(getLinePlainTextForEdit);
+  const footerStart = findOriginFooterIndex(plainLines);
+  if (footerStart < 0) return plainLines.join('\n');
+  const bodyLines = plainLines.slice(0, footerStart);
+  while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
+    bodyLines.pop();
+  }
+  return bodyLines.join('\n');
+}
+
+function buildOptimisticEditedLines(body: string, prevLines?: ArticleLine[]): ArticleLine[] {
+  const bodyLines: ArticleLine[] = body
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => ({
+      segments: line.length > 0 ? [{ type: 'text', text: line }] : [],
+      ...(line.startsWith('※ 引述') || line.startsWith(': ') || line.startsWith('> ')
+        ? { isQuote: true }
+        : {}),
+    }));
+  if (!prevLines || prevLines.length === 0) {
+    return bodyLines;
+  }
+  const footerStart = findOriginFooterIndex(prevLines.map(getLinePlainTextForEdit));
+  if (footerStart < 0) {
+    return bodyLines;
+  }
+  return [...bodyLines, ...prevLines.slice(footerStart)];
+}
+
+/**
+ * Overlays a recently edited title/body onto a fetched `ArticleDetail` within the
+ * 15-minute `www.ptt.cc` CDN cache window (`RECENTLY_EDITED_TTL_MS`):
+ * - PTT `T` only updates `.DIR` (never `M.*.html`'s header), so `entry.title` always wins within TTL.
+ * - While `M.*.html` is still serving pre-edit body lines, overlays `entry.body` while keeping
+ *   fresh `detail.pushes` and trailing origin footer intact; once CDN catches up, keeps rich parsed lines.
+ */
+export function applyRecentlyEditedArticle(
+  detail: ArticleDetail,
+  entry: RecentlyEditedArticleEntry | undefined,
+  nowMs = Date.now(),
+): ArticleDetail {
+  if (!entry || nowMs - entry.editedAt > RECENTLY_EDITED_TTL_MS) {
+    return detail;
+  }
+  let next = detail;
+  if (entry.title && entry.title.trim()) {
+    const editedTitle = entry.title.trim();
+    const { category, cleanTitle } = extractTitleParts(editedTitle);
+    next = {
+      ...next,
+      title: editedTitle,
+      category,
+      cleanTitle,
+    };
+  }
+  if (entry.body !== undefined) {
+    const normalizedEditedBody = entry.body.replace(/\r\n?/g, '\n');
+    const fetchedEditableBody = extractEditableBodyFromLines(next.lines).replace(/\r\n?/g, '\n');
+    if (fetchedEditableBody !== normalizedEditedBody) {
+      next = {
+        ...next,
+        lines: buildOptimisticEditedLines(normalizedEditedBody, next.lines),
+      };
+    }
+  }
+  return next;
+}
+
+export function applyRecentlyEditedSummaries(
+  list: ArticleSummary[],
+  recentlyEdited: Map<string, RecentlyEditedArticleEntry>,
+  nowMs = Date.now(),
+): ArticleSummary[] {
+  if (recentlyEdited.size === 0 || list.length === 0) return list;
+  let changed = false;
+  const next = list.map((item) => {
+    const key = `${item.board.toLowerCase()}:${item.id}`;
+    const entry = recentlyEdited.get(key);
+    if (!entry) return item;
+    if (nowMs - entry.editedAt > RECENTLY_EDITED_TTL_MS) {
+      recentlyEdited.delete(key);
+      return item;
+    }
+    const editedTitle = entry.title?.trim();
+    if (!editedTitle || item.title === editedTitle) {
+      return item;
+    }
+    changed = true;
+    const { category, cleanTitle, isReply } = extractTitleParts(editedTitle);
+    return {
+      ...item,
+      title: editedTitle,
+      category,
+      cleanTitle,
+      isReply,
+    };
+  });
+  return changed ? next : list;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -545,8 +691,10 @@ function MinPttAppShell() {
 
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
   const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
+  const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
   const mobileBoardsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -562,12 +710,20 @@ function MinPttAppShell() {
     publishReloadTimersRef.current = [];
   }, []);
 
+  const clearEditReloadTimers = useCallback(() => {
+    for (const timer of editReloadTimersRef.current) {
+      clearTimeout(timer);
+    }
+    editReloadTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     return () => {
       if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
       clearPublishReloadTimers();
+      clearEditReloadTimers();
     };
-  }, [clearPublishReloadTimers]);
+  }, [clearPublishReloadTimers, clearEditReloadTimers]);
 
   const showGlobalToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     setGlobalToast({ kind, text: msg });
@@ -813,17 +969,35 @@ function MinPttAppShell() {
     };
   }, [loadHot]);
 
+  const getFreshRecentlyEdited = useCallback(
+    (board: string, articleId: string): RecentlyEditedArticleEntry | undefined => {
+      const key = `${board.toLowerCase()}:${articleId}`;
+      const entry = recentlyEditedRef.current.get(key);
+      if (!entry) return undefined;
+      if (Date.now() - entry.editedAt > RECENTLY_EDITED_TTL_MS) {
+        recentlyEditedRef.current.delete(key);
+        return undefined;
+      }
+      return entry;
+    },
+    [],
+  );
+
   const filterRecentlyDeleted = useCallback((items: ArticleSummary[]): ArticleSummary[] => {
     const map = recentlyDeletedRef.current;
-    if (map.size === 0) return items;
-    const now = Date.now();
-    for (const [k, deletedAt] of map.entries()) {
-      if (now - deletedAt > RECENTLY_DELETED_TTL_MS) {
-        map.delete(k);
+    let next = items;
+    if (map.size > 0) {
+      const now = Date.now();
+      for (const [k, deletedAt] of map.entries()) {
+        if (now - deletedAt > RECENTLY_DELETED_TTL_MS) {
+          map.delete(k);
+        }
+      }
+      if (map.size > 0) {
+        next = items.filter((a) => !map.has(`${a.board.toLowerCase()}:${a.id}`));
       }
     }
-    if (map.size === 0) return items;
-    return items.filter((a) => !map.has(`${a.board.toLowerCase()}:${a.id}`));
+    return applyRecentlyEditedSummaries(next, recentlyEditedRef.current);
   }, []);
 
   const clearArticleSelection = useCallback(() => {
@@ -1255,7 +1429,10 @@ function MinPttAppShell() {
           setArticleDetail(null);
           return;
         }
-        const merged = mergeArticleMetadata(detail);
+        const merged = applyRecentlyEditedArticle(
+          mergeArticleMetadata(detail),
+          getFreshRecentlyEdited(detail.board, detail.id),
+        );
         setArticleDetail(merged);
         recordArticleVisit({
           id: merged.id,
@@ -1340,7 +1517,13 @@ function MinPttAppShell() {
         }
       }
     },
-    [settings.over18Confirmed, mergeArticleMetadata, rememberArticleMeta, recordArticleVisit],
+    [
+      settings.over18Confirmed,
+      mergeArticleMetadata,
+      getFreshRecentlyEdited,
+      rememberArticleMeta,
+      recordArticleVisit,
+    ],
   );
 
   // Re-merge title/metadata when the board page finishes loading right after a direct-link article
@@ -1459,6 +1642,7 @@ function MinPttAppShell() {
     (board: string, articleId: string) => {
       const boardLower = board.toLowerCase();
       recentlyDeletedRef.current.set(`${boardLower}:${articleId}`, Date.now());
+      recentlyEditedRef.current.delete(`${boardLower}:${articleId}`);
       optimisticArticlesRef.current = optimisticArticlesRef.current.filter(
         (entry) =>
           !(entry.summary.board.toLowerCase() === boardLower && entry.summary.id === articleId),
@@ -1571,6 +1755,100 @@ function MinPttAppShell() {
       }
     },
     [rememberArticleMeta, showGlobalToast, clearPublishReloadTimers, loadBoard],
+  );
+
+  const handleArticleEdited = useCallback(
+    (info: EditedArticleInfo) => {
+      const boardLower = info.board.toLowerCase();
+      const { category, cleanTitle, isReply } = extractTitleParts(info.title);
+
+      const editKey = `${boardLower}:${info.articleId}`;
+      const prevEntry = getFreshRecentlyEdited(info.board, info.articleId);
+      recentlyEditedRef.current.set(editKey, {
+        ...(prevEntry?.title !== undefined ? { title: prevEntry.title } : {}),
+        ...(prevEntry?.body !== undefined ? { body: prevEntry.body } : {}),
+        ...(info.titleChanged ? { title: info.title } : {}),
+        ...(info.bodyChanged && info.body !== undefined ? { body: info.body } : {}),
+        editedAt: Date.now(),
+      });
+
+      if (info.titleChanged) {
+        rememberArticleMeta(info.board, info.articleId, { title: info.title });
+        const patchSummary = (list: ArticleSummary[]) =>
+          list.map((item) =>
+            item.board.toLowerCase() === boardLower && item.id === info.articleId
+              ? { ...item, title: info.title, category, cleanTitle, isReply }
+              : item,
+          );
+        setArticles(patchSummary);
+        setPinnedArticles(patchSummary);
+        setPendingHotUpdate((prev) =>
+          prev
+            ? {
+                ...prev,
+                articles: patchSummary(prev.articles),
+              }
+            : null,
+        );
+      }
+
+      if (info.titleChanged || (info.bodyChanged && info.body !== undefined)) {
+        setArticleDetail((prev) => {
+          if (
+            !prev ||
+            prev.board.toLowerCase() !== boardLower ||
+            prev.id !== info.articleId
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            ...(info.titleChanged ? { title: info.title, category, cleanTitle } : {}),
+            ...(info.bodyChanged && info.body !== undefined
+              ? { lines: buildOptimisticEditedLines(info.body, prev.lines) }
+              : {}),
+          };
+        });
+      }
+
+      const toastText =
+        info.titleChanged && info.bodyChanged
+          ? '已更新文章'
+          : info.titleChanged
+            ? '已更新標題'
+            : info.bodyChanged
+              ? '已更新內文'
+              : '已更新文章';
+      showGlobalToast(toastText, 'ok');
+
+      clearEditReloadTimers();
+      const timer = setTimeout(() => {
+        const curArticle = selectedArticleRef.current;
+        if (
+          curArticle &&
+          curArticle.board.toLowerCase() === boardLower &&
+          curArticle.id === info.articleId
+        ) {
+          void loadArticle(info.board, info.articleId, { refresh: true });
+        }
+        if (selectedBoardRef.current.toLowerCase() === boardLower) {
+          void loadBoard(info.board, {
+            query: activeQueryRef.current,
+            refresh: true,
+            silent: true,
+          });
+        }
+      }, 900);
+      editReloadTimersRef.current.push(timer);
+    },
+    [
+      getFreshRecentlyEdited,
+      rememberArticleMeta,
+      showGlobalToast,
+      clearEditReloadTimers,
+      loadArticle,
+      loadBoard,
+    ],
   );
 
   const handleSelectBookmark = useCallback(
@@ -2199,6 +2477,23 @@ function MinPttAppShell() {
               }
               setComposerTarget({ kind: 'post', board: targetBoard });
             }}
+            onEditArticle={(art) => {
+              if (demoMode) {
+                setLoginOpen(true);
+                return;
+              }
+              const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+              if (!resolvedAid) return;
+              const recent = getFreshRecentlyEdited(art.board, art.id);
+              setComposerTarget({
+                kind: 'edit',
+                board: art.board,
+                aid: resolvedAid,
+                articleId: art.id,
+                originalTitle: recent?.title ?? art.title,
+                ...(recent?.body !== undefined ? { originalBody: recent.body } : {}),
+              });
+            }}
             onJumpToArticle={handleSelectBookmark}
             onArticleDeleted={handleArticleDeleted}
             onNotify={handleNotify}
@@ -2253,6 +2548,23 @@ function MinPttAppShell() {
                   board: art.board,
                   aid: art.aid,
                   originalTitle: art.title,
+                });
+              }}
+              onEditArticle={(art) => {
+                if (demoMode) {
+                  setLoginOpen(true);
+                  return;
+                }
+                const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+                if (!resolvedAid) return;
+                const recent = getFreshRecentlyEdited(art.board, art.id);
+                setComposerTarget({
+                  kind: 'edit',
+                  board: art.board,
+                  aid: resolvedAid,
+                  articleId: art.id,
+                  originalTitle: recent?.title ?? art.title,
+                  originalBody: recent?.body ?? extractEditableBodyFromLines(art.lines),
                 });
               }}
               onSendMailToUser={handleSendMailToUser}
@@ -2395,6 +2707,7 @@ function MinPttAppShell() {
               onClose={() => setComposerTarget(null)}
               onOpenLogin={() => setLoginOpen(true)}
               onPublished={handleArticlePublished}
+              onEdited={handleArticleEdited}
             />
           </Suspense>
         </ErrorBoundary>

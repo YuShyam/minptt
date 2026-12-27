@@ -17,12 +17,16 @@ import {
   choosePushOptionKey,
   detectBbsRestriction,
   detectDeleteRejection,
+  detectEditRejection,
+  detectVeditBodyStartRow,
   findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
   getBottomPromptText,
   isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
+  isEditTitleConfirmPrompt,
+  isEditTitlePrompt,
   isEditorScreen,
   isFavoriteDeleteConfirmPrompt,
   isFavoritesScreen,
@@ -39,9 +43,13 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isVeditEofTilde,
+  isVeditOriginBoundary,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
   parseFavoritesScreen,
+  parseVeditStatusPosition,
+  stripVeditAnsiEscapes,
   type FavoriteScreenEntry,
   type ParsedFavoritesScreen,
 } from './prompts';
@@ -79,17 +87,42 @@ export interface PublishArticleResult {
   articleId?: string;
 }
 
+export interface EditArticleTitleParams {
+  board: string;
+  aid: string;
+  title: string;
+}
+
+export interface EditArticleBodyParams {
+  board: string;
+  aid: string;
+  body: string;
+}
+
+export interface EditArticleParams {
+  board: string;
+  aid: string;
+  title?: string;
+  body?: string;
+}
+
 type Listener = (snapshot: BbsSnapshot) => void;
 
+const KEY_DOWN = '\x1b[B';
 const KEY_LEFT = '\x1b[D';
 const KEY_HOME = '\x1b[1~';
+const KEY_INSERT = '\x1b[2~';
 const KEY_PAGE_UP = '\x1b[5~';
 const KEY_PAGE_DOWN = '\x1b[6~';
+const KEY_CTRL_A = '\x01';
 const KEY_CTRL_C = '\x03';
 const KEY_CTRL_L = '\x0c';
 const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
 const KEY_CTRL_Y = '\x19';
+const MAX_EDIT_TITLE_BYTES = 64;
+const MAX_EDIT_DELETE_LINES = 2_000;
+const VEDIT_DELETE_BATCH_SIZE = 8;
 const MAX_FAVORITES_PAGES = 30;
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
@@ -1460,6 +1493,8 @@ export class PttBbsSession {
 
       if (isEditorScreen(lines)) {
         this.sendRaw(`${KEY_CTRL_X}a\r`);
+      } else if (full.includes('【檔案處理】') || full.includes('確定要儲存檔案嗎')) {
+        this.sendRaw('a\r');
       } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
         this.sendRaw(KEY_CTRL_C);
       } else if (isAddFavoritePrompt(lines)) {
@@ -1470,8 +1505,14 @@ export class PttBbsSession {
         // Backspaces + blank Enter cancels `請輸入新次序:` into `輸入範圍有誤! [按任意鍵繼續]`,
         // which the next iteration dismisses cleanly via Space.
         this.sendRaw(`${'\x08'.repeat(12)}\r`);
-      } else if (isFavoriteDeleteConfirmPrompt(lines) || isDeleteConfirmPrompt(lines)) {
+      } else if (
+        isFavoriteDeleteConfirmPrompt(lines) ||
+        isDeleteConfirmPrompt(lines) ||
+        isEditTitleConfirmPrompt(lines)
+      ) {
         this.sendRaw('n\r');
+      } else if (isEditTitlePrompt(lines)) {
+        this.sendRaw(`${KEY_CTRL_Y}\r`);
       } else if (isModRemovalFormScreen(lines)) {
         this.sendRaw(KEY_CTRL_C);
       } else if (isPushConfirmPrompt(lines)) {
@@ -2930,6 +2971,534 @@ export class PttBbsSession {
         throw err;
       }
     });
+  }
+
+  private normalizeAndValidateEditTitle(rawTitle: string): string {
+    const cleanTitle = rawTitle
+      .replace(/\r?\n/g, ' ')
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .trim();
+    if (!cleanTitle) {
+      throw new Error('文章標題不可為空');
+    }
+    if (getBig5ByteLength(cleanTitle) > MAX_EDIT_TITLE_BYTES) {
+      throw new Error('文章標題過長（PTT 上限為 32 個中文字／64 Bytes），請稍微精簡標題');
+    }
+    return cleanTitle;
+  }
+
+  private getEditorCursorRow(lines: string[], fallbackRow: number): number {
+    const curRow = this.screen.getCursor().row;
+    if (curRow >= 0 && curRow <= 22) {
+      return curRow;
+    }
+    const statusPos = parseVeditStatusPosition(lines);
+    if (statusPos && statusPos.line >= 1 && statusPos.line <= 23) {
+      return statusPos.line - 1;
+    }
+    return Math.max(0, Math.min(22, fallbackRow));
+  }
+
+  /**
+   * Edit the title of an article authored by the logged-in user via `#AID` + `T`.
+   * Live-verified on 2026 pttbbs:
+   * - `T` opens `標題：<oldTitle>` on row 22 (board footer stays on row 23).
+   * - `Ctrl-Y` (`\x19`) clears prefilled text cleanly (never `Ctrl-U`, which opens 【休閒聊天】).
+   * - Submitting `<newTitle>\r` prompts `確定(Y/N)?[n]` on row 22 -> `y\r` commits to board list.
+   */
+  async editArticleTitle(params: EditArticleTitleParams): Promise<void> {
+    const cleanBoard = params.board.trim();
+    const cleanAid = params.aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法修改標題');
+    }
+    const cleanTitle = this.normalizeAndValidateEditTitle(params.title);
+
+    return this.runQueuedOp(`正在修改 ${cleanBoard} 板文章標題...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        const beforeT = this.screen.getPlainText();
+        this.sendRaw('T');
+
+        // pttbbs edit_title() silently returns DONOTHING (no screen change) if user is not author
+        const afterT = await this.waitForLines(
+          (l) =>
+            isEditTitlePrompt(l) ||
+            Boolean(detectEditRejection(l)) ||
+            Boolean(detectBbsRestriction(l)) ||
+            !isBoardListScreen(l) ||
+            this.screen.getPlainText() !== beforeT,
+          2_500,
+        ).catch(() => this.getScreenLines());
+
+        const rejection = detectEditRejection(afterT);
+        if (rejection) {
+          this.sendRaw(' ');
+          throw new Error(rejection);
+        }
+        const restriction = detectBbsRestriction(afterT);
+        if (restriction && restriction !== 'RATE_LIMIT') {
+          this.sendRaw(' ');
+          throw new Error(restriction);
+        }
+
+        if (!isEditTitlePrompt(afterT)) {
+          if (isBoardListScreen(afterT) && this.screen.getPlainText() === beforeT) {
+            throw new Error('無法修改標題，請確認您為該篇文章作者');
+          }
+          const settled = await this.waitForLines(
+            (l) => isEditTitlePrompt(l) || Boolean(detectEditRejection(l)),
+            800,
+          ).catch(() => this.getScreenLines());
+          const settledRejection = detectEditRejection(settled);
+          if (settledRejection) {
+            this.sendRaw(' ');
+            throw new Error(settledRejection);
+          }
+          if (!isEditTitlePrompt(settled)) {
+            throw new Error('無法修改標題，請確認您為該篇文章作者');
+          }
+        }
+
+        // Ctrl-Y clears prefilled text in pttbbs getdata_str (verified live on 2026 pttbbs)
+        const beforeClear = this.screen.getPlainText();
+        const beforeClearRev = this.screenRevision;
+        this.sendRaw(KEY_CTRL_Y);
+        await this.waitForScreenUpdate(beforeClear, 600, beforeClearRev);
+
+        this.sendBytes(encodeUtf8Bytes(`${cleanTitle}\r`));
+
+        const afterTitle = await this.waitForLines(
+          (l) =>
+            isEditTitleConfirmPrompt(l) ||
+            Boolean(detectEditRejection(l)) ||
+            isBoardListScreen(l) ||
+            isMainMenuScreen(l),
+          4_000,
+        ).catch(() => this.getScreenLines());
+
+        const titleRejection = detectEditRejection(afterTitle);
+        if (titleRejection) {
+          this.sendRaw(' ');
+          throw new Error(titleRejection);
+        }
+
+        if (isEditTitleConfirmPrompt(afterTitle)) {
+          this.sendRaw('y\r');
+
+          let returnedToBoard = false;
+          for (let step = 0; step < 8; step++) {
+            const lines = await this.waitForLines(
+              (l) => {
+                const full = l.join('\n');
+                const bottom = getBottomPromptText(l);
+                return (
+                  isBoardListScreen(l) ||
+                  isMainMenuScreen(l) ||
+                  Boolean(detectEditRejection(l)) ||
+                  bottom.includes('任意鍵') ||
+                  full.includes('請按任意鍵')
+                );
+              },
+              4_000,
+            ).catch(() => this.getScreenLines());
+
+            const postRejection = detectEditRejection(lines);
+            if (postRejection) {
+              this.sendRaw(' ');
+              throw new Error(postRejection);
+            }
+            if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
+              returnedToBoard = true;
+              break;
+            }
+            const full = lines.join('\n');
+            const bottom = getBottomPromptText(lines);
+            if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+              const snap = this.screen.getPlainText();
+              this.sendRaw(' ');
+              await this.waitForScreenUpdate(snap, 1_200);
+              continue;
+            }
+            await this.delay(180);
+          }
+
+          if (
+            !returnedToBoard &&
+            !isBoardListScreen(this.getScreenLines()) &&
+            !isMainMenuScreen(this.getScreenLines())
+          ) {
+            throw new Error('修改標題後未收到看板更新回應，請重新確認');
+          }
+        } else if (!isBoardListScreen(afterTitle) && !isMainMenuScreen(afterTitle)) {
+          if (isEditTitlePrompt(afterTitle)) {
+            this.sendRaw(`${KEY_CTRL_Y}\r`);
+          }
+          throw new Error('無法修改標題，請確認您為該篇文章作者');
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章標題`);
+        void trackBbsAction('edit_title', 'ok');
+      } catch (err) {
+        const curLines = this.getScreenLines();
+        if (isEditTitleConfirmPrompt(curLines)) {
+          this.sendRaw('n\r');
+          await this.delay(150);
+        } else if (isEditTitlePrompt(curLines)) {
+          this.sendRaw(`${KEY_CTRL_Y}\r`);
+          await this.delay(150);
+        }
+        await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('edit_title', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Edit the body of an article authored by the logged-in user via `#AID` + `E` (`vedit`).
+   *
+   * ABSOLUTE SAFETY INVARIANT:
+   * - Steps strictly past header lines (`作者:`, `標題:`, `時間:` + optional blank separator).
+   * - Deletes ONLY body lines strictly before the origin/footer/push boundary (`--` + `※ 發信站:`,
+   *   or fallback `※ 發信站:` / `※ 文章網址:` / `※ 編輯:` / push lines) in lookahead-verified batches.
+   * - Inserts the new body cleanly ABOVE `--`, leaving header, origin footer, URL, and ALL pushes
+   *   100% intact.
+   */
+  async editArticleBody(params: EditArticleBodyParams): Promise<void> {
+    const cleanBoard = params.board.trim();
+    const cleanAid = params.aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法編輯內文');
+    }
+
+    return this.runQueuedOp(`正在編輯 ${cleanBoard} 板文章內文...`, async () => {
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        const beforeE = this.screen.getPlainText();
+        this.sendRaw('E');
+
+        // pttbbs edit_post() silently returns DONOTHING if user is not author
+        const afterE = await this.waitForLines(
+          (l) =>
+            isEditorScreen(l) ||
+            Boolean(detectEditRejection(l)) ||
+            Boolean(detectBbsRestriction(l)) ||
+            !isBoardListScreen(l) ||
+            this.screen.getPlainText() !== beforeE,
+          2_500,
+        ).catch(() => this.getScreenLines());
+
+        const rejection = detectEditRejection(afterE);
+        if (rejection) {
+          this.sendRaw(' ');
+          throw new Error(rejection);
+        }
+        const restriction = detectBbsRestriction(afterE);
+        if (restriction && restriction !== 'RATE_LIMIT') {
+          this.sendRaw(' ');
+          throw new Error(restriction);
+        }
+
+        if (!isEditorScreen(afterE)) {
+          if (isBoardListScreen(afterE) && this.screen.getPlainText() === beforeE) {
+            throw new Error('無法編輯內文，請確認您為該篇文章作者');
+          }
+          const settled = await this.waitForLines(
+            (l) => isEditorScreen(l) || Boolean(detectEditRejection(l)),
+            1_200,
+          ).catch(() => this.getScreenLines());
+          const settledRejection = detectEditRejection(settled);
+          if (settledRejection) {
+            this.sendRaw(' ');
+            throw new Error(settledRejection);
+          }
+          if (!isEditorScreen(settled)) {
+            throw new Error('無法編輯內文，請確認您為該篇文章作者');
+          }
+        }
+
+        // Wait briefly for initial vedit buffer render to settle
+        await this.delay(120);
+
+        const initialEditorLines = this.getScreenLines();
+        const bodyStartRow = detectVeditBodyStartRow(initialEditorLines);
+
+        // Step down strictly past header lines (作者/標題/時間 + optional blank line)
+        let startCursorRow = this.getEditorCursorRow(initialEditorLines, 0);
+        for (let step = startCursorRow; step < bodyStartRow; step++) {
+          const curLines = this.getScreenLines();
+          if (!isEditorScreen(curLines)) {
+            throw new Error('編輯文章時意外離開編輯器，已取消修改');
+          }
+          const curRow = this.getEditorCursorRow(curLines, step);
+          if (isVeditOriginBoundary(curLines, curRow) || isVeditEofTilde(curLines, curRow)) {
+            break;
+          }
+          const snapBeforeDown = this.screen.getPlainText();
+          const revBeforeDown = this.screenRevision;
+          const expectedRow = curRow + 1;
+          this.sendRaw(KEY_DOWN);
+          await this.waitForLines(
+            (l) =>
+              !isEditorScreen(l) ||
+              this.screen.getCursor().row >= expectedRow ||
+              (parseVeditStatusPosition(l)?.line ?? 0) >= expectedRow + 1 ||
+              this.screenRevision !== revBeforeDown,
+            1_500,
+          ).catch(() => this.waitForScreenUpdate(snapBeforeDown, 250, revBeforeDown));
+          startCursorRow = expectedRow;
+        }
+
+        // Delete ONLY body lines strictly BEFORE the protected origin/footer/push boundary
+        let totalDeleted = 0;
+        let noResponseRounds = 0;
+        let identicalScreenRounds = 0;
+        while (totalDeleted < MAX_EDIT_DELETE_LINES) {
+          const curLines = this.getScreenLines();
+          if (!isEditorScreen(curLines)) {
+            throw new Error('編輯文章時意外離開編輯器，已取消修改');
+          }
+          const curRow = this.getEditorCursorRow(curLines, bodyStartRow);
+
+          if (isVeditOriginBoundary(curLines, curRow) || isVeditEofTilde(curLines, curRow)) {
+            break;
+          }
+
+          let boundaryRow = -1;
+          for (let r = curRow; r <= 22; r++) {
+            if (
+              isVeditOriginBoundary(curLines, r) ||
+              isVeditEofTilde(curLines, r) ||
+              // Never blindly delete `--` at bottom row 22 before its next line scrolls into view
+              (r === 22 && stripVeditAnsiEscapes(curLines[22] ?? '').trim() === '--')
+            ) {
+              boundaryRow = r;
+              break;
+            }
+          }
+
+          const safeCount =
+            boundaryRow !== -1 ? boundaryRow - curRow : Math.max(1, 22 - curRow);
+          if (safeCount <= 0) {
+            break;
+          }
+
+          const remainingCap = MAX_EDIT_DELETE_LINES - totalDeleted;
+          const batch = Math.min(safeCount, VEDIT_DELETE_BATCH_SIZE, remainingCap);
+          if (batch <= 0) break;
+
+          const snapBeforeDel = this.screen.getPlainText();
+          const revBeforeDel = this.screenRevision;
+          this.sendRaw(KEY_CTRL_Y.repeat(batch));
+          const afterDelText = await this.waitForScreenUpdate(snapBeforeDel, 1_500, revBeforeDel);
+
+          if (this.screenRevision === revBeforeDel && afterDelText === snapBeforeDel) {
+            noResponseRounds++;
+            if (noResponseRounds >= 2) {
+              break;
+            }
+          } else if (afterDelText === snapBeforeDel) {
+            noResponseRounds = 0;
+            identicalScreenRounds++;
+            totalDeleted += batch;
+            if (identicalScreenRounds >= 4) {
+              break;
+            }
+          } else {
+            noResponseRounds = 0;
+            identicalScreenRounds = 0;
+            totalDeleted += batch;
+          }
+        }
+
+        // Double-check cursor landed safely on boundary before inserting new body
+        const preInsertLines = this.getScreenLines();
+        if (!isEditorScreen(preInsertLines)) {
+          throw new Error('編輯文章時意外離開編輯器，已取消修改');
+        }
+        const preInsertRow = this.getEditorCursorRow(preInsertLines, bodyStartRow);
+        if (
+          totalDeleted >= MAX_EDIT_DELETE_LINES &&
+          !isVeditOriginBoundary(preInsertLines, preInsertRow) &&
+          !isVeditEofTilde(preInsertLines, preInsertRow)
+        ) {
+          throw new Error('文章內容過長或無法定位結尾，已取消編輯以保護推文');
+        }
+
+        // Guarantee column 0 & insert mode (插入) so new lines insert cleanly ABOVE `--`
+        if (this.screen.getCursor().col > 0) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(KEY_CTRL_A);
+          await this.waitForScreenUpdate(snap, 400);
+        }
+        if ((this.getScreenLines()[23] ?? '').includes('取代')) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(KEY_INSERT);
+          await this.waitForScreenUpdate(snap, 400);
+        }
+
+        const normalizedBody = params.body.replace(/\r\n/g, '\n');
+        const bodyLines = normalizedBody.split('\n');
+        for (let i = 0; i < bodyLines.length; i++) {
+          const safeLine = bodyLines[i].replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+          this.sendBytes(encodeUtf8Bytes(`${safeLine}\r`));
+          if (i % 8 === 7) {
+            await this.delay(55);
+          }
+        }
+        await this.delay(160);
+
+        // Save via Ctrl-X -> s\r -> wait for board list
+        this.sendRaw(KEY_CTRL_X);
+        await this.waitForLines((lines) => {
+          const full = lines.join('\n');
+          return (
+            full.includes('確定要儲存檔案嗎') ||
+            full.includes('檔案處理') ||
+            full.includes('儲存檔案') ||
+            full.includes('[S/V]儲存') ||
+            full.includes('(S)儲存')
+          );
+        }, 5_000);
+
+        let sentSave = false;
+        let sentConfirm = false;
+        let returnedToBoard = false;
+
+        for (let step = 0; step < 12; step++) {
+          const lines = this.getScreenLines();
+          if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
+            returnedToBoard = true;
+            break;
+          }
+
+          const postRejection = detectEditRejection(lines);
+          if (postRejection) {
+            this.sendRaw(' ');
+            throw new Error(postRejection);
+          }
+
+          const full = lines.join('\n');
+          const bottom = getBottomPromptText(lines);
+
+          if (
+            !sentSave &&
+            (full.includes('確定要儲存檔案嗎') ||
+              full.includes('檔案處理') ||
+              full.includes('儲存檔案') ||
+              full.includes('[S/V]儲存') ||
+              full.includes('(S)儲存'))
+          ) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('s\r');
+            sentSave = true;
+            await this.waitForLines(
+              (l) => {
+                const f = l.join('\n');
+                const b = getBottomPromptText(l);
+                return (
+                  isBoardListScreen(l) ||
+                  isMainMenuScreen(l) ||
+                  Boolean(detectEditRejection(l)) ||
+                  isPushConfirmPrompt(l) ||
+                  b.includes('任意鍵') ||
+                  f.includes('請按任意鍵') ||
+                  f !== snap
+                );
+              },
+              4_500,
+            ).catch(() => this.getScreenLines());
+            continue;
+          }
+          if (!sentConfirm && isPushConfirmPrompt(lines)) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw('y\r');
+            sentConfirm = true;
+            await this.waitForScreenUpdate(snap, 1_500);
+            continue;
+          }
+          if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 1_500);
+            continue;
+          }
+
+          await this.waitForLines(
+            (l) =>
+              isBoardListScreen(l) ||
+              isMainMenuScreen(l) ||
+              Boolean(detectEditRejection(l)) ||
+              getBottomPromptText(l).includes('任意鍵'),
+            800,
+          ).catch(() => {});
+        }
+
+        if (
+          !returnedToBoard &&
+          !isBoardListScreen(this.getScreenLines()) &&
+          !isMainMenuScreen(this.getScreenLines())
+        ) {
+          throw new Error('編輯文章存檔後未收到看板更新回應，請重新確認');
+        }
+
+        await this.ensureMainMenu().catch(() => {});
+        this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章內文`);
+        void trackBbsAction('edit_body', 'ok');
+      } catch (err) {
+        const curLines = this.getScreenLines();
+        const curFull = curLines.join('\n');
+        if (isEditorScreen(curLines)) {
+          this.sendRaw(`${KEY_CTRL_X}a\r`);
+          await this.delay(180);
+        } else if (curFull.includes('檔案處理') || curFull.includes('確定要儲存檔案嗎')) {
+          this.sendRaw('a\r');
+          await this.delay(180);
+        }
+        await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('edit_body', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Edit an article's body (`E`) and/or title (`T`).
+   * Validates title constraints up front before mutating body so invalid title input
+   * never leaves a partially edited article.
+   */
+  async editArticle(params: EditArticleParams): Promise<void> {
+    const hasBody = params.body !== undefined;
+    const hasTitle = params.title !== undefined;
+    if (!hasBody && !hasTitle) {
+      throw new Error('請提供要修改的標題或內文');
+    }
+    if (!params.board.trim() || !params.aid.trim()) {
+      throw new Error('缺少看板或文章代碼，無法編輯文章');
+    }
+    if (hasTitle) {
+      this.normalizeAndValidateEditTitle(params.title!);
+    }
+    if (hasBody) {
+      await this.editArticleBody({
+        board: params.board,
+        aid: params.aid,
+        body: params.body!,
+      });
+    }
+    if (hasTitle) {
+      await this.editArticleTitle({
+        board: params.board,
+        aid: params.aid,
+        title: params.title!,
+      });
+    }
   }
 
   /**

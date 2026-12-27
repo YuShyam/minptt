@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   Download,
   Loader2,
   LogIn,
+  Pencil,
   PenSquare,
+  RefreshCw,
   Reply,
   Send,
   Trash2,
   X,
 } from 'lucide-react';
+import type { ArticleLine } from '../../../shared/types';
+import { fetchArticleDetail } from '../../api/pttApi';
 import { pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
@@ -30,7 +35,15 @@ import { useAppStore } from '../../store/useAppStore';
 
 export type PostComposerTarget =
   | { kind: 'post'; board: string }
-  | { kind: 'reply'; board: string; aid: string; originalTitle: string };
+  | { kind: 'reply'; board: string; aid: string; originalTitle: string }
+  | {
+      kind: 'edit';
+      board: string;
+      aid: string;
+      articleId: string;
+      originalTitle: string;
+      originalBody?: string;
+    };
 
 export interface PublishedArticleInfo {
   board: string;
@@ -40,23 +53,93 @@ export interface PublishedArticleInfo {
   articleId?: string;
 }
 
+export interface EditedArticleInfo {
+  board: string;
+  articleId: string;
+  aid: string;
+  title: string;
+  titleChanged: boolean;
+  body?: string;
+  bodyChanged: boolean;
+}
+
 interface PostComposerModalProps {
   target: PostComposerTarget | null;
   onClose: () => void;
   onOpenLogin: () => void;
   onPublished: (info: PublishedArticleInfo) => void;
+  onEdited?: (info: EditedArticleInfo) => void;
 }
 
 const QUICK_CATEGORIES = ['閒聊', '討論', '問題', '心得', '情報', '新聞', '分享'];
+const ORIGIN_META_PREFIXES = ['※ 發信站:', '※ 文章網址:', '※ 編輯:', '※ 轉錄者:'];
+
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+function getArticleLinePlainText(line: ArticleLine): string {
+  return line.segments
+    .map((seg) => {
+      if (seg.type === 'text') return seg.text;
+      if (seg.type === 'link') return seg.label;
+      if (seg.type === 'image') return seg.originalUrl || seg.url;
+      return seg.url;
+    })
+    .join('');
+}
+
+function findOriginFooterStartIndex(plainLines: string[]): number {
+  let idx = plainLines.length - 1;
+  while (idx >= 0 && plainLines[idx].trim() === '') {
+    idx--;
+  }
+  let footerStart = -1;
+  while (idx >= 0) {
+    const trimmed = plainLines[idx].trim();
+    if (ORIGIN_META_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+      footerStart = idx;
+      idx--;
+      continue;
+    }
+    break;
+  }
+  if (footerStart < 0) return -1;
+  if (footerStart > 0 && plainLines[footerStart - 1].trim() === '--') {
+    footerStart--;
+  }
+  return footerStart;
+}
+
+/**
+ * Extracts editable body text from parsed `ArticleLine[]`, stripping only PTT's
+ * trailing origin footer (`--` + `※ 發信站:` / `※ 文章網址:` / `※ 編輯:`) so editing
+ * preserves existing origin metadata and pushes cleanly without duplicating them.
+ */
+export function extractEditableArticleBody(lines: ArticleLine[]): string {
+  const plainLines = lines.map(getArticleLinePlainText);
+  const footerStart = findOriginFooterStartIndex(plainLines);
+  if (footerStart < 0) {
+    return plainLines.join('\n');
+  }
+  const bodyLines = plainLines.slice(0, footerStart);
+  while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') {
+    bodyLines.pop();
+  }
+  return bodyLines.join('\n');
+}
 
 interface DraftPayload {
   category: string;
   title: string;
-  body: string;
+  body?: string;
   quoteOriginal: boolean;
 }
 
 function getDraftKey(target: PostComposerTarget): string {
+  if (target.kind === 'edit') {
+    return `minptt_draft_edit_${target.board.toLowerCase()}_${target.aid}`;
+  }
   return target.kind === 'reply'
     ? `minptt_draft_reply_${target.board.toLowerCase()}_${target.aid}`
     : `minptt_draft_post_${target.board.toLowerCase()}`;
@@ -67,6 +150,7 @@ export function PostComposerModal({
   onClose,
   onOpenLogin,
   onPublished,
+  onEdited,
 }: PostComposerModalProps) {
   const bbs = useBbsSession();
   const { settings } = useAppStore();
@@ -76,9 +160,31 @@ export function PostComposerModal({
   const [quoteOriginal, setQuoteOriginal] = useState(false);
   const [signatureLine, setSignatureLine] = useState(() => getCachedDeviceSignatureLine());
   const [includeSignature, setIncludeSignature] = useState(() => settings.appendPostSignature);
+  const [loadedOriginalBody, setLoadedOriginalBody] = useState('');
+  const [bodyReady, setBodyReady] = useState(true);
+  const [loadingBody, setLoadingBody] = useState(false);
+  const [bodyLoadError, setBodyLoadError] = useState<string | null>(null);
+  const [bodyRetryTick, setBodyRetryTick] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmCloseDraft, setConfirmCloseDraft] = useState(false);
+
+  const isEdit = target?.kind === 'edit';
+  const isReply = target?.kind === 'reply';
+  const editBoard = target?.kind === 'edit' ? target.board : '';
+  const editArticleId = target?.kind === 'edit' ? target.articleId : '';
+  const editOriginalBody = target?.kind === 'edit' ? target.originalBody : undefined;
+
+  const targetIdentityKey = useMemo(() => {
+    if (!target) return '';
+    if (target.kind === 'edit') {
+      return `edit:${target.board}:${target.aid}:${target.articleId}`;
+    }
+    if (target.kind === 'reply') {
+      return `reply:${target.board}:${target.aid}:${target.originalTitle}`;
+    }
+    return `post:${target.board}`;
+  }, [target]);
 
   const defaultReplyTitle = useMemo(() => {
     if (!target || target.kind !== 'reply') return '';
@@ -88,23 +194,65 @@ export function PostComposerModal({
   }, [target]);
 
   const skipFlushOnUnmountRef = useRef(false);
+  const restoredEditDraftBodyRef = useRef(false);
+  const targetRef = useRef<PostComposerTarget | null>(target);
+  targetRef.current = target;
 
-  // Restore saved draft whenever composer opens for a target
+  // Restore saved draft whenever composer opens for a new target
   useEffect(() => {
-    if (!target) return;
+    const activeTarget = targetRef.current;
+    if (!activeTarget || !targetIdentityKey) return;
     skipFlushOnUnmountRef.current = false;
+    restoredEditDraftBodyRef.current = false;
     setError(null);
     setSubmitting(false);
     setConfirmCloseDraft(false);
+    setBodyLoadError(null);
+    setBodyRetryTick(0);
+
+    if (activeTarget.kind === 'edit') {
+      const hasInlineBody = activeTarget.originalBody !== undefined;
+      const normalizedOrigBody = hasInlineBody
+        ? normalizeLineEndings(activeTarget.originalBody!)
+        : '';
+      setLoadedOriginalBody(normalizedOrigBody);
+      setBodyReady(hasInlineBody);
+      setLoadingBody(!hasInlineBody);
+      setCategory('');
+      setQuoteOriginal(false);
+      try {
+        const raw = window.localStorage.getItem(getDraftKey(activeTarget));
+        if (raw) {
+          const draft = JSON.parse(raw) as Partial<DraftPayload>;
+          setTitle(typeof draft.title === 'string' ? draft.title : activeTarget.originalTitle);
+          if (typeof draft.body === 'string') {
+            setBody(normalizeLineEndings(draft.body));
+            restoredEditDraftBodyRef.current = true;
+          } else {
+            setBody(normalizedOrigBody);
+          }
+          return;
+        }
+      } catch {
+        // ignore corrupted draft
+      }
+      setTitle(activeTarget.originalTitle);
+      setBody(normalizedOrigBody);
+      return;
+    }
+
+    setLoadedOriginalBody('');
+    setBodyReady(true);
+    setLoadingBody(false);
     try {
-      const raw = window.localStorage.getItem(getDraftKey(target));
+      const raw = window.localStorage.getItem(getDraftKey(activeTarget));
       if (raw) {
         const draft = JSON.parse(raw) as Partial<DraftPayload>;
         setCategory(typeof draft.category === 'string' ? draft.category : '閒聊');
         setTitle(
           typeof draft.title === 'string'
             ? draft.title
-            : target.kind === 'reply'
+            : activeTarget.kind === 'reply'
               ? defaultReplyTitle
               : '',
         );
@@ -116,20 +264,58 @@ export function PostComposerModal({
       // ignore corrupted draft
     }
     setCategory('閒聊');
-    setTitle(target.kind === 'reply' ? defaultReplyTitle : '');
+    setTitle(activeTarget.kind === 'reply' ? defaultReplyTitle : '');
     setBody('');
     setQuoteOriginal(false);
-  }, [target, defaultReplyTitle]);
+  }, [targetIdentityKey, defaultReplyTitle]);
+
+  // Fetch existing article body when edit mode is opened from ArticleList without originalBody
+  useEffect(() => {
+    if (!isEdit || editOriginalBody !== undefined || !editBoard || !editArticleId) return;
+    const controller = new AbortController();
+    setLoadingBody(true);
+    setBodyLoadError(null);
+    setBodyReady(false);
+
+    void fetchArticleDetail({
+      board: editBoard,
+      articleId: editArticleId,
+      over18: true,
+      refresh: true,
+      signal: controller.signal,
+    })
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        const extracted = normalizeLineEndings(extractEditableArticleBody(detail.lines));
+        setLoadedOriginalBody(extracted);
+        if (!restoredEditDraftBodyRef.current) {
+          setBody(extracted);
+        }
+        setBodyReady(true);
+        setLoadingBody(false);
+        setBodyLoadError(null);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setLoadingBody(false);
+        setBodyReady(false);
+        setBodyLoadError(err instanceof Error ? err.message : '無法載入文章內文');
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isEdit, editOriginalBody, editBoard, editArticleId, bodyRetryTick]);
 
   // Reset per-post signature toggle whenever composer opens or global setting changes
   useEffect(() => {
-    if (!target) return;
+    if (!targetIdentityKey || isEdit) return;
     setIncludeSignature(settings.appendPostSignature);
-  }, [target, settings.appendPostSignature]);
+  }, [targetIdentityKey, isEdit, settings.appendPostSignature]);
 
-  // Resolve exact native device signature line when composer opens
+  // Resolve exact native device signature line when composer opens (post/reply only)
   useEffect(() => {
-    if (!target) return;
+    if (!targetIdentityKey || isEdit) return;
     let active = true;
     setSignatureLine(getCachedDeviceSignatureLine());
     void resolveDeviceSignatureLine().then((line) => {
@@ -138,13 +324,23 @@ export function PostComposerModal({
     return () => {
       active = false;
     };
-  }, [target]);
+  }, [targetIdentityKey, isEdit]);
+
+  const cleanEditTitle = title.replace(/\r?\n/g, ' ').trim();
+  const originalEditTitle =
+    target?.kind === 'edit' ? target.originalTitle.replace(/\r?\n/g, ' ').trim() : '';
+  const normalizedBody = normalizeLineEndings(body);
+  const baselineBody = normalizeLineEndings(loadedOriginalBody);
+  const titleChanged = Boolean(isEdit && cleanEditTitle !== originalEditTitle);
+  const bodyChanged = Boolean(isEdit && bodyReady && normalizedBody !== baselineBody);
 
   const hasDraftContent = Boolean(
     target &&
-      (body.trim().length > 0 ||
-        (target.kind === 'post' && title.trim().length > 0) ||
-        (target.kind === 'reply' && title.trim() !== defaultReplyTitle.trim())),
+      (target.kind === 'edit'
+        ? titleChanged || bodyChanged
+        : body.trim().length > 0 ||
+          (target.kind === 'post' && title.trim().length > 0) ||
+          (target.kind === 'reply' && title.trim() !== defaultReplyTitle.trim())),
   );
 
   const flushDraftRef = useRef<() => void>(() => {});
@@ -153,7 +349,15 @@ export function PostComposerModal({
     const key = getDraftKey(target);
     try {
       if (hasDraftContent) {
-        const payload: DraftPayload = { category, title, body, quoteOriginal };
+        const payload: DraftPayload =
+          target.kind === 'edit'
+            ? {
+                category: '',
+                title,
+                ...(bodyReady ? { body } : {}),
+                quoteOriginal: false,
+              }
+            : { category, title, body, quoteOriginal };
         window.localStorage.setItem(key, JSON.stringify(payload));
       } else {
         window.localStorage.removeItem(key);
@@ -161,7 +365,7 @@ export function PostComposerModal({
     } catch {
       // ignore storage quota errors
     }
-  }, [target, hasDraftContent, category, title, body, quoteOriginal]);
+  }, [target, hasDraftContent, bodyReady, category, title, body, quoteOriginal]);
   flushDraftRef.current = flushDraftSync;
 
   // Persist draft automatically while typing
@@ -221,15 +425,16 @@ export function PostComposerModal({
 
   if (!target) return null;
 
-  const isReply = target.kind === 'reply';
   const lineCount = body ? body.split('\n').length : 0;
   const charCount = body.trim().length;
-  const effectiveTitle =
-    !isReply && category && !title.trim().startsWith('[')
+  const effectiveTitle = isEdit
+    ? cleanEditTitle
+    : !isReply && category && !title.trim().startsWith('[')
       ? `[${category}] ${title.trim()}`
       : title.trim();
+  const titleMaxBytes = isEdit ? 64 : 44;
   const titleBytes = getBig5ByteLength(effectiveTitle);
-  const titleTooLong = titleBytes > 44;
+  const titleTooLong = titleBytes > titleMaxBytes;
   const demoMode = isDemoMode();
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -246,14 +451,20 @@ export function PostComposerModal({
 
   const handleClearDraft = () => {
     skipFlushOnUnmountRef.current = true;
+    restoredEditDraftBodyRef.current = false;
     try {
       window.localStorage.removeItem(getDraftKey(target));
     } catch {
       // ignore
     }
-    setTitle(isReply ? defaultReplyTitle : '');
-    setBody('');
-    setQuoteOriginal(false);
+    if (target.kind === 'edit') {
+      setTitle(target.originalTitle);
+      setBody(loadedOriginalBody);
+    } else {
+      setTitle(isReply ? defaultReplyTitle : '');
+      setBody('');
+      setQuoteOriginal(false);
+    }
     setError(null);
   };
 
@@ -262,6 +473,41 @@ export function PostComposerModal({
     if (submitting) return;
     if (demoMode || needsLogin) {
       onOpenLogin();
+      return;
+    }
+
+    if (target.kind === 'edit') {
+      if (!cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)) return;
+      setError(null);
+      setSubmitting(true);
+      try {
+        await pttBbsSession.editArticle({
+          board: target.board,
+          aid: target.aid,
+          ...(titleChanged ? { title: cleanEditTitle } : {}),
+          ...(bodyChanged ? { body: normalizedBody } : {}),
+        });
+        skipFlushOnUnmountRef.current = true;
+        try {
+          window.localStorage.removeItem(getDraftKey(target));
+        } catch {
+          // ignore
+        }
+        onEdited?.({
+          board: target.board,
+          articleId: target.articleId,
+          aid: target.aid,
+          title: cleanEditTitle,
+          titleChanged,
+          ...(bodyChanged ? { body: normalizedBody } : {}),
+          bodyChanged,
+        });
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '儲存修改失敗，請稍後再試');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -333,11 +579,21 @@ export function PostComposerModal({
     }
   };
 
+  const submitDisabled = isEdit
+    ? demoMode || submitting || !cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)
+    : demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isReply ? `回覆文章 · ${target.board}` : `發表文章 · ${target.board}`}
+      aria-label={
+        isEdit
+          ? `編輯文章 · ${target.board}`
+          : isReply
+            ? `回覆文章 · ${target.board}`
+            : `發表文章 · ${target.board}`
+      }
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
       onClick={() => {
         if (submitting) return;
@@ -387,52 +643,81 @@ export function PostComposerModal({
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                {isReply ? (
+                {isEdit ? (
+                  <Pencil className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                ) : isReply ? (
                   <Reply className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                 ) : (
                   <PenSquare className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                 )}
                 <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
-                  {isReply ? `回覆文章 · ${target.board}` : `發表文章 · ${target.board}`}
+                  {isEdit
+                    ? '編輯文章'
+                    : isReply
+                      ? `回覆文章 · ${target.board}`
+                      : `發表文章 · ${target.board}`}
                 </h2>
+                {target.kind === 'edit' && (
+                  <span className="font-mono-num shrink-0 rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                    {target.board} · {target.aid}
+                  </span>
+                )}
               </div>
               {isSignedIn && (
                 <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
-                  {accountState === 'reconnecting'
-                    ? `以 ${displayUser} 身份送出（自動重連中）`
-                    : accountState === 'offline_ready'
-                      ? `以 ${displayUser} 身份送出（送出時將自動重連）`
-                      : effectiveUser
-                        ? `以 ${effectiveUser} 身份送出`
-                        : null}
+                  {isEdit
+                    ? accountState === 'reconnecting'
+                      ? '連線中，將自動儲存…'
+                      : accountState === 'offline_ready'
+                        ? '離線，點擊後自動重連並儲存'
+                        : effectiveUser
+                          ? `以 ${effectiveUser} 身份編輯`
+                          : null
+                    : accountState === 'reconnecting'
+                      ? `以 ${displayUser} 身份送出（自動重連中）`
+                      : accountState === 'offline_ready'
+                        ? `以 ${displayUser} 身份送出（送出時將自動重連）`
+                        : effectiveUser
+                          ? `以 ${effectiveUser} 身份送出`
+                          : null}
                 </p>
               )}
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {(body.trim() || (!isReply && title.trim())) && !submitting && (
-              <button
-                type="button"
-                onClick={handleClearDraft}
-                title="清除草稿"
-                aria-label="清除草稿"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
+            {(isEdit ? hasDraftContent : Boolean(body.trim() || (!isReply && title.trim()))) &&
+              !submitting && (
+                <button
+                  type="button"
+                  onClick={handleClearDraft}
+                  title={isEdit ? '還原修改' : '清除草稿'}
+                  aria-label={isEdit ? '還原修改' : '清除草稿'}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
             <button
               type="submit"
-              disabled={
-                demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong
-              }
+              disabled={submitDisabled}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-55"
             >
               {submitting ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {!bbs.isAuthenticated ? '等待自動重連…' : isReply ? '回文中…' : '發表中…'}
+                  {!bbs.isAuthenticated
+                    ? '等待自動重連…'
+                    : isEdit
+                      ? '儲存中…'
+                      : isReply
+                        ? '回文中…'
+                        : '發表中…'}
+                </>
+              ) : isEdit ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  儲存修改
                 </>
               ) : (
                 <>
@@ -447,7 +732,9 @@ export function PostComposerModal({
         {/* Unsaved Draft Close Confirmation Guard */}
         {confirmCloseDraft && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">
-            <span className="font-medium">草稿已暫存於本機，確定離開撰文？</span>
+            <span className="font-medium">
+              {isEdit ? '修改草稿已暫存於本機，確定離開編輯？' : '草稿已暫存於本機，確定離開撰文？'}
+            </span>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
@@ -500,7 +787,7 @@ export function PostComposerModal({
 
           {needsLogin && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              <span>發表或回覆文章需要先登入 PTT 帳號</span>
+              <span>{isEdit ? '編輯文章需要先登入 PTT 帳號' : '發表或回覆文章需要先登入 PTT 帳號'}</span>
               <button
                 type="button"
                 onClick={onOpenLogin}
@@ -525,10 +812,14 @@ export function PostComposerModal({
               <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               <span>
                 {!bbs.isAuthenticated
-                  ? '等待自動重連 PTT，連線後自動送出…'
-                  : isReply
-                    ? '正在送出回文至 PTT…'
-                    : '正在發表文章至 PTT…'}
+                  ? isEdit
+                    ? '連線中，將自動儲存…'
+                    : '等待自動重連 PTT，連線後自動送出…'
+                  : isEdit
+                    ? '正在儲存修改…'
+                    : isReply
+                      ? '正在送出回文至 PTT…'
+                      : '正在發表文章至 PTT…'}
               </span>
             </div>
           )}
@@ -541,7 +832,7 @@ export function PostComposerModal({
           )}
 
           {/* Category Quick Chips (New Post only) */}
-          {!isReply && (
+          {!isReply && !isEdit && (
             <div>
               <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[0.75rem]">
                 {QUICK_CATEGORIES.map((cat) => (
@@ -571,7 +862,7 @@ export function PostComposerModal({
               titleTooLong ? 'border-rose-500/60' : 'border-[var(--border-subtle)]'
             }`}
           >
-            {!isReply && category && !title.trim().startsWith('[') && (
+            {!isReply && !isEdit && category && !title.trim().startsWith('[') && (
               <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
                 [{category}]
               </span>
@@ -583,7 +874,7 @@ export function PostComposerModal({
                 skipFlushOnUnmountRef.current = false;
                 setTitle(e.target.value);
               }}
-              placeholder={isReply ? '文章標題' : '輸入文章標題...'}
+              placeholder={isEdit || isReply ? '文章標題' : '輸入文章標題...'}
               disabled={submitting}
               className="min-w-0 flex-1 bg-transparent text-sm font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
@@ -592,7 +883,7 @@ export function PostComposerModal({
                 titleTooLong ? 'font-bold text-rose-400' : 'text-[var(--text-muted)]'
               }`}
             >
-              {titleBytes}/44B
+              {isEdit ? `${titleBytes} / 64 bytes` : `${titleBytes}/44B`}
             </span>
           </div>
 
@@ -631,24 +922,71 @@ export function PostComposerModal({
             </div>
           )}
 
-          {/* Body Textarea */}
-          <textarea
-            value={body}
-            onChange={(e) => {
-              skipFlushOnUnmountRef.current = false;
-              setBody(e.target.value);
-            }}
-            placeholder={
-              isReply
-                ? '寫下你的回文內容（支援自動保存草稿）...'
-                : '輸入文章內文（支援自動保存草稿）...'
-            }
-            disabled={submitting}
-            className="min-h-[12rem] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-          />
+          {/* Body Load Warning (Edit mode when opened from ArticleList and fetch fails) */}
+          {isEdit && bodyLoadError && (
+            <div
+              role="alert"
+              data-testid="edit-body-load-error"
+              className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300"
+            >
+              <span className="min-w-0 flex-1">
+                內文載入失敗（{bodyLoadError}），仍可單獨修改標題
+              </span>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setBodyRetryTick((n) => n + 1)}
+                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[0.6875rem] font-semibold text-amber-200 transition active:scale-95 hover:bg-amber-500/30"
+              >
+                <RefreshCw className="h-3 w-3" />
+                重試載入
+              </button>
+            </div>
+          )}
 
-          {/* Compact Device Signature Preview & Per-Post Toggle */}
-          {settings.appendPostSignature && (
+          {/* Body Textarea (with loading overlay when fetching original body in edit mode) */}
+          <div className="relative flex min-h-[12rem] flex-1 flex-col">
+            <textarea
+              value={body}
+              onChange={(e) => {
+                skipFlushOnUnmountRef.current = false;
+                setBody(e.target.value);
+              }}
+              placeholder={
+                isEdit
+                  ? loadingBody
+                    ? '正在載入文章內文…'
+                    : '輸入修改後的文章內文...'
+                  : isReply
+                    ? '寫下你的回文內容（支援自動保存草稿）...'
+                    : '輸入文章內文（支援自動保存草稿）...'
+              }
+              disabled={submitting || (isEdit && !bodyReady)}
+              className="min-h-[12rem] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
+            />
+            {isEdit && loadingBody && (
+              <div
+                role="status"
+                data-testid="edit-body-loading"
+                className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-[var(--bg-app)]/85 backdrop-blur-xs"
+              >
+                <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-strong)]" />
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  正在載入原始內文…
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Edit Mode Preservation Note (replaces device signature toggle) */}
+          {isEdit && (
+            <p className="px-1 text-[0.6875rem] text-[var(--text-muted)]">
+              保留原有推文與發信站資訊，僅更新標題或內文
+            </p>
+          )}
+
+          {/* Compact Device Signature Preview & Per-Post Toggle (Post / Reply only) */}
+          {!isEdit && settings.appendPostSignature && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3 py-1.5">
               <div
                 title={`${SIGNATURE_SEPARATOR}\n${signatureLine}`}
@@ -679,7 +1017,7 @@ export function PostComposerModal({
 
         {/* Footer status */}
         <div className="pb-safe flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-          <span>草稿自動儲存於本機</span>
+          <span>{isEdit ? '修改草稿自動暫存於本機' : '草稿自動儲存於本機'}</span>
           <span className="font-mono-num">
             {lineCount} 行 · {charCount} 字
           </span>

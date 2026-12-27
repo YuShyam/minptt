@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   Menu,
+  Pencil,
   PenSquare,
   Pin,
   RefreshCw,
@@ -34,6 +35,7 @@ import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { articleIdToAid, isValidArticleId, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
+import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import { useAppStore, type FontSizeScale } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
@@ -411,6 +413,7 @@ interface ArticleListProps {
   onSearch: (q: string, targetBoard?: string) => void;
   onConfirmOver18: () => void;
   onComposePost?: (board: string) => void;
+  onEditArticle?: (article: ArticleSummary) => void;
   onJumpToArticle?: (board: string, articleId: string) => void;
   onArticleDeleted?: (board: string, articleId: string) => void;
   onNotify?: (kind: 'ok' | 'err', message: string) => void;
@@ -768,6 +771,7 @@ interface ArticleActionSheetProps {
   onAddBlockedAuthor: (author: string) => void;
   onRemoveBlockedAuthor: (author: string) => void;
   onSearch: (query: string, board?: string) => void;
+  onEditArticle?: (article: ArticleSummary) => void;
   onArticleDeleted?: (board: string, articleId: string) => void;
   onNotify: (kind: 'ok' | 'err', text: string) => void;
   onClose: () => void;
@@ -783,6 +787,7 @@ function ArticleActionSheet({
   onAddBlockedAuthor,
   onRemoveBlockedAuthor,
   onSearch,
+  onEditArticle,
   onArticleDeleted,
   onNotify,
   onClose,
@@ -846,6 +851,7 @@ function ArticleActionSheet({
   const authorBlocked = canBlockAuthor && isBlockedAuthor(authorClean);
   const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
   const deletableAid = resolveDeletableArticleAid(art, isSignedIn, effectiveUser);
+  const canManageOwnArticle = Boolean(deletableAid && !isDemoMode());
   const shareUrl =
     art.url ||
     (isValidArticleId(art.id)
@@ -1043,8 +1049,22 @@ function ArticleActionSheet({
             </button>
           )}
 
-          {deletableAid && (
-            <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+          {canManageOwnArticle && (
+            <div className="mt-1.5 space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+              {!confirmDelete && (
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    safeClose();
+                    onEditArticle?.(art);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                >
+                  <Pencil className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  編輯文章
+                </button>
+              )}
               {!confirmDelete ? (
                 <button
                   type="button"
@@ -1140,6 +1160,7 @@ export function ArticleList({
   onSearch,
   onConfirmOver18,
   onComposePost,
+  onEditArticle,
   onJumpToArticle,
   onArticleDeleted,
   onNotify,
@@ -2494,6 +2515,7 @@ export function ArticleList({
           onAddBlockedAuthor={addBlockedAuthor}
           onRemoveBlockedAuthor={removeBlockedAuthor}
           onSearch={onSearch}
+          onEditArticle={onEditArticle}
           onArticleDeleted={onArticleDeleted}
           onNotify={notify}
           onClose={closeActionSheet}
