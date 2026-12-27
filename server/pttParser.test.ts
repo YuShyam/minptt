@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseArticle, parseBoardPage, parseHotBoards, parsePushDelta } from './pttParser.js';
+import { appendPushesToArticleDetail } from '../shared/polling.js';
 
 describe('pttParser', () => {
   it('parses hotboards HTML cleanly', () => {
@@ -347,5 +348,193 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
       content: '即時推文',
     });
     expect(res.media.map((m) => m.url)).toEqual(['https://i.imgur.com/new02.png']);
+  });
+
+  it('extracts inline OP replies between pushes (real-world 10F/11F/12F + trailing edit meta + #article-polling)', () => {
+    const html = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">Gorilla1234 (大猩猩)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">MobileComm</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[心得] 開源 PTT Client 分享</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 27 20:00:00 2026</span></div>
+        這是正文第一行
+        --
+        簽名檔內容
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)</span>
+        <span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/MobileComm/M.1798372886.A.FE7.html">https://www.ptt.cc/bbs/MobileComm/M.1798372886.A.FE7.html</a></span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u01</span><span class="f3 push-content">: 1F</span><span class="push-ipdatetime"> 12/27 20:01</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u02</span><span class="f3 push-content">: 2F</span><span class="push-ipdatetime"> 12/27 20:02</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u03</span><span class="f3 push-content">: 3F</span><span class="push-ipdatetime"> 12/27 20:03</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u04</span><span class="f3 push-content">: 4F</span><span class="push-ipdatetime"> 12/27 20:04</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u05</span><span class="f3 push-content">: 5F</span><span class="push-ipdatetime"> 12/27 20:05</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u06</span><span class="f3 push-content">: 6F</span><span class="push-ipdatetime"> 12/27 20:06</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u07</span><span class="f3 push-content">: 7F</span><span class="push-ipdatetime"> 12/27 20:07</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u08</span><span class="f3 push-content">: 8F</span><span class="push-ipdatetime"> 12/27 20:08</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u09</span><span class="f3 push-content">: 9F</span><span class="push-ipdatetime"> 12/27 20:09</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">abccbaandy</span><span class="f3 push-content">: 被PTT當bot鎖</span><span class="push-ipdatetime"> 12/27 20:10</span></div>
+        <div class="richcontent"><img src="https://example.com/ignored-embed.jpg" /></div>
+
+感謝分享跟提醒！剛去看了一下你的 repo，原來之前就有人在做開源版了，做得很棒～
+關於自動重連被當 bot 鎖的點超實用：<a href="https://github.com/example/open-ptt">https://github.com/example/open-ptt</a>
+<span class="f3 hl">已經加上冷卻時間限制</span>，並附上截圖 https://imgur.com/AbCdE12
+相關影片：<a href="https://youtu.be/dQw4w9WgXcQ">https://youtu.be/dQw4w9WgXcQ</a>
+
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">abc0922001</span><span class="f3 push-content">: 讚喔</span><span class="push-ipdatetime"> 12/27 20:11</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u12</span><span class="f3 push-content">: 12F</span><span class="push-ipdatetime"> 12/27 20:12</span></div>
+<span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:29:02</span>
+        <div id="article-polling" data-pollurl="/poll/MobileComm/M.1798372886.A.FE7.html" data-longpollurl="/v1/longpoll" data-offset="1234">推文自動更新已關閉</div>
+      </div>
+    `;
+
+    const art = parseArticle(html, 'MobileComm', 'M.1798372886.A.FE7', true);
+    expect(art.pushes).toHaveLength(12);
+
+    // Body lines must NOT contain inline reply lines, signature misclassification, or #article-polling text
+    const bodyText = art.lines
+      .flatMap((l) => l.segments)
+      .map((s) => (s.type === 'text' ? s.text : s.type === 'link' ? s.label : s.url))
+      .join('\n');
+    expect(bodyText).not.toContain('感謝分享跟提醒');
+    expect(bodyText).not.toContain('自動重連被當 bot 鎖');
+    expect(bodyText).not.toContain('推文自動更新已關閉');
+
+    // `※ 編輯:` must still be in article.lines with isMeta: true and NOT isSignature
+    const editMetaLine = art.lines.find((l) =>
+      l.segments.some((s) => s.type === 'text' && s.text.includes('※ 編輯: Gorilla1234')),
+    );
+    expect(editMetaLine).toBeDefined();
+    expect(editMetaLine?.isMeta).toBe(true);
+    expect(editMetaLine?.isSignature).toBeUndefined();
+
+    // 10F (`abccbaandy`, index 9) gets exact 4 inline reply lines with blank leading/trailing trimmed
+    const push10 = art.pushes[9];
+    expect(push10.floor).toBe(10);
+    expect(push10.userId).toBe('abccbaandy');
+    expect(push10.inlineReplies).toHaveLength(4);
+    expect(push10.inlineReplies?.[0].segments).toEqual([
+      {
+        type: 'text',
+        text: '感謝分享跟提醒！剛去看了一下你的 repo，原來之前就有人在做開源版了，做得很棒～',
+      },
+    ]);
+    expect(push10.inlineReplies?.[1].segments).toContainEqual({
+      type: 'link',
+      url: 'https://github.com/example/open-ptt',
+      label: 'https://github.com/example/open-ptt',
+    });
+    expect(push10.inlineReplies?.[2].segments).toContainEqual({
+      type: 'text',
+      text: '已經加上冷卻時間限制',
+      colorClass: 'f3 hl',
+    });
+    expect(push10.inlineReplies?.[2].segments).toContainEqual({
+      type: 'image',
+      url: 'https://i.imgur.com/AbCdE12.jpg',
+      originalUrl: 'https://imgur.com/AbCdE12',
+    });
+    expect(push10.inlineReplies?.[3].segments).toContainEqual({
+      type: 'youtube',
+      videoId: 'dQw4w9WgXcQ',
+      url: 'https://youtu.be/dQw4w9WgXcQ',
+    });
+
+    // Media extracted from inline reply has floor 10 and OP authorId
+    expect(art.media).toHaveLength(1);
+    expect(art.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/AbCdE12.jpg',
+      originalUrl: 'https://imgur.com/AbCdE12',
+      source: 'push',
+      floor: 10,
+      author: 'Gorilla1234',
+    });
+    expect(push10.media).toHaveLength(1);
+    expect(push10.media[0].url).toBe('https://i.imgur.com/AbCdE12.jpg');
+
+    // 11F (`abc0922001`, index 10) and 12F have no inlineReplies
+    expect(art.pushes[10].userId).toBe('abc0922001');
+    expect(art.pushes[10].inlineReplies).toBeUndefined();
+    expect(art.pushes[11].inlineReplies).toBeUndefined();
+  });
+
+  it('recovers author from post-push `※ 編輯:` on metaline-stripped articles and attaches inline replies after the very last push', () => {
+    const html = `
+      <div id="main-content">
+        無標頭內文
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">Gorilla1234</span><span class="push-content">: 自己先推</span><span class="push-ipdatetime"> 12/27 21:00</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">reader01</span><span class="push-content">: 最後一樓提問</span><span class="push-ipdatetime"> 12/27 21:05</span></div>
+最後一樓的插行回覆 https://i.imgur.com/LastImg1.png
+第二行補充說明
+<span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:30:00</span>
+      </div>
+    `;
+
+    const art = parseArticle(html, 'MobileComm', 'M.1798372886.A.FE7', true);
+    expect(art.author).toBe('Gorilla1234');
+    expect(art.authorId).toBe('Gorilla1234');
+    expect(art.pushes[0].isOp).toBe(true);
+    expect(art.pushes[1].isOp).toBe(false);
+    expect(art.pushes[1].inlineReplies).toHaveLength(2);
+    expect(art.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/LastImg1.png',
+      source: 'push',
+      floor: 2,
+      author: 'Gorilla1234',
+    });
+    const editMeta = art.lines.find((l) =>
+      l.segments.some((s) => s.type === 'text' && s.text.includes('※ 編輯: Gorilla1234')),
+    );
+    expect(editMeta?.isMeta).toBe(true);
+  });
+
+  it('parses inline OP replies in /poll contentHtml deltas (skipping `※ 編輯:` & `#article-polling`) and preserves them via appendPushesToArticleDetail', () => {
+    const baseArt = parseArticle(
+      `<div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">Gorilla1234</span></div>
+        正文
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: 1F</span><span class="push-ipdatetime"> 12/27 21:00</span></div>
+      </div>`,
+      'MobileComm',
+      'M.1798372886.A.FE7',
+      true,
+    );
+
+    const deltaHtml = `
+      <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">abccbaandy</span><span class="push-content">: 2F 建議</span><span class="push-ipdatetime"> 12/27 21:05</span></div>
+      <span class="f3">即時回覆這樓</span> https://i.imgur.com/DeltaImg1.png
+      <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">abc0922001</span><span class="push-content">: 3F</span><span class="push-ipdatetime"> 12/27 21:06</span></div>
+      <span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:31:00</span>
+      <div id="article-polling">推文自動更新已關閉</div>
+    `;
+
+    const delta = parsePushDelta(deltaHtml, 'Gorilla1234', 1, new Set(), 0);
+    expect(delta.pushes).toHaveLength(2);
+    expect(delta.pushes[0].inlineReplies).toHaveLength(1);
+    expect(delta.pushes[0].inlineReplies?.[0].segments).toContainEqual({
+      type: 'text',
+      text: '即時回覆這樓',
+      colorClass: 'f3',
+    });
+    expect(delta.pushes[0].inlineReplies?.[0].segments).toContainEqual({
+      type: 'image',
+      url: 'https://i.imgur.com/DeltaImg1.png',
+      originalUrl: 'https://i.imgur.com/DeltaImg1.png',
+    });
+    expect(delta.pushes[1].inlineReplies).toBeUndefined();
+    expect(delta.media).toHaveLength(1);
+    expect(delta.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/DeltaImg1.png',
+      floor: 2,
+      author: 'Gorilla1234',
+    });
+
+    const merged = appendPushesToArticleDetail(baseArt, delta.pushes, delta.media);
+    expect(merged.pushes).toHaveLength(3);
+    expect(merged.pushes[1].floor).toBe(2);
+    expect(merged.pushes[1].inlineReplies).toEqual(delta.pushes[0].inlineReplies);
+    expect(merged.pushes[2].inlineReplies).toBeUndefined();
+    expect(merged.media.map((m) => m.url)).toEqual(['https://i.imgur.com/DeltaImg1.png']);
+    expect(merged.media[0]).toMatchObject({ floor: 2, author: 'Gorilla1234', source: 'push' });
   });
 });

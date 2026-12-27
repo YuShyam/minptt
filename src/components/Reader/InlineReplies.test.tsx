@@ -1,0 +1,307 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ArticleDetail } from '../../../shared/types';
+
+const mocks = vi.hoisted(() => ({
+  openExternalUrl: vi.fn<(url: string) => Promise<void>>(async () => {}),
+  bbsSnapshot: {
+    status: 'disconnected' as const,
+    statusText: '未登入',
+    username: null as string | null,
+    isAuthenticated: false,
+    hasSavedCredentials: false,
+    lastError: null as string | null,
+  },
+}));
+
+vi.mock('../../api/linkPreview', () => ({
+  getCachedLinkPreview: vi.fn(() => undefined),
+  fetchLinkPreview: vi.fn(async () => null),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => false,
+    getPlatform: () => 'web',
+  },
+  registerPlugin: () => ({}),
+  SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  SystemBars: { setStyle: vi.fn(async () => {}) },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
+vi.mock('../../hooks/useBbsSession', () => ({
+  useBbsSession: () => mocks.bbsSnapshot,
+}));
+
+vi.mock('../../bbs/session', () => ({
+  pttBbsSession: {
+    getSnapshot: () => mocks.bbsSnapshot,
+    pushArticle: vi.fn(async () => 1),
+    deleteArticle: vi.fn(async () => {}),
+    tryAutoLogin: vi.fn(async () => {}),
+    handleAppResume: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock('../../lib/demoMode', () => ({
+  isDemoMode: () => false,
+  DEMO_APP_DOWNLOAD_URL: 'https://github.com/example/minptt/releases',
+}));
+
+vi.mock('../../native/pttNative', async () => {
+  const actual = await vi.importActual<typeof import('../../native/pttNative')>(
+    '../../native/pttNative',
+  );
+  return {
+    ...actual,
+    isNativeApp: () => false,
+    openExternalUrl: mocks.openExternalUrl,
+    shareArticleNative: vi.fn(async () => 'copied' as const),
+  };
+});
+
+import { AppStoreProvider } from '../../store/useAppStore';
+import { ArticleReader } from './ArticleReader';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function renderNode(ui: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  act(() => {
+    root.render(ui);
+  });
+  return {
+    container,
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+function createArticleWithInlineReplies(overrides?: Partial<ArticleDetail>): ArticleDetail {
+  return {
+    id: 'M.1798372886.A.FE7',
+    aid: '#1eInline1',
+    board: 'MobileComm',
+    title: '[討論] 測試推文插行回覆',
+    cleanTitle: '測試推文插行回覆',
+    category: '討論',
+    author: 'Gorilla1234 (大猩猩)',
+    authorId: 'Gorilla1234',
+    date: 'Sun Dec 27 21:00:00 2026',
+    url: 'https://www.ptt.cc/bbs/MobileComm/M.1798372886.A.FE7.html',
+    hasAnsiArt: false,
+    lines: [{ segments: [{ type: 'text', text: '正文內容' }] }],
+    pushes: [
+      {
+        floor: 1,
+        tag: '推',
+        userId: 'userOne',
+        content: '一般推文一樓',
+        segments: [{ type: 'text', text: '一般推文一樓' }],
+        ipDatetime: '12/27 21:05',
+        isOp: false,
+        media: [],
+      },
+      {
+        floor: 2,
+        tag: '推',
+        userId: 'abccbaandy',
+        content: '被PTT當bot鎖的經驗分享',
+        segments: [{ type: 'text', text: '被PTT當bot鎖的經驗分享' }],
+        ipDatetime: '12/27 21:10',
+        isOp: false,
+        media: [],
+        inlineReplies: [
+          {
+            segments: [{ type: 'text', text: '感謝分享跟提醒！' }],
+          },
+          {
+            segments: [
+              { type: 'text', text: '參考連結：' },
+              {
+                type: 'link',
+                url: 'https://github.com/chiehmin/minptt',
+                label: 'https://github.com/chiehmin/minptt',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        floor: 3,
+        tag: '→',
+        userId: 'abccbaandy',
+        content: '補充一下細節',
+        segments: [{ type: 'text', text: '補充一下細節' }],
+        ipDatetime: '12/27 21:12',
+        isOp: false,
+        media: [],
+      },
+      {
+        floor: 4,
+        tag: '→',
+        userId: 'Gorilla1234',
+        content: '原PO自己推文',
+        segments: [{ type: 'text', text: '原PO自己推文' }],
+        ipDatetime: '12/27 21:15',
+        isOp: true,
+        media: [],
+      },
+    ],
+    stats: { total: 4, push: 2, boo: 0, arrow: 2, score: 2 },
+    media: [],
+    ...overrides,
+  };
+}
+
+describe('ArticleReader push.inlineReplies', () => {
+  beforeEach(() => {
+    mocks.openExternalUrl.mockReset();
+    mocks.openExternalUrl.mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('renders inlineReplies right beneath the target floor with 原 PO 回覆 and clickable links', () => {
+    const view = renderNode(
+      <AppStoreProvider>
+        <ArticleReader
+          article={createArticleWithInlineReplies()}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    const floor2 = view.container.querySelector('#minptt-floor-2');
+    expect(floor2).not.toBeNull();
+    const replyBlock = floor2?.querySelector('[data-testid="inline-reply-2"]');
+    expect(replyBlock).not.toBeNull();
+    expect(replyBlock?.textContent).toContain('原 PO 回覆');
+    expect(replyBlock?.textContent).toContain('感謝分享跟提醒！');
+    expect(replyBlock?.textContent).toContain('參考連結：');
+
+    // Other floors without inlineReplies should not render an inline reply block
+    expect(view.container.querySelector('[data-testid="inline-reply-1"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="inline-reply-3"]')).toBeNull();
+
+    // Link inside inline reply is clickable and routes through openExternalUrl
+    const link = replyBlock?.querySelector<HTMLAnchorElement>('a');
+    expect(link).not.toBeNull();
+    expect(link?.getAttribute('href')).toBe('https://github.com/chiehmin/minptt');
+
+    act(() => {
+      link?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(mocks.openExternalUrl).toHaveBeenCalledTimes(1);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith('https://github.com/chiehmin/minptt');
+
+    // Floor 3 by the same user after an OP inline reply should NOT be grouped as sameAsPrev
+    const floor3 = view.container.querySelector('#minptt-floor-3');
+    expect(floor3?.className).not.toContain('border-t-0');
+
+    view.unmount();
+  });
+
+  it('includes pushes with inlineReplies under the 原PO filter and count', () => {
+    const view = renderNode(
+      <AppStoreProvider>
+        <ArticleReader
+          article={createArticleWithInlineReplies()}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    const tabs = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const opTab = tabs.find((t) => t.textContent?.includes('原PO'));
+    expect(opTab).toBeDefined();
+    // 1 OP push (4F) + 1 non-OP push with inline OP reply (2F) = 2
+    expect(opTab?.textContent).toContain('2');
+
+    act(() => {
+      opTab?.click();
+    });
+
+    expect(view.container.querySelector('#minptt-floor-1')).toBeNull();
+    expect(view.container.querySelector('#minptt-floor-2')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="inline-reply-2"]')).not.toBeNull();
+    expect(view.container.querySelector('#minptt-floor-3')).toBeNull();
+    expect(view.container.querySelector('#minptt-floor-4')).not.toBeNull();
+
+    view.unmount();
+  });
+
+  it('renders inlineReplies cleanly below 80-col Board Mode articles as well', () => {
+    const view = renderNode(
+      <AppStoreProvider>
+        <ArticleReader
+          article={createArticleWithInlineReplies({ hasAnsiArt: true })}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    const replyBlock = view.container.querySelector('[data-testid="inline-reply-2"]');
+    expect(replyBlock).not.toBeNull();
+    expect(replyBlock?.textContent).toContain('原 PO 回覆');
+    expect(replyBlock?.textContent).toContain('感謝分享跟提醒！');
+
+    view.unmount();
+  });
+});

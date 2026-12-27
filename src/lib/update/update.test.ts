@@ -15,6 +15,7 @@ import {
   ALTSTORE_SOURCE_FEED_URL,
   GITHUB_LATEST_RELEASE_API,
   LATEST_RELEASE_FEED_URL,
+  SNOOZE_DURATION_MS,
   UPDATE_CACHE_KEY,
   UPDATE_DISMISSED_VERSION_KEY,
   UPDATE_LAST_CHECKED_AT_KEY,
@@ -25,6 +26,7 @@ import {
   formatAssetSize,
   getDismissedVersion,
   getLastCheckedAt,
+  getSnoozedUpdate,
   githubReleaseUpdateProvider,
   hasNewerUpdate,
   isGitHubApiRateLimited,
@@ -33,6 +35,7 @@ import {
   isTrustedGitHubUrl,
   isTrustedUpdateUrl,
   isValidSemver,
+  isVersionDismissed,
   noopUpdateProvider,
   parseAltStoreSourceFeed,
   parseGitHubReleasePayload,
@@ -640,6 +643,7 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
       expect(hook.current.enabled).toBe(false);
       expect(hook.current.status).toBe('idle');
       expect(hook.current.update).toBeNull();
+      expect(hook.current.hasUpdate).toBe(false);
 
       await act(async () => {
         vi.advanceTimersByTime(5_000);
@@ -754,10 +758,11 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
     hook3.unmount();
   });
 
-  it('persists per-version dismiss across reloads and automatically re-shows on a newer version', async () => {
+  it('snoozes banner for 24 hours on dismiss, keeps hasUpdate=true, re-shows at +24h01m, and immediately unsnoozes on a strictly newer version', async () => {
     vi.useFakeTimers();
-    let nowMs = 1_760_000_000_000;
-    let remoteVersion = '0.3.7';
+    const t0 = 1_760_000_000_000;
+    let nowMs = t0;
+    let remoteVersion = '0.3.19';
 
     const provider: UpdateProvider = {
       id: 'versioned-mock',
@@ -783,7 +788,7 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
     const hook1 = mountHook({
       channel: 'sideload',
       platform: 'android',
-      currentVersion: '0.3.5',
+      currentVersion: '0.3.18',
       provider,
       startupDelayMs: 100,
       cooldownMs: 6 * 60 * 60 * 1000,
@@ -795,40 +800,76 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
       await Promise.resolve();
     });
 
-    expect(hook1.current.update?.latestVersion).toBe('0.3.7');
+    expect(hook1.current.update?.latestVersion).toBe('0.3.19');
+    expect(hook1.current.hasUpdate).toBe(true);
     expect(hook1.current.dismissed).toBe(false);
+    expect(hook1.current.snoozedUntil).toBeNull();
 
-    // Dismiss 0.3.7
+    // Dismiss (snooze) 0.3.19 for 24h
     act(() => {
       hook1.current.dismissUpdate();
     });
+    const expectedUntil = t0 + SNOOZE_DURATION_MS;
     expect(hook1.current.dismissed).toBe(true);
-    expect(getDismissedVersion()).toBe('0.3.7');
-    expect(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)).toBe('0.3.7');
+    expect(hook1.current.hasUpdate).toBe(true); // Settings dot remains lit while snoozed!
+    expect(hook1.current.snoozedUntil).toBe(expectedUntil);
+    expect(getDismissedVersion(nowMs)).toBe('0.3.19');
+    expect(getSnoozedUpdate(nowMs)).toEqual({
+      version: '0.3.19',
+      snoozedUntil: expectedUntil,
+    });
+    expect(JSON.parse(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)!)).toEqual({
+      version: '0.3.19',
+      snoozedUntil: expectedUntil,
+    });
     hook1.unmount();
 
-    // Reload while still on 0.3.7 -> remains dismissed
-    nowMs += 30 * 60 * 1000;
+    // At +23h59m: banner stays suppressed, hasUpdate remains true
+    nowMs = t0 + 23 * 60 * 60 * 1000 + 59 * 60 * 1000;
     const hook2 = mountHook({
       channel: 'sideload',
       platform: 'android',
-      currentVersion: '0.3.5',
+      currentVersion: '0.3.18',
       provider,
       startupDelayMs: 100,
       cooldownMs: 6 * 60 * 60 * 1000,
       now: () => nowMs,
     });
-    expect(hook2.current.update?.latestVersion).toBe('0.3.7');
+    expect(hook2.current.update?.latestVersion).toBe('0.3.19');
+    expect(hook2.current.hasUpdate).toBe(true);
     expect(hook2.current.dismissed).toBe(true);
+    expect(hook2.current.snoozedUntil).toBe(expectedUntil);
+
+    // Trigger foreground resume at +24h01m (even inside check cooldown!): banner reappears automatically
+    nowMs = t0 + 24 * 60 * 60 * 1000 + 60 * 1000;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(hook2.current.update?.latestVersion).toBe('0.3.19');
+    expect(hook2.current.hasUpdate).toBe(true);
+    expect(hook2.current.dismissed).toBe(false);
+    expect(hook2.current.snoozedUntil).toBeNull();
+
+    // Snooze 0.3.19 again, then ship a strictly newer version 0.3.20 during active snooze
+    act(() => {
+      hook2.current.dismissUpdate();
+    });
+    expect(hook2.current.dismissed).toBe(true);
+    expect(hook2.current.hasUpdate).toBe(true);
     hook2.unmount();
 
-    // Newer version 0.3.8 ships after cooldown -> banner automatically re-appears!
-    remoteVersion = '0.3.8';
+    // 7h later (still well inside the 24h snooze window for 0.3.19!), 0.3.20 arrives -> immediately unsnoozes!
+    remoteVersion = '0.3.20';
     nowMs += 7 * 60 * 60 * 1000;
     const hook3 = mountHook({
       channel: 'sideload',
       platform: 'android',
-      currentVersion: '0.3.5',
+      currentVersion: '0.3.18',
       provider,
       startupDelayMs: 100,
       cooldownMs: 6 * 60 * 60 * 1000,
@@ -840,9 +881,167 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
       await Promise.resolve();
     });
 
-    expect(hook3.current.update?.latestVersion).toBe('0.3.8');
+    expect(hook3.current.update?.latestVersion).toBe('0.3.20');
+    expect(hook3.current.hasUpdate).toBe(true);
     expect(hook3.current.dismissed).toBe(false);
+    expect(hook3.current.snoozedUntil).toBeNull();
+    expect(getSnoozedUpdate(nowMs)).toBeNull();
     hook3.unmount();
+  });
+
+  it('reappears at +24h01m on cold reopen and safely migrates legacy permanent-dismiss storage', () => {
+    const t0 = 1_760_000_000_000;
+
+    // 1. Legacy plain version string stored by older app versions migrates cleanly without throwing
+    memoryStorage.setItem(UPDATE_DISMISSED_VERSION_KEY, '0.3.19');
+    expect(isVersionDismissed('0.3.19', t0)).toBe(true);
+    expect(isVersionDismissed('0.3.18', t0)).toBe(true); // older than snoozed stays suppressed
+    expect(isVersionDismissed('0.3.20', t0)).toBe(false); // strictly newer shows immediately
+
+    // Migrated storage is now a JSON { version, snoozedUntil } record
+    const migrated = JSON.parse(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)!);
+    expect(migrated).toEqual({
+      version: '0.3.19',
+      snoozedUntil: t0 + SNOOZE_DURATION_MS,
+    });
+
+    // At +23h59m still snoozed; at +24h01m expired & cleared
+    expect(isVersionDismissed('0.3.19', t0 + SNOOZE_DURATION_MS - 60_000)).toBe(true);
+    expect(isVersionDismissed('0.3.19', t0 + SNOOZE_DURATION_MS + 60_000)).toBe(false);
+    expect(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)).toBeNull();
+
+    // 2. Legacy v-prefixed string also migrates safely
+    memoryStorage.setItem(UPDATE_DISMISSED_VERSION_KEY, 'v0.3.19');
+    expect(getSnoozedUpdate(t0)).toEqual({
+      version: '0.3.19',
+      snoozedUntil: t0 + SNOOZE_DURATION_MS,
+    });
+
+    // 3. Corrupted / malformed values never throw and clean themselves up
+    for (const bad of ['{not-valid-json', '{"version":123}', '{"version":"0.3.19","snoozedUntil":"nan"}', 'garbage-value']) {
+      memoryStorage.setItem(UPDATE_DISMISSED_VERSION_KEY, bad);
+      expect(() => isVersionDismissed('0.3.19', t0)).not.toThrow();
+      expect(isVersionDismissed('0.3.19', t0)).toBe(false);
+      expect(memoryStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)).toBeNull();
+    }
+
+    // 4. Cold reopen of useAppUpdate with cached update + expired snooze immediately shows banner
+    memoryStorage.setItem(
+      UPDATE_CACHE_KEY,
+      JSON.stringify({
+        checkedAt: t0,
+        platform: 'android',
+        channel: 'sideload',
+        update: {
+          currentVersion: '0.3.18',
+          latestVersion: '0.3.19',
+          releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.3.19',
+          downloadUrl:
+            'https://github.com/chiehmin/minptt/releases/download/v0.3.19/minptt-0.3.19-android.apk',
+          downloadLabel: '下載新版 APK',
+          downloadHint: '升級',
+          assetSizeBytes: null,
+          assetSizeLabel: null,
+          releaseNotes: '',
+          publishedAt: null,
+          channel: 'sideload',
+          providerId: 'mock',
+        },
+      }),
+    );
+    memoryStorage.setItem(
+      UPDATE_DISMISSED_VERSION_KEY,
+      JSON.stringify({ version: '0.3.19', snoozedUntil: t0 + SNOOZE_DURATION_MS }),
+    );
+
+    const hookBeforeExpiry = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.18',
+      autoCheck: false,
+      now: () => t0 + SNOOZE_DURATION_MS - 60_000,
+    });
+    expect(hookBeforeExpiry.current.hasUpdate).toBe(true);
+    expect(hookBeforeExpiry.current.dismissed).toBe(true);
+    hookBeforeExpiry.unmount();
+
+    const hookAfterExpiry = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.18',
+      autoCheck: false,
+      now: () => t0 + SNOOZE_DURATION_MS + 60_000,
+    });
+    expect(hookAfterExpiry.current.hasUpdate).toBe(true);
+    expect(hookAfterExpiry.current.dismissed).toBe(false);
+    hookAfterExpiry.unmount();
+  });
+
+  it('auto-unsnoozes via scheduled timer when app stays open across the 24h boundary', async () => {
+    vi.useFakeTimers();
+    const t0 = 1_760_000_000_000;
+    vi.setSystemTime(t0);
+
+    const provider: UpdateProvider = {
+      id: 'timer-mock',
+      supportsAutoCheck: true,
+      async checkForUpdate(ctx): Promise<UpdateInfo> {
+        return {
+          currentVersion: ctx.currentVersion,
+          latestVersion: '0.3.19',
+          releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.3.19',
+          downloadUrl:
+            'https://github.com/chiehmin/minptt/releases/download/v0.3.19/minptt-0.3.19-android.apk',
+          downloadLabel: '下載新版 APK',
+          downloadHint: '升級',
+          assetSizeBytes: null,
+          assetSizeLabel: null,
+          releaseNotes: '',
+          publishedAt: null,
+          channel: ctx.channel,
+          providerId: 'timer-mock',
+        };
+      },
+    };
+
+    const hook = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.18',
+      provider,
+      autoCheck: false,
+    });
+
+    await act(async () => {
+      await hook.current.checkNow();
+    });
+    expect(hook.current.hasUpdate).toBe(true);
+    expect(hook.current.dismissed).toBe(false);
+
+    act(() => {
+      hook.current.dismissUpdate();
+    });
+    expect(hook.current.dismissed).toBe(true);
+    expect(hook.current.hasUpdate).toBe(true);
+
+    // At +23h59m: still snoozed
+    await act(async () => {
+      vi.advanceTimersByTime(SNOOZE_DURATION_MS - 60_000);
+      await Promise.resolve();
+    });
+    expect(hook.current.dismissed).toBe(true);
+    expect(hook.current.hasUpdate).toBe(true);
+
+    // At +24h01m: timer fires and unsnoozes automatically
+    await act(async () => {
+      vi.advanceTimersByTime(120_000);
+      await Promise.resolve();
+    });
+    expect(hook.current.dismissed).toBe(false);
+    expect(hook.current.snoozedUntil).toBeNull();
+    expect(hook.current.hasUpdate).toBe(true);
+
+    hook.unmount();
   });
 
   it('manual checkNow bypasses cooldown & dismissed flag, handles up-to-date and errors cleanly, and opens downloads safely', async () => {
@@ -910,7 +1109,7 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
     });
     expect(checkSpy).toHaveBeenCalledTimes(2);
     expect(hook.current.dismissed).toBe(false);
-    expect(getDismissedVersion()).toBeNull();
+    expect(getDismissedVersion(nowMs)).toBeNull();
 
     // openDownload opens direct IPA by default, and releaseUrl with 'release'
     await act(async () => {

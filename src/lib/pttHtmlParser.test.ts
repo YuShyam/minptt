@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { parseArticleDom, parseBoardPageDom, parseHotBoardsDom } from './pttHtmlParser';
-import { parseArticle } from '../../server/pttParser';
+import {
+  parseArticleDom,
+  parseBoardPageDom,
+  parseHotBoardsDom,
+  parsePushDeltaDom,
+} from './pttHtmlParser';
+import { parseArticle, parsePushDelta } from '../../server/pttParser';
 
 const NBA_BOXSCORE_FIXTURE = `
 <!DOCTYPE html>
@@ -208,5 +213,101 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     expect(clientEdge.pushes[0].media[0].id).toBe('push-0');
     expect(clientEdge.pushes[1].media[0].id).toBe('push-0');
     expect(clientEdge.pushes[2].media[0].id).toBe('push-1');
+  });
+
+  it('extracts inline OP replies between pushes with 100% Cheerio/DOMParser parity (including trailing last-push reply, metaline-stripped edit author recovery, and /poll deltas)', () => {
+    const realWorldHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">Gorilla1234 (大猩猩)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">MobileComm</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[心得] 開源 PTT Client 分享</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 27 20:00:00 2026</span></div>
+        這是正文第一行
+        --
+        簽名檔內容
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)</span>
+        <span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/MobileComm/M.1798372886.A.FE7.html">https://www.ptt.cc/bbs/MobileComm/M.1798372886.A.FE7.html</a></span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u01</span><span class="f3 push-content">: 1F</span><span class="push-ipdatetime"> 12/27 20:01</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u02</span><span class="f3 push-content">: 2F</span><span class="push-ipdatetime"> 12/27 20:02</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u03</span><span class="f3 push-content">: 3F</span><span class="push-ipdatetime"> 12/27 20:03</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u04</span><span class="f3 push-content">: 4F</span><span class="push-ipdatetime"> 12/27 20:04</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u05</span><span class="f3 push-content">: 5F</span><span class="push-ipdatetime"> 12/27 20:05</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u06</span><span class="f3 push-content">: 6F</span><span class="push-ipdatetime"> 12/27 20:06</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u07</span><span class="f3 push-content">: 7F</span><span class="push-ipdatetime"> 12/27 20:07</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u08</span><span class="f3 push-content">: 8F</span><span class="push-ipdatetime"> 12/27 20:08</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u09</span><span class="f3 push-content">: 9F</span><span class="push-ipdatetime"> 12/27 20:09</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">abccbaandy</span><span class="f3 push-content">: 被PTT當bot鎖</span><span class="push-ipdatetime"> 12/27 20:10</span></div>
+
+感謝分享跟提醒！剛去看了一下你的 repo，原來之前就有人在做開源版了，做得很棒～
+關於自動重連被當 bot 鎖的點超實用：<a href="https://github.com/example/open-ptt">https://github.com/example/open-ptt</a>
+<span class="f3 hl">已經加上冷卻時間限制</span>，並附上截圖 https://imgur.com/AbCdE12
+相關影片：<a href="https://youtu.be/dQw4w9WgXcQ">https://youtu.be/dQw4w9WgXcQ</a>
+
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">abc0922001</span><span class="f3 push-content">: 讚喔</span><span class="push-ipdatetime"> 12/27 20:11</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u12</span><span class="f3 push-content">: 12F</span><span class="push-ipdatetime"> 12/27 20:12</span></div>
+<span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:29:02</span>
+        <div id="article-polling" data-pollurl="/poll/MobileComm/M.1798372886.A.FE7.html" data-longpollurl="/v1/longpoll" data-offset="1234">推文自動更新已關閉</div>
+      </div>
+    `;
+
+    const domArt = parseArticleDom(realWorldHtml, 'MobileComm', 'M.1798372886.A.FE7', true);
+    const serverArt = parseArticle(realWorldHtml, 'MobileComm', 'M.1798372886.A.FE7', true);
+    expect(domArt).toEqual(serverArt);
+    expect(domArt.pushes).toHaveLength(12);
+    expect(domArt.pushes[9].inlineReplies).toHaveLength(4);
+    expect(domArt.pushes[10].userId).toBe('abc0922001');
+    expect(domArt.pushes[10].inlineReplies).toBeUndefined();
+    expect(domArt.media).toHaveLength(1);
+    expect(domArt.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/AbCdE12.jpg',
+      source: 'push',
+      floor: 10,
+      author: 'Gorilla1234',
+    });
+
+    // Metaline-stripped article with inline reply after the VERY LAST push (before `※ 編輯:`)
+    const trailingReplyHtml = `
+      <div id="main-content">
+        內文
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">Gorilla1234</span><span class="push-content">: 1F</span><span class="push-ipdatetime"> 12/27 21:00</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">lastUser</span><span class="push-content">: 最後一樓</span><span class="push-ipdatetime"> 12/27 21:01</span></div>
+最後一樓的回覆 https://i.imgur.com/LastImg2.png
+<span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:30:00</span>
+      </div>
+    `;
+    const domTrailing = parseArticleDom(trailingReplyHtml, 'MobileComm', 'M.1798372886.A.FE7', true);
+    const serverTrailing = parseArticle(trailingReplyHtml, 'MobileComm', 'M.1798372886.A.FE7', true);
+    expect(domTrailing).toEqual(serverTrailing);
+    expect(domTrailing.authorId).toBe('Gorilla1234');
+    expect(domTrailing.pushes[0].isOp).toBe(true);
+    expect(domTrailing.pushes[1].inlineReplies).toHaveLength(1);
+    expect(domTrailing.media[0]).toMatchObject({
+      url: 'https://i.imgur.com/LastImg2.png',
+      floor: 2,
+      author: 'Gorilla1234',
+    });
+
+    // /poll contentHtml delta parity
+    const deltaHtml = `
+      <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">abccbaandy</span><span class="push-content">: 即時推文</span><span class="push-ipdatetime"> 12/27 21:05</span></div>
+      <span class="f3 hl">插行回覆</span> https://i.imgur.com/DeltaImg2.png
+      <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">abc0922001</span><span class="push-content">: 下一樓</span><span class="push-ipdatetime"> 12/27 21:06</span></div>
+      <span class="f2">※ 編輯: Gorilla1234 (114.34.238.12 臺灣), 12/27/2026 21:31:00</span>
+      <div id="article-polling">推文自動更新已關閉</div>
+    `;
+    const domDelta = parsePushDeltaDom(deltaHtml, 'Gorilla1234', 10, new Set(), 1);
+    const serverDelta = parsePushDelta(deltaHtml, 'Gorilla1234', 10, new Set(), 1);
+    expect(domDelta).toEqual(serverDelta);
+    expect(domDelta.pushes[0].inlineReplies).toHaveLength(1);
+    expect(domDelta.pushes[1].inlineReplies).toBeUndefined();
+    expect(domDelta.media).toHaveLength(1);
+    expect(domDelta.media[0]).toMatchObject({
+      id: 'push-1',
+      url: 'https://i.imgur.com/DeltaImg2.png',
+      floor: 11,
+      author: 'Gorilla1234',
+    });
   });
 });

@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Globe,
   Image as ImageIcon,
   Play,
   X,
@@ -10,6 +11,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { MediaItem } from '../../../shared/types';
+import { isPreviewableUrl, type LinkPreviewData } from '../../../shared/linkPreview';
+import { fetchLinkPreview, getCachedLinkPreview } from '../../api/linkPreview';
 import { openExternalUrl } from '../../native/pttNative';
 import {
   SHEET_DISMISS_OUT_MS,
@@ -241,6 +244,159 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
         )}
       </div>
     </div>
+  );
+}
+
+export interface LinkPreviewCardProps {
+  url: string;
+  autoLoad: boolean;
+  compact?: boolean;
+}
+
+export function LinkPreviewCard({
+  url,
+  autoLoad,
+  compact = false,
+}: LinkPreviewCardProps) {
+  const safeTargetUrl = safeHttpUrl(url);
+  const eligible = Boolean(autoLoad && safeTargetUrl && isPreviewableUrl(url));
+
+  const [previewState, setPreviewState] = useState<{
+    url: string;
+    data: LinkPreviewData | null | undefined;
+  }>(() => ({
+    url,
+    data: eligible ? getCachedLinkPreview(url) : undefined,
+  }));
+  const [failedImgUrl, setFailedImgUrl] = useState<string | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const cachedSync = eligible ? getCachedLinkPreview(url) : undefined;
+  const preview =
+    previewState.url === url && previewState.data !== undefined
+      ? previewState.data
+      : cachedSync;
+
+  useEffect(() => {
+    if (!eligible) return;
+
+    const cached = getCachedLinkPreview(url);
+    if (cached !== undefined) {
+      setPreviewState((prev) =>
+        prev.url === url && prev.data === cached ? prev : { url, data: cached },
+      );
+      return;
+    }
+
+    let cancelled = false;
+    let started = false;
+    const controller = new AbortController();
+    let observer: IntersectionObserver | null = null;
+
+    const startFetch = () => {
+      if (started || cancelled) return;
+      started = true;
+      observer?.disconnect();
+      observer = null;
+      void fetchLinkPreview(url, controller.signal)
+        .then((result) => {
+          if (cancelled) return;
+          setPreviewState({ url, data: result ?? null });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setPreviewState({ url, data: null });
+        });
+    };
+
+    const sentinel = sentinelRef.current;
+    if (typeof IntersectionObserver !== 'undefined' && sentinel) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            startFetch();
+          }
+        },
+        { rootMargin: '240px' },
+      );
+      observer.observe(sentinel);
+    } else {
+      startFetch();
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      controller.abort();
+    };
+  }, [url, eligible]);
+
+  if (!eligible || !safeTargetUrl) {
+    return null;
+  }
+
+  if (preview === undefined) {
+    return <div ref={sentinelRef} aria-hidden="true" className="h-0 w-full overflow-hidden" />;
+  }
+
+  if (!preview) {
+    return null;
+  }
+
+  const safeImgUrl = safeHttpUrl(preview.image);
+  const showImage = Boolean(safeImgUrl && failedImgUrl !== safeImgUrl);
+  const hasContent = Boolean(preview.title || preview.description || showImage);
+  if (!hasContent) {
+    return null;
+  }
+
+  return (
+    <a
+      href={safeTargetUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="link-preview-card"
+      onClick={(e) => {
+        e.preventDefault();
+        void openExternalUrl(safeTargetUrl);
+      }}
+      className={`my-2.5 block w-full ${
+        compact ? 'max-w-sm' : 'max-w-xl'
+      } overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 text-left whitespace-normal no-underline transition hover:border-[var(--accent)]/60`}
+    >
+      {showImage && safeImgUrl && (
+        <div
+          className={`aspect-[1.91/1] ${
+            compact ? 'max-h-40' : 'max-h-52'
+          } w-full overflow-hidden border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]`}
+        >
+          <img
+            src={safeImgUrl}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailedImgUrl(safeImgUrl)}
+            className="h-full w-full object-cover"
+          />
+        </div>
+      )}
+      <div className={compact ? 'px-3 py-2.5' : 'px-3.5 py-3'}>
+        {preview.title && (
+          <div className="line-clamp-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
+            {preview.title}
+          </div>
+        )}
+        {preview.description && (
+          <div className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+            {preview.description}
+          </div>
+        )}
+        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+          <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{preview.url || safeTargetUrl}</span>
+        </div>
+      </div>
+    </a>
   );
 }
 

@@ -1,10 +1,11 @@
 import {
+  SNOOZE_DURATION_MS,
   UPDATE_BACKOFF_UNTIL_KEY,
   UPDATE_CACHE_KEY,
   UPDATE_DISMISSED_VERSION_KEY,
   UPDATE_LAST_CHECKED_AT_KEY,
 } from './config';
-import { hasNewerUpdate } from './semver';
+import { hasNewerUpdate, isValidSemver } from './semver';
 import { isTrustedUpdateUrl } from './providers/staticFeedProvider';
 import type { DistributionChannel, UpdateInfo, UpdatePlatform } from './types';
 
@@ -14,6 +15,13 @@ export interface CachedUpdateEntry {
   channel: DistributionChannel;
   update: UpdateInfo | null;
 }
+
+export interface SnoozedUpdateRecord {
+  version: string;
+  snoozedUntil: number;
+}
+
+const MAX_SNOOZE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // Guard against corrupted far-future clocks
 
 function getStorage(): Storage | null {
   try {
@@ -89,27 +97,112 @@ export function isInErrorBackoff(nowMs: number): boolean {
   return until > nowMs && until - nowMs <= 24 * 60 * 60 * 1000;
 }
 
-export function getDismissedVersion(): string | null {
+function normalizeVersionString(version: string): string {
+  return version.trim().replace(/^[vV]/, '');
+}
+
+/**
+ * Reads the persisted update snooze record (`{ version, snoozedUntil }`).
+ *
+ * - Gracefully migrates legacy plain-string dismissed versions (e.g. `"0.3.18"`)
+ *   into a 24-hour snooze record starting at `nowMs`.
+ * - Clears and returns `null` when expired (`nowMs >= snoozedUntil`), corrupted,
+ *   or beyond a reasonable clock window.
+ */
+export function getSnoozedUpdate(
+  nowMs = Date.now(),
+  migrationSnoozeDurationMs = SNOOZE_DURATION_MS,
+): SnoozedUpdateRecord | null {
   const raw = safeReadStorage(UPDATE_DISMISSED_VERSION_KEY);
   const trimmed = raw?.trim();
-  return trimmed ? trimmed : null;
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<SnoozedUpdateRecord> | null;
+      const version =
+        typeof parsed?.version === 'string' ? normalizeVersionString(parsed.version) : '';
+      const snoozedUntil = parsed?.snoozedUntil;
+      if (
+        !version ||
+        typeof snoozedUntil !== 'number' ||
+        !Number.isFinite(snoozedUntil) ||
+        snoozedUntil <= 0
+      ) {
+        safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
+        return null;
+      }
+
+      if (nowMs >= snoozedUntil || snoozedUntil - nowMs > MAX_SNOOZE_WINDOW_MS) {
+        safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
+        return null;
+      }
+
+      return { version, snoozedUntil };
+    } catch {
+      safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
+      return null;
+    }
+  }
+
+  // Legacy permanent-dismiss plain version string (e.g. "0.3.18" or "v0.3.18")
+  const legacyVersion = normalizeVersionString(trimmed);
+  if (!legacyVersion || !isValidSemver(legacyVersion)) {
+    safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
+    return null;
+  }
+
+  return setDismissedVersion(legacyVersion, nowMs, migrationSnoozeDurationMs);
 }
 
-export function isVersionDismissed(version: string): boolean {
-  const dismissed = getDismissedVersion();
-  if (!dismissed) return false;
-  return dismissed.replace(/^[vV]/, '') === version.trim().replace(/^[vV]/, '');
+export function getDismissedVersion(nowMs = Date.now()): string | null {
+  return getSnoozedUpdate(nowMs)?.version ?? null;
 }
 
-export function setDismissedVersion(version: string): void {
-  const cleaned = version.trim().replace(/^[vV]/, '');
-  if (!cleaned) return;
-  safeWriteStorage(UPDATE_DISMISSED_VERSION_KEY, cleaned);
+/**
+ * Returns `true` when the floating banner for `version` is currently snoozed:
+ * `nowMs < snoozedUntil` AND `version` is NOT strictly newer than the snoozed version.
+ */
+export function isVersionDismissed(version: string, nowMs = Date.now()): boolean {
+  const record = getSnoozedUpdate(nowMs);
+  if (!record) return false;
+  const candidate = normalizeVersionString(version);
+  if (!candidate) return false;
+  if (candidate === record.version) return true;
+  if (isValidSemver(candidate) && isValidSemver(record.version)) {
+    return !hasNewerUpdate(candidate, record.version);
+  }
+  return false;
 }
+
+export const isVersionSnoozed = isVersionDismissed;
+
+export function setDismissedVersion(
+  version: string,
+  nowMs = Date.now(),
+  snoozeDurationMs = SNOOZE_DURATION_MS,
+): SnoozedUpdateRecord | null {
+  const cleaned = normalizeVersionString(version);
+  if (!cleaned) return null;
+  const duration =
+    Number.isFinite(snoozeDurationMs) && snoozeDurationMs > 0
+      ? snoozeDurationMs
+      : SNOOZE_DURATION_MS;
+  const record: SnoozedUpdateRecord = {
+    version: cleaned,
+    snoozedUntil: Math.floor(nowMs + duration),
+  };
+  safeWriteStorage(UPDATE_DISMISSED_VERSION_KEY, JSON.stringify(record));
+  return record;
+}
+
+export const snoozeUpdateVersion = setDismissedVersion;
 
 export function clearDismissedVersion(): void {
   safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
 }
+
+export const clearSnoozedUpdate = clearDismissedVersion;
 
 function isValidCachedUpdateInfo(value: unknown): value is UpdateInfo {
   if (!value || typeof value !== 'object') return false;

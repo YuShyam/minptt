@@ -47,7 +47,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.18';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.19';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -385,7 +385,7 @@ export function SettingsPanel({
                         ) : isConnected ? (
                           <span className="truncate">
                             {bbs.hasSavedCredentials
-                              ? '已連線 · 支援背景自動重連'
+                              ? '已連線 · 按需連線保護中'
                               : '已連線 · 可推文、收發信箱與同步最愛'}
                           </span>
                         ) : isReconnecting ? (
@@ -397,7 +397,7 @@ export function SettingsPanel({
                           <span className="line-clamp-3 break-words">
                             {bbs.lastError
                               ? `已離線 · ${bbs.lastError}`
-                              : '已離線 · 操作時自動重連'}
+                              : '待命中 · 操作時自動連線'}
                           </span>
                         ) : savedAccounts.length > 0 ? (
                           <span className="truncate">點擊下方已儲存帳號即可一鍵登入</span>

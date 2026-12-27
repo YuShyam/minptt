@@ -26,6 +26,7 @@ export {
   DEFAULT_FETCH_TIMEOUT_MS,
   DEFAULT_STARTUP_CHECK_DELAY_MS,
   DEFAULT_UPDATE_COOLDOWN_MS,
+  SNOOZE_DURATION_MS,
   STORE_MANAGED_CHANNELS,
   UPDATE_BACKOFF_UNTIL_KEY,
   UPDATE_CACHE_KEY,
@@ -44,15 +45,20 @@ export {
 
 export {
   clearDismissedVersion,
+  clearSnoozedUpdate,
   clearUpdateStorage,
   getDismissedVersion,
   getLastCheckedAt,
+  getSnoozedUpdate,
   isVersionDismissed,
+  isVersionSnoozed,
   isWithinCheckCooldown,
   readCachedUpdate,
   setDismissedVersion,
   setLastCheckedAt,
+  snoozeUpdateVersion,
   type CachedUpdateEntry,
+  type SnoozedUpdateRecord,
 } from './storage';
 
 export {

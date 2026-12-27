@@ -45,6 +45,7 @@ export interface UpdateConfig {
   enabled: boolean;
   currentVersion: string;
   cooldownMs: number;
+  snoozeDurationMs: number;
   startupDelayMs: number;
   errorBackoffMs: number;
   providerId?: string;
@@ -56,6 +57,7 @@ export interface UseAppUpdateOptions {
   currentVersion?: string;
   provider?: UpdateProvider;
   cooldownMs?: number;
+  snoozeDurationMs?: number;
   startupDelayMs?: number;
   errorBackoffMs?: number;
   /** Enable/disable automatic startup & foreground checks (default: true when provider supports it) */
@@ -68,7 +70,12 @@ export interface UseAppUpdateResult {
   enabled: boolean;
   status: UpdateStatus;
   update: UpdateInfo | null;
+  /** True whenever an actionable newer update is available (remains true while banner is snoozed) */
+  hasUpdate: boolean;
+  /** True while the floating UpdateBanner is temporarily snoozed (24h) for the current version */
   dismissed: boolean;
+  /** Epoch ms timestamp until which the current version banner is snoozed, or null */
+  snoozedUntil: number | null;
   currentVersion: string;
   channel: DistributionChannel;
   platform: UpdatePlatform;

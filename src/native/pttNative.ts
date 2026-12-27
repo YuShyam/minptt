@@ -16,6 +16,19 @@ export interface PttHttpResponse {
   etag?: string;
 }
 
+export interface PttLinkPreviewOptions {
+  url: string;
+  timeoutMs?: number;
+  maxBytes?: number;
+}
+
+export interface PttLinkPreviewResponse {
+  status: number;
+  body: string;
+  url: string;
+  contentType?: string;
+}
+
 export interface PttStoredCredentials {
   username: string | null;
   password: string | null;
@@ -53,6 +66,7 @@ export interface NativeDeviceInfo {
 
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
+  fetchLinkPreview(options: PttLinkPreviewOptions): Promise<PttLinkPreviewResponse>;
   saveCredentials(options: { username: string; password: string }): Promise<void>;
   loadCredentials(options?: { username?: string }): Promise<PttStoredCredentials>;
   clearCredentials(options?: { username?: string; deactivateOnly?: boolean }): Promise<void>;

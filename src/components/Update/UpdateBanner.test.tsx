@@ -56,6 +56,7 @@ import {
   resetAppUpdateStateForTests,
   resetUpdateProvidersForTests,
   setUpdateConfigOverrideForTests,
+  SNOOZE_DURATION_MS,
   UPDATE_DISMISSED_VERSION_KEY,
   useAppUpdate,
   type UpdateInfo,
@@ -183,7 +184,7 @@ describe('UpdateBanner', () => {
       expect(onOpenDownload).toHaveBeenCalledWith('download');
 
       const dismissBtn = mounted.container.querySelector(
-        'button[aria-label="略過此版本更新"]',
+        'button[aria-label="稍後提醒（24 小時後再提示）"]',
       ) as HTMLButtonElement | null;
       expect(dismissBtn).not.toBeNull();
       act(() => {
@@ -315,7 +316,8 @@ describe('UpdateBanner', () => {
       storeMounted.unmount();
     }
 
-    // 2. Sideload build: renders update and dismisses cleanly via × (persisted in localStorage)
+    // 2. Sideload build: renders update and snoozes for 24h cleanly via × (persisted in localStorage)
+    const fixedNow = 1_760_000_000_000;
     setUpdateConfigOverrideForTests({ channel: 'sideload', platform: 'android', currentVersion: '0.3.5' });
     const mockProvider: UpdateProvider = {
       id: 'mock-provider',
@@ -327,9 +329,11 @@ describe('UpdateBanner', () => {
       const u = useAppUpdate({
         provider: mockProvider,
         autoCheck: false,
+        now: () => fixedNow,
       });
       return (
         <div>
+          <span data-testid="has-update">{String(u.hasUpdate)}</span>
           <button type="button" data-testid="trigger-check" onClick={() => void u.checkNow()}>
             check
           </button>
@@ -347,6 +351,9 @@ describe('UpdateBanner', () => {
     const sideloadMounted = mount(<SideloadHarness />);
     try {
       expect(sideloadMounted.container.querySelector('[data-testid="update-banner"]')).toBeNull();
+      expect(
+        sideloadMounted.container.querySelector('[data-testid="has-update"]')?.textContent,
+      ).toBe('false');
 
       await act(async () => {
         (
@@ -358,17 +365,27 @@ describe('UpdateBanner', () => {
       expect(
         sideloadMounted.container.querySelector('[data-testid="update-banner"]'),
       ).not.toBeNull();
+      expect(
+        sideloadMounted.container.querySelector('[data-testid="has-update"]')?.textContent,
+      ).toBe('true');
 
       act(() => {
         (
           sideloadMounted.container.querySelector(
-            'button[aria-label="略過此版本更新"]',
+            'button[aria-label="稍後提醒（24 小時後再提示）"]',
           ) as HTMLButtonElement
         ).click();
       });
 
       expect(sideloadMounted.container.querySelector('[data-testid="update-banner"]')).toBeNull();
-      expect(window.localStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)).toBe('0.4.0');
+      // hasUpdate stays true during snooze so the Settings tab indicator dot stays visible
+      expect(
+        sideloadMounted.container.querySelector('[data-testid="has-update"]')?.textContent,
+      ).toBe('true');
+      expect(JSON.parse(window.localStorage.getItem(UPDATE_DISMISSED_VERSION_KEY)!)).toEqual({
+        version: '0.4.0',
+        snoozedUntil: fixedNow + SNOOZE_DURATION_MS,
+      });
     } finally {
       sideloadMounted.unmount();
     }

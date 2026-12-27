@@ -9,6 +9,7 @@ import {
 import {
   clearDismissedVersion,
   getLastCheckedAt,
+  getSnoozedUpdate,
   isInErrorBackoff,
   isVersionDismissed,
   isWithinCheckCooldown,
@@ -60,9 +61,11 @@ function isAbortError(err: unknown): boolean {
  * - Returns `{ enabled: false }` and performs ZERO network calls on `'playstore'`,
  *   `'appstore'`, or whenever `VITE_ENABLE_SELF_UPDATE=false`.
  * - Runs a non-blocking startup check ~2.5s after mount (throttled by a persisted 6h cooldown).
- * - Dismissing an update persists the dismissed version and automatically re-appears when a
- *   newer version ships.
- * - `checkNow()` bypasses cooldown & dismissed flags for explicit user checks in Settings.
+ * - Dismissing the banner snoozes it for 24 hours (`SNOOZE_DURATION_MS`); it re-appears
+ *   automatically once the snooze expires or immediately if a strictly newer version ships.
+ * - `hasUpdate` stays `true` while an update is available even during snooze so the Settings
+ *   indicator dot remains visible.
+ * - `checkNow()` bypasses cooldown & snooze flags for explicit user checks in Settings.
  */
 export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateResult {
   const baseConfig = getUpdateConfig({
@@ -70,6 +73,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
     platform: options.platform,
     currentVersion: options.currentVersion,
     cooldownMs: options.cooldownMs,
+    snoozeDurationMs: options.snoozeDurationMs,
     startupDelayMs: options.startupDelayMs,
     errorBackoffMs: options.errorBackoffMs,
   });
@@ -104,8 +108,23 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
     initialCache?.update ? 'available' : 'idle',
   );
   const [update, setUpdate] = useState<UpdateInfo | null>(() => initialCache?.update ?? null);
-  const [dismissed, setDismissed] = useState<boolean>(() =>
-    initialCache?.update ? isVersionDismissed(initialCache.update.latestVersion) : false,
+  const initialSnoozeState = useMemo(() => {
+    if (!enabled || !initialCache?.update) {
+      return { dismissed: false, snoozedUntil: null as number | null };
+    }
+    const nowMs = nowFn();
+    const record = getSnoozedUpdate(nowMs, baseConfig.snoozeDurationMs);
+    const active = isVersionDismissed(initialCache.update.latestVersion, nowMs);
+    return {
+      dismissed: active,
+      snoozedUntil: active && record ? record.snoozedUntil : null,
+    };
+    // Initial state snapshot on mount/config key change only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, initialCache?.update?.latestVersion]);
+  const [dismissed, setDismissed] = useState<boolean>(() => initialSnoozeState.dismissed);
+  const [snoozedUntil, setSnoozedUntil] = useState<number | null>(
+    () => initialSnoozeState.snoozedUntil,
   );
   const [error, setError] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAtState] = useState<number | null>(() =>
@@ -118,6 +137,37 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
   nowFnRef.current = nowFn;
   const fetchImplRef = useRef(fetchImpl);
   fetchImplRef.current = fetchImpl;
+  const updateRef = useRef<UpdateInfo | null>(update);
+  updateRef.current = update;
+
+  const evaluateSnoozeForVersion = useCallback(
+    (latestVersion: string, nowMs: number): { dismissed: boolean; snoozedUntil: number | null } => {
+      const record = getSnoozedUpdate(nowMs, baseConfig.snoozeDurationMs);
+      if (!record) {
+        return { dismissed: false, snoozedUntil: null };
+      }
+      if (isVersionDismissed(latestVersion, nowMs)) {
+        return { dismissed: true, snoozedUntil: record.snoozedUntil };
+      }
+      // A strictly newer version superseded the snoozed version — clear the old snooze
+      clearDismissedVersion();
+      return { dismissed: false, snoozedUntil: null };
+    },
+    [baseConfig.snoozeDurationMs],
+  );
+
+  const syncSnoozeState = useCallback(() => {
+    if (!enabled) return;
+    const currentUpdate = updateRef.current;
+    if (!currentUpdate) {
+      setDismissed(false);
+      setSnoozedUntil(null);
+      return;
+    }
+    const next = evaluateSnoozeForVersion(currentUpdate.latestVersion, nowFnRef.current());
+    setDismissed(next.dismissed);
+    setSnoozedUntil(next.snoozedUntil);
+  }, [enabled, evaluateSnoozeForVersion]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -134,6 +184,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
       const nowMs = nowFnRef.current();
 
       if (mode === 'auto') {
+        syncSnoozeState();
         if (!provider.supportsAutoCheck) return null;
         if (isWithinCheckCooldown(nowMs, baseConfig.cooldownMs)) {
           return null;
@@ -154,10 +205,16 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
           if (shared.update) {
             setUpdate(shared.update);
             setStatus('available');
-            setDismissed(isVersionDismissed(shared.update.latestVersion));
+            const snooze = evaluateSnoozeForVersion(
+              shared.update.latestVersion,
+              nowFnRef.current(),
+            );
+            setDismissed(snooze.dismissed);
+            setSnoozedUntil(snooze.snoozedUntil);
           } else {
             setUpdate(null);
             setDismissed(false);
+            setSnoozedUntil(null);
             setStatus('up-to-date');
           }
         }
@@ -211,12 +268,16 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
             if (mode === 'manual') {
               clearDismissedVersion();
               setDismissed(false);
+              setSnoozedUntil(null);
             } else {
-              setDismissed(isVersionDismissed(validUpdate.latestVersion));
+              const snooze = evaluateSnoozeForVersion(validUpdate.latestVersion, checkedAt);
+              setDismissed(snooze.dismissed);
+              setSnoozedUntil(snooze.snoozedUntil);
             }
           } else {
             setUpdate(null);
             setDismissed(false);
+            setSnoozedUntil(null);
             setStatus('up-to-date');
           }
 
@@ -266,10 +327,46 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
       baseConfig.currentVersion,
       baseConfig.cooldownMs,
       baseConfig.errorBackoffMs,
+      evaluateSnoozeForVersion,
+      syncSnoozeState,
     ],
   );
 
-  // Non-blocking startup auto-check + foreground resume check (StrictMode-safe)
+  // Re-evaluate snooze expiry on foreground resume / window focus (even during cooldown or autoCheck=false)
+  useEffect(() => {
+    if (!enabled) return;
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncSnoozeState();
+        if (autoCheckAllowed && provider.supportsAutoCheck) {
+          void executeCheck('auto');
+        }
+      }
+    };
+
+    const onFocus = () => {
+      syncSnoozeState();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onFocus);
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocus);
+      }
+    };
+  }, [enabled, autoCheckAllowed, provider.supportsAutoCheck, executeCheck, syncSnoozeState]);
+
+  // Non-blocking startup auto-check (StrictMode-safe)
   useEffect(() => {
     if (!enabled || !autoCheckAllowed || !provider.supportsAutoCheck) return;
 
@@ -277,34 +374,44 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
       void executeCheck('auto');
     }, baseConfig.startupDelayMs);
 
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void executeCheck('auto');
-      }
-    };
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
-
     return () => {
       globalThis.clearTimeout(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
     };
   }, [enabled, autoCheckAllowed, provider.supportsAutoCheck, baseConfig.startupDelayMs, executeCheck]);
+
+  // Auto-unsnooze promptly when the 24h snooze window elapses while the app stays open
+  useEffect(() => {
+    if (!enabled || !update || !dismissed || snoozedUntil === null) return;
+    const remainingMs = snoozedUntil - nowFnRef.current();
+    if (remainingMs <= 0) {
+      syncSnoozeState();
+      return;
+    }
+    const clampedDelay = Math.min(remainingMs, 2_147_483_647);
+    const timer = globalThis.setTimeout(() => {
+      syncSnoozeState();
+    }, clampedDelay);
+    return () => {
+      globalThis.clearTimeout(timer);
+    };
+  }, [enabled, update, dismissed, snoozedUntil, syncSnoozeState]);
 
   const checkNow = useCallback(async (): Promise<UpdateInfo | null> => {
     return executeCheck('manual');
   }, [executeCheck]);
 
   const dismissUpdate = useCallback(() => {
+    const nowMs = nowFnRef.current();
     if (update?.latestVersion) {
-      setDismissedVersion(update.latestVersion);
+      const record = setDismissedVersion(
+        update.latestVersion,
+        nowMs,
+        baseConfig.snoozeDurationMs,
+      );
+      setSnoozedUntil(record?.snoozedUntil ?? null);
     }
     setDismissed(true);
-  }, [update]);
+  }, [update, baseConfig.snoozeDurationMs]);
 
   const openDownload = useCallback(
     async (target: 'download' | 'release' = 'download'): Promise<void> => {
@@ -315,11 +422,18 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
     [update],
   );
 
+  const effectiveUpdate = enabled ? update : null;
+  const hasUpdate =
+    effectiveUpdate !== null &&
+    hasNewerUpdate(effectiveUpdate.latestVersion, baseConfig.currentVersion);
+
   return {
     enabled,
     status: enabled ? status : 'idle',
-    update: enabled ? update : null,
+    update: effectiveUpdate,
+    hasUpdate,
     dismissed: enabled ? dismissed : false,
+    snoozedUntil: enabled && dismissed ? snoozedUntil : null,
     currentVersion: baseConfig.currentVersion,
     channel: baseConfig.channel,
     platform: baseConfig.platform,

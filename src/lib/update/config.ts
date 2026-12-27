@@ -7,11 +7,12 @@ export const UPDATE_CACHE_KEY = 'minptt_update_cache_v1';
 export const UPDATE_BACKOFF_UNTIL_KEY = 'minptt_update_backoff_until';
 
 export const DEFAULT_UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+export const SNOOZE_DURATION_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const DEFAULT_STARTUP_CHECK_DELAY_MS = 2_500; // 2.5 seconds
 export const DEFAULT_ERROR_BACKOFF_MS = 30 * 60 * 1000; // 30 minutes
 export const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
 
-const DEFAULT_FALLBACK_VERSION = '0.3.18';
+const DEFAULT_FALLBACK_VERSION = '0.3.19';
 
 const VALID_CHANNELS = new Set<DistributionChannel>([
   'sideload',
@@ -189,6 +190,7 @@ export function getUpdateConfig(overrides?: Partial<UpdateConfig>): UpdateConfig
     enabled,
     currentVersion,
     cooldownMs: overrides?.cooldownMs ?? DEFAULT_UPDATE_COOLDOWN_MS,
+    snoozeDurationMs: overrides?.snoozeDurationMs ?? SNOOZE_DURATION_MS,
     startupDelayMs: overrides?.startupDelayMs ?? DEFAULT_STARTUP_CHECK_DELAY_MS,
     errorBackoffMs: overrides?.errorBackoffMs ?? DEFAULT_ERROR_BACKOFF_MS,
     ...(overrides?.providerId ? { providerId: overrides.providerId } : {}),

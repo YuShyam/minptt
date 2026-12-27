@@ -52,7 +52,15 @@ vi.mock('../native/pttNative', async () => {
   };
 });
 
-import { PttBbsSession } from './session';
+import {
+  AUTO_LOGIN_FAILURE_BACKOFF_MS,
+  AUTO_LOGIN_GUARD_STORAGE_KEY,
+  AUTO_LOGIN_MAX_PER_WINDOW,
+  AUTO_LOGIN_MIN_INTERVAL_MS,
+  AUTO_LOGIN_WINDOW_MS,
+  evaluateAutoLoginGuard,
+  PttBbsSession,
+} from './session';
 import { base64ToBytes, bytesToBase64 } from '../native/pttNative';
 
 class FakePttWebSocket {
@@ -2017,8 +2025,9 @@ describe('PttBbsSession protocol state machine', () => {
       });
 
       // 6. Cold launch hydration: brand-new PttBbsSession immediately knows savedUsername BEFORE Keychain resolves
-      // (simulate OS app termination without explicit user logout)
+      // (simulate OS app termination after an idle period without explicit user logout)
       (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
       let resolveCreds!: (v: { username: string | null; password: string | null }) => void;
       nativeBridge.loadCredentials.mockImplementationOnce(
         () =>
@@ -2050,6 +2059,7 @@ describe('PttBbsSession protocol state machine', () => {
 
       // 7. Keychain fallback when localStorage missed minptt_bbs_saved_user
       env.storageMap.delete('minptt_bbs_saved_user');
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
       const upgradeSession = new PttBbsSession();
       expect(upgradeSession.getSnapshot().accountState).toBe('logged_out');
       expect(await upgradeSession.tryAutoLogin(true)).toBe(true);
@@ -2282,7 +2292,7 @@ describe('PttBbsSession protocol state machine', () => {
         accountState: 'offline_ready',
         savedUsername: 'cmturtle',
         hasSavedCredentials: true,
-        statusMessage: '已離線，操作時將自動重連',
+        statusMessage: '待命中 · 操作時自動連線',
       });
       retrySession.disconnect(false);
     });
@@ -3143,7 +3153,7 @@ describe('PttBbsSession protocol state machine', () => {
         username: null,
         savedUsername: 'gorilla1234',
         effectiveUsername: 'gorilla1234',
-        statusMessage: '已離線，操作時將自動重連',
+        statusMessage: '待命中 · 操作時自動連線',
         lastError: null,
       });
 
@@ -3178,7 +3188,7 @@ describe('PttBbsSession protocol state machine', () => {
         status: 'disconnected',
         savedUsername: 'gorilla1234',
         effectiveUsername: 'gorilla1234',
-        statusMessage: '已離線，操作時將自動重連',
+        statusMessage: '待命中 · 操作時自動連線',
         lastError: null,
       });
 
@@ -3209,6 +3219,7 @@ describe('PttBbsSession protocol state machine', () => {
       // 5. Legacy v0.3.13 un-scoped minptt_bbs_login_cooldown is cleaned up on startup and NEVER blocks gorilla1234
       (session as unknown as { teardownTransportOnly: () => void }).teardownTransportOnly();
       env.storageMap.delete('minptt_bbs_login_cooldown_v2');
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
       env.storageMap.set(
         'minptt_bbs_login_cooldown',
         JSON.stringify({
@@ -3796,6 +3807,461 @@ describe('PttBbsSession protocol state machine', () => {
       });
 
       session.disconnect(false);
+    });
+  });
+
+  describe('P0 reconnection cooldown, keepalive-only foreground resume & lazy on-demand auth', () => {
+    function setupNativeGuardEnv(opts: {
+      initialStorage?: Record<string, string>;
+      failConnect?: () => boolean;
+      ddosActive?: () => boolean;
+    } = {}) {
+      let stage: 'login_user' | 'login_pass' | 'main' = 'login_user';
+      let connectCount = 0;
+      const sentBase64: string[] = [];
+      const OriginalWindow = globalThis.window;
+      const storageMap = new Map<string, string>(Object.entries(opts.initialStorage ?? {}));
+      storageMap.set('minptt_analytics_opt_out', '1');
+
+      (globalThis as unknown as Record<string, unknown>).window = {
+        location: { protocol: 'https:', host: 'localhost' },
+        localStorage: {
+          getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+          setItem: (k: string, v: string) => {
+            storageMap.set(k, String(v));
+          },
+          removeItem: (k: string) => {
+            storageMap.delete(k);
+          },
+        },
+      };
+
+      const fire = (eventName: string, ev?: unknown) => {
+        const set = nativeBridge.listeners.get(eventName);
+        if (!set) return;
+        for (const fn of Array.from(set)) fn(ev);
+      };
+      const emitScreen = (lines: Record<number, string>) => {
+        const chunks = ['\x1b[2J'];
+        for (const [rowStr, text] of Object.entries(lines)) {
+          chunks.push(`\x1b[${Number(rowStr) + 1};1H${text}`);
+        }
+        const bytes = new TextEncoder().encode(chunks.join(''));
+        fire('wsMessage', { dataBase64: bytesToBase64(bytes) });
+      };
+
+      nativeBridge.isNative = true;
+      nativeBridge.listeners.clear();
+      nativeBridge.vaultAccounts = [
+        { username: 'userA', password: 'pwA' },
+        { username: 'userB', password: 'pwB' },
+      ];
+      nativeBridge.activeUsername = 'userA';
+      nativeBridge.storedCreds = { username: 'userA', password: 'pwA' };
+
+      nativeBridge.loadCredentials.mockImplementation(async (loadOpts?: { username?: string }) => {
+        const target = loadOpts?.username?.trim() || nativeBridge.activeUsername;
+        if (!target) return { username: null, password: null };
+        const hit = nativeBridge.vaultAccounts.find(
+          (a) => a.username.toLowerCase() === target.toLowerCase(),
+        );
+        return hit ? { username: hit.username, password: hit.password } : { username: null, password: null };
+      });
+      nativeBridge.saveCredentials.mockImplementation(async ({ username, password }) => {
+        const trimmed = username.trim();
+        nativeBridge.vaultAccounts = [
+          { username: trimmed, password },
+          ...nativeBridge.vaultAccounts.filter(
+            (a) => a.username.toLowerCase() !== trimmed.toLowerCase(),
+          ),
+        ];
+        nativeBridge.activeUsername = trimmed;
+        nativeBridge.storedCreds = { username: trimmed, password };
+      });
+      nativeBridge.clearCredentials.mockImplementation(async () => {});
+      nativeBridge.listSavedAccounts.mockImplementation(async () => ({
+        accounts: nativeBridge.vaultAccounts.map((a) => a.username),
+        activeUsername: nativeBridge.activeUsername,
+      }));
+      nativeBridge.wsClose.mockImplementation(async () => {});
+      nativeBridge.wsConnect.mockImplementation(async () => {
+        connectCount++;
+        stage = 'login_user';
+        queueMicrotask(() => {
+          if (opts.failConnect?.()) {
+            fire('wsError', { message: '模擬網路斷線' });
+            return;
+          }
+          fire('wsOpen', {});
+          emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        });
+      });
+      nativeBridge.wsSend.mockImplementation(async ({ dataBase64 }) => {
+        sentBase64.push(dataBase64);
+        const bytes = base64ToBytes(dataBase64);
+        // Ignore raw Telnet NOP keepalive (0xFF 0xF1)
+        if (bytes.length === 2 && bytes[0] === 0xff && bytes[1] === 0xf1) {
+          return;
+        }
+        const text = new TextDecoder('utf-8').decode(bytes);
+        queueMicrotask(() => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            if (opts.ddosActive?.()) {
+              emitScreen({
+                1: '[PTT DDoS/BOT 偵測系統] 帳號 userA 有疑似不當連續登入行為所以暫停連線，約 15 分鐘後恢復。',
+              });
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        });
+      });
+
+      return {
+        storageMap,
+        sentBase64,
+        getConnectCount: () => connectCount,
+        emitClose: () => fire('wsClose', { code: 1006, reason: 'backgrounded' }),
+        restore: () => {
+          (globalThis as unknown as Record<string, unknown>).window = OriginalWindow;
+        },
+      };
+    }
+
+    it('handleAppResume() is keepalive-only: 10+ resumes while disconnected trigger 0 logins, while open session sends TELNET_NOP only', async () => {
+      const env = setupNativeGuardEnv({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'disconnected',
+        hasSavedCredentials: true,
+        savedUsername: 'userA',
+        statusMessage: '待命中 · 操作時自動連線',
+        lastError: null,
+      });
+
+      // Simulate switching between LINE and MinPtt 12 times while reading over HTTPS
+      for (let i = 0; i < 12; i++) {
+        await session.handleAppResume();
+      }
+      expect(env.getConnectCount()).toBe(0);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'disconnected',
+        hasSavedCredentials: true,
+        lastError: null,
+      });
+
+      // Once interactively connected, handleAppResume() sends lightweight TELNET_NOP (0xFF 0xF1 -> "//E=") without re-logging in
+      await session.ensureAuthenticated();
+      expect(env.getConnectCount()).toBe(1);
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      const sentBefore = env.sentBase64.length;
+      await session.handleAppResume();
+      expect(env.getConnectCount()).toBe(1);
+      expect(env.sentBase64.slice(sentBefore)).toEqual([bytesToBase64(new Uint8Array([255, 241]))]);
+
+      // After OS drops the background socket, 10 more foreground resumes produce 0 reconnects!
+      env.emitClose();
+      expect(session.getSnapshot().accountState).toBe('offline_ready');
+      for (let i = 0; i < 10; i++) {
+        await session.handleAppResume();
+      }
+      expect(env.getConnectCount()).toBe(1);
+      session.disconnect(false);
+    });
+
+    it('enforces 3-minute min interval and 15-minute 3x sliding-window hard cap on tryAutoLogin() (persisted across cold restarts)', async () => {
+      let nowMs = new Date('2026-12-27T12:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      const env = setupNativeGuardEnv({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+
+      // Auto-login #1 at t = 0 -> succeeds
+      expect(await session.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(1);
+      expect(session.getSnapshot().autoLoginBlockedUntil).toBe(
+        nowMs + AUTO_LOGIN_MIN_INTERVAL_MS,
+      );
+
+      // Disconnect immediately -> 2nd tryAutoLogin(true) within 3m is silently blocked (calm standby, no error!)
+      env.emitClose();
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(1);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        status: 'disconnected',
+        lastError: null,
+      });
+
+      // Still blocked at 2m 59s
+      nowMs += AUTO_LOGIN_MIN_INTERVAL_MS - 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(1);
+
+      // Allowed at t = 3m -> Auto-login #2 succeeds
+      nowMs += 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(2);
+
+      // Disconnect, advance 3m -> Auto-login #3 at t = 6m succeeds
+      env.emitClose();
+      nowMs += AUTO_LOGIN_MIN_INTERVAL_MS;
+      expect(await session.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(3);
+
+      // Disconnect, advance 3m (t = 9m) -> 4th auto-login is BLOCKED by 15m/3x sliding window cap!
+      env.emitClose();
+      nowMs += AUTO_LOGIN_MIN_INTERVAL_MS;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(3);
+      expect(session.getSnapshot().lastError).toBeNull();
+
+      // Persisted across a fresh cold PttBbsSession restart at t = 14m 59s!
+      nowMs += AUTO_LOGIN_WINDOW_MS - 3 * AUTO_LOGIN_MIN_INTERVAL_MS - 1_000;
+      const coldRestarted = new PttBbsSession();
+      expect(await coldRestarted.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(3);
+      expect(coldRestarted.getAutoLoginGuardState('userA').attemptTimestamps).toHaveLength(
+        AUTO_LOGIN_MAX_PER_WINDOW,
+      );
+
+      // Once oldest timestamp (t = 0) ages past 15m (t = 15m), 4th auto-login succeeds!
+      nowMs += 1_000;
+      expect(await coldRestarted.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(4);
+
+      coldRestarted.disconnect(false);
+      session.disconnect(false);
+    });
+
+    it('progresses exponential failure backoff 30s -> 2m -> 5m -> 15m and resets consecutiveFailures on successful auth', async () => {
+      let nowMs = new Date('2026-12-27T13:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      let shouldFail = true;
+      const env = setupNativeGuardEnv({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+        failConnect: () => shouldFail,
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+
+      // Failure #1 at t = 0 -> 30s backoff
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(1);
+      expect(session.getAutoLoginGuardState('userA')).toMatchObject({
+        consecutiveFailures: 1,
+        backoffUntil: nowMs + AUTO_LOGIN_FAILURE_BACKOFF_MS[0],
+      });
+      expect(session.getSnapshot().lastError).toBeNull();
+
+      nowMs += AUTO_LOGIN_FAILURE_BACKOFF_MS[0] - 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(1);
+
+      // Failure #2 at t = 30s -> 2m (120s) backoff
+      nowMs += 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(2);
+      expect(session.getAutoLoginGuardState('userA')).toMatchObject({
+        consecutiveFailures: 2,
+        backoffUntil: nowMs + AUTO_LOGIN_FAILURE_BACKOFF_MS[1],
+      });
+
+      nowMs += AUTO_LOGIN_FAILURE_BACKOFF_MS[1] - 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(2);
+
+      // Failure #3 at t = 150s -> 5m (300s) backoff (and 15m sliding window cap now holds 3 attempts)
+      nowMs += 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(3);
+      expect(session.getAutoLoginGuardState('userA')).toMatchObject({
+        consecutiveFailures: 3,
+        backoffUntil: nowMs + AUTO_LOGIN_FAILURE_BACKOFF_MS[2],
+      });
+
+      // Advance past 15m so oldest attempt ages out; Failure #4 -> 15m (900s) backoff
+      nowMs += AUTO_LOGIN_WINDOW_MS;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(4);
+      expect(session.getAutoLoginGuardState('userA')).toMatchObject({
+        consecutiveFailures: 4,
+        backoffUntil: nowMs + AUTO_LOGIN_FAILURE_BACKOFF_MS[3],
+      });
+
+      // Still blocked at +14m 59s
+      nowMs += AUTO_LOGIN_FAILURE_BACKOFF_MS[3] - 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(4);
+
+      // Network recovers at +15m -> succeeds and resets consecutiveFailures & backoffUntil to 0!
+      shouldFail = false;
+      nowMs += 1_000;
+      expect(await session.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(5);
+      expect(session.getAutoLoginGuardState('userA')).toMatchObject({
+        consecutiveFailures: 0,
+        backoffUntil: 0,
+      });
+
+      session.disconnect(false);
+    });
+
+    it('isolates auto-login guard state per account so userA hitting backoff/cap never blocks userB', async () => {
+      const nowMs = new Date('2026-12-27T14:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      let failForUserA = true;
+      const env = setupNativeGuardEnv({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+        failConnect: () => failForUserA && nativeBridge.activeUsername === 'userA',
+      });
+      cleanup = env.restore;
+
+      const sessionA = new PttBbsSession();
+      expect(await sessionA.tryAutoLogin(true)).toBe(false);
+      expect(sessionA.getAutoLoginGuardState('userA').consecutiveFailures).toBe(1);
+      expect(sessionA.getAutoLoginBlockedUntil('userA')).toBeGreaterThan(nowMs);
+      expect(sessionA.getAutoLoginBlockedUntil('userB')).toBeNull();
+
+      // Switch native active user to userB -> fresh sessionB auto-logs in immediately without being blocked by userA!
+      nativeBridge.activeUsername = 'userB';
+      nativeBridge.storedCreds = { username: 'userB', password: 'pwB' };
+      env.storageMap.set('minptt_bbs_saved_user', 'userB');
+
+      const sessionB = new PttBbsSession();
+      expect(await sessionB.tryAutoLogin(true)).toBe(true);
+      expect(sessionB.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userB',
+      });
+      // userA guard state remains intact in persisted storage
+      const persisted = JSON.parse(env.storageMap.get(AUTO_LOGIN_GUARD_STORAGE_KEY) || '{}');
+      expect(persisted.usera?.consecutiveFailures).toBe(1);
+      expect(persisted.userb?.consecutiveFailures).toBe(0);
+
+      failForUserA = false;
+      sessionB.disconnect(false);
+      sessionA.disconnect(false);
+    });
+
+    it('interactive ensureAuthenticated() connects seamlessly on demand from standby even within 3m auto-login interval, while strictly obeying PTT DDoS lockout cooldown', async () => {
+      let nowMs = new Date('2026-12-27T15:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      let ddosActive = false;
+      const env = setupNativeGuardEnv({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+        ddosActive: () => ddosActive,
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+
+      // 1. Auto-login succeeds -> arms 3-minute minimum interval for background auto-logins
+      expect(await session.tryAutoLogin(true)).toBe(true);
+      expect(env.getConnectCount()).toBe(1);
+      env.emitClose();
+
+      // Silent auto-login is blocked within 3m...
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(env.getConnectCount()).toBe(1);
+
+      // ...but interactive ensureAuthenticated() (push/post/mail/favorite edit) connects on demand!
+      await session.ensureAuthenticated();
+      expect(env.getConnectCount()).toBe(2);
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      // 2. When PTT DDoS lockout is active, interactive ensureAuthenticated() MUST remain strictly blocked for the full lockout cooldown (even past 60s!)
+      env.emitClose();
+      ddosActive = true;
+      await expect(session.ensureAuthenticated()).rejects.toThrow('PTT 防護系統暫停連線');
+      expect(env.getConnectCount()).toBe(3);
+
+      // Advance 2 minutes (past 60s hard guard, still within 15m PTT DDoS lockout) -> STILL blocked with 0 new connects!
+      nowMs += 2 * 60_000;
+      await expect(session.ensureAuthenticated()).rejects.toThrow('PTT 防護系統暫停連線');
+      expect(await session.reconnectNow()).toBe(false);
+      expect(env.getConnectCount()).toBe(3);
+
+      // After full 15-minute DDoS cooldown expires -> interactive ensureAuthenticated() succeeds cleanly!
+      ddosActive = false;
+      nowMs += 14 * 60_000;
+      await session.ensureAuthenticated();
+      expect(env.getConnectCount()).toBe(4);
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      session.disconnect(false);
+    });
+
+    it('evaluateAutoLoginGuard() pure helper accurately reports min_interval, window_cap, failure_backoff, and allowed states', () => {
+      const t0 = 1_700_000_000_000;
+      expect(evaluateAutoLoginGuard(null, t0)).toEqual({
+        allowed: true,
+        blockedUntil: 0,
+        reason: null,
+      });
+
+      expect(
+        evaluateAutoLoginGuard(
+          {
+            attemptTimestamps: [t0 - 10_000],
+            lastAutoAttemptAt: t0 - 10_000,
+            consecutiveFailures: 0,
+            backoffUntil: 0,
+          },
+          t0,
+        ),
+      ).toEqual({
+        allowed: false,
+        blockedUntil: t0 - 10_000 + AUTO_LOGIN_MIN_INTERVAL_MS,
+        reason: 'min_interval',
+      });
+
+      expect(
+        evaluateAutoLoginGuard(
+          {
+            attemptTimestamps: [t0 - 600_000, t0 - 300_000, t0 - 200_000],
+            lastAutoAttemptAt: t0 - 200_000,
+            consecutiveFailures: 0,
+            backoffUntil: 0,
+          },
+          t0,
+        ),
+      ).toEqual({
+        allowed: false,
+        blockedUntil: t0 - 600_000 + AUTO_LOGIN_WINDOW_MS,
+        reason: 'window_cap',
+      });
+
+      expect(
+        evaluateAutoLoginGuard(
+          {
+            attemptTimestamps: [t0 - 5_000],
+            lastAutoAttemptAt: 0,
+            consecutiveFailures: 2,
+            backoffUntil: t0 + 115_000,
+          },
+          t0,
+        ),
+      ).toEqual({
+        allowed: false,
+        blockedUntil: t0 + 115_000,
+        reason: 'failure_backoff',
+      });
     });
   });
 });

@@ -24,7 +24,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
@@ -42,6 +44,8 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.CookieJar;
+import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -66,6 +70,11 @@ public class PttNativePlugin extends Plugin {
 
     private static final int MAX_HTTP_BYTES = 8 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
+    private static final int LINK_PREVIEW_MAX_REDIRECTS = 4;
+    private static final int LINK_PREVIEW_DEFAULT_MAX_BYTES = 98304;
+    private static final int LINK_PREVIEW_MIN_MAX_BYTES = 8192;
+    private static final int LINK_PREVIEW_MAX_MAX_BYTES = 131072;
+    private static final int LINK_PREVIEW_DEFAULT_TIMEOUT_MS = 4500;
     private static final int MAX_SAVED_ACCOUNTS = 20;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEY_ALIAS = "minptt_ptt_cred_v1";
@@ -131,6 +140,56 @@ public class PttNativePlugin extends Plugin {
         .readTimeout(15, TimeUnit.SECONDS)
         .build();
 
+    private static final Dns SAFE_PREVIEW_DNS = hostname -> {
+        List<InetAddress> addresses = Dns.SYSTEM.lookup(hostname);
+        if (addresses.isEmpty()) {
+            throw new UnknownHostException("No addresses resolved for " + hostname);
+        }
+        for (InetAddress address : addresses) {
+            if (isBlockedInetAddress(address)) {
+                throw new UnknownHostException("Blocked non-public address for " + hostname);
+            }
+        }
+        return addresses;
+    };
+
+    private static final OkHttpClient LINK_PREVIEW_CLIENT = new OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .dns(SAFE_PREVIEW_DNS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(chain -> {
+            Request currentReq = chain.request();
+            if (!isAllowedLinkPreviewUrl(currentReq.url())) {
+                throw new IOException("Blocked link preview URL");
+            }
+            Response response = chain.proceed(currentReq);
+            int redirects = 0;
+            while (isRedirectStatus(response.code())) {
+                String location = response.header("Location");
+                if (location == null || location.isEmpty()) {
+                    return response;
+                }
+                if (++redirects > LINK_PREVIEW_MAX_REDIRECTS) {
+                    response.close();
+                    throw new IOException("Too many redirects");
+                }
+                HttpUrl nextUrl = currentReq.url().resolve(location);
+                if (nextUrl == null || !isAllowedLinkPreviewUrl(nextUrl)) {
+                    response.close();
+                    throw new IOException("Redirect to blocked link preview URL");
+                }
+                response.close();
+                currentReq = currentReq.newBuilder().url(nextUrl).build();
+                response = chain.proceed(currentReq);
+            }
+            return response;
+        })
+        .connectTimeout(LINK_PREVIEW_DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(LINK_PREVIEW_DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(LINK_PREVIEW_DEFAULT_TIMEOUT_MS + 1500L, TimeUnit.MILLISECONDS)
+        .build();
+
     private static final OkHttpClient WS_CLIENT = new OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -152,6 +211,227 @@ public class PttNativePlugin extends Plugin {
     private static boolean isAllowedHttpUrl(@Nullable String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) return false;
         return isAllowedHttpUrl(HttpUrl.parse(rawUrl));
+    }
+
+    private static boolean isBlockedIPv4Bytes(byte[] raw, int offset) {
+        int b0 = raw[offset] & 0xFF;
+        int b1 = raw[offset + 1] & 0xFF;
+        if (b0 == 0) return true; // 0.0.0.0/8 unspecified
+        if (b0 == 10) return true; // 10.0.0.0/8 RFC1918
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // 100.64.0.0/10 CGNAT
+        if (b0 == 127) return true; // 127.0.0.0/8 loopback
+        if (b0 == 169 && b1 == 254) return true; // 169.254.0.0/16 link-local
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // 172.16.0.0/12 RFC1918
+        if (b0 == 192 && b1 == 168) return true; // 192.168.0.0/16 RFC1918
+        return b0 >= 224; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+    }
+
+    private static boolean isBlockedInetAddress(@Nullable InetAddress address) {
+        if (address == null) return true;
+        if (
+            address.isAnyLocalAddress()
+                || address.isLoopbackAddress()
+                || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress()
+                || address.isMulticastAddress()
+        ) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        if (raw == null) return true;
+        if (raw.length == 4) {
+            return isBlockedIPv4Bytes(raw, 0);
+        }
+        if (raw.length == 16) {
+            boolean prefixZero15 = true;
+            for (int i = 0; i < 15; i++) {
+                if (raw[i] != 0) {
+                    prefixZero15 = false;
+                    break;
+                }
+            }
+            if (prefixZero15 && (raw[15] == 0 || raw[15] == 1)) {
+                return true;
+            }
+            // IPv4-mapped ::ffff:0:0/96
+            boolean isIpv4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (raw[i] != 0) {
+                    isIpv4Mapped = false;
+                    break;
+                }
+            }
+            if (isIpv4Mapped && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
+                return isBlockedIPv4Bytes(raw, 12);
+            }
+            // Deprecated IPv4-compatible ::/96
+            boolean isIpv4Compat = true;
+            for (int i = 0; i < 12; i++) {
+                if (raw[i] != 0) {
+                    isIpv4Compat = false;
+                    break;
+                }
+            }
+            if (isIpv4Compat) {
+                return isBlockedIPv4Bytes(raw, 12);
+            }
+            // NAT64 well-known prefix 64:ff9b::/96
+            if (
+                (raw[0] & 0xFF) == 0x00
+                    && (raw[1] & 0xFF) == 0x64
+                    && (raw[2] & 0xFF) == 0xFF
+                    && (raw[3] & 0xFF) == 0x9B
+            ) {
+                boolean middleZero = true;
+                for (int i = 4; i < 12; i++) {
+                    if (raw[i] != 0) {
+                        middleZero = false;
+                        break;
+                    }
+                }
+                if (middleZero) {
+                    return isBlockedIPv4Bytes(raw, 12);
+                }
+            }
+            int first = raw[0] & 0xFF;
+            int second = raw[1] & 0xFF;
+            // ULA fc00::/7
+            if ((first & 0xFE) == 0xFC) return true;
+            // Link-local fe80::/10
+            if (first == 0xFE && (second & 0xC0) == 0x80) return true;
+            // Deprecated site-local fec0::/10
+            if (first == 0xFE && (second & 0xC0) == 0xC0) return true;
+            // Multicast ff00::/8
+            if (first == 0xFF) return true;
+            // Discard-only 100::/64
+            if (first == 0x01 && second == 0x00) {
+                boolean discardZero = true;
+                for (int i = 2; i < 8; i++) {
+                    if (raw[i] != 0) {
+                        discardZero = false;
+                        break;
+                    }
+                }
+                if (discardZero) return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isNumericIpLiteral(@NonNull String host) {
+        if (host.contains(":")) return true;
+        boolean hasDot = false;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c == '.') {
+                hasDot = true;
+            } else if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return hasDot;
+    }
+
+    private static boolean isAllowedLinkPreviewUrl(@Nullable HttpUrl url) {
+        if (url == null) return false;
+        String scheme = url.scheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        if (!url.username().isEmpty() || !url.password().isEmpty()) {
+            return false;
+        }
+        String host = url.host().trim().toLowerCase(Locale.ROOT);
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        if (host.isEmpty()) return false;
+        if (
+            host.equals("localhost")
+                || host.endsWith(".localhost")
+                || host.equals("local")
+                || host.endsWith(".local")
+                || host.equals("internal")
+                || host.endsWith(".internal")
+        ) {
+            return false;
+        }
+        if (!host.contains(".") && !host.contains(":")) {
+            return false;
+        }
+        // OkHttp skips custom Dns.lookup() for IP literals, so validate numeric IP literals explicitly here
+        if (isNumericIpLiteral(host)) {
+            try {
+                InetAddress addr = InetAddress.getByName(host);
+                return !isBlockedInetAddress(addr);
+            } catch (Exception ex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isHtmlContentType(@Nullable String contentType) {
+        if (contentType == null || contentType.isEmpty()) return false;
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        return lower.contains("text/html") || lower.contains("application/xhtml+xml");
+    }
+
+    private static boolean containsClosingHeadTag(byte[] data, int len) {
+        int window = Math.min(len, 4096);
+        if (window < 7) return false;
+        String tail = new String(data, len - window, window, StandardCharsets.ISO_8859_1)
+            .toLowerCase(Locale.ROOT);
+        return tail.contains("</head>");
+    }
+
+    private static byte[] readBoundedHtmlBytes(
+        @NonNull Call httpCall,
+        @Nullable ResponseBody body,
+        int maxBytes
+    ) throws IOException {
+        if (body == null) return new byte[0];
+        int limit = Math.max(LINK_PREVIEW_MIN_MAX_BYTES, Math.min(maxBytes, LINK_PREVIEW_MAX_MAX_BYTES));
+        InputStream in = body.byteStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        boolean cancelledEarly = false;
+        try {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                if (total + read >= limit) {
+                    int remaining = limit - total;
+                    if (remaining > 0) {
+                        out.write(buf, 0, remaining);
+                    }
+                    cancelledEarly = true;
+                    httpCall.cancel();
+                    break;
+                }
+                out.write(buf, 0, read);
+                total += read;
+                byte[] current = out.toByteArray();
+                if (containsClosingHeadTag(current, current.length)) {
+                    cancelledEarly = true;
+                    httpCall.cancel();
+                    break;
+                }
+            }
+            return out.toByteArray();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException closeEx) {
+                if (!cancelledEarly) {
+                    throw closeEx;
+                }
+            }
+        }
     }
 
     private static boolean isAllowedWsUrl(@Nullable String rawUrl) {
@@ -342,6 +622,80 @@ public class PttNativePlugin extends Plugin {
                     call.resolve(out);
                 } catch (Exception ex) {
                     call.reject("讀取 PTT 回應失敗: " + ex.getMessage(), ex);
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void fetchLinkPreview(PluginCall call) {
+        String rawUrl = call.getString("url");
+        HttpUrl parsedUrl = rawUrl != null ? HttpUrl.parse(rawUrl.trim()) : null;
+        if (!isAllowedLinkPreviewUrl(parsedUrl)) {
+            call.reject("Invalid or blocked link preview URL", "FORBIDDEN_URL");
+            return;
+        }
+
+        int rawTimeoutMs = call.getInt("timeoutMs", LINK_PREVIEW_DEFAULT_TIMEOUT_MS);
+        int timeoutMs = Math.max(1000, Math.min(rawTimeoutMs, 10000));
+        int rawMaxBytes = call.getInt("maxBytes", LINK_PREVIEW_DEFAULT_MAX_BYTES);
+        int maxBytes = Math.max(LINK_PREVIEW_MIN_MAX_BYTES, Math.min(rawMaxBytes, LINK_PREVIEW_MAX_MAX_BYTES));
+
+        Request request = new Request.Builder()
+            .url(parsedUrl)
+            .get()
+            .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+            .header("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            )
+            .build();
+
+        OkHttpClient client = timeoutMs == LINK_PREVIEW_DEFAULT_TIMEOUT_MS
+            ? LINK_PREVIEW_CLIENT
+            : LINK_PREVIEW_CLIENT.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs + 1500L, TimeUnit.MILLISECONDS)
+                .build();
+
+        client.newCall(request).enqueue(new Callback() {
+            @Override
+            public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                call.reject(
+                    "Link preview fetch failed: "
+                        + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()),
+                    "HTTP_ERROR",
+                    e
+                );
+            }
+
+            @Override
+            public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                try (Response res = response) {
+                    String contentType = res.header("Content-Type");
+                    if (!isHtmlContentType(contentType)) {
+                        httpCall.cancel();
+                        call.reject("Unsupported Content-Type", "UNSUPPORTED_CONTENT_TYPE");
+                        return;
+                    }
+                    byte[] raw = readBoundedHtmlBytes(httpCall, res.body(), maxBytes);
+                    String lowerCt = contentType != null ? contentType.toLowerCase(Locale.ROOT) : "";
+                    String bodyStr = (lowerCt.contains("iso-8859-1") || lowerCt.contains("latin1"))
+                        ? new String(raw, StandardCharsets.ISO_8859_1)
+                        : new String(raw, StandardCharsets.UTF_8);
+
+                    JSObject out = new JSObject();
+                    out.put("status", res.code());
+                    out.put("body", bodyStr);
+                    out.put("url", res.request().url().toString());
+                    if (contentType != null && !contentType.isEmpty()) {
+                        out.put("contentType", contentType);
+                    }
+                    call.resolve(out);
+                } catch (Exception ex) {
+                    call.reject("Link preview read failed: " + ex.getMessage(), "HTTP_ERROR", ex);
                 }
             }
         });

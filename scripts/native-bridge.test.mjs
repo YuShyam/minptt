@@ -96,6 +96,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('jsName = "PttNative"');
     for (const method of [
       'httpGet',
+      'fetchLinkPreview',
       'saveCredentials',
       'loadCredentials',
       'clearCredentials',
@@ -109,6 +110,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     ]) {
       expect(plugin).toContain(`name: "${method}"`);
     }
+    expect(plugin).toContain('@objc public func fetchLinkPreview(');
     expect(plugin).toContain('@objc public func listSavedAccounts(');
     expect(plugin).toContain('"version": 2');
     expect(plugin).toContain('"activeUsername"');
@@ -133,6 +135,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     );
     for (const method of [
       'public void httpGet',
+      'public void fetchLinkPreview',
       'public void saveCredentials',
       'public void loadCredentials',
       'public void clearCredentials',
@@ -249,6 +252,55 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     const iosVc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(iosVc).toContain('if (!document.documentElement)');
     expect(iosVc).toContain('installDynamicTypeUserScript()');
+  });
+
+  it('enforces SSRF-safe fetchLinkPreview contracts on iOS & Android while keeping httpGet locked to www.ptt.cc', () => {
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    // httpGet remains strictly locked to https://www.ptt.cc
+    expect(iosPlugin).toContain('url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.ptt.cc"');
+    const iosHttpGet = iosPlugin.slice(
+      iosPlugin.indexOf('@objc public func httpGet('),
+      iosPlugin.indexOf('@objc public func fetchLinkPreview('),
+    );
+    expect(iosHttpGet).toContain('isAllowedHttpUrl(url)');
+    expect(iosHttpGet).toContain('Only https://www.ptt.cc URLs are permitted');
+
+    // iOS fetchLinkPreview SSRF + DNS + redirect + Content-Type + bounded stream contracts
+    expect(iosPlugin).toContain('getaddrinfo(');
+    expect(iosPlugin).toContain('freeaddrinfo(');
+    expect(iosPlugin).toContain('isBlockedIPv4(');
+    expect(iosPlugin).toContain('isBlockedIPv6(');
+    expect(iosPlugin).toContain('validateLinkPreviewUrlAndDns(');
+    expect(iosPlugin).toContain('class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate');
+    expect(iosPlugin).toContain('cfg.httpCookieAcceptPolicy = .never');
+    expect(iosPlugin).toContain('cfg.urlCache = nil');
+    expect(iosPlugin).toContain('UNSUPPORTED_CONTENT_TYPE');
+    expect(iosPlugin).toContain('hasClosingHeadTag(');
+
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    // httpGet remains strictly locked to https://www.ptt.cc
+    expect(androidPlugin).toContain('"https".equalsIgnoreCase(url.scheme())');
+    expect(androidPlugin).toContain('"www.ptt.cc".equalsIgnoreCase(url.host())');
+    const androidHttpGet = androidPlugin.slice(
+      androidPlugin.indexOf('public void httpGet('),
+      androidPlugin.indexOf('public void fetchLinkPreview('),
+    );
+    expect(androidHttpGet).toContain('isAllowedHttpUrl(url)');
+    expect(androidHttpGet).toContain('Only https://www.ptt.cc URLs are permitted');
+
+    // Android fetchLinkPreview SSRF + custom Dns + CookieJar.NO_COOKIES + manual redirect + bounded stream contracts
+    expect(androidPlugin).toContain('CookieJar.NO_COOKIES');
+    expect(androidPlugin).toContain('SAFE_PREVIEW_DNS');
+    expect(androidPlugin).toContain('isBlockedInetAddress(');
+    expect(androidPlugin).toContain('isBlockedIPv4Bytes(');
+    expect(androidPlugin).toContain('isNumericIpLiteral(');
+    expect(androidPlugin).toContain('isAllowedLinkPreviewUrl(');
+    expect(androidPlugin).toContain('LINK_PREVIEW_MAX_REDIRECTS = 4');
+    expect(androidPlugin).toContain('UNSUPPORTED_CONTENT_TYPE');
+    expect(androidPlugin).toContain('containsClosingHeadTag(');
   });
 
   it('enforces WebSocket relay Origin validation, maxPayload limit, session cap, and non-wildcard CORS', () => {

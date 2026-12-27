@@ -15,6 +15,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "PttNative"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "httpGet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "fetchLinkPreview", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearCredentials", returnType: CAPPluginReturnPromise),
@@ -68,6 +69,142 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     fileprivate static func isAllowedHttpUrl(_ url: URL) -> Bool {
         return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.ptt.cc"
+    }
+
+    fileprivate static func isBlockedIPv4(_ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8) -> Bool {
+        if b0 == 0 { return true } // 0.0.0.0/8 unspecified
+        if b0 == 10 { return true } // 10.0.0.0/8 RFC1918
+        if b0 == 100 && b1 >= 64 && b1 <= 127 { return true } // 100.64.0.0/10 CGNAT
+        if b0 == 127 { return true } // 127.0.0.0/8 loopback
+        if b0 == 169 && b1 == 254 { return true } // 169.254.0.0/16 link-local
+        if b0 == 172 && b1 >= 16 && b1 <= 31 { return true } // 172.16.0.0/12 RFC1918
+        if b0 == 192 && b1 == 168 { return true } // 192.168.0.0/16 RFC1918
+        if b0 >= 224 { return true } // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+        _ = b2
+        _ = b3
+        return false
+    }
+
+    fileprivate static func isBlockedIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return true }
+        // :: (unspecified) and ::1 (loopback)
+        if bytes[0..<15].allSatisfy({ $0 == 0 }) && (bytes[15] == 0 || bytes[15] == 1) {
+            return true
+        }
+        // IPv4-mapped ::ffff:0:0/96
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
+            return isBlockedIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        // Deprecated IPv4-compatible ::/96
+        if bytes[0..<12].allSatisfy({ $0 == 0 }) {
+            return isBlockedIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        // NAT64 well-known prefix 64:ff9b::/96
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b
+            && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+            return isBlockedIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        // ULA fc00::/7
+        if (bytes[0] & 0xfe) == 0xfc { return true }
+        // Link-local fe80::/10
+        if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+        // Deprecated site-local fec0::/10
+        if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0xc0 { return true }
+        // Multicast ff00::/8
+        if bytes[0] == 0xff { return true }
+        // Discard-only 100::/64
+        if bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy({ $0 == 0 }) {
+            return true
+        }
+        return false
+    }
+
+    fileprivate static func isBlockedLinkPreviewHostname(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.isEmpty { return true }
+        if host == "localhost"
+            || host.hasSuffix(".localhost")
+            || host == "local"
+            || host.hasSuffix(".local")
+            || host == "internal"
+            || host.hasSuffix(".internal") {
+            return true
+        }
+        if !host.contains(".") && !host.contains(":") {
+            return true
+        }
+        return false
+    }
+
+    fileprivate static func isAllowedLinkPreviewUrlSyntax(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.user == nil,
+              url.password == nil,
+              let host = url.host,
+              !isBlockedLinkPreviewHostname(host) else {
+            return false
+        }
+        return true
+    }
+
+    fileprivate static func validateLinkPreviewUrlAndDns(_ url: URL) -> Bool {
+        guard isAllowedLinkPreviewUrlSyntax(url), let rawHost = url.host else {
+            return false
+        }
+        var cleanHost = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanHost.hasPrefix("[") && cleanHost.hasSuffix("]") {
+            cleanHost = String(cleanHost.dropFirst().dropLast())
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(cleanHost, nil, &hints, &res)
+        defer {
+            if let r = res {
+                freeaddrinfo(r)
+            }
+        }
+        guard status == 0, let first = res else {
+            return false
+        }
+
+        var count = 0
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let info = cursor {
+            guard let sa = info.pointee.ai_addr else {
+                return false
+            }
+            let family = Int32(sa.pointee.sa_family)
+            if family == AF_INET {
+                let sin = UnsafeRawPointer(sa).assumingMemoryBound(to: sockaddr_in.self).pointee
+                var sAddr = sin.sin_addr.s_addr
+                let bytes = withUnsafeBytes(of: &sAddr) { Array($0) }
+                if bytes.count != 4 || isBlockedIPv4(bytes[0], bytes[1], bytes[2], bytes[3]) {
+                    return false
+                }
+                count += 1
+            } else if family == AF_INET6 {
+                let sin6 = UnsafeRawPointer(sa).assumingMemoryBound(to: sockaddr_in6.self).pointee
+                var addr6 = sin6.sin6_addr
+                let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+                if isBlockedIPv6(bytes) {
+                    return false
+                }
+                count += 1
+            } else {
+                return false
+            }
+            cursor = info.pointee.ai_next
+        }
+        return count > 0
     }
 
     private func isAllowedHttpUrl(_ url: URL) -> Bool {
@@ -178,6 +315,61 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(result)
         }
         task.resume()
+    }
+
+    @objc public func fetchLinkPreview(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: urlStr),
+              Self.isAllowedLinkPreviewUrlSyntax(url) else {
+            call.reject("Invalid or blocked link preview URL", "FORBIDDEN_URL")
+            return
+        }
+
+        let rawTimeoutMs = call.getInt("timeoutMs") ?? 4500
+        let timeoutMs = max(1000, min(rawTimeoutMs, 10000))
+        let timeoutSeconds = Double(timeoutMs) / 1000.0
+        let rawMaxBytes = call.getInt("maxBytes") ?? 98304
+        let maxBytes = max(8192, min(rawMaxBytes, 131072))
+
+        DispatchQueue.global(qos: .utility).async {
+            guard Self.validateLinkPreviewUrlAndDns(url) else {
+                call.reject("Blocked non-public link preview URL", "FORBIDDEN_URL")
+                return
+            }
+
+            var request = URLRequest(
+                url: url,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: timeoutSeconds
+            )
+            request.httpMethod = "GET"
+            request.httpShouldHandleCookies = false
+            request.setValue("text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", forHTTPHeaderField: "Accept")
+            request.setValue("zh-TW,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+            request.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                forHTTPHeaderField: "User-Agent"
+            )
+
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpShouldSetCookies = false
+            cfg.httpCookieAcceptPolicy = .never
+            cfg.urlCache = nil
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            cfg.timeoutIntervalForRequest = timeoutSeconds
+            cfg.timeoutIntervalForResource = timeoutSeconds + 1.0
+
+            let delegate = LinkPreviewSessionDelegate(
+                maxBytes: maxBytes,
+                maxRedirects: 4,
+                fallbackUrl: url.absoluteString,
+                call: call
+            )
+            let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+            let task = session.dataTask(with: request)
+            task.resume()
+            session.finishTasksAndInvalidate()
+        }
     }
 
     private func keychainBaseQuery() -> [String: Any] {
@@ -1081,6 +1273,146 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
             }
             settled = true
             call.reject("無法連線至 PTT: \(error.localizedDescription)", "HTTP_ERROR", error)
+        } else {
+            finishSuccess()
+        }
+    }
+}
+
+/// SSRF-safe bounded HTML fetcher for Open Graph link previews.
+/// Validates DNS on every redirect hop (max 4), enforces HTML Content-Type,
+/// and cancels early once `maxBytes` or `</head>` is reached.
+private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate {
+    private let maxBytes: Int
+    private let maxRedirects: Int
+    private let fallbackUrl: String
+    private let call: CAPPluginCall
+    private var buffer = Data()
+    private var statusCode = 200
+    private var finalUrl: String
+    private var contentType = ""
+    private var redirectCount = 0
+    private var settled = false
+
+    init(maxBytes: Int, maxRedirects: Int, fallbackUrl: String, call: CAPPluginCall) {
+        self.maxBytes = maxBytes
+        self.maxRedirects = maxRedirects
+        self.fallbackUrl = fallbackUrl
+        self.finalUrl = fallbackUrl
+        self.call = call
+        super.init()
+    }
+
+    private func rejectOnce(_ message: String, code: String, error: Error? = nil) {
+        guard !settled else { return }
+        settled = true
+        if let error = error {
+            call.reject(message, code, error)
+        } else {
+            call.reject(message, code)
+        }
+    }
+
+    private func finishSuccess() {
+        guard !settled else { return }
+        settled = true
+        let lowerCt = contentType.lowercased()
+        let bodyStr: String
+        if lowerCt.contains("iso-8859-1") || lowerCt.contains("latin1") {
+            bodyStr = String(data: buffer, encoding: .isoLatin1) ?? String(decoding: buffer, as: UTF8.self)
+        } else {
+            bodyStr = String(data: buffer, encoding: .utf8)
+                ?? String(data: buffer, encoding: .isoLatin1)
+                ?? String(decoding: buffer, as: UTF8.self)
+        }
+        var result: [String: Any] = [
+            "status": statusCode,
+            "body": bodyStr,
+            "url": finalUrl
+        ]
+        if !contentType.isEmpty {
+            result["contentType"] = contentType
+        }
+        call.resolve(result)
+    }
+
+    private func hasClosingHeadTag(_ data: Data) -> Bool {
+        let windowLen = min(data.count, 4096)
+        guard windowLen >= 7 else { return false }
+        let tail = data.suffix(windowLen)
+        guard let text = String(data: tail, encoding: .isoLatin1) else { return false }
+        return text.range(of: "</head>", options: .caseInsensitive) != nil
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        redirectCount += 1
+        if redirectCount > maxRedirects {
+            rejectOnce("Too many redirects", code: "TOO_MANY_REDIRECTS")
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetUrl = request.url, PttNativePlugin.validateLinkPreviewUrlAndDns(targetUrl) else {
+            rejectOnce("Redirect to blocked host", code: "FORBIDDEN_REDIRECT")
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        var sanitized = request
+        sanitized.httpShouldHandleCookies = false
+        completionHandler(sanitized)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            rejectOnce("Invalid HTTP response", code: "INVALID_RESPONSE")
+            completionHandler(.cancel)
+            return
+        }
+        statusCode = http.statusCode
+        finalUrl = http.url?.absoluteString ?? fallbackUrl
+        contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let lowerCt = contentType.lowercased()
+        guard lowerCt.contains("text/html") || lowerCt.contains("application/xhtml+xml") else {
+            rejectOnce("Unsupported Content-Type", code: "UNSUPPORTED_CONTENT_TYPE")
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !settled else { return }
+        let remaining = maxBytes - buffer.count
+        if remaining > 0 {
+            buffer.append(data.prefix(remaining))
+        }
+        if buffer.count >= maxBytes || hasClosingHeadTag(buffer) {
+            finishSuccess()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !settled else { return }
+        if let error = error {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && !buffer.isEmpty {
+                finishSuccess()
+                return
+            }
+            rejectOnce("Link preview fetch failed: \(error.localizedDescription)", code: "HTTP_ERROR", error: error)
         } else {
             finishSuccess()
         }

@@ -14,6 +14,8 @@ import {
   pollArticlePushes,
 } from './pttClient.js';
 import type { HotScanMode } from '../shared/hotRank.js';
+import { isPreviewableUrl } from '../shared/linkPreview.js';
+import { fetchServerLinkPreview } from './linkPreview.js';
 import { attachPttWsRelay } from './wsRelay.js';
 
 const app = new Hono();
@@ -161,6 +163,20 @@ app.get('/api/boards/:board/articles/:articleId/poll', async (c) => {
     const message = err instanceof Error ? err.message : '無法輪詢最新推文';
     const status = message.includes('無效') ? 400 : 502;
     return c.json({ error: message }, status);
+  }
+});
+
+app.get('/api/link-preview', async (c) => {
+  const rawUrl = c.req.query('url')?.trim() ?? '';
+  if (!rawUrl || !isPreviewableUrl(rawUrl)) {
+    return c.json({ error: '無效或不支援的網址' }, 400);
+  }
+  try {
+    const preview = await fetchServerLinkPreview(rawUrl);
+    c.header('Cache-Control', 'public, max-age=300');
+    return c.json({ preview });
+  } catch {
+    return c.json({ preview: null });
   }
 });
 

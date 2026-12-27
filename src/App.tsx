@@ -2097,7 +2097,8 @@ function MinPttAppShell() {
     refreshFavorites,
   ]);
 
-  // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume.
+  // Hydrate saved OS Keychain / Keystore account metadata on cold boot WITHOUT eagerly
+  // opening a BBS WebSocket (true lazy on-demand auth). Foreground resume is keepalive-only.
   // Also send coarse anonymous heartbeat telemetry on mount & foreground resume.
   useEffect(() => {
     void trackHeartbeat();
@@ -2109,16 +2110,13 @@ function MinPttAppShell() {
     }
 
     let active = true;
-    void pttBbsSession.refreshSavedAccounts().catch(() => {});
     void pttBbsSession
-      .tryAutoLogin(true)
-      .then((ok) => {
+      .refreshSavedAccounts()
+      .then(() => {
         if (!active) return;
-        if (!ok) {
-          const snap = pttBbsSession.getSnapshot();
-          if (snap.accountState === 'logged_out') {
-            clearPttFavorites();
-          }
+        const snap = pttBbsSession.getSnapshot();
+        if (snap.accountState === 'logged_out') {
+          clearPttFavorites();
         }
       })
       .catch(() => {});
@@ -2571,6 +2569,9 @@ function MinPttAppShell() {
     }
   }, [selectedBoard, handleSelectBoard]);
 
+  const hasSettingsUpdateBadge =
+    !demoMode && appUpdate.enabled && Boolean(appUpdate.hasUpdate ?? appUpdate.update);
+
   // ONE shared 4-tab navigation model driving Mobile Bottom Nav & Tablet/Desktop Left Rail
   const navItems = useMemo(
     () => [
@@ -2579,7 +2580,8 @@ function MinPttAppShell() {
         label: '熱門',
         icon: Flame,
         active: activeSection === 'hot',
-        dotColor: undefined as string | undefined,
+        dotClassName: undefined as string | undefined,
+        dotLabel: undefined as string | undefined,
         onClick: handleSelectHotNav,
       },
       {
@@ -2587,7 +2589,8 @@ function MinPttAppShell() {
         label: '看板',
         icon: Compass,
         active: activeSection === 'boards',
-        dotColor: undefined as string | undefined,
+        dotClassName: undefined as string | undefined,
+        dotLabel: undefined as string | undefined,
         onClick: () => {
           if (activeSection === 'boards' && (!boardDrillOpen || isXlViewportRef.current)) {
             boardsContainerRef.current
@@ -2605,7 +2608,8 @@ function MinPttAppShell() {
         label: '信箱',
         icon: Mail,
         active: activeSection === 'mail',
-        dotColor: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
+        dotClassName: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
+        dotLabel: unreadMailCount > 0 ? '有未讀站內信' : undefined,
         onClick: () => setActiveSection('mail'),
       },
       {
@@ -2613,11 +2617,14 @@ function MinPttAppShell() {
         label: '設定',
         icon: Settings,
         active: activeSection === 'settings',
-        dotColor: undefined as string | undefined,
+        dotClassName: hasSettingsUpdateBadge
+          ? 'bg-[var(--accent-strong)] ring-2 ring-[var(--bg-surface)]'
+          : undefined,
+        dotLabel: hasSettingsUpdateBadge ? '有新版本可更新' : undefined,
         onClick: () => setActiveSection('settings'),
       },
     ],
-    [activeSection, boardDrillOpen, unreadMailCount, handleSelectHotNav],
+    [activeSection, boardDrillOpen, unreadMailCount, hasSettingsUpdateBadge, handleSelectHotNav],
   );
 
   const accountStatusLabel = demoMode
@@ -2664,8 +2671,9 @@ function MinPttAppShell() {
                   key={item.id}
                   type="button"
                   aria-current={item.active ? 'page' : undefined}
+                  aria-label={item.dotLabel ? `${item.label}（${item.dotLabel}）` : undefined}
                   onClick={item.onClick}
-                  title={item.label}
+                  title={item.dotLabel ? `${item.label}（${item.dotLabel}）` : item.label}
                   className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[0.6875rem] font-medium transition active:scale-95 ${
                     item.active
                       ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
@@ -2674,9 +2682,11 @@ function MinPttAppShell() {
                 >
                   <div className="relative flex items-center justify-center">
                     <item.icon className="h-5 w-5" />
-                    {item.dotColor && (
+                    {item.dotClassName && (
                       <span
-                        className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotColor}`}
+                        data-testid={`${item.id}-nav-dot`}
+                        aria-hidden="true"
+                        className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotClassName}`}
                       />
                     )}
                   </div>
@@ -2953,6 +2963,8 @@ function MinPttAppShell() {
               key={item.id}
               type="button"
               aria-current={item.active ? 'page' : undefined}
+              aria-label={item.dotLabel ? `${item.label}（${item.dotLabel}）` : undefined}
+              title={item.dotLabel ? `${item.label}（${item.dotLabel}）` : undefined}
               onClick={item.onClick}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 text-[0.65625rem] font-medium transition active:scale-95 ${
                 item.active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-muted)]'
@@ -2960,9 +2972,11 @@ function MinPttAppShell() {
             >
               <div className="relative">
                 <item.icon className="h-5 w-5" />
-                {item.dotColor && (
+                {item.dotClassName && (
                   <span
-                    className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotColor}`}
+                    data-testid={`${item.id}-nav-dot`}
+                    aria-hidden="true"
+                    className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotClassName}`}
                   />
                 )}
               </div>

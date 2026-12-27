@@ -44,7 +44,7 @@
     <link rel="alternate" hreflang="en" href="https://cmwang.dev/minptt/en/" />
     <link rel="alternate" hreflang="x-default" href="https://cmwang.dev/minptt/" />
     <!-- __SEO_JSONLD_START__ -->
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","name":"MinPtt","alternateName":"MinPtt 批踢踢實業坊 App","applicationCategory":"CommunicationApplication","operatingSystem":"Android, iOS, iPadOS, Web","softwareVersion":"__LATEST_VERSION__","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"TWD"},"inLanguage":"zh-Hant","url":"https://cmwang.dev/minptt/","downloadUrl":"https://github.com/chiehmin/minptt/releases/latest","installUrl":"https://cmwang.dev/minptt/#download","image":"https://cmwang.dev/minptt/icon-512.png","screenshot":["https://cmwang.dev/minptt/og-image.png","https://cmwang.dev/minptt/screenshots/desktop.png","https://cmwang.dev/minptt/screenshots/mobile-board-mode.png","https://cmwang.dev/minptt/screenshots/mobile-reader-dark.png"],"codeRepository":"https://github.com/chiehmin/minptt","license":"https://github.com/chiehmin/minptt/blob/main/LICENSE","description":"免費開源、無廣告的現代化批踢踢實業坊 PTT App（支援 iOS / Android / 平板 / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，自動偵測 80 欄 ANSI 看板模式、即時推文與流暢單手手勢，免安裝即可線上試用。","author":{"@type":"Person","name":"Chieh-Min Wang","url":"https://cmwang.dev"}},{"@type":"FAQPage","inLanguage":"zh-Hant","mainEntity":[{"@type":"Question","name":"進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。滑看板、看文章與即時推文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 都完全無感、絕不彈「已斷線」視窗。推文、發文、刪文、站內信與最愛同步才按需啟用 wss://ws.ptt.cc/bbs，搭配心跳保活與回前景／操作前靜默自動重連，且背景重連自動保留其他登入，不會把電腦版踢下線。"}},{"@type":"Question","name":"我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？","acceptedAnswer":{"@type":"Answer","text":"完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。"}},{"@type":"Question","name":"iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？","acceptedAnswer":{"@type":"Answer","text":"老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定 Sideloadly 或 AltStore、手動信任開發者憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，現階段先透過側載讓願意嘗鮮的朋友幫忙測試與提供意見；如果大家反饋不錯、穩定度也更成熟，我們就會考慮正式上架 App Store（以及 Google Play）。現階段想先試用的話，建議優先用 Sideloadly（接電腦拖入 .ipa 安裝，支援同區網 Wi-Fi 自動續簽），或搭配 AltStore / SideStore 訂閱 https://cmwang.dev/minptt/altstore-source.json。"}},{"@type":"Question","name":"每次重新打開 App 都要重新輸入帳號密碼嗎？","acceptedAnswer":{"@type":"Answer","text":"不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，啟動 App 或回到前景時自動靜默續連，支援完整 2FA 與重複登入提示處理。"}},{"@type":"Question","name":"Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。"}},{"@type":"Question","name":"MinPtt 會收集我的使用資料嗎？隱私如何保障？","acceptedAnswer":{"@type":"Answer","text":"MinPtt 零廣告與商業追蹤，也絕不收集你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容。App 與官網僅採用無 Cookie 的開源 Umami 進行匿名彙總統計（版本號、作業系統平台與操作成功／失敗代碼），你可隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。"}},{"@type":"Question","name":"還沒有 PTT 帳號怎麼註冊？","acceptedAnswer":{"@type":"Answer","text":"請前往 https://term.ptt.cc/，在帳號欄輸入 new 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需推文與發文權限，登入後於主選單進入 (U)ser → (R)egister 完成手機簡訊認證，完成後即可直接登入 MinPtt（若只想純瀏覽文章也可免帳號直接使用）。"}}]}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","name":"MinPtt","alternateName":"MinPtt 批踢踢實業坊 App","applicationCategory":"CommunicationApplication","operatingSystem":"Android, iOS, iPadOS, Web","softwareVersion":"__LATEST_VERSION__","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"TWD"},"inLanguage":"zh-Hant","url":"https://cmwang.dev/minptt/","downloadUrl":"https://github.com/chiehmin/minptt/releases/latest","installUrl":"https://cmwang.dev/minptt/#download","image":"https://cmwang.dev/minptt/icon-512.png","screenshot":["https://cmwang.dev/minptt/og-image.png","https://cmwang.dev/minptt/screenshots/desktop.png","https://cmwang.dev/minptt/screenshots/mobile-board-mode.png","https://cmwang.dev/minptt/screenshots/mobile-reader-dark.png"],"codeRepository":"https://github.com/chiehmin/minptt","license":"https://github.com/chiehmin/minptt/blob/main/LICENSE","description":"免費開源、無廣告的現代化批踢踢實業坊 PTT App（支援 iOS / Android / 平板 / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，自動偵測 80 欄 ANSI 看板模式、即時推文與流暢單手手勢，免安裝即可線上試用。","author":{"@type":"Person","name":"Chieh-Min Wang","url":"https://cmwang.dev"}},{"@type":"FAQPage","inLanguage":"zh-Hant","mainEntity":[{"@type":"Question","name":"進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。滑看板、看文章與即時推文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 都完全無感、絕不彈「已斷線」視窗。推文、發文、刪文、站內信與最愛同步才採純按需連線啟用 wss://ws.ptt.cc/bbs，搭配防風暴冷卻保護與心跳保活，且自動保留其他登入，不會把電腦版踢下線。"}},{"@type":"Question","name":"我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？","acceptedAnswer":{"@type":"Answer","text":"完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。"}},{"@type":"Question","name":"iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？","acceptedAnswer":{"@type":"Answer","text":"老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定 Sideloadly 或 AltStore、手動信任開發者憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，現階段先透過側載讓願意嘗鮮的朋友幫忙測試與提供意見；如果大家反饋不錯、穩定度也更成熟，我們就會考慮正式上架 App Store（以及 Google Play）。現階段想先試用的話，建議優先用 Sideloadly（接電腦拖入 .ipa 安裝，支援同區網 Wi-Fi 自動續簽），或搭配 AltStore / SideStore 訂閱 https://cmwang.dev/minptt/altstore-source.json。"}},{"@type":"Question","name":"每次重新打開 App 都要重新輸入帳號密碼嗎？","acceptedAnswer":{"@type":"Answer","text":"不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，平時維持待機、互動操作時純按需自動連線並搭配防風暴冷卻保護，支援完整 2FA 與重複登入提示處理。"}},{"@type":"Question","name":"Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。"}},{"@type":"Question","name":"MinPtt 會收集我的使用資料嗎？隱私如何保障？","acceptedAnswer":{"@type":"Answer","text":"MinPtt 零廣告與商業追蹤，也絕不收集你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容。App 與官網僅採用無 Cookie 的開源 Umami 進行匿名彙總統計（版本號、作業系統平台與操作成功／失敗代碼），你可隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。"}},{"@type":"Question","name":"還沒有 PTT 帳號怎麼註冊？","acceptedAnswer":{"@type":"Answer","text":"請前往 https://term.ptt.cc/，在帳號欄輸入 new 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需推文與發文權限，登入後於主選單進入 (U)ser → (R)egister 完成手機簡訊認證，完成後即可直接登入 MinPtt（若只想純瀏覽文章也可免帳號直接使用）。"}}]}]}</script>
     <!-- __SEO_JSONLD_END__ -->
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -1482,7 +1482,7 @@
           <div class="feat" style="--c:var(--cyan)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
             <h3><span lang="zh-TW">進電梯、切 Wi-Fi / 5G 也不斷線</span><span lang="en">Never Drops in Elevators or Wi-Fi ↔ 5G</span></h3>
-            <p><span lang="zh-TW">閱讀與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；互動操作按需啟用 BBS 連線並靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions reconnect silently without kicking desktop logins.</span></p>
+            <p><span lang="zh-TW">閱讀與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；互動操作採純按需連線＋防風暴冷卻保護，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions connect strictly on demand with anti-storm cooldown protection and keep desktop logins alive.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--indigo)">
@@ -1539,17 +1539,17 @@
             <h2><span lang="zh-TW">進電梯、切 Wi-Fi / 5G，閱讀與互動依然順暢</span><span lang="en">Stay Connected Through Elevators &amp; Wi-Fi ↔ 5G</span></h2>
             <p class="sub" style="font-size:15.5px;">
               <span lang="zh-TW">
-                瀏覽看板、看文章與即時推文全採無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、移動切網或鎖屏切 App 絕不彈出「已斷線」。推文、發文、刪文、站內信與最愛同步才按需啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配心跳保活、回前景靜默補連（自動保留其他登入、不踢電腦版）與系統 Keychain / Keystore 加密自動登入。
+                瀏覽看板、看文章與即時推文全採無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、移動切網或鎖屏切 App 絕不彈出「已斷線」。推文、發文、刪文、站內信與最愛同步才採純按需連線啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配心跳保活、防風暴冷卻保護（自動保留其他登入、不踢電腦版）與系統 Keychain / Keystore 加密儲存。
               </span>
               <span lang="en">
-                Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — no fragile BBS long-connection means zero "disconnected" dialogs in elevators or Wi-Fi↔5G handoffs. Interactive actions use on-demand <code>wss://ws.ptt.cc/bbs</code> with heartbeat keepalive, silent background reconnect (preserving desktop sessions), and OS Keychain / Keystore encrypted auto-login.
+                Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — no fragile BBS long-connection means zero "disconnected" dialogs in elevators or Wi-Fi↔5G handoffs. Interactive actions use pure on-demand <code>wss://ws.ptt.cc/bbs</code> with heartbeat keepalive, anti-storm cooldown protection (preserving desktop sessions), and OS Keychain / Keystore encrypted credentials.
               </span>
             </p>
             <div class="chips">
               <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">無狀態 HTTPS 不斷線</span><span lang="en">Stateless HTTPS Reading</span></span>
-              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">WSS 背景靜默重連</span><span lang="en">Silent WSS Reconnect</span></span>
+              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">WSS 純按需連線</span><span lang="en">On-Demand WSS</span></span>
               <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">不踢電腦版下線</span><span lang="en">Keeps Desktop Login</span></span>
-              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">防頻連退避保護</span><span lang="en">Backoff Guard</span></span>
+              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">防風暴冷卻保護</span><span lang="en">Anti-Storm Cooldown</span></span>
             </div>
             <div style="margin-top:20px;">
               <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/PTT-Protocol-and-Engine" target="_blank" rel="noopener">
@@ -1673,8 +1673,8 @@
                   <div class="roam-seg is-reconnect">
                     <span class="roam-seg-bar" aria-hidden="true"></span>
                     <span class="roam-seg-main">
-                      <span lang="zh-TW">背景靜默重連</span>
-                      <span lang="en">Silent Reconnect</span>
+                      <span lang="zh-TW">純按需連線</span>
+                      <span lang="en">On-Demand Connect</span>
                     </span>
                     <span class="roam-seg-sub">
                       <span lang="zh-TW">不踢電腦版</span>
@@ -1687,8 +1687,8 @@
 
             <div class="roam-foot">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-              <span lang="zh-TW">操作時自動補連 · Keychain 加密 · 防頻連退避保護</span>
-              <span lang="en">On-Demand Reconnect · Keychain Encrypted · Backoff Guard</span>
+              <span lang="zh-TW">純按需連線 · Keychain 加密 · 防風暴冷卻保護</span>
+              <span lang="en">On-Demand Connect · Keychain Encrypted · Anti-Storm Cooldown</span>
             </div>
           </div>
         </div>
@@ -2001,7 +2001,7 @@
         <div class="faq-list">
           <details class="faq-item">
             <summary><span lang="zh-TW">進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？</span><span lang="en">Will MinPtt disconnect in elevators or when switching Wi-Fi ↔ 5G?</span></summary>
-            <p><span lang="zh-TW">不會。滑看板、看文章與即時推文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 都完全無感、絕不彈「已斷線」視窗。推文、發文、刪文、站內信與最愛同步才按需啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配心跳保活與回前景／操作前靜默自動重連，且背景重連自動保留其他登入，不會把電腦版踢下線。</span><span lang="en">No. Browsing boards, reading articles, and live push polling run over stateless HTTPS with no fragile BBS long-connection — elevators, Wi-Fi↔5G switches, and app switching never trigger "disconnected" popups. Interactive actions (push, post, delete, mail, favorites sync) use on-demand <code>wss://ws.ptt.cc/bbs</code> with heartbeat keepalive and silent auto-reconnect that automatically preserves other active logins without kicking desktop sessions offline.</span></p>
+            <p><span lang="zh-TW">不會。滑看板、看文章與即時推文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 都完全無感、絕不彈「已斷線」視窗。推文、發文、刪文、站內信與最愛同步才採純按需連線啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配防風暴冷卻保護與心跳保活，且自動保留其他登入，不會把電腦版踢下線。</span><span lang="en">No. Browsing boards, reading articles, and live push polling run over stateless HTTPS with no fragile BBS long-connection — elevators, Wi-Fi↔5G switches, and app switching never trigger "disconnected" popups. Interactive actions (push, post, delete, mail, favorites sync) use pure on-demand <code>wss://ws.ptt.cc/bbs</code> with anti-storm cooldown protection and heartbeat keepalive, automatically preserving other active logins without kicking desktop sessions offline.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？</span><span lang="en">Are my PTT credentials safe?</span></summary>
@@ -2013,7 +2013,7 @@
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">每次重新打開 App 都要重新輸入帳號密碼嗎？</span><span lang="en">Do I have to type my PTT password every time I open the app?</span></summary>
-            <p><span lang="zh-TW">不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，啟動 App 或回到前景時自動靜默續連，支援完整 2FA 與重複登入提示處理。</span><span lang="en">No. Credentials are stored encrypted locally in Apple Keychain (iOS) or AndroidKeyStore AES-256-GCM (Android), with multi-account storage (preserved on logout) and 1-tap switching — enabling silent auto-login on startup and automatic foreground reconnect with full 2FA support.</span></p>
+            <p><span lang="zh-TW">不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，平時維持待機、互動操作時純按需自動連線並搭配防風暴冷卻保護，支援完整 2FA 與重複登入提示處理。</span><span lang="en">No. Credentials are stored encrypted locally in Apple Keychain (iOS) or AndroidKeyStore AES-256-GCM (Android), with multi-account storage (preserved on logout) and 1-tap switching — staying calmly in standby while reading and connecting strictly on demand with anti-storm cooldown protection and full 2FA support.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？</span><span lang="en">Will updating Android APK via Obtainium wipe my favorites or blacklist?</span></summary>

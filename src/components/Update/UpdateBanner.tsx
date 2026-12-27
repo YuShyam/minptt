@@ -90,8 +90,8 @@ export function UpdateBanner({
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="略過此版本更新"
-            title="略過此版本更新"
+            aria-label="稍後提醒（24 小時後再提示）"
+            title="稍後提醒（24 小時後再提示）"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />

@@ -6,6 +6,10 @@ import type { ArticleSummary, BoardInfo, MailSummary } from '../shared/types';
 import { clearAllBackHandlers } from './lib/backButton';
 
 const appMocks = vi.hoisted(() => ({
+  isNative: false,
+  tryAutoLogin: vi.fn(async () => false),
+  refreshSavedAccounts: vi.fn(async () => ['myuser']),
+  handleAppResume: vi.fn(async () => {}),
   bbsSnapshot: {
     status: 'logged_in' as const,
     statusMessage: '已登入',
@@ -97,7 +101,7 @@ vi.mock('./native/pttNative', async () => {
   const actual = await vi.importActual<typeof import('./native/pttNative')>('./native/pttNative');
   return {
     ...actual,
-    isNativeApp: () => false,
+    isNativeApp: () => appMocks.isNative,
     getNativeDeviceInfo: vi.fn(async () => null),
     openExternalUrl: vi.fn(async () => {}),
     shareArticleNative: vi.fn(async () => 'copied'),
@@ -134,9 +138,9 @@ vi.mock('./bbs/session', () => ({
     deleteMail: vi.fn(async () => {}),
     disconnect: vi.fn(),
     reconnectNow: vi.fn(async () => true),
-    tryAutoLogin: vi.fn(async () => false),
-    refreshSavedAccounts: vi.fn(async () => ['myuser']),
-    handleAppResume: vi.fn(async () => {}),
+    tryAutoLogin: (...args: unknown[]) => appMocks.tryAutoLogin(...(args as [])),
+    refreshSavedAccounts: () => appMocks.refreshSavedAccounts(),
+    handleAppResume: () => appMocks.handleAppResume(),
   },
 }));
 
@@ -264,6 +268,13 @@ async function renderApp() {
 describe('Unified responsive 4-tab App navigation shell', () => {
   beforeEach(() => {
     clearAllBackHandlers();
+    appMocks.isNative = false;
+    appMocks.tryAutoLogin.mockReset();
+    appMocks.tryAutoLogin.mockResolvedValue(false);
+    appMocks.refreshSavedAccounts.mockReset();
+    appMocks.refreshSavedAccounts.mockResolvedValue(['myuser']);
+    appMocks.handleAppResume.mockReset();
+    appMocks.handleAppResume.mockResolvedValue(undefined);
     window.history.replaceState(null, '', '#/_hot');
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
@@ -453,6 +464,33 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     expect(settingsRoot).not.toBeNull();
     expect(container.querySelector('[role="dialog"][aria-label="個人化設定"]')).toBeNull();
 
+    unmount();
+  });
+
+  it('Native cold boot hydrates saved accounts via refreshSavedAccounts() without eagerly calling tryAutoLogin()', async () => {
+    mockViewport(390);
+    appMocks.isNative = true;
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'disconnected' as unknown as 'logged_in',
+      isAuthenticated: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      savedUsername: 'myuser',
+      effectiveUsername: 'myuser',
+    };
+    const { unmount } = await renderApp();
+
+    expect(appMocks.refreshSavedAccounts).toHaveBeenCalledTimes(1);
+    expect(appMocks.tryAutoLogin).not.toHaveBeenCalled();
+
+    // Restore default connected snapshot for any subsequent tests
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'logged_in',
+      isAuthenticated: true,
+      accountState: 'connected',
+    };
     unmount();
   });
 });

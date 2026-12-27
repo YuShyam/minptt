@@ -72,6 +72,8 @@ export interface PushItem {
   ipDatetime: string;
   isOp: boolean;
   media: MediaItem[];
+  /** Author inline reply lines inserted between this push and the next push (PTT 編輯插行回覆). */
+  inlineReplies?: ArticleLine[];
 }
 
 export interface ArticleDetail {

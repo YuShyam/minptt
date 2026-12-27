@@ -39,6 +39,7 @@ import type {
   RichSegment,
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
+import { isPreviewableUrl } from '../../../shared/linkPreview';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -48,7 +49,13 @@ import {
 } from '../../lib/demoMode';
 import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
-import { AutoImage, ImageLightbox, safeHttpUrl, YouTubeCard } from './MediaWidgets';
+import {
+  AutoImage,
+  ImageLightbox,
+  LinkPreviewCard,
+  safeHttpUrl,
+  YouTubeCard,
+} from './MediaWidgets';
 import { renderBoardModeText } from './boardModeCells';
 import {
   isScrolledNearBottom,
@@ -70,6 +77,48 @@ const PUSH_BATCH_STEP = 200;
 const LIVE_REFRESH_INTERVAL_MS = 15_000;
 const BOTTOM_NEAR_THRESHOLD_PX = 48;
 const BOTTOM_FEEDBACK_DURATION_MS = 2500;
+const MAX_LINK_PREVIEWS_PER_ARTICLE = 10;
+
+export function collectArticleLinkPreviews(
+  lines: ArticleLine[],
+  articleUrl?: string,
+  autoLoadImages = true,
+): Map<number, string[]> {
+  const map = new Map<number, string[]>();
+  if (!autoLoadImages) return map;
+
+  const seen = new Set<string>();
+  const trimmedArticleUrl = articleUrl?.trim() ?? '';
+  const safeArticleUrl = safeHttpUrl(trimmedArticleUrl);
+  let total = 0;
+
+  for (let idx = 0; idx < lines.length && total < MAX_LINK_PREVIEWS_PER_ARTICLE; idx++) {
+    const line = lines[idx];
+    if (line.isMeta || line.isSignature || line.isQuote) continue;
+    const lineUrls: string[] = [];
+    for (const seg of line.segments) {
+      if (total >= MAX_LINK_PREVIEWS_PER_ARTICLE) break;
+      if (seg.type !== 'link') continue;
+      const rawUrl = seg.url.trim();
+      if (!rawUrl) continue;
+      const safeUrl = safeHttpUrl(rawUrl);
+      if (!safeUrl) continue;
+      if (rawUrl === trimmedArticleUrl || (safeArticleUrl && safeUrl === safeArticleUrl)) {
+        continue;
+      }
+      if (!isPreviewableUrl(rawUrl)) continue;
+      if (seen.has(safeUrl)) continue;
+      seen.add(safeUrl);
+      lineUrls.push(rawUrl);
+      total++;
+    }
+    if (lineUrls.length > 0) {
+      map.set(idx, lineUrls);
+    }
+  }
+
+  return map;
+}
 
 export interface OptimisticPushEntry {
   id: string;
@@ -365,6 +414,7 @@ function renderBoardModeSegments(
 
 interface ArticleBodyProps {
   lines: ArticleLine[];
+  articleUrl?: string;
   truncatedWarning?: string;
   hasAnsiArt?: boolean;
   boardMode: boolean;
@@ -378,6 +428,7 @@ interface ArticleBodyProps {
 
 const ArticleBody = React.memo(function ArticleBody({
   lines,
+  articleUrl,
   truncatedWarning,
   hasAnsiArt,
   boardMode,
@@ -400,6 +451,14 @@ const ArticleBody = React.memo(function ArticleBody({
       </div>
     ));
   }, [boardMode, lines, onOpenLightbox]);
+
+  const previewUrlsByLine = useMemo(
+    () =>
+      boardMode
+        ? new Map<number, string[]>()
+        : collectArticleLinkPreviews(lines, articleUrl, autoLoadImages),
+    [lines, articleUrl, autoLoadImages, boardMode],
+  );
 
   if (boardMode) {
     return (
@@ -515,6 +574,23 @@ const ArticleBody = React.memo(function ArticleBody({
               >
                 {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
               </div>
+            );
+          }
+          const linePreviews = previewUrlsByLine.get(idx);
+          if (linePreviews && linePreviews.length > 0) {
+            return (
+              <React.Fragment key={idx}>
+                <div className="min-h-[1.3em]">
+                  {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
+                </div>
+                {linePreviews.map((previewUrl) => (
+                  <LinkPreviewCard
+                    key={previewUrl}
+                    url={previewUrl}
+                    autoLoad={autoLoadImages}
+                  />
+                ))}
+              </React.Fragment>
             );
           }
           return (
@@ -648,6 +724,29 @@ const PushRow = React.memo(function PushRow({
             </div>
           </div>
         </div>
+
+        {p.inlineReplies && p.inlineReplies.length > 0 && (
+          <div
+            data-testid={`inline-reply-${p.floor}`}
+            className="ml-2 mt-2 rounded-r-lg border-l-2 border-[var(--accent)]/60 bg-[var(--accent)]/5 px-3 py-2"
+          >
+            <div className="mb-1 text-xs font-semibold text-[var(--accent-strong)]">
+              原 PO 回覆
+            </div>
+            <div className="space-y-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
+              {p.inlineReplies.map((line, lineIdx) => {
+                if (line.segments.length === 0) {
+                  return <div key={lineIdx} className="h-2.5" />;
+                }
+                return (
+                  <div key={lineIdx} className="min-h-[1.25em]">
+                    {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox, true)}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </React.Fragment>
   );
@@ -963,8 +1062,8 @@ const QuickPushBar = React.memo(function QuickPushBar({
                         ? '自動重連中，可先輸入推文…'
                         : accountState === 'offline_ready'
                           ? displayUser
-                            ? `以 ${displayUser} 推文（送出時自動重連）…`
-                            : '輸入推文（送出時自動重連）…'
+                            ? `以 ${displayUser} 推文...`
+                            : '輸入推文...'
                           : '輸入推文...'
                   }
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pr-14 pl-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
@@ -1602,8 +1701,15 @@ export function ArticleReader({
         hidden++;
         return false;
       }
-      if (filterUserId && p.userId !== filterUserId) return false;
-      if (pushFilter === 'op') return p.isOp;
+      if (filterUserId) {
+        const matchesUser = p.userId === filterUserId;
+        const matchesOpInlineReply =
+          Boolean(article.authorId) &&
+          filterUserId.toLowerCase() === article.authorId.toLowerCase() &&
+          Boolean(p.inlineReplies?.length);
+        if (!matchesUser && !matchesOpInlineReply) return false;
+      }
+      if (pushFilter === 'op') return p.isOp || Boolean(p.inlineReplies?.length);
       if (pushFilter === 'push') return p.tag === '推';
       if (pushFilter === 'boo') return p.tag === '噓';
       if (pushFilter === 'media') return p.media.length > 0;
@@ -1635,7 +1741,7 @@ export function ArticleReader({
   );
 
   const opPushCount = useMemo(
-    () => mergedPushes.filter((p) => p.isOp).length,
+    () => mergedPushes.filter((p) => p.isOp || Boolean(p.inlineReplies?.length)).length,
     [mergedPushes],
   );
 
@@ -2275,6 +2381,7 @@ export function ArticleReader({
               {/* Memoized Article Body (Modern Reader / 80-col ANSI Board Mode) */}
               <ArticleBody
                 lines={article.lines}
+                articleUrl={article.url}
                 truncatedWarning={article.truncatedWarning}
                 hasAnsiArt={article.hasAnsiArt}
                 boardMode={boardMode}
@@ -2449,7 +2556,9 @@ export function ArticleReader({
                     <>
                       {renderedPushes.map((p, idx) => {
                         const prev = idx > 0 ? renderedPushes[idx - 1] : null;
-                        const sameAsPrev = Boolean(prev && prev.userId === p.userId);
+                        const sameAsPrev = Boolean(
+                          prev && prev.userId === p.userId && !(prev.inlineReplies?.length),
+                        );
                         const isNew = newPushCount > 0 && p.floor > baselineFloor;
                         const isFirstNew =
                           isNew &&

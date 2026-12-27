@@ -82,6 +82,8 @@ export interface BbsSnapshot {
   statusMessage: string;
   lastError: string | null;
   hasSavedCredentials: boolean;
+  /** Epoch ms until which automatic background logins are blocked by DDoS cooldown or anti-storm guard */
+  autoLoginBlockedUntil?: number | null;
   version: number;
 }
 
@@ -137,9 +139,14 @@ const SAVED_USER_STORAGE_KEY = 'minptt_bbs_saved_user';
 const SAVED_ACCOUNTS_STORAGE_KEY = 'minptt_bbs_saved_accounts';
 const LEGACY_LOGIN_COOLDOWN_STORAGE_KEY = 'minptt_bbs_login_cooldown';
 const LOGIN_COOLDOWN_STORAGE_KEY = 'minptt_bbs_login_cooldown_v2';
+export const AUTO_LOGIN_GUARD_STORAGE_KEY = 'minptt_bbs_autologin_guard_v1';
+export const AUTO_LOGIN_MIN_INTERVAL_MS = 3 * 60 * 1000;
+export const AUTO_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+export const AUTO_LOGIN_MAX_PER_WINDOW = 3;
+export const AUTO_LOGIN_FAILURE_BACKOFF_MS = [30_000, 120_000, 300_000, 900_000] as const;
+const STANDBY_STATUS_MESSAGE = '待命中 · 操作時自動連線';
 const MAX_SAVED_ACCOUNTS = 20;
 const KEEPALIVE_INTERVAL_MS = 120_000;
-const SILENT_AUTOLOGIN_BACKOFF_MS = 15_000;
 const DDOS_HARD_GUARD_MS = 60_000;
 const MAX_PERSISTED_COOLDOWN_MS = 60 * 60_000;
 
@@ -148,6 +155,80 @@ interface LoginBlockState {
   hardGuardUntil: number;
   reason: string;
   kind: PttLoginBlockInfo['kind'];
+}
+
+export interface AutoLoginGuardEntry {
+  /** Epoch ms timestamps of recent login attempts inside AUTO_LOGIN_WINDOW_MS */
+  attemptTimestamps: number[];
+  /** Epoch ms of the most recent successful automatic/background login */
+  lastAutoAttemptAt: number;
+  /** Consecutive failed login attempts; resets to 0 on successful authentication */
+  consecutiveFailures: number;
+  /** Epoch ms until which automatic logins are blocked by exponential failure backoff */
+  backoffUntil: number;
+}
+
+export type AutoLoginBlockReason =
+  | 'ddos_cooldown'
+  | 'failure_backoff'
+  | 'min_interval'
+  | 'window_cap';
+
+export interface AutoLoginGuardCheck {
+  allowed: boolean;
+  blockedUntil: number;
+  reason: AutoLoginBlockReason | null;
+}
+
+const MAX_FAILURE_BACKOFF_MS =
+  AUTO_LOGIN_FAILURE_BACKOFF_MS[AUTO_LOGIN_FAILURE_BACKOFF_MS.length - 1];
+
+export function evaluateAutoLoginGuard(
+  entry: AutoLoginGuardEntry | null | undefined,
+  now = Date.now(),
+): AutoLoginGuardCheck {
+  if (!entry) {
+    return { allowed: true, blockedUntil: 0, reason: null };
+  }
+
+  const recentAttempts = entry.attemptTimestamps
+    .filter((ts) => Number.isFinite(ts) && ts <= now && now - ts < AUTO_LOGIN_WINDOW_MS)
+    .sort((a, b) => a - b);
+
+  const backoffBlockedUntil =
+    Number.isFinite(entry.backoffUntil) && entry.backoffUntil > now ? entry.backoffUntil : 0;
+
+  const minIntervalBlockedUntil =
+    Number.isFinite(entry.lastAutoAttemptAt) &&
+    entry.lastAutoAttemptAt > 0 &&
+    entry.lastAutoAttemptAt <= now &&
+    now - entry.lastAutoAttemptAt < AUTO_LOGIN_MIN_INTERVAL_MS
+      ? entry.lastAutoAttemptAt + AUTO_LOGIN_MIN_INTERVAL_MS
+      : 0;
+
+  const windowBlockedUntil =
+    recentAttempts.length >= AUTO_LOGIN_MAX_PER_WINDOW
+      ? recentAttempts[recentAttempts.length - AUTO_LOGIN_MAX_PER_WINDOW] + AUTO_LOGIN_WINDOW_MS
+      : 0;
+
+  let blockedUntil = 0;
+  let reason: AutoLoginBlockReason | null = null;
+  if (backoffBlockedUntil > blockedUntil) {
+    blockedUntil = backoffBlockedUntil;
+    reason = 'failure_backoff';
+  }
+  if (minIntervalBlockedUntil > blockedUntil) {
+    blockedUntil = minIntervalBlockedUntil;
+    reason = 'min_interval';
+  }
+  if (windowBlockedUntil > blockedUntil) {
+    blockedUntil = windowBlockedUntil;
+    reason = 'window_cap';
+  }
+
+  return blockedUntil > now
+    ? { allowed: false, blockedUntil, reason }
+    : { allowed: true, blockedUntil: 0, reason: null };
 }
 
 export class PttBbsSession {
@@ -169,7 +250,7 @@ export class PttBbsSession {
   private hasSavedCredentials = false;
   private autoLoginSuppressed = false;
   private autoLoginSilent = true;
-  private silentAutoLoginCooldowns = new Map<string, number>();
+  private autoLoginGuards = new Map<string, AutoLoginGuardEntry>();
   private loginBlocks = new Map<string, LoginBlockState>();
   private authEpoch = 0;
   private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
@@ -210,7 +291,7 @@ export class PttBbsSession {
       if (hydrated) {
         this.savedUsername = hydrated;
         this.hasSavedCredentials = true;
-        this.statusMessage = '已離線，操作時將自動重連';
+        this.statusMessage = STANDBY_STATUS_MESSAGE;
         if (!hydratedAccounts.some((u) => this.isSameUser(u, hydrated))) {
           this.savedAccounts = [hydrated, ...hydratedAccounts].slice(0, MAX_SAVED_ACCOUNTS);
         } else {
@@ -220,6 +301,7 @@ export class PttBbsSession {
         this.savedAccounts = hydratedAccounts;
       }
       this.hydratePersistedLoginCooldown();
+      this.hydratePersistedAutoLoginGuard();
     }
   }
 
@@ -321,6 +403,254 @@ export class PttBbsSession {
     }
   }
 
+  private hydratePersistedAutoLoginGuard(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const raw = window.localStorage.getItem(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        window.localStorage.removeItem(AUTO_LOGIN_GUARD_STORAGE_KEY);
+        return;
+      }
+
+      const now = Date.now();
+      let dirty = false;
+      for (const [rawKey, rawEntry] of Object.entries(parsed as Record<string, unknown>)) {
+        const userKey = this.normalizeUserKey(rawKey);
+        if (!userKey || !rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          dirty = true;
+          continue;
+        }
+        const rec = rawEntry as Partial<AutoLoginGuardEntry>;
+        const rawAttempts = Array.isArray(rec.attemptTimestamps) ? rec.attemptTimestamps : [];
+        const attemptTimestamps = rawAttempts
+          .filter(
+            (ts): ts is number =>
+              typeof ts === 'number' &&
+              Number.isFinite(ts) &&
+              ts <= now &&
+              now - ts < AUTO_LOGIN_WINDOW_MS,
+          )
+          .sort((a, b) => a - b)
+          .slice(-Math.max(AUTO_LOGIN_MAX_PER_WINDOW + 4, 10));
+
+        const lastAutoAttemptAt =
+          typeof rec.lastAutoAttemptAt === 'number' &&
+          Number.isFinite(rec.lastAutoAttemptAt) &&
+          rec.lastAutoAttemptAt > 0 &&
+          rec.lastAutoAttemptAt <= now &&
+          now - rec.lastAutoAttemptAt < AUTO_LOGIN_MIN_INTERVAL_MS
+            ? rec.lastAutoAttemptAt
+            : 0;
+
+        const consecutiveFailures =
+          typeof rec.consecutiveFailures === 'number' &&
+          Number.isFinite(rec.consecutiveFailures) &&
+          rec.consecutiveFailures > 0
+            ? Math.min(Math.floor(rec.consecutiveFailures), AUTO_LOGIN_FAILURE_BACKOFF_MS.length)
+            : 0;
+
+        const backoffUntil =
+          typeof rec.backoffUntil === 'number' &&
+          Number.isFinite(rec.backoffUntil) &&
+          rec.backoffUntil > now
+            ? Math.min(rec.backoffUntil, now + MAX_FAILURE_BACKOFF_MS)
+            : 0;
+
+        if (
+          attemptTimestamps.length === 0 &&
+          lastAutoAttemptAt === 0 &&
+          consecutiveFailures === 0 &&
+          backoffUntil === 0
+        ) {
+          dirty = true;
+          continue;
+        }
+
+        this.autoLoginGuards.set(userKey, {
+          attemptTimestamps,
+          lastAutoAttemptAt,
+          consecutiveFailures,
+          backoffUntil,
+        });
+        if (
+          userKey !== rawKey ||
+          attemptTimestamps.length !== rawAttempts.length ||
+          lastAutoAttemptAt !== (rec.lastAutoAttemptAt ?? 0) ||
+          consecutiveFailures !== (rec.consecutiveFailures ?? 0) ||
+          backoffUntil !== (rec.backoffUntil ?? 0)
+        ) {
+          dirty = true;
+        }
+      }
+
+      if (this.autoLoginGuards.size === 0) {
+        window.localStorage.removeItem(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      } else if (dirty) {
+        this.persistAutoLoginGuards();
+      }
+    } catch {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(AUTO_LOGIN_GUARD_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  private persistAutoLoginGuards(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const now = Date.now();
+      const persisted: Record<string, AutoLoginGuardEntry> = {};
+      for (const [userKey, entry] of this.autoLoginGuards.entries()) {
+        const recentAttempts = entry.attemptTimestamps
+          .filter((ts) => Number.isFinite(ts) && ts <= now && now - ts < AUTO_LOGIN_WINDOW_MS)
+          .sort((a, b) => a - b)
+          .slice(-Math.max(AUTO_LOGIN_MAX_PER_WINDOW + 4, 10));
+        const lastAutoAttemptAt =
+          entry.lastAutoAttemptAt > 0 &&
+          entry.lastAutoAttemptAt <= now &&
+          now - entry.lastAutoAttemptAt < AUTO_LOGIN_MIN_INTERVAL_MS
+            ? entry.lastAutoAttemptAt
+            : 0;
+        const backoffUntil = entry.backoffUntil > now ? entry.backoffUntil : 0;
+        const consecutiveFailures = Math.max(0, Math.floor(entry.consecutiveFailures));
+
+        if (
+          recentAttempts.length === 0 &&
+          lastAutoAttemptAt === 0 &&
+          consecutiveFailures === 0 &&
+          backoffUntil === 0
+        ) {
+          this.autoLoginGuards.delete(userKey);
+          continue;
+        }
+        const normalized: AutoLoginGuardEntry = {
+          attemptTimestamps: recentAttempts,
+          lastAutoAttemptAt,
+          consecutiveFailures,
+          backoffUntil,
+        };
+        this.autoLoginGuards.set(userKey, normalized);
+        persisted[userKey] = normalized;
+      }
+      if (Object.keys(persisted).length > 0) {
+        window.localStorage.setItem(AUTO_LOGIN_GUARD_STORAGE_KEY, JSON.stringify(persisted));
+      } else {
+        window.localStorage.removeItem(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private getOrCreateAutoLoginGuard(userKey: string): AutoLoginGuardEntry {
+    let entry = this.autoLoginGuards.get(userKey);
+    if (!entry) {
+      entry = {
+        attemptTimestamps: [],
+        lastAutoAttemptAt: 0,
+        consecutiveFailures: 0,
+        backoffUntil: 0,
+      };
+      this.autoLoginGuards.set(userKey, entry);
+    }
+    return entry;
+  }
+
+  private recordLoginAttempt(targetUsername: string | null | undefined, now = Date.now()): void {
+    const userKey = this.normalizeUserKey(targetUsername);
+    if (!userKey) return;
+    const entry = this.getOrCreateAutoLoginGuard(userKey);
+    const pruned = entry.attemptTimestamps.filter(
+      (ts) => Number.isFinite(ts) && ts <= now && now - ts < AUTO_LOGIN_WINDOW_MS,
+    );
+    pruned.push(now);
+    entry.attemptTimestamps = pruned.slice(-Math.max(AUTO_LOGIN_MAX_PER_WINDOW + 4, 10));
+    this.persistAutoLoginGuards();
+  }
+
+  private recordLoginSuccess(
+    targetUsername: string | null | undefined,
+    isSilentAutoLogin: boolean,
+    now = Date.now(),
+  ): void {
+    const userKey = this.normalizeUserKey(targetUsername);
+    if (!userKey) return;
+    const entry = this.getOrCreateAutoLoginGuard(userKey);
+    entry.consecutiveFailures = 0;
+    entry.backoffUntil = 0;
+    if (isSilentAutoLogin) {
+      entry.lastAutoAttemptAt = now;
+    }
+    this.persistAutoLoginGuards();
+  }
+
+  private recordLoginFailure(targetUsername: string | null | undefined, now = Date.now()): void {
+    const userKey = this.normalizeUserKey(targetUsername);
+    if (!userKey) return;
+    const entry = this.getOrCreateAutoLoginGuard(userKey);
+    const nextFailures = Math.min(
+      entry.consecutiveFailures + 1,
+      AUTO_LOGIN_FAILURE_BACKOFF_MS.length,
+    );
+    const backoffMs =
+      AUTO_LOGIN_FAILURE_BACKOFF_MS[
+        Math.min(nextFailures - 1, AUTO_LOGIN_FAILURE_BACKOFF_MS.length - 1)
+      ];
+    entry.consecutiveFailures = nextFailures;
+    entry.backoffUntil = Math.max(entry.backoffUntil, now + backoffMs);
+    this.persistAutoLoginGuards();
+  }
+
+  private clearAutoLoginGuard(targetUsername?: string | null): void {
+    if (targetUsername === undefined) {
+      if (this.autoLoginGuards.size > 0) {
+        this.autoLoginGuards.clear();
+        this.persistAutoLoginGuards();
+      }
+      return;
+    }
+    const userKey = this.normalizeUserKey(targetUsername);
+    if (!userKey) return;
+    if (this.autoLoginGuards.delete(userKey)) {
+      this.persistAutoLoginGuards();
+    }
+  }
+
+  getAutoLoginGuardState(username?: string | null): AutoLoginGuardEntry {
+    const userKey = this.normalizeUserKey(username !== undefined ? username : this.getEffectiveUser());
+    const entry = userKey ? this.autoLoginGuards.get(userKey) : undefined;
+    if (!entry) {
+      return {
+        attemptTimestamps: [],
+        lastAutoAttemptAt: 0,
+        consecutiveFailures: 0,
+        backoffUntil: 0,
+      };
+    }
+    return {
+      attemptTimestamps: [...entry.attemptTimestamps],
+      lastAutoAttemptAt: entry.lastAutoAttemptAt,
+      consecutiveFailures: entry.consecutiveFailures,
+      backoffUntil: entry.backoffUntil,
+    };
+  }
+
+  getAutoLoginBlockedUntil(username?: string | null, now = Date.now()): number | null {
+    const target = username !== undefined ? username : this.getEffectiveUser();
+    const userKey = this.normalizeUserKey(target);
+    if (!userKey) return null;
+    const block = this.getActiveLoginBlock(userKey, now);
+    const guardCheck = evaluateAutoLoginGuard(this.autoLoginGuards.get(userKey), now);
+    const until = Math.max(block?.until ?? 0, guardCheck.blockedUntil);
+    return until > now ? until : null;
+  }
+
   private getActiveLoginBlock(
     targetUsername: string | null | undefined,
     now = Date.now(),
@@ -335,12 +665,6 @@ export class PttBbsSession {
       return null;
     }
     return block;
-  }
-
-  private getSilentAutoLoginCooldownUntil(targetUsername: string | null | undefined): number {
-    const userKey = this.normalizeUserKey(targetUsername);
-    if (!userKey) return 0;
-    return this.silentAutoLoginCooldowns.get(userKey) ?? 0;
   }
 
   private recordLoginBlockCooldown(
@@ -365,10 +689,6 @@ export class PttBbsSession {
       reason: block.message,
       kind: block.kind,
     });
-    this.silentAutoLoginCooldowns.set(
-      userKey,
-      Math.max(this.silentAutoLoginCooldowns.get(userKey) ?? 0, nextUntil),
-    );
     if (block.kind === 'ddos_bot') {
       this.persistLoginCooldowns();
     }
@@ -377,14 +697,12 @@ export class PttBbsSession {
   private clearLoginCooldown(targetUsername?: string | null): void {
     if (targetUsername === undefined) {
       this.loginBlocks.clear();
-      this.silentAutoLoginCooldowns.clear();
       this.persistLoginCooldowns();
       return;
     }
     const userKey = this.normalizeUserKey(targetUsername);
     if (!userKey) return;
     const hadBlock = this.loginBlocks.delete(userKey);
-    this.silentAutoLoginCooldowns.delete(userKey);
     if (hadBlock) {
       this.persistLoginCooldowns();
     }
@@ -510,9 +828,10 @@ export class PttBbsSession {
     const exposedStatusMessage =
       hasForeignError && this.status === 'error'
         ? this.hasSavedCredentials
-          ? '已離線，操作時將自動重連'
+          ? STANDBY_STATUS_MESSAGE
           : '尚未連線至 PTT'
         : this.statusMessage;
+    const autoLoginBlockedUntil = this.getAutoLoginBlockedUntil(effectiveUsername);
     const snap: BbsSnapshot = {
       status: this.status,
       isAuthenticated: this.authenticated,
@@ -526,6 +845,7 @@ export class PttBbsSession {
       statusMessage: exposedStatusMessage,
       lastError: exposedLastError,
       hasSavedCredentials: this.hasSavedCredentials,
+      autoLoginBlockedUntil,
       version: this.version,
     };
     this.cachedSnapshot = snap;
@@ -792,7 +1112,7 @@ export class PttBbsSession {
           this.hasSavedCredentials = true;
           this.persistSavedUsername(activeUser);
           if (this.status === 'disconnected') {
-            this.statusMessage = '已離線，操作時將自動重連';
+            this.statusMessage = STANDBY_STATUS_MESSAGE;
           }
           changed = true;
         }
@@ -896,6 +1216,7 @@ export class PttBbsSession {
     }
     const removed = this.removeSavedAccountLocal(cleanId);
     this.clearLoginCooldown(cleanId);
+    this.clearAutoLoginGuard(cleanId);
 
     if (matchesActive) {
       const versionBefore = this.version;
@@ -920,8 +1241,13 @@ export class PttBbsSession {
   }
 
   /**
-   * Check OS Keychain / Android Keystore for saved credentials and silently auto-login
-   * when the app launches or returns from background.
+   * Check OS Keychain / Android Keystore for saved credentials and connect.
+   * - When `silent === true` (automatic/background path): strictly enforces PTT DDoS cooldown
+   *   plus the 3-layer persisted anti-storm guard (3m min interval, 15m/3x sliding window,
+   *   and exponential failure backoff) and stays calmly in standby if throttled.
+   * - When `silent === false` (explicit interactive action such as push/post/mail/reconnectNow):
+   *   still strictly obeys PTT DDoS lockout cooldown (`minptt_bbs_login_cooldown_v2`),
+   *   while connecting on demand without being blocked by the 3m background interval.
    */
   async tryAutoLogin(silent = true): Promise<boolean> {
     if (!isNativeApp() || this.autoLoginSuppressed) return false;
@@ -936,17 +1262,19 @@ export class PttBbsSession {
     const now = Date.now();
     const expectedUser = this.savedUsername || this.username;
     const expectedBlock = this.getActiveLoginBlock(expectedUser, now);
-    const expectedSilentUntil = this.getSilentAutoLoginCooldownUntil(expectedUser);
+    const expectedGuard = evaluateAutoLoginGuard(
+      expectedUser ? this.autoLoginGuards.get(this.normalizeUserKey(expectedUser) ?? '') : undefined,
+      now,
+    );
     if (expectedBlock && expectedBlock.kind === 'ddos_bot') {
       const reason =
         expectedBlock.reason ||
         'PTT 防護系統偵測到頻繁連線而暫停登入，已暫停自動重連以避免延長限制，請稍後再試';
       void this.syncSavedAccountsFromNative();
-      if (silent || now < expectedBlock.hardGuardUntil) {
-        this.setStatus('error', 'PTT 暫時限制連線', reason, expectedUser);
-        return false;
-      }
-    } else if (silent && (expectedBlock !== null || now < expectedSilentUntil)) {
+      this.setStatus('error', 'PTT 暫時限制連線', reason, expectedUser);
+      return false;
+    }
+    if (silent && (expectedBlock !== null || !expectedGuard.allowed)) {
       void this.syncSavedAccountsFromNative();
       return false;
     }
@@ -954,6 +1282,7 @@ export class PttBbsSession {
     const epoch = ++this.authEpoch;
     this.autoLoginSilent = silent;
     let attemptedUser: string | null = expectedUser;
+    let loginInvoked = false;
     let currentPromise!: Promise<boolean>;
     currentPromise = (async () => {
       try {
@@ -981,12 +1310,11 @@ export class PttBbsSession {
         attemptedUser = savedUser;
         const nowAfterLoad = Date.now();
         const savedBlock = this.getActiveLoginBlock(savedUser, nowAfterLoad);
-        const savedSilentUntil = this.getSilentAutoLoginCooldownUntil(savedUser);
-        if (
-          savedBlock &&
-          savedBlock.kind === 'ddos_bot' &&
-          (this.autoLoginSilent || nowAfterLoad < savedBlock.hardGuardUntil)
-        ) {
+        const savedGuard = evaluateAutoLoginGuard(
+          this.autoLoginGuards.get(this.normalizeUserKey(savedUser) ?? ''),
+          nowAfterLoad,
+        );
+        if (savedBlock && savedBlock.kind === 'ddos_bot') {
           const reason =
             savedBlock.reason ||
             'PTT 防護系統偵測到頻繁連線而暫停登入，已暫停自動重連以避免延長限制，請稍後再試';
@@ -995,9 +1323,13 @@ export class PttBbsSession {
           this.setStatus('error', 'PTT 暫時限制連線', reason, savedUser);
           return false;
         }
-        if (this.autoLoginSilent && (savedBlock !== null || nowAfterLoad < savedSilentUntil)) {
+        if (this.autoLoginSilent && (savedBlock !== null || !savedGuard.allowed)) {
           this.hasSavedCredentials = true;
           this.persistSavedUsername(savedUser);
+          if (this.status === 'disconnected' && this.statusMessage !== STANDBY_STATUS_MESSAGE) {
+            this.statusMessage = STANDBY_STATUS_MESSAGE;
+            this.emit();
+          }
           return false;
         }
 
@@ -1016,10 +1348,12 @@ export class PttBbsSession {
           this.emit();
         }
 
+        loginInvoked = true;
         await this.login(savedUser, savedPass, {
           remember: true,
           autoKeepDuplicate: true,
           isAutoLogin: true,
+          isSilentAutoLogin: this.autoLoginSilent,
         });
         return this.authenticated;
       } catch (err) {
@@ -1027,17 +1361,10 @@ export class PttBbsSession {
           return false;
         }
         const errorUser = attemptedUser ?? this.savedUsername ?? this.username;
+        if (!loginInvoked && errorUser) {
+          this.recordLoginFailure(errorUser);
+        }
         if (this.autoLoginSilent) {
-          const userKey = this.normalizeUserKey(errorUser);
-          if (userKey) {
-            this.silentAutoLoginCooldowns.set(
-              userKey,
-              Math.max(
-                this.silentAutoLoginCooldowns.get(userKey) ?? 0,
-                Date.now() + SILENT_AUTOLOGIN_BACKOFF_MS,
-              ),
-            );
-          }
           const activeBlock = this.getActiveLoginBlock(errorUser);
           const preserveDdosError = activeBlock?.kind === 'ddos_bot';
           if (
@@ -1046,7 +1373,7 @@ export class PttBbsSession {
           ) {
             this.setStatus(
               'disconnected',
-              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
+              this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '尚未連線至 PTT',
             );
           }
         } else if (this.status !== 'error') {
@@ -1085,16 +1412,15 @@ export class PttBbsSession {
   }
 
   /**
-   * Called when mobile app returns to foreground; quietly restores dropped WebSocket sessions.
+   * Called when the app returns to foreground.
+   * Keepalive-only: sends a lightweight TELNET_NOP liveness probe ONLY when an
+   * authenticated WebSocket is already open. Never opens a new BBS WebSocket or
+   * calls tryAutoLogin() on a closed/disconnected socket so frequent app switching
+   * (e.g. LINE <-> MinPtt) produces zero BBS logins.
    */
   async handleAppResume(): Promise<void> {
-    if (!isNativeApp() || this.autoLoginSuppressed) return;
     if (this.authenticated && this.isTransportOpen()) {
       this.sendBytes(TELNET_NOP);
-      return;
-    }
-    if (this.hasSavedCredentials || this.savedUsername || this.username) {
-      await this.tryAutoLogin(true);
     }
   }
 
@@ -1362,7 +1688,7 @@ export class PttBbsSession {
           } else {
             this.setStatus(
               'disconnected',
-              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '連線中斷，將於操作時自動重連',
+              this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '連線中斷，將於操作時自動重連',
             );
           }
           this.abortWaiters(msg);
@@ -1383,7 +1709,7 @@ export class PttBbsSession {
           } else if (this.status !== 'error') {
             this.setStatus(
               'disconnected',
-              this.hasSavedCredentials ? '已離線，操作時將自動重連' : '已中斷與 PTT 的連線',
+              this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '已中斷與 PTT 的連線',
             );
           }
           this.abortWaiters('與 PTT 的連線已中斷');
@@ -1478,6 +1804,7 @@ export class PttBbsSession {
     if (clearSavedCredentials) {
       this.persistSavedAccounts([]);
       this.clearLoginCooldown();
+      this.clearAutoLoginGuard();
       if (isNativeApp()) {
         PttNative.clearCredentials().catch(() => {});
       }
@@ -1511,7 +1838,7 @@ export class PttBbsSession {
         if (this.status !== 'error') {
           this.setStatus(
             'disconnected',
-            this.hasSavedCredentials ? '已離線，操作時將自動重連' : '連線中斷，將於操作時自動重連',
+            this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '連線中斷，將於操作時自動重連',
           );
         }
         this.abortWaiters(msg);
@@ -1639,7 +1966,12 @@ export class PttBbsSession {
   async login(
     username: string,
     password: string,
-    opts: { remember?: boolean; autoKeepDuplicate?: boolean; isAutoLogin?: boolean } = {},
+    opts: {
+      remember?: boolean;
+      autoKeepDuplicate?: boolean;
+      isAutoLogin?: boolean;
+      isSilentAutoLogin?: boolean;
+    } = {},
   ): Promise<void> {
     const cleanId = username.trim().replace(/,$/, '');
     const action = opts.isAutoLogin ? 'auto_login' : 'login';
@@ -1660,6 +1992,9 @@ export class PttBbsSession {
     this.pendingRememberCreds = isNativeApp()
       ? { username: cleanId, password, remember }
       : null;
+
+    let accountRemovedByCredsRejection = false;
+    this.recordLoginAttempt(cleanId);
 
     try {
       await this.connect({ forceReconnect: true, expectedEpoch: epoch, targetUsername: cleanId });
@@ -1713,7 +2048,9 @@ export class PttBbsSession {
       this.assertAuthEpoch(epoch);
 
       if (afterUser.includes('無此帳號')) {
+        accountRemovedByCredsRejection = true;
         this.pendingRememberCreds = null;
+        this.clearAutoLoginGuard(cleanId);
         if (opts.isAutoLogin) {
           if (this.isSameUser(this.savedUsername, cleanId)) {
             this.hasSavedCredentials = false;
@@ -1768,7 +2105,9 @@ export class PttBbsSession {
       }
 
       if (this.authenticated) {
+        this.recordLoginSuccess(cleanId, Boolean(opts.isSilentAutoLogin));
         await this.finalizeSavedCredentials(epoch);
+        this.emit();
         void trackBbsAction(action, 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction(action, 'error', 'needs_2fa');
@@ -1776,6 +2115,10 @@ export class PttBbsSession {
     } catch (err) {
       if (epoch === this.authEpoch) {
         this.pendingRememberCreds = null;
+        const isWrongPassword = err instanceof Error && err.message === '密碼不對';
+        if (!accountRemovedByCredsRejection && !isWrongPassword) {
+          this.recordLoginFailure(cleanId);
+        }
         if (!this.isolateForeignLoginFailure(cleanId)) {
           this.failIfStillLoggingIn(err, '登入失敗，請稍後重試', cleanId);
         }
@@ -1800,7 +2143,7 @@ export class PttBbsSession {
     if (this.isTransportOpen()) {
       this.teardownTransportOnly();
     }
-    this.setStatus('disconnected', '已離線，操作時將自動重連');
+    this.setStatus('disconnected', STANDBY_STATUS_MESSAGE);
     return true;
   }
 
@@ -1833,12 +2176,15 @@ export class PttBbsSession {
       });
       this.assertAuthEpoch(epoch);
       if (this.authenticated) {
+        this.recordLoginSuccess(attemptingUser, false);
         await this.finalizeSavedCredentials(epoch);
+        this.emit();
         void trackBbsAction('login', 'ok');
       }
     } catch (err) {
       if (epoch === this.authEpoch) {
         this.pendingRememberCreds = null;
+        this.recordLoginFailure(attemptingUser);
         if (!this.isolateForeignLoginFailure(attemptingUser)) {
           this.failIfStillLoggingIn(err, '處理重複登入失敗，請稍後重試', attemptingUser);
         }
@@ -1871,7 +2217,9 @@ export class PttBbsSession {
       });
       this.assertAuthEpoch(epoch);
       if (this.authenticated) {
+        this.recordLoginSuccess(attemptingUser, false);
         await this.finalizeSavedCredentials(epoch);
+        this.emit();
         void trackBbsAction('login', 'ok');
       } else if (this.status === 'needs_2fa') {
         void trackBbsAction('login', 'error', 'needs_2fa');
@@ -1879,6 +2227,7 @@ export class PttBbsSession {
     } catch (err) {
       if (epoch === this.authEpoch) {
         this.pendingRememberCreds = null;
+        this.recordLoginFailure(attemptingUser);
         if (!this.isolateForeignLoginFailure(attemptingUser)) {
           this.failIfStillLoggingIn(err, '兩步驟驗證失敗，請稍後重試', attemptingUser);
         }
@@ -2004,6 +2353,7 @@ export class PttBbsSession {
         if (failingUser) {
           this.removeSavedAccountLocal(failingUser);
           this.clearLoginCooldown(failingUser);
+          this.clearAutoLoginGuard(failingUser);
           if (this.isSameUser(this.savedUsername, failingUser) || !this.savedUsername) {
             this.hasSavedCredentials = false;
             this.persistSavedUsername(null);
@@ -2015,6 +2365,7 @@ export class PttBbsSession {
           this.hasSavedCredentials = false;
           this.persistSavedUsername(null);
           this.clearLoginCooldown();
+          this.clearAutoLoginGuard();
           if (isNativeApp()) {
             PttNative.clearCredentials().catch(() => {});
           }

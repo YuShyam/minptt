@@ -1342,10 +1342,10 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(getCard().textContent).toContain('登出');
     expect(getCard().textContent).not.toContain('尚未登入 PTT');
 
-    // 3. offline_ready -> shows username + 已離線 + 立即重連 button calling reconnectNow()
+    // 3. offline_ready -> shows username + calm standby copy + 立即重連 button calling reconnectNow()
     mocks.bbsSnapshot = {
       status: 'disconnected',
-      statusMessage: '已離線，操作時將自動重連',
+      statusMessage: '待命中 · 操作時自動連線',
       username: null,
       savedUsername: 'cmturtle',
       effectiveUsername: 'cmturtle',
@@ -1360,7 +1360,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
     expect(getCard().dataset.accountState).toBe('offline_ready');
     expect(getCard().textContent).toContain('cmturtle');
-    expect(getCard().textContent).toContain('已離線 · 操作時自動重連');
+    expect(getCard().textContent).toContain('待命中 · 操作時自動連線');
     expect(getCard().textContent).not.toContain('尚未登入 PTT');
     const reconnectBtn = Array.from(getCard().querySelectorAll('button')).find((b) =>
       b.textContent?.includes('立即重連'),
@@ -1369,7 +1369,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     act(() => reconnectBtn.click());
     expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
 
-    // 4. connected -> shows username + 已連線 · 支援背景自動重連 + 登出
+    // 4. connected -> shows username + 已連線 · 按需連線保護中 + 登出
     mocks.bbsSnapshot = {
       status: 'logged_in',
       statusMessage: '已登入',
@@ -1387,7 +1387,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     rerender(<SettingsPanel open asModal={false} onOpenLogin={onOpenLogin} />);
     expect(getCard().dataset.accountState).toBe('connected');
     expect(getCard().textContent).toContain('cmturtle');
-    expect(getCard().textContent).toContain('已連線 · 支援背景自動重連');
+    expect(getCard().textContent).toContain('已連線 · 按需連線保護中');
     expect(getCard().textContent).toContain('登出');
 
     unmount();
@@ -3146,7 +3146,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     // gorilla1234's PTT account card stays completely clean (no cmturtle error!)
     const accountCard = container.querySelector('[data-testid="settings-ptt-account-card"]');
     expect(accountCard?.textContent).toContain('gorilla1234');
-    expect(accountCard?.textContent).toContain('已離線 · 操作時自動重連');
+    expect(accountCard?.textContent).toContain('待命中 · 操作時自動連線');
     expect(accountCard?.textContent).not.toContain('1439');
     expect(accountCard?.textContent).not.toContain('cmturtle');
 

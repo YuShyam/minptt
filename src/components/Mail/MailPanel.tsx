@@ -252,7 +252,7 @@ export function MailPanel({
     } else if (accountState === 'offline_ready') {
       if (!bbs.lastError && !autoReconnectTriggeredRef.current) {
         autoReconnectTriggeredRef.current = true;
-        void pttBbsSession.tryAutoLogin(true);
+        void pttBbsSession.reconnectNow();
       }
     } else if (accountState === 'logged_out') {
       autoReconnectTriggeredRef.current = false;
@@ -714,7 +714,13 @@ export function MailPanel({
                 {isSignedIn && displayUsername && (
                   <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
                     {displayUsername}
-                    {isReconnecting ? ' · 自動重連中…' : isOfflineReady ? ' · 已離線' : ''}
+                    {isReconnecting
+                      ? ' · 自動重連中…'
+                      : isOfflineReady
+                        ? bbs.lastError
+                          ? ' · 已離線'
+                          : ' · 待命中'
+                        : ''}
                   </p>
                 )}
               </div>
@@ -821,7 +827,7 @@ export function MailPanel({
                   <Mail className="h-6 w-6" />
                 </div>
                 <h2 className="text-base font-bold text-[var(--text-primary)]">
-                  已離線 · 點擊立即重連
+                  {bbs.lastError ? '已離線 · 點擊立即重連' : '待命中 · 點擊立即連線'}
                 </h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                   {bbs.lastError ||
@@ -870,7 +876,7 @@ export function MailPanel({
                   className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-300"
                 >
                   <span className="min-w-0 truncate font-medium">
-                    {bbs.lastError ? `已離線 · ${bbs.lastError}` : '已離線 · 點擊立即重連'}
+                    {bbs.lastError ? `已離線 · ${bbs.lastError}` : '待命中 · 操作時自動連線'}
                   </span>
                   <button
                     type="button"

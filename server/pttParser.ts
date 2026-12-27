@@ -224,6 +224,34 @@ function detectHasAnsiArt(lines: ArticleLine[]): boolean {
   return false;
 }
 
+function isFooterMetaLine(trimmed: string): boolean {
+  return (
+    trimmed.startsWith('※ 發信站:') ||
+    trimmed.startsWith('※ 文章網址:') ||
+    trimmed.startsWith('※ 編輯:') ||
+    trimmed.startsWith('※ 轉錄者:') ||
+    CROSSPOST_META_REGEX.test(trimmed)
+  );
+}
+
+function isLineBlank(line: ArticleLine): boolean {
+  if (line.segments.length === 0) return true;
+  return line.segments.every(
+    (seg) =>
+      seg.type === 'text' &&
+      seg.text.trim().length === 0 &&
+      !(seg.colorClass && ANSI_BG_COLOR_REGEX.test(seg.colorClass)),
+  );
+}
+
+function shouldSkipBodyNode($el: cheerio.Cheerio<AnyNode>, tagName: string): boolean {
+  if (SKIP_BODY_TAGS.has(tagName)) return true;
+  if ($el.attr('id') === 'article-polling') return true;
+  const rawClass = $el.attr('class');
+  if (!rawClass) return false;
+  return rawClass.split(/\s+/).some((cls) => SKIP_BODY_CLASSES.has(cls));
+}
+
 export function parsePushScore(raw: string): number {
   const s = raw.trim();
   if (!s) return 0;
@@ -553,46 +581,113 @@ export function parseArticle(
 
   const warningText = $main.find('.richcontent .warning-box, .warning-box').first().text().trim() || undefined;
 
-  // Walk #main-content directly, skipping metalines/pushes/richcontent/scripts without cloning
+  // Single structural pass over #main-content in exact DOM order:
+  // - Before first .push -> article body lines (lines[])
+  // - On each .push -> push entry
+  // - After a .push -> either PTT footer meta lines (isMeta -> lines[]) or inline OP replies (attached to previous push)
   const lines: ArticleLine[] = [{ segments: [] }];
+  const postPushMetaLines: ArticleLine[] = [];
 
-  const appendTextToken = (text: string, colorClass?: string) => {
+  interface RawPush {
+    tag: PushTag;
+    userId: string;
+    content: string;
+    segments: RichSegment[];
+    ipDatetime: string;
+    inlineReplies?: ArticleLine[];
+  }
+
+  const rawPushes: RawPush[] = [];
+  let hasSeenPush = false;
+  let postPushBuffer: ArticleLine[] = [{ segments: [] }];
+
+  const flushPostPushBuffer = () => {
+    if (rawPushes.length === 0) {
+      postPushBuffer = [{ segments: [] }];
+      return;
+    }
+    const replyLines: ArticleLine[] = [];
+    for (const line of postPushBuffer) {
+      const trimmed = getLinePlainText(line).trim();
+      if (trimmed && isFooterMetaLine(trimmed)) {
+        line.isMeta = true;
+        postPushMetaLines.push(line);
+      } else {
+        replyLines.push(line);
+      }
+    }
+    while (replyLines.length > 0 && isLineBlank(replyLines[0])) replyLines.shift();
+    while (replyLines.length > 0 && isLineBlank(replyLines[replyLines.length - 1])) replyLines.pop();
+    if (replyLines.length > 0) {
+      const targetPush = rawPushes[rawPushes.length - 1];
+      targetPush.inlineReplies = targetPush.inlineReplies
+        ? [...targetPush.inlineReplies, ...replyLines]
+        : replyLines;
+    }
+    postPushBuffer = [{ segments: [] }];
+  };
+
+  const appendTextToken = (
+    targetLines: ArticleLine[],
+    collectBodyMedia: boolean,
+    text: string,
+    colorClass?: string,
+  ) => {
     const normalized = text.replace(/\r/g, '');
     const parts = normalized.split('\n');
     parts.forEach((part, idx) => {
       if (idx > 0) {
-        lines.push({ segments: [] });
+        targetLines.push({ segments: [] });
       }
       if (part.length > 0) {
         const segs = tokenizeTextWithUrls(part, colorClass);
         for (const seg of segs) {
-          if (seg.type === 'image') {
+          if (collectBodyMedia && seg.type === 'image') {
             addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
           }
-          lines[lines.length - 1].segments.push(seg);
+          targetLines[targetLines.length - 1].segments.push(seg);
         }
       }
     });
   };
 
-  const shouldSkipBodyNode = ($el: cheerio.Cheerio<AnyNode>, tagName: string): boolean => {
-    if (SKIP_BODY_TAGS.has(tagName)) return true;
-    const rawClass = $el.attr('class');
-    if (!rawClass) return false;
-    return rawClass.split(/\s+/).some((cls) => SKIP_BODY_CLASSES.has(cls));
-  };
-
   const walk = (node: AnyNode, inheritedColor?: string) => {
+    const targetLines = hasSeenPush ? postPushBuffer : lines;
+    const collectBodyMedia = !hasSeenPush;
+
     if (node.type === 'text') {
-      appendTextToken((node as { data?: string }).data || '', inheritedColor);
+      appendTextToken(targetLines, collectBodyMedia, (node as { data?: string }).data || '', inheritedColor);
       return;
     }
     if (node.type === 'tag') {
       const $el = $(node);
       const tagName = node.name.toLowerCase();
+      if ($el.hasClass('push')) {
+        const rawTag = $el.find('.push-tag').text().trim();
+        const userId = $el.find('.push-userid').text().trim();
+        if (!userId) return;
+        if (hasSeenPush) {
+          flushPostPushBuffer();
+        } else {
+          hasSeenPush = true;
+          postPushBuffer = [{ segments: [] }];
+        }
+        const pushTag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+        const rawContent = $el.find('.push-content').text();
+        const content = rawContent.replace(/^:\s?/, '');
+        const ipDatetime = $el.find('.push-ipdatetime').text().trim();
+        rawPushes.push({
+          tag: pushTag,
+          userId,
+          content,
+          segments: tokenizeTextWithUrls(content),
+          ipDatetime,
+        });
+        return;
+      }
       if (shouldSkipBodyNode($el, tagName)) return;
       if (tagName === 'br') {
-        lines.push({ segments: [] });
+        targetLines.push({ segments: [] });
         return;
       }
       if (tagName === 'a') {
@@ -601,14 +696,16 @@ export function parseArticle(
         if (href && /^https?:\/\//i.test(href)) {
           const seg = classifyUrl(href);
           if (seg.type === 'image') {
-            addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
-            lines[lines.length - 1].segments.push(seg);
+            if (collectBodyMedia) {
+              addMedia(seg.url, seg.originalUrl, 'body', undefined, authorId);
+            }
+            targetLines[targetLines.length - 1].segments.push(seg);
           } else if (seg.type === 'youtube') {
-            lines[lines.length - 1].segments.push(seg);
+            targetLines[targetLines.length - 1].segments.push(seg);
           } else if (seg.type === 'link') {
-            lines[lines.length - 1].segments.push({ type: 'link', url: seg.url, label });
+            targetLines[targetLines.length - 1].segments.push({ type: 'link', url: seg.url, label });
           } else {
-            lines[lines.length - 1].segments.push({
+            targetLines[targetLines.length - 1].segments.push({
               type: 'text',
               text: label,
               ...(inheritedColor ? { colorClass: inheritedColor } : {}),
@@ -623,6 +720,9 @@ export function parseArticle(
   };
 
   $main.contents().each((_, child) => walk(child));
+  if (hasSeenPush) {
+    flushPostPushBuffer();
+  }
 
   // Trim leading and trailing empty lines
   while (lines.length > 0 && lines[0].segments.length === 0) lines.shift();
@@ -641,13 +741,7 @@ export function parseArticle(
       line.isSignature = true;
       continue;
     }
-    if (
-      trimmed.startsWith('※ 發信站:') ||
-      trimmed.startsWith('※ 文章網址:') ||
-      trimmed.startsWith('※ 編輯:') ||
-      trimmed.startsWith('※ 轉錄者:') ||
-      CROSSPOST_META_REGEX.test(trimmed)
-    ) {
+    if (isFooterMetaLine(trimmed)) {
       line.isMeta = true;
       continue;
     }
@@ -656,6 +750,12 @@ export function parseArticle(
     } else if (plain.startsWith('※ 引述') || plain.startsWith(': ') || plain.startsWith('> ')) {
       line.isQuote = true;
     }
+  }
+
+  // Append post-push PTT footer metadata lines (e.g. `※ 編輯:`, crosspost notices) so footer recovery & display still include them
+  for (const metaLine of postPushMetaLines) {
+    lines.push(metaLine);
+    plainLines.push(getLinePlainText(metaLine));
   }
 
   // Fallback metadata recovery for metaline-stripped PTT posts
@@ -747,48 +847,56 @@ export function parseArticle(
   }
   const { category, cleanTitle } = extractTitleParts(title);
 
-  // Extract pushes after body & authorId recovery so push images follow body images and OP badge works
+  // Finalize pushes & inline-reply media after body & authorId recovery so push images follow body images and OP badge works
   const pushes: PushItem[] = [];
   let pushCount = 0;
   let booCount = 0;
   let arrowCount = 0;
 
-  $main.find('.push').each((_, el) => {
-    const $p = $(el);
-    const rawTag = $p.find('.push-tag').text().trim();
-    const userId = $p.find('.push-userid').text().trim();
-    if (!userId) return;
-
-    const tag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
-    if (tag === '推') pushCount++;
-    else if (tag === '噓') booCount++;
+  for (const rawPush of rawPushes) {
+    if (rawPush.tag === '推') pushCount++;
+    else if (rawPush.tag === '噓') booCount++;
     else arrowCount++;
 
-    const rawContent = $p.find('.push-content').text();
-    const content = rawContent.replace(/^:\s?/, '');
-    const ipDatetime = $p.find('.push-ipdatetime').text().trim();
     const floor = pushes.length + 1;
-    const segments = tokenizeTextWithUrls(content);
     const pushMedia: MediaItem[] = [];
 
-    for (const seg of segments) {
+    for (const seg of rawPush.segments) {
       if (seg.type === 'image') {
-        const m = addMedia(seg.url, seg.originalUrl, 'push', floor, userId);
-        if (m) pushMedia.push(m);
+        const m = addMedia(seg.url, seg.originalUrl, 'push', floor, rawPush.userId);
+        if (!pushMedia.some((existing) => existing.url === m.url)) {
+          pushMedia.push(m);
+        }
+      }
+    }
+
+    if (rawPush.inlineReplies) {
+      for (const replyLine of rawPush.inlineReplies) {
+        for (const seg of replyLine.segments) {
+          if (seg.type === 'image') {
+            const m = addMedia(seg.url, seg.originalUrl, 'push', floor, authorId || undefined);
+            if (!pushMedia.some((existing) => existing.url === m.url)) {
+              pushMedia.push(m);
+            }
+          }
+        }
       }
     }
 
     pushes.push({
       floor,
-      tag,
-      userId,
-      content,
-      segments,
-      ipDatetime,
-      isOp: Boolean(authorId && userId === authorId),
+      tag: rawPush.tag,
+      userId: rawPush.userId,
+      content: rawPush.content,
+      segments: rawPush.segments,
+      ipDatetime: rawPush.ipDatetime,
+      isOp: Boolean(authorId && rawPush.userId === authorId),
       media: pushMedia,
+      ...(rawPush.inlineReplies && rawPush.inlineReplies.length > 0
+        ? { inlineReplies: rawPush.inlineReplies }
+        : {}),
     });
-  });
+  }
 
   const hasAnsiArt = detectHasAnsiArt(lines);
 
@@ -836,50 +944,166 @@ export function parsePushDelta(
   const pushes: PushItem[] = [];
   const media: MediaItem[] = [];
   const seenUrls = new Set<string>(existingMediaUrls ?? []);
+  const mediaByUrl = new Map<string, MediaItem>();
 
-  $root.find('.push').each((_, el) => {
-    const $p = $(el);
-    const rawTag = $p.find('.push-tag').text().trim();
-    const userId = $p.find('.push-userid').text().trim();
-    if (!userId) return;
+  const registerDeltaMedia = (
+    itemUrl: string,
+    originalUrl: string,
+    floor: number,
+    itemAuthor: string,
+    targetPushMedia: MediaItem[],
+  ) => {
+    const existing = mediaByUrl.get(itemUrl);
+    if (existing) {
+      if (!targetPushMedia.some((m) => m.url === itemUrl)) {
+        targetPushMedia.push(existing);
+      }
+      return;
+    }
+    const item: MediaItem = {
+      id: `push-${existingMediaCount + media.length}`,
+      url: itemUrl,
+      originalUrl,
+      source: 'push',
+      floor,
+      ...(itemAuthor ? { author: itemAuthor } : {}),
+    };
+    mediaByUrl.set(itemUrl, item);
+    if (!seenUrls.has(itemUrl)) {
+      seenUrls.add(itemUrl);
+      media.push(item);
+    }
+    if (!targetPushMedia.some((m) => m.url === itemUrl)) {
+      targetPushMedia.push(item);
+    }
+  };
 
-    const tag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
-    const rawContent = $p.find('.push-content').text();
-    const content = rawContent.replace(/^:\s?/, '');
-    const ipDatetime = $p.find('.push-ipdatetime').text().trim();
-    const floor = startFloor + pushes.length + 1;
-    const segments = tokenizeTextWithUrls(content);
-    const pushMedia: MediaItem[] = [];
+  let hasSeenPush = false;
+  let postPushBuffer: ArticleLine[] = [{ segments: [] }];
 
-    for (const seg of segments) {
-      if (seg.type === 'image') {
-        const item: MediaItem = {
-          id: `push-${existingMediaCount + media.length}`,
-          url: seg.url,
-          originalUrl: seg.originalUrl,
-          source: 'push',
-          floor,
-          author: userId,
-        };
-        if (!seenUrls.has(seg.url)) {
-          seenUrls.add(seg.url);
-          media.push(item);
+  const flushDeltaPostPushBuffer = () => {
+    if (pushes.length === 0) {
+      postPushBuffer = [{ segments: [] }];
+      return;
+    }
+    const replyLines: ArticleLine[] = [];
+    for (const line of postPushBuffer) {
+      const trimmed = getLinePlainText(line).trim();
+      if (trimmed && isFooterMetaLine(trimmed)) continue;
+      replyLines.push(line);
+    }
+    while (replyLines.length > 0 && isLineBlank(replyLines[0])) replyLines.shift();
+    while (replyLines.length > 0 && isLineBlank(replyLines[replyLines.length - 1])) replyLines.pop();
+    if (replyLines.length > 0) {
+      const targetPush = pushes[pushes.length - 1];
+      targetPush.inlineReplies = targetPush.inlineReplies
+        ? [...targetPush.inlineReplies, ...replyLines]
+        : replyLines;
+      for (const replyLine of replyLines) {
+        for (const seg of replyLine.segments) {
+          if (seg.type === 'image') {
+            registerDeltaMedia(seg.url, seg.originalUrl, targetPush.floor, authorId, targetPush.media);
+          }
         }
-        pushMedia.push(item);
       }
     }
+    postPushBuffer = [{ segments: [] }];
+  };
 
-    pushes.push({
-      floor,
-      tag,
-      userId,
-      content,
-      segments,
-      ipDatetime,
-      isOp: Boolean(authorId && userId === authorId),
-      media: pushMedia,
+  const appendDeltaText = (text: string, colorClass?: string) => {
+    const normalized = text.replace(/\r/g, '');
+    const parts = normalized.split('\n');
+    parts.forEach((part, idx) => {
+      if (idx > 0) postPushBuffer.push({ segments: [] });
+      if (part.length > 0) {
+        const segs = tokenizeTextWithUrls(part, colorClass);
+        for (const seg of segs) {
+          postPushBuffer[postPushBuffer.length - 1].segments.push(seg);
+        }
+      }
     });
-  });
+  };
+
+  const walkDelta = (node: AnyNode, inheritedColor?: string) => {
+    if (node.type === 'text') {
+      if (!hasSeenPush) return;
+      appendDeltaText((node as { data?: string }).data || '', inheritedColor);
+      return;
+    }
+    if (node.type === 'tag') {
+      const $el = $(node);
+      const tagName = node.name.toLowerCase();
+      if ($el.hasClass('push')) {
+        const rawTag = $el.find('.push-tag').text().trim();
+        const userId = $el.find('.push-userid').text().trim();
+        if (!userId) return;
+        if (hasSeenPush) {
+          flushDeltaPostPushBuffer();
+        } else {
+          hasSeenPush = true;
+          postPushBuffer = [{ segments: [] }];
+        }
+
+        const pushTag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+        const rawContent = $el.find('.push-content').text();
+        const content = rawContent.replace(/^:\s?/, '');
+        const ipDatetime = $el.find('.push-ipdatetime').text().trim();
+        const floor = startFloor + pushes.length + 1;
+        const segments = tokenizeTextWithUrls(content);
+        const pushMedia: MediaItem[] = [];
+
+        for (const seg of segments) {
+          if (seg.type === 'image') {
+            registerDeltaMedia(seg.url, seg.originalUrl, floor, userId, pushMedia);
+          }
+        }
+
+        pushes.push({
+          floor,
+          tag: pushTag,
+          userId,
+          content,
+          segments,
+          ipDatetime,
+          isOp: Boolean(authorId && userId === authorId),
+          media: pushMedia,
+        });
+        return;
+      }
+      if (!hasSeenPush) return;
+      if (shouldSkipBodyNode($el, tagName)) return;
+      if (tagName === 'br') {
+        postPushBuffer.push({ segments: [] });
+        return;
+      }
+      if (tagName === 'a') {
+        const href = ($el.attr('href') || '').trim();
+        const label = $el.text().trim() || href;
+        if (href && /^https?:\/\//i.test(href)) {
+          const seg = classifyUrl(href);
+          if (seg.type === 'image' || seg.type === 'youtube') {
+            postPushBuffer[postPushBuffer.length - 1].segments.push(seg);
+          } else if (seg.type === 'link') {
+            postPushBuffer[postPushBuffer.length - 1].segments.push({ type: 'link', url: seg.url, label });
+          } else {
+            postPushBuffer[postPushBuffer.length - 1].segments.push({
+              type: 'text',
+              text: label,
+              ...(inheritedColor ? { colorClass: inheritedColor } : {}),
+            });
+          }
+          return;
+        }
+      }
+      const nextColor = mergeAnsiClass(inheritedColor, filterAnsiClass($el.attr('class')));
+      $el.contents().each((_, child) => walkDelta(child, nextColor));
+    }
+  };
+
+  $root.contents().each((_, child) => walkDelta(child));
+  if (hasSeenPush) {
+    flushDeltaPostPushBuffer();
+  }
 
   return { pushes, media };
 }
