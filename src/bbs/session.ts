@@ -18,6 +18,7 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectPttLoginBlock,
   detectVeditBodyStartRow,
   findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
@@ -43,6 +44,7 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
   parseAddFavoriteEcho,
@@ -52,6 +54,7 @@ import {
   stripVeditAnsiEscapes,
   type FavoriteScreenEntry,
   type ParsedFavoritesScreen,
+  type PttLoginBlockInfo,
 } from './prompts';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
@@ -129,12 +132,18 @@ const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
 const LAST_USER_STORAGE_KEY = 'minptt_last_username';
 const SAVED_USER_STORAGE_KEY = 'minptt_bbs_saved_user';
+const LOGIN_COOLDOWN_STORAGE_KEY = 'minptt_bbs_login_cooldown';
 const KEEPALIVE_INTERVAL_MS = 120_000;
+const SILENT_AUTOLOGIN_BACKOFF_MS = 15_000;
+const DDOS_HARD_GUARD_MS = 60_000;
+const MAX_PERSISTED_COOLDOWN_MS = 60 * 60_000;
 
 export class PttBbsSession {
   private ws: WebSocket | null = null;
   private nativeConnected = false;
+  private nativeConnId = 0;
   private nativeHandles: PluginListenerHandle[] = [];
+  private pendingListenerCleanup: Promise<void> = Promise.resolve();
   private screen = new AnsiScreen();
   private decoder: PttStreamDecoder;
   private status: BbsAuthStatus = 'disconnected';
@@ -146,6 +155,11 @@ export class PttBbsSession {
   private hasSavedCredentials = false;
   private autoLoginSuppressed = false;
   private autoLoginSilent = true;
+  private silentAutoLoginCooldownUntil = 0;
+  private loginBlockCooldownUntil = 0;
+  private loginBlockHardGuardUntil = 0;
+  private loginBlockReason: string | null = null;
+  private loginBlockKind: PttLoginBlockInfo['kind'] | null = null;
   private authEpoch = 0;
   private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
     null;
@@ -186,6 +200,88 @@ export class PttBbsSession {
         this.hasSavedCredentials = true;
         this.statusMessage = '已離線，操作時將自動重連';
       }
+      this.hydratePersistedLoginCooldown();
+    }
+  }
+
+  private hydratePersistedLoginCooldown(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const raw = window.localStorage.getItem(LOGIN_COOLDOWN_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<{
+        until: number;
+        hardGuardUntil: number;
+        reason: string;
+        kind: PttLoginBlockInfo['kind'];
+      }>;
+      const now = Date.now();
+      if (
+        typeof parsed.until === 'number' &&
+        Number.isFinite(parsed.until) &&
+        parsed.until > now &&
+        typeof parsed.reason === 'string' &&
+        parsed.reason.trim()
+      ) {
+        this.loginBlockCooldownUntil = Math.min(parsed.until, now + MAX_PERSISTED_COOLDOWN_MS);
+        this.loginBlockHardGuardUntil =
+          typeof parsed.hardGuardUntil === 'number' && Number.isFinite(parsed.hardGuardUntil)
+            ? Math.min(parsed.hardGuardUntil, now + DDOS_HARD_GUARD_MS)
+            : 0;
+        this.loginBlockReason = parsed.reason;
+        this.loginBlockKind = parsed.kind ?? 'ddos_bot';
+      } else {
+        window.localStorage.removeItem(LOGIN_COOLDOWN_STORAGE_KEY);
+      }
+    } catch {
+      // ignore corrupted cooldown state
+    }
+  }
+
+  private recordLoginBlockCooldown(block: PttLoginBlockInfo): void {
+    const now = Date.now();
+    this.loginBlockKind = block.kind;
+    this.loginBlockReason = block.message;
+    this.loginBlockCooldownUntil = Math.max(this.loginBlockCooldownUntil, now + block.cooldownMs);
+    this.silentAutoLoginCooldownUntil = Math.max(
+      this.silentAutoLoginCooldownUntil,
+      this.loginBlockCooldownUntil,
+    );
+    if (block.kind === 'ddos_bot') {
+      this.loginBlockHardGuardUntil = Math.max(
+        this.loginBlockHardGuardUntil,
+        now + Math.min(DDOS_HARD_GUARD_MS, block.cooldownMs),
+      );
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(
+            LOGIN_COOLDOWN_STORAGE_KEY,
+            JSON.stringify({
+              until: this.loginBlockCooldownUntil,
+              hardGuardUntil: this.loginBlockHardGuardUntil,
+              reason: this.loginBlockReason,
+              kind: block.kind,
+            }),
+          );
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  private clearLoginCooldown(): void {
+    this.silentAutoLoginCooldownUntil = 0;
+    this.loginBlockCooldownUntil = 0;
+    this.loginBlockHardGuardUntil = 0;
+    this.loginBlockReason = null;
+    this.loginBlockKind = null;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(LOGIN_COOLDOWN_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
     }
   }
 
@@ -386,6 +482,7 @@ export class PttBbsSession {
     this.statusMessage = message;
     this.lastError = error;
     if (nextAuth) {
+      this.clearLoginCooldown();
       this.startKeepalive();
     } else if (status === 'disconnected' || status === 'error') {
       this.stopKeepalive();
@@ -441,15 +538,22 @@ export class PttBbsSession {
     return `${proto}//${window.location.host}/api/ws/bbs`;
   }
 
-  private async clearNativeListeners(): Promise<void> {
+  private clearNativeListeners(): Promise<void> {
     const old = this.nativeHandles.splice(0, this.nativeHandles.length);
-    for (const h of old) {
-      try {
-        await h.remove();
-      } catch {
-        // ignore
-      }
+    if (old.length === 0) {
+      return this.pendingListenerCleanup;
     }
+    const removeBatch = () =>
+      Promise.all(
+        old.map((h) =>
+          Promise.resolve()
+            .then(() => h.remove())
+            .catch(() => {}),
+        ),
+      ).then(() => undefined);
+    const chained = this.pendingListenerCleanup.then(removeBatch, removeBatch);
+    this.pendingListenerCleanup = chained;
+    return chained;
   }
 
   /**
@@ -464,6 +568,22 @@ export class PttBbsSession {
         this.autoLoginSilent = false;
       }
       return this.autoLoginPromise;
+    }
+
+    const now = Date.now();
+    if (this.loginBlockKind === 'ddos_bot' && now < this.loginBlockCooldownUntil) {
+      const reason =
+        this.loginBlockReason ||
+        'PTT 防護系統偵測到頻繁連線而暫停登入，已暫停自動重連以避免延長限制，請稍後再試';
+      if (silent || now < this.loginBlockHardGuardUntil) {
+        this.setStatus('error', 'PTT 暫時限制連線', reason);
+        return false;
+      }
+    } else if (
+      silent &&
+      (now < this.loginBlockCooldownUntil || now < this.silentAutoLoginCooldownUntil)
+    ) {
+      return false;
     }
 
     const epoch = ++this.authEpoch;
@@ -514,7 +634,16 @@ export class PttBbsSession {
           return false;
         }
         if (this.autoLoginSilent) {
-          if (this.status === 'error' || this.statusMessage === '正在自動重連 PTT…') {
+          this.silentAutoLoginCooldownUntil = Math.max(
+            this.silentAutoLoginCooldownUntil,
+            Date.now() + SILENT_AUTOLOGIN_BACKOFF_MS,
+          );
+          const preserveDdosError =
+            this.loginBlockKind === 'ddos_bot' && Date.now() < this.loginBlockCooldownUntil;
+          if (
+            !preserveDdosError &&
+            (this.status === 'error' || this.statusMessage === '正在自動重連 PTT…')
+          ) {
             this.setStatus(
               'disconnected',
               this.hasSavedCredentials ? '已離線，操作時將自動重連' : '尚未連線至 PTT',
@@ -738,8 +867,13 @@ export class PttBbsSession {
 
   private async connectNative(epoch: number): Promise<void> {
     this.teardownTransportOnly();
+    const connId = ++this.nativeConnId;
     await this.clearNativeListeners();
+    await PttNative.wsClose().catch(() => {});
     this.assertAuthEpoch(epoch);
+    if (connId !== this.nativeConnId) {
+      throw new Error('登入已取消');
+    }
     this.screen.reset();
     this.decoder.reset();
     this.setStatus(
@@ -749,6 +883,7 @@ export class PttBbsSession {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      const isCurrentConn = () => epoch === this.authEpoch && connId === this.nativeConnId;
 
       const cancelConnect = (err: Error) => {
         if (settled) return;
@@ -762,12 +897,13 @@ export class PttBbsSession {
       this.pendingConnectReject = cancelConnect;
 
       const timeout = setTimeout(() => {
-        if (settled) return;
+        if (settled || !isCurrentConn()) return;
         settled = true;
         if (this.pendingConnectReject === cancelConnect) {
           this.pendingConnectReject = null;
         }
         this.nativeConnected = false;
+        this.nativeConnId++;
         PttNative.wsClose().catch(() => {});
         void this.clearNativeListeners();
         if (epoch === this.authEpoch) {
@@ -778,7 +914,7 @@ export class PttBbsSession {
 
       Promise.all([
         PttNative.addListener('wsOpen', () => {
-          if (epoch !== this.authEpoch) return;
+          if (!isCurrentConn()) return;
           clearTimeout(timeout);
           if (this.pendingConnectReject === cancelConnect) {
             this.pendingConnectReject = null;
@@ -794,13 +930,13 @@ export class PttBbsSession {
           }
         }),
         PttNative.addListener('wsMessage', (ev) => {
-          if (epoch !== this.authEpoch) return;
+          if (!isCurrentConn()) return;
           if (ev?.dataBase64) {
             this.handleIncomingBytes(base64ToBytes(ev.dataBase64));
           }
         }),
         PttNative.addListener('wsError', (ev) => {
-          if (epoch !== this.authEpoch) return;
+          if (!isCurrentConn()) return;
           clearTimeout(timeout);
           const msg = ev?.message || '連線發生網路錯誤';
           this.nativeConnected = false;
@@ -822,7 +958,7 @@ export class PttBbsSession {
           this.abortWaiters(msg);
         }),
         PttNative.addListener('wsClose', () => {
-          if (epoch !== this.authEpoch) return;
+          if (!isCurrentConn()) return;
           clearTimeout(timeout);
           this.nativeConnected = false;
           this.opLock = false;
@@ -844,9 +980,11 @@ export class PttBbsSession {
         }),
       ])
         .then((handles) => {
-          if (epoch !== this.authEpoch || settled) {
+          if (!isCurrentConn() || settled) {
             for (const h of handles) {
-              void h.remove().catch(() => {});
+              void Promise.resolve()
+                .then(() => h.remove())
+                .catch(() => {});
             }
             if (!settled) {
               clearTimeout(timeout);
@@ -866,15 +1004,17 @@ export class PttBbsSession {
         })
         .catch((err) => {
           clearTimeout(timeout);
-          this.nativeConnected = false;
-          void this.clearNativeListeners();
+          if (isCurrentConn()) {
+            this.nativeConnected = false;
+            void this.clearNativeListeners();
+          }
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
               this.pendingConnectReject = null;
             }
             const msg = err instanceof Error ? err.message : '無法啟動原生連線';
-            if (epoch === this.authEpoch) {
+            if (isCurrentConn()) {
               this.setStatus('error', '連線失敗', msg);
             }
             reject(new Error(msg));
@@ -889,6 +1029,7 @@ export class PttBbsSession {
     this.pendingConnectReject = null;
     if (isNativeApp()) {
       this.nativeConnected = false;
+      this.nativeConnId++;
       PttNative.wsClose().catch(() => {});
       void this.clearNativeListeners();
     } else if (this.ws) {
@@ -924,6 +1065,7 @@ export class PttBbsSession {
     if (clearSavedCredentials) {
       this.hasSavedCredentials = false;
       this.persistSavedUsername(null);
+      this.clearLoginCooldown();
       if (isNativeApp()) {
         PttNative.clearCredentials().catch(() => {});
       }
@@ -940,9 +1082,29 @@ export class PttBbsSession {
 
   sendBytes(bytes: Uint8Array): void {
     if (isNativeApp()) {
-      if (this.nativeConnected) {
-        PttNative.wsSend({ dataBase64: bytesToBase64(bytes) }).catch(() => {});
-      }
+      if (!this.nativeConnected) return;
+      const connId = this.nativeConnId;
+      const epoch = this.authEpoch;
+      PttNative.wsSend({ dataBase64: bytesToBase64(bytes) }).catch((err) => {
+        if (connId !== this.nativeConnId || epoch !== this.authEpoch || !this.nativeConnected) {
+          return;
+        }
+        const detail = err instanceof Error && err.message ? err.message : '原生連線傳送失敗';
+        const msg = `與 PTT 的連線中斷（${detail}）`;
+        this.nativeConnected = false;
+        this.nativeConnId++;
+        this.opLock = false;
+        this.stopKeepalive();
+        PttNative.wsClose().catch(() => {});
+        void this.clearNativeListeners();
+        if (this.status !== 'error') {
+          this.setStatus(
+            'disconnected',
+            this.hasSavedCredentials ? '已離線，操作時將自動重連' : '連線中斷，將於操作時自動重連',
+          );
+        }
+        this.abortWaiters(msg);
+      });
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -954,9 +1116,18 @@ export class PttBbsSession {
     this.sendBytes(encodeUtf8Bytes(text));
   }
 
+  private formatTimeoutError(stageLabel?: string): Error {
+    return new Error(
+      stageLabel
+        ? `等待 PTT 回應逾時（${stageLabel}），請稍後重試`
+        : '等待 PTT 回應逾時，請稍後重試',
+    );
+  }
+
   private async waitForCondition(
     predicate: (plain: string) => boolean,
     timeoutMs = 10_000,
+    stageLabel?: string,
   ): Promise<string> {
     const current = this.screen.getPlainText();
     if (predicate(current)) return current;
@@ -975,7 +1146,7 @@ export class PttBbsSession {
         if (done) return;
         done = true;
         removeWaiter();
-        reject(new Error('等待 PTT 回應逾時，請稍後重試'));
+        reject(this.formatTimeoutError(stageLabel));
       }, timeoutMs);
 
       const waiter = {
@@ -1067,6 +1238,7 @@ export class PttBbsSession {
     const epoch = opts.isAutoLogin && this.autoLoginPromise ? this.authEpoch : ++this.authEpoch;
     if (!opts.isAutoLogin) {
       this.autoLoginPromise = null;
+      this.clearLoginCooldown();
     }
     this.autoLoginSuppressed = false;
     const remember = opts.remember ?? true;
@@ -1082,8 +1254,29 @@ export class PttBbsSession {
         opts.isAutoLogin ? '正在自動重連 PTT…' : '等待 PTT 帳號提示...',
       );
 
-      await this.waitForCondition((t) => t.includes('請輸入代號') || t.includes('guest'), 10_000);
+      const initialScreen = await this.waitForCondition(
+        (t) =>
+          t.includes('請輸入代號') ||
+          t.includes('guest') ||
+          Boolean(detectPttLoginBlock(t)),
+        10_000,
+        '等待登入畫面',
+      );
       this.assertAuthEpoch(epoch);
+      if (!initialScreen.includes('請輸入代號') && !initialScreen.includes('guest')) {
+        const initialBlock = detectPttLoginBlock(initialScreen);
+        if (initialBlock) {
+          this.pendingRememberCreds = null;
+          this.recordLoginBlockCooldown(initialBlock);
+          this.teardownTransportOnly();
+          this.setStatus(
+            'error',
+            initialBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+            initialBlock.message,
+          );
+          throw new Error(initialBlock.message);
+        }
+      }
 
       // Trailing comma instructs PTT to switch output stream to UTF-8
       this.decoder.armAutoUtf8Switch();
@@ -1094,8 +1287,12 @@ export class PttBbsSession {
       );
 
       const afterUser = await this.waitForCondition(
-        (t) => t.includes('請輸入您的密碼') || t.includes('無此帳號') || t.includes('系統過載'),
+        (t) =>
+          t.includes('請輸入您的密碼') ||
+          t.includes('無此帳號') ||
+          Boolean(detectPttLoginBlock(t)),
         8_000,
+        '驗證帳號',
       );
       this.assertAuthEpoch(epoch);
 
@@ -1111,10 +1308,19 @@ export class PttBbsSession {
         this.setStatus('error', '登入失敗', 'PTT 回報：無此帳號');
         throw new Error('無此帳號');
       }
-      if (afterUser.includes('系統過載')) {
-        this.pendingRememberCreds = null;
-        this.setStatus('error', '登入失敗', 'PTT 目前系統過載，請稍後再試');
-        throw new Error('系統過載');
+      if (!afterUser.includes('請輸入您的密碼')) {
+        const userBlock = detectPttLoginBlock(afterUser);
+        if (userBlock) {
+          this.pendingRememberCreds = null;
+          this.recordLoginBlockCooldown(userBlock);
+          this.teardownTransportOnly();
+          this.setStatus(
+            'error',
+            userBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+            userBlock.message,
+          );
+          throw new Error(userBlock.message);
+        }
       }
 
       const beforePass = this.screen.getPlainText();
@@ -1287,6 +1493,7 @@ export class PttBbsSession {
     const before2faRev = opts.before2faRev;
     const submitted2faCode = opts.submitted2faCode;
     let sentWrongAttempt = false;
+    let sentSkipRecover = false;
     let pending2faError: string | null = null;
 
     const isStaleMaxDuplicatePrompt = (t: string): boolean =>
@@ -1315,15 +1522,17 @@ export class PttBbsSession {
           t.includes('【主功能表】') ||
           t.includes('(F)avorite') ||
           t.includes('密碼不對') ||
+          Boolean(detectPttLoginBlock(t)) ||
           (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
           (!submitted2fa && t.includes('兩步驟驗證')) ||
           (submitted2fa && isFresh2faError(t)) ||
           (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
+          (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(t)) ||
           t.includes('請按任意鍵繼續') ||
           t.includes('任意鍵') ||
-          t.includes('登入太頻繁') ||
           (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
         9_000,
+        '完成登入驗證',
       );
       this.assertAuthEpoch(epoch);
 
@@ -1332,21 +1541,30 @@ export class PttBbsSession {
         this.pendingRememberCreds = null;
         this.hasSavedCredentials = false;
         this.persistSavedUsername(null);
+        this.clearLoginCooldown();
         if (isNativeApp()) {
           PttNative.clearCredentials().catch(() => {});
         }
         this.setStatus('error', '登入失敗', '密碼不對或帳號無法登入');
         throw new Error('密碼不對');
       }
-      if (text.includes('登入太頻繁')) {
-        this.username = null;
-        this.setStatus('error', '登入失敗', '登入太頻繁，請稍後再試');
-        throw new Error('登入太頻繁');
-      }
       if (text.includes('【主功能表】') || text.includes('(F)avorite')) {
         this.decoder.setEncoding('utf-8');
         this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
         return;
+      }
+      const postBlock = detectPttLoginBlock(text);
+      if (postBlock) {
+        this.username = null;
+        this.pendingRememberCreds = null;
+        this.recordLoginBlockCooldown(postBlock);
+        this.teardownTransportOnly();
+        this.setStatus(
+          'error',
+          postBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+          postBlock.message,
+        );
+        throw new Error(postBlock.message);
       }
       if (text.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(text)) {
         if (!sentDuplicate && !autoKeepDuplicate && text.includes('您想刪除其他重複登入')) {
@@ -1403,6 +1621,13 @@ export class PttBbsSession {
         await this.waitForScreenUpdate(text, 2_000, beforeRev);
         continue;
       }
+      if (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(text)) {
+        const beforeRev = this.screenRevision;
+        this.sendRaw('n\r');
+        sentSkipRecover = true;
+        await this.waitForScreenUpdate(text, 2_000, beforeRev);
+        continue;
+      }
       if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
         const beforeRev = this.screenRevision;
         this.sendRaw(' ');
@@ -1439,6 +1664,7 @@ export class PttBbsSession {
   private async waitForLines(
     predicate: (lines: string[]) => boolean,
     timeoutMs = 10_000,
+    stageLabel?: string,
   ): Promise<string[]> {
     const initial = this.getScreenLines();
     if (predicate(initial)) return initial;
@@ -1457,7 +1683,7 @@ export class PttBbsSession {
         if (done) return;
         done = true;
         removeWaiter();
-        reject(new Error('等待 PTT 回應逾時，請稍後重試'));
+        reject(this.formatTimeoutError(stageLabel));
       }, timeoutMs);
 
       const waiter = {
@@ -2302,7 +2528,7 @@ export class PttBbsSession {
   private async enterBoard(board: string): Promise<void> {
     await this.ensureMainMenu();
     this.sendRaw('s');
-    await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000);
+    await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000, '開啟看板選擇');
     const beforeEnter = this.screen.getPlainText();
     this.sendRaw(`${board}\r`);
     await this.waitForScreenUpdate(beforeEnter, 1_800);
@@ -2445,7 +2671,7 @@ export class PttBbsSession {
   }
 
   private async writeEditorAndPublish(body: string): Promise<PublishArticleResult> {
-    await this.waitForLines((lines) => isEditorScreen(lines), 6_000);
+    await this.waitForLines((lines) => isEditorScreen(lines), 6_000, '進入文章編輯器');
     await this.delay(150);
 
     const bodyLines = body.replace(/\r\n/g, '\n').split('\n');
@@ -2458,10 +2684,14 @@ export class PttBbsSession {
     await this.delay(160);
 
     this.sendRaw(KEY_CTRL_X);
-    await this.waitForLines((lines) => {
-      const full = lines.join('\n');
-      return full.includes('確定要儲存檔案嗎') || full.includes('檔案處理') || full.includes('儲存檔案');
-    }, 5_000);
+    await this.waitForLines(
+      (lines) => {
+        const full = lines.join('\n');
+        return full.includes('確定要儲存檔案嗎') || full.includes('檔案處理') || full.includes('儲存檔案');
+      },
+      5_000,
+      '開啟存檔確認',
+    );
 
     // One-shot flags prevent re-answering echoed prompts on pttbbs' 檔案處理 screen
     let sentSave = false;
@@ -2565,22 +2795,26 @@ export class PttBbsSession {
         let sentTitle = false;
 
         for (let step = 0; step < 12; step++) {
-          const lines = await this.waitForLines((l) => {
-            const full = l.join('\n');
-            const bottom = getBottomPromptText(l);
-            const inPostScreen = full.includes('發表文章於【');
-            const hasTemplatePrompt =
-              full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
-            return (
-              isEditorScreen(l) ||
-              isPagerScreen(l) ||
-              hasTemplatePrompt ||
-              (!sentTitle && inPostScreen && isPostTitlePrompt(l)) ||
-              (!sentCategorySkip && !sentTitle && inPostScreen && isPostCategoryPrompt(l)) ||
-              (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
-              Boolean(detectBbsRestriction(l))
-            );
-          }, 6_000);
+          const lines = await this.waitForLines(
+            (l) => {
+              const full = l.join('\n');
+              const bottom = getBottomPromptText(l);
+              const inPostScreen = full.includes('發表文章於【');
+              const hasTemplatePrompt =
+                full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
+              return (
+                isEditorScreen(l) ||
+                isPagerScreen(l) ||
+                hasTemplatePrompt ||
+                (!sentTitle && inPostScreen && isPostTitlePrompt(l)) ||
+                (!sentCategorySkip && !sentTitle && inPostScreen && isPostCategoryPrompt(l)) ||
+                (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
+                Boolean(detectBbsRestriction(l))
+              );
+            },
+            6_000,
+            '開啟發文表單',
+          );
 
           const restriction = detectBbsRestriction(lines);
           if (restriction && restriction !== 'RATE_LIMIT') {
@@ -2717,23 +2951,27 @@ export class PttBbsSession {
         let respondedQuote = false;
 
         for (let step = 0; step < 12; step++) {
-          const lines = await this.waitForLines((l) => {
-            const bottom = getBottomPromptText(l);
-            const full = l.join('\n');
-            const inPostScreen = isPostFormScreen(l);
-            const hasTemplatePrompt =
-              full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
-            return (
-              isEditorScreen(l) ||
-              isPagerScreen(l) ||
-              hasTemplatePrompt ||
-              (!respondedDest && isReplyDestPrompt(l)) ||
-              (!respondedTitle && isReplyAdoptTitlePrompt(l)) ||
-              (!respondedQuote && isReplyQuotePrompt(l)) ||
-              (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
-              Boolean(detectBbsRestriction(l))
-            );
-          }, 6_000);
+          const lines = await this.waitForLines(
+            (l) => {
+              const bottom = getBottomPromptText(l);
+              const full = l.join('\n');
+              const inPostScreen = isPostFormScreen(l);
+              const hasTemplatePrompt =
+                full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
+              return (
+                isEditorScreen(l) ||
+                isPagerScreen(l) ||
+                hasTemplatePrompt ||
+                (!respondedDest && isReplyDestPrompt(l)) ||
+                (!respondedTitle && isReplyAdoptTitlePrompt(l)) ||
+                (!respondedQuote && isReplyQuotePrompt(l)) ||
+                (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
+                Boolean(detectBbsRestriction(l))
+              );
+            },
+            6_000,
+            '開啟回文表單',
+          );
 
           const restriction = detectBbsRestriction(lines);
           if (restriction && restriction !== 'RATE_LIMIT') {
@@ -2771,7 +3009,7 @@ export class PttBbsSession {
             const snap = this.screen.getPlainText();
             if (customTitle) {
               this.sendRaw('n\r');
-              await this.waitForLines((l) => isPostTitlePrompt(l), 4_000);
+              await this.waitForLines((l) => isPostTitlePrompt(l), 4_000, '輸入回文標題');
               const snapTitle = this.screen.getPlainText();
               // pttbbs do_reply_title() calls getdata_str(..., default=currtitle) which pre-fills
               // the original title; Ctrl-Y clears the input line before entering customTitle.
@@ -3356,16 +3594,20 @@ export class PttBbsSession {
 
         // Save via Ctrl-X -> s\r -> wait for board list
         this.sendRaw(KEY_CTRL_X);
-        await this.waitForLines((lines) => {
-          const full = lines.join('\n');
-          return (
-            full.includes('確定要儲存檔案嗎') ||
-            full.includes('檔案處理') ||
-            full.includes('儲存檔案') ||
-            full.includes('[S/V]儲存') ||
-            full.includes('(S)儲存')
-          );
-        }, 5_000);
+        await this.waitForLines(
+          (lines) => {
+            const full = lines.join('\n');
+            return (
+              full.includes('確定要儲存檔案嗎') ||
+              full.includes('檔案處理') ||
+              full.includes('儲存檔案') ||
+              full.includes('[S/V]儲存') ||
+              full.includes('(S)儲存')
+            );
+          },
+          5_000,
+          '開啟存檔確認',
+        );
 
         let sentSave = false;
         let sentConfirm = false;
@@ -3541,16 +3783,20 @@ export class PttBbsSession {
 
           for (let attempt = 0; attempt < 2 && !sent; attempt++) {
             this.sendRaw('X');
-            const promptLines = await this.waitForLines((l) => {
-              const bottom = getBottomPromptText(l);
-              return (
-                isNewMultilineCommentScreen(l) ||
-                bottom.includes('您覺得這篇') ||
-                bottom.includes('加註方式') ||
-                isPushTextInputPrompt(l) ||
-                Boolean(detectBbsRestriction(l))
-              );
-            }, 6_000);
+            const promptLines = await this.waitForLines(
+              (l) => {
+                const bottom = getBottomPromptText(l);
+                return (
+                  isNewMultilineCommentScreen(l) ||
+                  bottom.includes('您覺得這篇') ||
+                  bottom.includes('加註方式') ||
+                  isPushTextInputPrompt(l) ||
+                  Boolean(detectBbsRestriction(l))
+                );
+              },
+              6_000,
+              '開啟推文提示',
+            );
 
             const restriction = detectBbsRestriction(promptLines);
             if (restriction === 'RATE_LIMIT') {
@@ -3577,19 +3823,21 @@ export class PttBbsSession {
               if (!isNewMultilineCommentScreen(promptLines)) {
                 const choice = choosePushOptionKey(lineType, bottomLine);
                 this.sendRaw(choice);
-                await this.waitForLines((l) => isNewMultilineCommentScreen(l), 5_000);
+                await this.waitForLines((l) => isNewMultilineCommentScreen(l), 5_000, '開啟多行留言編輯器');
               }
               const multiLines = splitPushText(cleanText, 62).slice(0, 15);
               this.sendRaw(`${multiLines.join('\t')}\r`);
               await this.waitForLines(
                 (l) => isPushConfirmPrompt(l) || l.join('\n').includes('確定要送出嗎'),
                 5_000,
+                '確認送出推文',
               );
               const beforeCommit = this.screen.getPlainText();
               this.sendRaw('y\r');
               await this.waitForLines(
                 (l) => isBoardListScreen(l) || this.screen.getPlainText() !== beforeCommit,
                 5_000,
+                '等待推文完成',
               );
               sentLinesTotal = multiLines.length;
               sent = true;
@@ -3604,11 +3852,11 @@ export class PttBbsSession {
               const choice = choosePushOptionKey(lineType, bottomLine);
               this.sendRaw(choice);
               // Wait until PTT actually transitions to the `推/噓/→ id: ` input line!
-              await this.waitForLines((l) => isPushTextInputPrompt(l), 4_000);
+              await this.waitForLines((l) => isPushTextInputPrompt(l), 4_000, '輸入推文內容');
             }
 
             this.sendRaw(`${chunk}\r`);
-            await this.waitForLines((l) => isPushConfirmPrompt(l), 5_000);
+            await this.waitForLines((l) => isPushConfirmPrompt(l), 5_000, '確認送出推文');
 
             const beforeConfirm = this.screen.getPlainText();
             this.sendRaw('y\r');
@@ -3618,6 +3866,7 @@ export class PttBbsSession {
                 isBoardListScreen(l) ||
                 (!isPushConfirmPrompt(l) && this.screen.getPlainText() !== beforeConfirm),
               5_000,
+              '等待推文完成',
             );
 
             sentLinesTotal++;
@@ -3649,6 +3898,7 @@ export class PttBbsSession {
     await this.waitForCondition(
       (t) => t.includes('【電子郵件】') || t.includes('(R)ead') || t.includes('讀取信件'),
       6_000,
+      '進入電子郵件',
     );
     this.sendRaw('r\r');
     const inboxScreen = await this.waitForCondition(
@@ -3657,6 +3907,7 @@ export class PttBbsSession {
         t.includes('信 件 標 題') ||
         t.includes('沒有任何信件'),
       6_000,
+      '讀取信件列表',
     );
     if (inboxScreen.includes('沒有任何信件')) {
       this.sendRaw(' ');
@@ -3830,6 +4081,7 @@ export class PttBbsSession {
         await this.waitForCondition(
           (t) => t.includes('瀏覽 第') || t.includes('100%') || t.includes('作者'),
           6_000,
+          '讀取信件內容',
         );
         await this.delay(80);
 
@@ -3905,11 +4157,13 @@ export class PttBbsSession {
         await this.waitForCondition(
           (t) => t.includes('【電子郵件】') || t.includes('(S)end') || t.includes('站內寄信'),
           6_000,
+          '進入電子郵件',
         );
         this.sendRaw('s\r');
         await this.waitForCondition(
           (t) => t.includes('收信人') || t.includes('使用者代號'),
           5_000,
+          '開啟寫信表單',
         );
         this.sendRaw(`${recipient}\r`);
 
@@ -3922,6 +4176,7 @@ export class PttBbsSession {
             t.includes('無法寄信') ||
             t.includes('【電子郵件】'),
           5_000,
+          '確認收件者',
         );
         if (!afterTo.includes('主題')) {
           if (afterTo.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
@@ -3937,6 +4192,7 @@ export class PttBbsSession {
             t.includes('Ctrl-X') ||
             t.includes('第 1 行'),
           5_000,
+          '進入寫信編輯器',
         );
         await this.delay(140);
 
@@ -3953,6 +4209,7 @@ export class PttBbsSession {
         await this.waitForCondition(
           (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
           5_000,
+          '確認寄出站內信',
         );
         this.sendRaw('s\r');
 
@@ -3997,6 +4254,7 @@ export class PttBbsSession {
         await this.waitForCondition(
           (t) => t.includes('確定') || t.includes('[y/N]') || t.includes('[Y/n]'),
           4_000,
+          '確認刪除信件',
         );
         const beforeDel = this.screen.getPlainText();
         this.sendRaw('y\r');

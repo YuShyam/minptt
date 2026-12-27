@@ -631,7 +631,8 @@ public class PttNativePlugin extends Plugin {
                         activeSocket = null;
                     }
                     JSObject ev = new JSObject();
-                    ev.put("message", t.getMessage() != null ? t.getMessage() : "WebSocket 連線異常");
+                    String errMsg = t.getMessage();
+                    ev.put("message", (errMsg != null && !errMsg.isEmpty()) ? errMsg : t.getClass().getSimpleName());
                     notifyListeners("wsError", ev);
                 }
             });

@@ -518,8 +518,6 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             self.teardownSocketLocked()
-            self.connectionToken += 1
-            let token = self.connectionToken
 
             var request = URLRequest(url: url)
             request.setValue(origin, forHTTPHeaderField: "Origin")
@@ -535,7 +533,6 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.wsSession = session
             self.wsTask = task
             task.resume()
-            self.scheduleReceiveLoop(task: task, token: token)
             call.resolve()
         }
     }
@@ -570,6 +567,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func teardownSocketLocked() {
+        connectionToken += 1
         pingTimer?.cancel()
         pingTimer = nil
         if let task = wsTask {
@@ -646,8 +644,10 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     fileprivate func handleWsDidOpen(webSocketTask: URLSessionWebSocketTask) {
         wsQueue.async { [weak self] in
             guard let self = self, self.wsTask === webSocketTask else { return }
-            self.startPingTimerLocked(task: webSocketTask, token: self.connectionToken)
+            let token = self.connectionToken
+            self.startPingTimerLocked(task: webSocketTask, token: token)
             self.notifyListeners("wsOpen", data: [:])
+            self.scheduleReceiveLoop(task: webSocketTask, token: token)
         }
     }
 
@@ -664,6 +664,28 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 "code": closeCode.rawValue,
                 "reason": reasonStr
             ])
+        }
+    }
+
+    fileprivate func handleWsDidComplete(task: URLSessionTask, error: Error?) {
+        wsQueue.async { [weak self] in
+            guard let self = self, self.wsTask === task else { return }
+            if let error = error {
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                    return
+                }
+                self.teardownSocketLocked()
+                self.notifyListeners("wsError", data: [
+                    "message": error.localizedDescription
+                ])
+            } else {
+                self.teardownSocketLocked()
+                self.notifyListeners("wsClose", data: [
+                    "code": URLSessionWebSocketTask.CloseCode.normalClosure.rawValue,
+                    "reason": ""
+                ])
+            }
         }
     }
 
@@ -702,6 +724,14 @@ private final class PttWebSocketDelegateProxy: NSObject, URLSessionWebSocketDele
         reason: Data?
     ) {
         owner?.handleWsDidClose(webSocketTask: webSocketTask, closeCode: closeCode, reason: reason)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        owner?.handleWsDidComplete(task: task, error: error)
     }
 }
 

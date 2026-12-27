@@ -160,6 +160,26 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(androidPlugin).toContain('AEADBadTagException');
     expect(androidPlugin).toContain('httpCall.cancel();');
     expect(androidPlugin).toContain('boolean sent = socket.send(');
+    // Android WebSocket connectionToken + activeSocket wiring contract
+    const androidWsConnect = androidPlugin.slice(
+      androidPlugin.indexOf('public void wsConnect('),
+      androidPlugin.indexOf('public void wsSend('),
+    );
+    expect(androidWsConnect).toContain('synchronized (wsLock)');
+    expect(androidWsConnect).toContain('token = ++connectionToken;');
+    expect(androidWsConnect).toContain('activeSocket = ws;');
+    expect(androidWsConnect).toContain('if (connectionToken != token || terminated[0]) return;');
+    expect(androidWsConnect).toContain('notifyListeners("wsOpen"');
+    expect(androidWsConnect).toContain('notifyListeners("wsMessage"');
+    expect(androidWsConnect).toContain('notifyListeners("wsClose"');
+    expect(androidWsConnect).toContain('notifyListeners("wsError"');
+    const androidWsSend = androidPlugin.slice(
+      androidPlugin.indexOf('public void wsSend('),
+      androidPlugin.indexOf('public void wsClose('),
+    );
+    expect(androidWsSend).toContain('socket = activeSocket;');
+    expect(androidWsSend).toContain('"NOT_CONNECTED"');
+    expect(androidWsSend).toContain('"SEND_FAILED"');
 
     const manifest = readFileSync(
       join(root, 'android/app/src/main/AndroidManifest.xml'),
@@ -172,6 +192,34 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(iosPlugin).toContain('PttNativePlugin.isAllowedHttpUrl(targetUrl)');
     expect(iosPlugin).toContain('topMostViewController()');
     expect(iosPlugin).toContain('task.sendPing { [weak self] error in');
+    // iOS WebSocket delegate proxy + wsOpen-before-receive + didCompleteWithError contract
+    expect(iosPlugin).toContain('class PttWebSocketDelegateProxy: NSObject, URLSessionWebSocketDelegate');
+    expect(iosPlugin).toContain('didOpenWithProtocol protocol: String?');
+    expect(iosPlugin).toContain('didCloseWith closeCode: URLSessionWebSocketTask.CloseCode');
+    expect(iosPlugin).toContain('didCompleteWithError error: Error?');
+    expect(iosPlugin).toContain('owner?.handleWsDidOpen(webSocketTask: webSocketTask)');
+    expect(iosPlugin).toContain('owner?.handleWsDidClose(webSocketTask: webSocketTask, closeCode: closeCode, reason: reason)');
+    expect(iosPlugin).toContain('owner?.handleWsDidComplete(task: task, error: error)');
+    const iosHandleOpen = iosPlugin.slice(
+      iosPlugin.indexOf('fileprivate func handleWsDidOpen('),
+      iosPlugin.indexOf('fileprivate func handleWsDidClose('),
+    );
+    const openNotifyIdx = iosHandleOpen.indexOf('self.notifyListeners("wsOpen"');
+    const receiveLoopIdx = iosHandleOpen.indexOf('self.scheduleReceiveLoop(');
+    expect(openNotifyIdx).toBeGreaterThan(-1);
+    expect(receiveLoopIdx).toBeGreaterThan(openNotifyIdx);
+    const iosWsSend = iosPlugin.slice(
+      iosPlugin.indexOf('@objc public func wsSend('),
+      iosPlugin.indexOf('@objc public func wsClose('),
+    );
+    expect(iosWsSend).toContain('let task = self.wsTask');
+    expect(iosWsSend).toContain('"NOT_CONNECTED"');
+    expect(iosWsSend).toContain('"SEND_FAILED"');
+    const iosTeardown = iosPlugin.slice(
+      iosPlugin.indexOf('private func teardownSocketLocked()'),
+      iosPlugin.indexOf('private func startPingTimerLocked('),
+    );
+    expect(iosTeardown).toContain('connectionToken += 1');
 
     const iosVc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(iosVc).toContain('if (!document.documentElement)');

@@ -17,6 +17,132 @@ export function getBottomPromptText(lines: string[]): string {
   return `${l22}\n${l23}`;
 }
 
+export interface PttLoginBlockInfo {
+  kind: 'ddos_bot' | 'rate_limit' | 'overload' | 'maintenance';
+  message: string;
+  cooldownMs: number;
+}
+
+const MIN_DDOS_COOLDOWN_MS = 5 * 60_000;
+const DEFAULT_DDOS_COOLDOWN_MS = 15 * 60_000;
+const MAX_DDOS_COOLDOWN_MS = 60 * 60_000;
+
+/**
+ * Detects PTT server-side login blocks / rate limits / anti-bot suspensions (including
+ * `[PTT DDoS/BOT 偵測系統]` screens wrapped across 80-column BBS rows) so MinPtt fails
+ * fast with a clear explanation and pauses automatic background reconnects instead of
+ * timing out after 9s and amplifying the lockout.
+ */
+export function detectPttLoginBlock(text: string): PttLoginBlockInfo | null {
+  if (!text) return null;
+  const unwrapped = text.replace(/\r?\n/g, '');
+  if (unwrapped.includes('【主功能表】') || unwrapped.includes('(F)avorite')) {
+    return null;
+  }
+
+  const isDdosBot =
+    unwrapped.includes('DDoS/BOT') ||
+    unwrapped.includes('疑似不當連續登入') ||
+    (unwrapped.includes('暫停連線') &&
+      (unwrapped.includes('連續登入') ||
+        unwrapped.includes('過度頻繁') ||
+        unwrapped.includes('機器人') ||
+        unwrapped.includes('自動登入')));
+
+  if (isDdosBot) {
+    const recoveryMatch = /約\s*(\d+(?:\.\d+)?)\s*(秒鐘?|分鐘?|小時|天)\s*後恢復/.exec(unwrapped);
+    if (recoveryMatch) {
+      const value = Number(recoveryMatch[1]);
+      const rawUnit = recoveryMatch[2];
+      const unitLabel =
+        rawUnit === '分' ? '分鐘' : rawUnit === '秒鐘' ? '秒' : rawUnit;
+      let parsedMs = DEFAULT_DDOS_COOLDOWN_MS;
+      if (Number.isFinite(value) && value > 0) {
+        if (rawUnit.startsWith('秒')) parsedMs = value * 1_000;
+        else if (rawUnit.startsWith('分')) parsedMs = value * 60_000;
+        else if (rawUnit === '小時') parsedMs = value * 3_600_000;
+        else if (rawUnit === '天') parsedMs = value * 86_400_000;
+      }
+      const cooldownMs = Math.max(
+        MIN_DDOS_COOLDOWN_MS,
+        Math.min(MAX_DDOS_COOLDOWN_MS, parsedMs),
+      );
+      return {
+        kind: 'ddos_bot',
+        message: `PTT 防護系統暫停連線（約 ${recoveryMatch[1]} ${unitLabel}後恢復），已暫停自動重連以避免延長限制，請稍後再試`,
+        cooldownMs,
+      };
+    }
+    return {
+      kind: 'ddos_bot',
+      message:
+        'PTT 防護系統偵測到頻繁連線而暫停登入，已暫停自動重連以避免延長限制，請稍後再試',
+      cooldownMs: DEFAULT_DDOS_COOLDOWN_MS,
+    };
+  }
+
+  if (unwrapped.includes('登入太頻繁') || unwrapped.includes('請勿頻繁登入')) {
+    return {
+      kind: 'rate_limit',
+      message: '登入太頻繁，請稍候再試',
+      cooldownMs: 30_000,
+    };
+  }
+
+  // Advance maintenance/overload notices inside normal login banners or dismissible MOTDs
+  // MUST NOT abort login while PTT is actively offering a login/password or press-any-key prompt.
+  const hasInteractiveLoginOrMotd =
+    unwrapped.includes('請輸入代號') ||
+    unwrapped.includes('請輸入您的密碼') ||
+    unwrapped.includes('請按任意鍵繼續') ||
+    unwrapped.includes('任意鍵');
+  if (hasInteractiveLoginOrMotd) {
+    return null;
+  }
+
+  if (
+    unwrapped.includes('系統過載') ||
+    unwrapped.includes('人數已達上限') ||
+    unwrapped.includes('目前系統忙碌')
+  ) {
+    return {
+      kind: 'overload',
+      message: 'PTT 目前系統過載，請稍後再試',
+      cooldownMs: 30_000,
+    };
+  }
+
+  if (
+    unwrapped.includes('系統維護') ||
+    unwrapped.includes('系統目前維護中') ||
+    unwrapped.includes('停機維護')
+  ) {
+    return {
+      kind: 'maintenance',
+      message: 'PTT 系統維護中，請稍後再試',
+      cooldownMs: 60_000,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Matches PTT's post-login unfinished draft / editor temp-file recovery prompt
+ * (e.g. `您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]`) so login can decline safely
+ * instead of stalling on an unrecognized prompt.
+ */
+export function isUnfinishedEditRecoveryPrompt(text: string): boolean {
+  if (!text) return false;
+  return (
+    (text.includes('尚未完成') || text.includes('編輯暫存檔') || text.includes('文章暫存檔')) &&
+    (text.includes('繼續編輯') ||
+      text.includes('[Y/n]') ||
+      text.includes('[y/N]') ||
+      text.includes('(Y/N)'))
+  );
+}
+
 export function isMainMenuScreen(lines: string[]): boolean {
   const full = lines.join('\n');
   return (

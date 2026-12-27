@@ -865,5 +865,34 @@ describe.skipIf(!RUN_LIVE || !creds)(
       },
       150_000,
     );
+
+    it(
+      'posts [閒聊] Test with short body + MinPtt device signature after clean reconnect and deletes it with 0 leftovers',
+      async () => {
+        // Reconnect cleanly before posting (mirrors mobile offline_ready -> reconnect -> post)
+        session.disconnect(false);
+        await loginWithCooldownRetry(session, creds!.username, creds!.password);
+
+        let createdAid: string | null = null;
+        try {
+          const published = await session.postArticle({
+            board: 'Test',
+            category: '閒聊',
+            title: `Test ${runToken}`,
+            body: `Test\n\n--\nSent from MinPtt on LiveE2E`,
+          });
+          expect(published.aid).toMatch(/^#[A-Za-z0-9_-]{8}$/);
+          expect(published.articleId).toMatch(/^M\.\d+\.A\.[0-9A-F]{3}$/);
+          createdAid = published.aid!;
+          pendingCleanupAids.add(createdAid);
+        } finally {
+          if (createdAid) {
+            await session.deleteArticle('Test', createdAid);
+            pendingCleanupAids.delete(createdAid);
+          }
+        }
+      },
+      90_000,
+    );
   },
 );

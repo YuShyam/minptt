@@ -2221,6 +2221,452 @@ describe('PttBbsSession protocol state machine', () => {
       }
       expect(remaining).toBe(0);
     });
+
+    it('runs full native offline_ready -> auto-reconnect (duplicate + wrong attempt + unfinished draft + anykey) -> post -> editTitle -> push -> delete E2E', async () => {
+      let stage:
+        | 'login_user'
+        | 'login_pass'
+        | 'dup_prompt'
+        | 'wrong_attempt'
+        | 'recover_draft'
+        | 'anykey'
+        | 'main'
+        | 'select_board'
+        | 'board'
+        | 'post_cat'
+        | 'post_title'
+        | 'editor'
+        | 'save_menu'
+        | 'sign_menu'
+        | 'q_overlay'
+        | 'edit_title'
+        | 'edit_title_confirm'
+        | 'push_choice'
+        | 'push_text'
+        | 'push_confirm'
+        | 'delete_confirm' = 'login_user';
+      let currentTitle = '[閒聊] Test';
+      const sentCommands: string[] = [];
+
+      const renderBoard = (): Record<number, string> => ({
+        ...BOARD_LIST_SCREEN,
+        18: `●  708    12/27 cmturtle     □ ${currentTitle}`,
+      });
+
+      const env = installNativeEnv({
+        initialStorage: { minptt_bbs_saved_user: 'cmturtle' },
+        onConnect: (c) => {
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          sentCommands.push(text);
+          if (stage === 'login_user' && text === 'cmturtle,\r') {
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (stage === 'login_pass' && text === 'secret\r') {
+            stage = 'dup_prompt';
+            emitScreen({ 22: '注意: 您有其他連線已登入此帳號，您想刪除其他重複登入的連線嗎？[Y/n]' });
+            return;
+          }
+          if (stage === 'dup_prompt' && text === 'n\r') {
+            stage = 'wrong_attempt';
+            emitScreen({ 22: '您要刪除以上錯誤嘗試的記錄嗎? [y/N]' });
+            return;
+          }
+          if (stage === 'wrong_attempt' && text === 'n\r') {
+            stage = 'recover_draft';
+            emitScreen({ 22: '您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]' });
+            return;
+          }
+          if (stage === 'recover_draft' && text === 'n\r') {
+            stage = 'anykey';
+            emitScreen({ 23: '請按任意鍵繼續' });
+            return;
+          }
+          if (stage === 'anykey' && text === ' ') {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+            return;
+          }
+          if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+            return;
+          }
+          if (stage === 'select_board' && text === 'Test\r') {
+            stage = 'board';
+            emitScreen(renderBoard());
+            return;
+          }
+          if (stage === 'board') {
+            if (text === '\x10') {
+              stage = 'post_cat';
+              emitScreen({
+                19: '發表文章於【 Test 】 看板',
+                21: '種類：1.測試 2.閒聊 (按 Enter 或不選)',
+              });
+            } else if (text === '$') {
+              emitScreen(renderBoard());
+            } else if (text === 'Q') {
+              stage = 'q_overlay';
+              emitScreen({
+                ...renderBoard(),
+                13: '┌─────────────────────────────────────┐',
+                14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [閒聊] Test                 │',
+                15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
+                17: '└─────────────────────────────────────┘',
+              });
+            } else if (text.startsWith('#')) {
+              emitScreen({ ...renderBoard(), 23: '搜尋文章代碼(AID): #1Kd-77xF' });
+              setTimeout(() => emitScreen(renderBoard()), 10);
+            } else if (text === 'T') {
+              stage = 'edit_title';
+              emitScreen({ ...renderBoard(), 22: `標題：${currentTitle}` });
+            } else if (text === 'X') {
+              stage = 'push_choice';
+              emitScreen({
+                ...renderBoard(),
+                23: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只加→註解? [1]',
+              });
+            } else if (text === 'd') {
+              stage = 'delete_confirm';
+              emitScreen({ ...renderBoard(), 23: '請確定刪除(Y/N)?[N]' });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              emitScreen(MAIN_MENU_SCREEN);
+            }
+            return;
+          }
+          if (stage === 'post_cat' && text === '\r') {
+            stage = 'post_title';
+            emitScreen({ 19: '發表文章於【 Test 】 看板', 22: '標題：' });
+            return;
+          }
+          if (stage === 'post_title' && text.endsWith('\r')) {
+            currentTitle = text.trim();
+            stage = 'editor';
+            emitScreen({ 0: '編輯文章', 23: '編輯文章 (^X)存檔 輔助說明' });
+            return;
+          }
+          if (stage === 'editor' && text === '\x18') {
+            stage = 'save_menu';
+            emitScreen({ 0: '檔案處理', 23: '確定要儲存檔案嗎 [S]儲存' });
+            return;
+          }
+          if (stage === 'save_menu' && text === 's\r') {
+            stage = 'sign_menu';
+            emitScreen({ 0: '檔案處理', 22: '選擇簽名檔 (0=不加 x=隨機)' });
+            return;
+          }
+          if (stage === 'sign_menu' && text === '0\r') {
+            stage = 'board';
+            emitScreen(renderBoard());
+            return;
+          }
+          if (stage === 'q_overlay' && text === ' ') {
+            stage = 'board';
+            emitScreen(renderBoard());
+            return;
+          }
+          if (stage === 'edit_title') {
+            if (text === '\x19') {
+              emitScreen({ ...renderBoard(), 22: '標題：' });
+            } else if (text.endsWith('\r')) {
+              currentTitle = text.trim();
+              stage = 'edit_title_confirm';
+              emitScreen({ ...renderBoard(), 22: '確定(Y/N)?[n]' });
+            }
+            return;
+          }
+          if (stage === 'edit_title_confirm' && text === 'y\r') {
+            stage = 'board';
+            emitScreen(renderBoard());
+            return;
+          }
+          if (stage === 'push_choice' && text === '3') {
+            stage = 'push_text';
+            emitScreen({ ...renderBoard(), 23: '→ cmturtle: ' });
+            return;
+          }
+          if (stage === 'push_text' && text.endsWith('\r')) {
+            stage = 'push_confirm';
+            emitScreen({ ...renderBoard(), 23: '確定[y/N]?' });
+            return;
+          }
+          if (stage === 'push_confirm' && text === 'y\r') {
+            stage = 'board';
+            emitScreen(renderBoard());
+            return;
+          }
+          if (stage === 'delete_confirm' && text === 'y\r') {
+            stage = 'board';
+            emitScreen(BOARD_LIST_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      expect(session.getSnapshot().accountState).toBe('offline_ready');
+
+      const published = await session.postArticle({
+        board: 'Test',
+        category: '閒聊',
+        title: 'Test',
+        body: 'Test\n\n--\nSent from MinPtt on iPhone 17 Pro',
+      });
+      expect(published).toEqual({ aid: '#1Kd-77xF', articleId: 'M.1419764167.A.ECF' });
+      expect(session.getSnapshot().accountState).toBe('connected');
+      expect(sentCommands).toContain('cmturtle,\r');
+      expect(sentCommands).toContain('[閒聊] Test\r');
+
+      await session.editArticleTitle({ board: 'Test', aid: '#1Kd-77xF', title: '[閒聊] Test Edited' });
+      expect(currentTitle).toBe('[閒聊] Test Edited');
+
+      const pushedLines = await session.pushArticle('Test', '#1Kd-77xF', 'arrow', 'Native E2E push');
+      expect(pushedLines).toBe(1);
+
+      await session.deleteArticle('Test', '#1Kd-77xF');
+      expect(session.getSnapshot().accountState).toBe('connected');
+      session.disconnect(false);
+    });
+
+    it('detects PTT DDoS/BOT lockout fast without 9s timeout, preserves credentials, blocks reconnect storms, and clears on explicit manual login', async () => {
+      let ddosActive = true;
+      let connectCount = 0;
+
+      const env = installNativeEnv({
+        initialStorage: { minptt_bbs_saved_user: 'cmturtle' },
+        onConnect: (c) => {
+          connectCount++;
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (text.includes(',')) {
+            emitScreen({ 20: '請輸入您的密碼：' });
+            return;
+          }
+          if (ddosActive) {
+            emitScreen({
+              1: '[PTT DDoS/BOT 偵測系統] 帳號 cmturtle 有疑似不當連續登入行為所以暫停連線，約 144',
+              2: '0 小時後恢復。',
+              4: '過度頻繁的自動登入或重新連線會影響系統資源，本系統會自動偵測並暫停這類連線。',
+            });
+            return;
+          }
+          emitScreen(MAIN_MENU_SCREEN);
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      expect(session.getSnapshot().accountState).toBe('offline_ready');
+
+      // 1. User taps Post -> auto-reconnect hits DDoS/BOT screen -> fails FAST with clear message (NOT timeout!)
+      const start = Date.now();
+      await expect(
+        session.postArticle({ board: 'Test', category: '閒聊', title: 'Test', body: 'Test' }),
+      ).rejects.toThrow('PTT 防護系統暫停連線（約 1440 小時後恢復）');
+      expect(Date.now() - start).toBeLessThan(2_000);
+      expect(connectCount).toBe(1);
+
+      // Credentials MUST be preserved (offline_ready, NOT logged_out!)
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'offline_ready',
+        hasSavedCredentials: true,
+        savedUsername: 'cmturtle',
+        statusMessage: 'PTT 暫時限制連線',
+      });
+      expect(env.storageMap.get('minptt_bbs_saved_user')).toBe('cmturtle');
+      expect(env.storageMap.get('minptt_bbs_login_cooldown')).toBeTruthy();
+
+      // 2. Background resume / silent tryAutoLogin / rapid reconnectNow MUST NOT hammer PTT again!
+      await session.handleAppResume();
+      expect(await session.tryAutoLogin(true)).toBe(false);
+      expect(await session.reconnectNow()).toBe(false);
+      expect(connectCount).toBe(1);
+
+      // 3. Fresh cold session after app restart STILL respects persisted DDoS cooldown on silent startup
+      const coldSession = new PttBbsSession();
+      expect(await coldSession.tryAutoLogin(true)).toBe(false);
+      expect(connectCount).toBe(1);
+      expect(coldSession.getSnapshot().lastError).toContain('約 1440 小時後恢復');
+
+      // 4. Explicit manual login() clears local cooldown once PTT recovers
+      ddosActive = false;
+      await coldSession.login('cmturtle', 'secret', { remember: true });
+      expect(coldSession.getSnapshot().accountState).toBe('connected');
+      expect(connectCount).toBe(2);
+      expect(env.storageMap.get('minptt_bbs_login_cooldown')).toBeUndefined();
+      coldSession.disconnect(false);
+      session.disconnect(false);
+    });
+
+    it('aborts active waiters immediately when native wsSend rejects instead of hanging 10s', async () => {
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: () => {},
+      });
+      cleanup = env.restore;
+
+      nativeBridge.wsSend.mockRejectedValueOnce(new Error('WebSocket is not connected'));
+      const session = new PttBbsSession();
+
+      const start = Date.now();
+      await expect(session.login('cmturtle', 'secret', { remember: false })).rejects.toThrow(
+        '與 PTT 的連線中斷（WebSocket is not connected）',
+      );
+      expect(Date.now() - start).toBeLessThan(1_000);
+      session.disconnect(false);
+    });
+
+    it('awaits previous native listener cleanup and ignores late stale socket events across repeated reconnects', async () => {
+      const staleErrorCallbacks: Array<(ev?: unknown) => void> = [];
+      let attempt = 0;
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          attempt++;
+          if (attempt === 1) {
+            // Capture the first connection's wsError callback to fire late after reconnect
+            const errSet = nativeBridge.listeners.get('wsError');
+            if (errSet) {
+              for (const fn of errSet) staleErrorCallbacks.push(fn);
+            }
+            c.emitError('第一次連線中斷');
+            return;
+          }
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (text.includes(',')) {
+            emitScreen({ 20: '請輸入您的密碼：' });
+          } else {
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      await expect(session.login('cmturtle', 'secret', { remember: true })).rejects.toThrow(
+        '第一次連線中斷',
+      );
+
+      // Reconnect succeeds
+      await session.login('cmturtle', 'secret', { remember: true });
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      // Firing a stale wsError callback from attempt #1 MUST NOT drop attempt #2!
+      for (const staleFn of staleErrorCallbacks) {
+        staleFn({ message: 'stale socket error' });
+      }
+      expect(session.getSnapshot().accountState).toBe('connected');
+      expect(session.getSnapshot().isAuthenticated).toBe(true);
+      session.disconnect(false);
+    });
+
+    it('includes stage-specific Chinese labels in waitForCondition / waitForLines timeout errors', async () => {
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: () => {
+          // Intentionally never respond after username submission
+        },
+      });
+      cleanup = env.restore;
+
+      vi.useFakeTimers();
+      const session = new PttBbsSession();
+      const loginP = session.login('cmturtle', 'secret', { remember: false });
+      const caught = loginP.catch((e) => e as Error);
+      await vi.advanceTimersByTimeAsync(9_000);
+      vi.useRealTimers();
+
+      const err = await caught;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe('等待 PTT 回應逾時（驗證帳號），請稍後重試');
+      session.disconnect(false);
+    });
+
+    it('completes login cleanly when login banner or MOTD announces upcoming 系統維護 / 停機維護 and clamps skewed persisted cooldowns', async () => {
+      let stage: 'login_user' | 'login_pass' | 'motd' | 'main' = 'login_user';
+
+      const env = installNativeEnv({
+        initialStorage: {
+          minptt_bbs_saved_user: 'cmturtle',
+          // Corrupted / clock-skewed cooldown 30 days in the future
+          minptt_bbs_login_cooldown: JSON.stringify({
+            until: Date.now() + 30 * 86_400_000,
+            hardGuardUntil: Date.now() + 30 * 86_400_000,
+            reason: 'PTT 防護系統暫停連線',
+            kind: 'ddos_bot',
+          }),
+        },
+        onConnect: (c) => {
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({
+            2: '【站方預告】下週日凌晨將進行系統維護與停機維護，偵測系統例行更新',
+            20: '請輸入代號，或以 guest 參觀：',
+          });
+        },
+        onSend: (text, emitScreen) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            // Keep top banner visible while prompting for password (just like real PTT!)
+            emitScreen({
+              2: '【站方預告】下週日凌晨將進行系統維護與停機維護',
+              20: '請輸入代號，或以 guest 參觀：cmturtle,',
+              21: '請輸入您的密碼：',
+            });
+            return;
+          }
+          if (stage === 'login_pass') {
+            stage = 'motd';
+            emitScreen({
+              5: '【進站畫面】本週將進行系統維護與停機維護公告',
+              23: '請按任意鍵繼續',
+            });
+            return;
+          }
+          if (stage === 'motd' && text === ' ') {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.storedCreds = { username: 'cmturtle', password: 'secret' };
+
+      const session = new PttBbsSession();
+      // Hydrated skewed timestamps must be safely clamped to <= 60 min / 60s
+      const internal = session as unknown as {
+        loginBlockCooldownUntil: number;
+        loginBlockHardGuardUntil: number;
+      };
+      expect(internal.loginBlockCooldownUntil - Date.now()).toBeLessThanOrEqual(60 * 60_000 + 1_000);
+      expect(internal.loginBlockHardGuardUntil - Date.now()).toBeLessThanOrEqual(60_000 + 1_000);
+
+      // Explicit manual login clears cooldown and succeeds despite maintenance announcements in banner + MOTD!
+      await session.login('cmturtle', 'secret', { remember: true });
+      expect(session.getSnapshot().accountState).toBe('connected');
+      session.disconnect(false);
+    });
   });
 
   describe('P0/P1 concurrency, authEpoch, pre-open WS close, snapshot memoization & push resilience', () => {

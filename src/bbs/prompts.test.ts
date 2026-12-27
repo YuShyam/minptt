@@ -4,6 +4,7 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectPttLoginBlock,
   detectVeditBodyStartRow,
   findLatestRegularBoardArticle,
   isAddFavoritePrompt,
@@ -24,6 +25,7 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
   parseAddFavoriteEcho,
@@ -616,5 +618,64 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(detectVeditBodyStartRow(headerless)).toBe(0);
     expect(isVeditOriginBoundary(headerless, 0)).toBe(false);
     expect(isVeditOriginBoundary(headerless, 1)).toBe(true);
+  });
+
+  it('detects PTT DDoS/BOT lockout screens (including 80-col wrapped duration), rate limits, overload, maintenance, and unfinished edit recovery', () => {
+    // Exact 80-column wrapped screen captured from live PTT DDoS/BOT detector
+    const wrappedDdos = [
+      '',
+      '[PTT DDoS/BOT 偵測系統] 帳號 demo 有疑似不當連續登入行為所以暫停連線，約 144',
+      '0 小時後恢復。',
+      '',
+      '過度頻繁的自動登入或重新連線會影響系統資源，本系統會自動偵測並暫停這類連線。',
+      '請停止使用機器人或行為不正常的App（部份App需要關閉自動登入）。',
+    ].join('\n');
+    const block = detectPttLoginBlock(wrappedDdos);
+    expect(block).not.toBeNull();
+    expect(block?.kind).toBe('ddos_bot');
+    expect(block?.message).toContain('約 1440 小時後恢復');
+    expect(block?.message).toContain('已暫停自動重連');
+    expect(block?.cooldownMs).toBe(60 * 60_000); // clamped to 60 min max local backoff
+
+    const minutesDdos =
+      '[PTT DDoS/BOT 偵測系統] 帳號 demo 有疑似不當連續登入行為所以暫停連線，約 12 分鐘後恢復。';
+    const minBlock = detectPttLoginBlock(minutesDdos);
+    expect(minBlock?.kind).toBe('ddos_bot');
+    expect(minBlock?.message).toContain('約 12 分鐘後恢復');
+    expect(minBlock?.cooldownMs).toBe(12 * 60_000);
+
+    expect(detectPttLoginBlock('登入太頻繁，請稍後再試')).toMatchObject({
+      kind: 'rate_limit',
+      cooldownMs: 30_000,
+    });
+    expect(detectPttLoginBlock('目前系統過載，請稍後再試')).toMatchObject({
+      kind: 'overload',
+      cooldownMs: 30_000,
+    });
+    expect(detectPttLoginBlock('系統目前維護中，預計 08:00 開放')).toMatchObject({
+      kind: 'maintenance',
+      cooldownMs: 60_000,
+    });
+    expect(detectPttLoginBlock('【主功能表】 批踢踢實業坊 (F)avorite')).toBeNull();
+    // Advance maintenance/detector announcements in normal login banner or dismissible MOTD must NOT false-trigger!
+    expect(
+      detectPttLoginBlock(
+        '【公告】本週日 03:00-05:00 系統維護停機維護，偵測系統升級\n請輸入代號，或以 guest 參觀：',
+      ),
+    ).toBeNull();
+    expect(
+      detectPttLoginBlock(
+        '【公告】本週日系統維護通知\n請輸入您的密碼：',
+      ),
+    ).toBeNull();
+    expect(
+      detectPttLoginBlock(
+        '【站方公告】明日凌晨將進行系統維護與停機維護作業\n請按任意鍵繼續',
+      ),
+    ).toBeNull();
+
+    expect(isUnfinishedEditRecoveryPrompt('您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]')).toBe(true);
+    expect(isUnfinishedEditRecoveryPrompt('發現編輯暫存檔，請問要繼續編輯嗎 (Y/N)?')).toBe(true);
+    expect(isUnfinishedEditRecoveryPrompt('【主功能表】 批踢踢實業坊')).toBe(false);
   });
 });

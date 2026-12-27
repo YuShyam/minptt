@@ -194,7 +194,11 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
     msg.includes('頻率') ||
     msg.includes('頻繁') ||
     msg.includes('冷卻') ||
-    msg.includes('稍候')
+    msg.includes('稍候') ||
+    msg.includes('ddos') ||
+    msg.includes('暫停連線') ||
+    msg.includes('限制連線') ||
+    msg.includes('暫停登入')
   ) {
     return 'rate_limited';
   }
