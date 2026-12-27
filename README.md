@@ -132,10 +132,10 @@ docker run -d -p 3000:3000 --name minptt minptt
 ## 開發與測試
 
 ```bash
-npm run test          # 執行完整單元與契約測試（全站看板搜尋、匿名統計、AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
-npm run test:live     # 選配：於 PTT Test 板執行真實發文／單行與多行推文／回文／最愛／信箱端對端驗證（需本機 .env）
+npm run test          # 執行完整離線單元與契約測試（全站看板搜尋、匿名統計、AID、熱門排行、BBS 協議與提示比對、信箱、原生橋接、AltStore/Obtainium 契約）
+npm run test:live     # 選配：於 PTT Test 板執行真實發文／單行與多行推文／回文／編修／最愛／信箱端對端驗證（需本機 .env；單次登入＋5 分鐘冷卻保護，請勿頻繁執行以免觸發 PTT 防護系統暫停連線）
 npm run typecheck     # 前後端嚴格 TypeScript 檢查
-npm run version:check # 驗證 package.json / Android Gradle / iOS Xcode 版本一致
+npm run version:check # 驗證全部 9 個版本同步檔案一致
 ```
 
 ## License

@@ -17,9 +17,13 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 - **Headless PTT BBS Engine (`src/bbs/`)**:
   - `protocol.ts`: HTTP preface strip, Telnet IAC / NAWS (`80×24`), seamless Big5 → UTF-8 auto-switch.
   - `screen.ts`: 24×80 double-width CJK ANSI screen emulator.
-  - `prompts.ts`: Pure bottom-line prompt & restriction detectors (strictly tested).
+  - `prompts.ts`: Pure bottom-line prompt, restriction, and PTT login-block (`detectPttLoginBlock`) detectors (strictly tested).
   - `mailParser.ts`: PTT mailbox list, pager merge, and letter content parser.
-  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, foreground reconnect, keepalive, FIFO serialized operation queue (`runQueuedOp`), in-flight deduplication (`inFlightMailList`, `inFlightFavorites`), classic & 2026 multiline push, post/reply (`Ctrl-P` / `y` returning `{ aid, articleId }`), delete article (`d`), multi-page auto-synced favorites + safe two-way `addFavoriteBoard`/`removeFavoriteBoard`, and mailbox CRUD.
+  - `liveGuard.ts`: Cooldown (`os.tmpdir()/minptt-ptt-live-cooldown.json`), global circuit-breaker, and single-login guardrails for `live.integration.test.ts`.
+  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, 4-state `accountState` (`connected | reconnecting | offline_ready | logged_out`), foreground reconnect, `TELNET_NOP` keepalive, anti-DDoS/rate-limit cooldown guards, FIFO serialized operation queue (`runQueuedOp`), in-flight deduplication (`inFlightMailList`, `inFlightFavorites`), classic & 2026 multiline push, post/reply (`Ctrl-P` / `y` returning `{ aid, articleId }`), push-safe article editing (`editArticleTitle` `T` / `editArticleBody` `E` / combined `editArticle`), delete article (`d`), multi-page auto-synced favorites + safe two-way `addFavoriteBoard`/`removeFavoriteBoard`/`moveFavoriteBoard`, and mailbox CRUD.
+- **UI Isolation & Strict TypeScript**:
+  - `ErrorBoundary` (`src/components/Layout/ErrorBoundary.tsx`) wraps the root app (`src/main.tsx`), major panels, and lazy-loaded modals (`src/App.tsx`) so isolated render errors never blank the entire app.
+  - Both `tsconfig.json` and `tsconfig.server.json` enforce `strict`, `noUnusedLocals`, `noUnusedParameters`, and `noFallthroughCasesInSwitch`.
 - **Shared Core (`shared/`)**:
   - `aid.ts`: Deterministic 48-bit `pttbbs` `#AID` ↔ `M./G.` conversion, Big5 byte budgeting (`splitPushText`), and `#AID` / PTT URL direct-jump parser (`parseArticleJumpTarget`).
   - `hotRank.ts`: Time-decay + per-board diversity ranking for Hot Articles.
@@ -31,13 +35,13 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 
 ```bash
 npm run dev           # Run local Hono relay + Vite dev server
-npm run typecheck     # Strict TypeScript check (web + server)
-npm run test          # Run Vitest unit & contract test suite
-npm run test:live     # Run live PTT Test-board BBS E2E (requires local .env)
+npm run typecheck     # Strict TypeScript check (web + server; noUnusedLocals + noUnusedParameters)
+npm run test          # Run offline Vitest unit, contract & native-bridge E2E suite (350+ tests; default!)
+npm run test:live     # Live PTT Test-board BBS E2E (1 shared login, 5m cooldown guard; NEVER run in CI/loops)
 npm run build:mobile  # Build standalone mobile web bundle (VITE_MOBILE_BUILD=1)
 npm run build         # Build Web PWA + Node server
-npm run version:sync -- <X.Y.Z>  # Sync version across package.json, package-lock, Android Gradle, iOS Xcode
-npm run version:check # Verify all 4 version files match
+npm run version:sync -- <X.Y.Z>  # Sync version across all 9 tracked files (package/lock, Android, iOS, fallbacks)
+npm run version:check # Verify all 9 tracked version files match
 npm run icons         # Regenerate Web PWA, iOS 1024px AppIcon & Android Adaptive PNGs from public/favicon.svg
 npm run screenshots   # Capture fresh Desktop/Mobile screenshots & README/OG composites via local Chrome CDP
 npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & Obtainium manifests)
@@ -45,7 +49,31 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 
 ---
 
-## 3. Critical Engineering Invariants (Do Not Break)
+## 3. PTT Anti-DDoS & Live Testing Policy (Mandatory)
+
+PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` lockouts on repeated `wss://ws.ptt.cc/bbs` logins. Every agent and contributor MUST follow these rules:
+
+1. **Default to offline tests (`npm run test`)**:
+   - Use `npm run test` (350+ offline unit, contract, BBS protocol, and native-bridge E2E tests) for **all** everyday development, refactoring, UI, parser, and verification work.
+   - **NEVER** run `npm run test:live` in CI, retry loops, watch mode, or after non-BBS changes.
+2. **Strict gate for `npm run test:live`**:
+   - Run `npm run test:live` **ONLY** when explicitly requested by the user OR after modifying low-level `src/bbs/` protocol/state-machine code — and at most **once per session**.
+   - Standard `npm run test:live` is mechanically capped by `src/bbs/liveGuard.ts` to **1 single shared BBS login** in `beforeAll` (reused across post/push/reply/edit/delete/favorites/mail tests) and a **5-minute minimum cooldown** stored in `os.tmpdir()/minptt-ptt-live-cooldown.json`.
+   - Tests that require extra logins, disconnect-and-relogin, or dual simultaneous sessions are gated behind explicit opt-in **`PTT_LIVE_RELOGIN_TEST=1`**. Use it only when specifically verifying reconnect or duplicate-login flows.
+   - Only pass `PTT_LIVE_FORCE=1` to override the cooldown file when you have confirmed the account/IP is not under PTT lockout.
+3. **Immediate hard stop on DDoS/BOT or rate-limit errors**:
+   - If `beforeAll` or ANY live test sees `[PTT DDoS/BOT 偵測系統]`, `暫停連線`, `PTT 防護系統`, or `登入太頻繁`, **abort immediately** and **DO NOT retry or probe again** — retries extend PTT's lockout timer.
+   - `LiveCircuitBreaker` in `src/bbs/liveGuard.ts` enforces this automatically: it records `pttBlockedError`, skips all remaining tests without opening another WebSocket or attempting teardown re-logins, and writes an immediate **60-minute lockout** to `minptt-ptt-live-cooldown.json`.
+4. **App-side anti-storm invariants (do not weaken in `src/bbs/` or `src/api/`)**:
+   - **Stateless HTTPS reading**: Browsing boards, reading articles, hot feeds, and live push polling always run over `www.ptt.cc` HTTPS — never require a BBS WebSocket just to read.
+   - **Fast block detection (`detectPttLoginBlock` in `src/bbs/prompts.ts`)**: Detect `[PTT DDoS/BOT 偵測系統]` / `暫停連線` / `登入太頻繁` immediately on the initial screen, after username, and post-login (before waiting for 9s timeouts), parse PTT's recovery duration (clamped 5m–60m, default 15m), and tear down transport cleanly.
+   - **Persisted cooldown (`minptt_bbs_login_cooldown` in `localStorage`)**: Persist `ddos_bot` cooldowns across app reloads/restarts so restarting the app cannot bypass lockout protection.
+   - **Hard guard & silent backoff (`src/bbs/session.ts`)**: Preserve the **60s hard guard** (`DDOS_HARD_GUARD_MS = 60_000`) preventing immediate manual retry storms after a DDoS/BOT block, and the **15s silent auto-login backoff** (`SILENT_AUTOLOGIN_BACKOFF_MS = 15_000`) preventing foreground/network flaps from hammering login.
+   - **Keepalive (`TELNET_NOP`)**: Keep the 120s `IAC NOP` (`0xFF 0xF1`) heartbeat intact so idle authenticated sockets stay alive instead of dropping and re-logging in.
+
+---
+
+## 4. Critical Engineering Invariants (Do Not Break)
 
 ### Native Bridge & Platform Contracts (`scripts/native-bridge.test.mjs`)
 1. **iOS `SceneDelegate.swift` trap**: Capacitor 8's iOS template instantiates a view controller directly in `SceneDelegate.swift`, bypassing `Main.storyboard`. `SceneDelegate.swift` **MUST** mount `AppBridgeViewController()` (never bare `CAPBridgeViewController()`), otherwise `PttNative` is never registered on iOS.
@@ -55,10 +83,12 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 
 ### PTT BBS 24×80 Protocol Invariants (`src/bbs/prompts.ts`, `src/bbs/session.ts`)
 1. **Never match prompts on board article titles**: Lines `3..21` of a board screen contain user article titles (which frequently contain words like `水桶`, `確定`, `分類`, `禁止推薦`). Prompt/error detection must inspect **only bottom prompt lines (`22..23`)** or official non-board markers (`發表文章於【`, `無法發文: 未達看板要求權限`, `請輸入留言 (可多行`).
-2. **Serialized FIFO Queue**: All interactive BBS operations (`fetchFavorites`, `pushArticle`, `postArticle`, `replyArticle`, `deleteArticle`, `fetchMailList`, `fetchOlderMails`, `fetchMailDetail`, `sendMail`, `deleteMail`) must execute inside `runQueuedOp(...)` instead of rejecting concurrent callers with a busy error. Concurrent `fetchMailList` calls share `inFlightMailList`.
-3. **Auth State Stability**: `BbsSnapshot.isAuthenticated` remains `true` while `status === 'busy'`. Never emit snapshots on raw incoming WebSocket bytes — only on state/auth transitions.
-4. **PTT Byte Limits**:
+2. **Serialized FIFO Queue**: All interactive BBS operations (`fetchFavorites`, `addFavoriteBoard`, `removeFavoriteBoard`, `moveFavoriteBoard`, `pushArticle`, `postArticle`, `replyArticle`, `editArticleTitle`, `editArticleBody`, `editArticle`, `deleteArticle`, `fetchMailList`, `fetchOlderMails`, `fetchMailDetail`, `sendMail`, `deleteMail`) must execute inside `runQueuedOp(...)` instead of rejecting concurrent callers with a busy error. Concurrent `fetchMailList` and `fetchFavorites` calls share `inFlightMailList` / `inFlightFavorites`.
+3. **Auth & Account State Stability**: Expose the 4-state `accountState` (`connected | reconnecting | offline_ready | logged_out`) cleanly so saved-credential users stay `offline_ready` / `reconnecting` rather than flashing logged-out chrome. `BbsSnapshot.isAuthenticated` remains `true` while `status === 'busy'`. Never emit snapshots on raw incoming WebSocket bytes — only on state/auth transitions.
+4. **PTT Byte Limits & Push-Safe Editing**:
    - Post/reply titles: max **44 Big5 bytes** (`mbbsd/bbs.c` `DISP_TTLEN=46` minus 2 bytes to avoid `vkey_purge`).
+   - Edit article titles (`editArticleTitle` via `T`): max **64 Big5 bytes** (`MAX_EDIT_TITLE_BYTES = 64`).
+   - Edit article body (`editArticleBody` via `E`, combined via `editArticle`): **push-safe** — MUST preserve the header, `※ 發信站:` origin marker, and all pushes below it (`※ 編輯:` appended by PTT).
    - Classic push lines: max **34 Big5 bytes** per line (safe across IP-recording aligned boards); multiline comment boards wrap at 62 bytes up to 15 lines.
    - `檔案處理` save prompts use one-shot flags (`sentSave`, `sentAnon`, `sentSign`, `sentConfirm`) because `pttbbs` keeps echoed answers visible on subsequent prompts.
 
@@ -80,18 +110,18 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 - Fully removable without touching store or BBS logic: delete `src/lib/update/` + `src/components/Update/` and remove the single `useAppUpdate()` + `<UpdateBanner />` / `appUpdate` prop wiring in `src/App.tsx`.
 
 ### Copywriting & Security
-- **Never mention competing PTT clients** (e.g., JPTT, BePTT, MoPTT, PiTT) in `README*`, `site/`, `docs/`, AltStore/Obtainium metadata, UI strings, or code comments.
+- **Never mention competing PTT clients** by name in `README*`, `site/`, `docs/`, `AGENTS.md`, AltStore/Obtainium metadata, UI strings, or code comments.
 - **Never commit or print signing keystores, passwords, or user PTT credentials.** Android release signing uses GitHub Actions Secrets (`ANDROID_KEYSTORE_*`).
 
 ---
 
-## 4. Release & Verification Checklist
+## 5. Release & Verification Checklist
 
 Before tagging a release (`vX.Y.Z`):
-1. Run `node scripts/sync-version.mjs X.Y.Z` and update fallback `APP_VERSION` in `src/components/Settings/SettingsPanel.tsx`.
-2. Verify all checks pass:
+1. Run `node scripts/sync-version.mjs X.Y.Z` (automatically syncs all 9 tracked version files: `package.json`, `package-lock.json`, `android/app/build.gradle`, `ios/App/App.xcodeproj/project.pbxproj`, `src/components/Settings/SettingsPanel.tsx`, `src/lib/update/config.ts`, `src/lib/analytics/config.ts`, `vite.config.ts`, and `scripts/build-site.mjs`).
+2. Verify all offline checks pass (never run `npm run test:live` as part of routine release checks unless BBS protocol code changed):
    ```bash
    npm run version:check && npm run typecheck && npm run test && npm run build:mobile && npm run build
    ```
 3. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes.
-4. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` builds signed APK + unsigned ARM64 IPA and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.
+4. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.
