@@ -31,7 +31,7 @@ What this automates:
    - `mobile-reader-light.webp` / `mobile-reader-light.png` — `414×810 @ 2x` (`828×1620`, High-Contrast Light theme, daytime reading & pushes)
    - `mobile-reader-dark.webp` / `mobile-reader-dark.png` — `414×810 @ 2x` (`828×1620`, Dark theme, text-rich article reader + push composer)
    - `mobile-board-mode.webp` / `mobile-board-mode.png` — `414×810 @ 2x` (`828×1620`, Dark theme, NBA Boxscore 80-column ANSI Board Mode with zero line wrapping)
-3. Encodes optimized WebP files into `site/screenshots/` (plus `site/screenshots/mobile-board-mode.png`) and syncs PNGs to `docs/screenshots/` (for AltStore `altstore-source.json` and `<img onerror>` fallbacks).
+3. Encodes optimized WebP files into `site/screenshots/` and syncs PNGs to `docs/screenshots/` (for AltStore `altstore-source.json` and `scripts/build-site.mjs` `<img onerror>` fallbacks).
 4. Composes framed showcase mockups directly in Headless Chrome:
    - `docs/screenshots/readme-hero.png` (`1800×1040` — macOS browser frame + floating Dynamic Island iPhone)
    - `docs/screenshots/readme-mobile.png` (`2240×1032` — 5 staggered iPhones including 80-column NBA Boxscore Board Mode)

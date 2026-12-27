@@ -5,7 +5,6 @@
 //
 // Outputs:
 //   - site/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,mobile-board-mode}.webp
-//   - site/screenshots/mobile-board-mode.png
 //   - docs/screenshots/{desktop,desktop-light,mobile-boards,mobile-list,mobile-reader-light,mobile-reader-dark,mobile-board-mode}.png
 //   - docs/screenshots/readme-{hero,mobile}.png
 //   - site/og-image.png
@@ -793,7 +792,7 @@ async function main() {
     await openFreshUrl(articleUrl, 'dark');
     await waitUntil(
       cdp,
-      `!document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && document.body.innerText.includes('推文討論')`,
+      `Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && document.body.innerText.includes('推文討論')`,
       15_000,
     );
     await waitUntil(
@@ -808,7 +807,7 @@ async function main() {
     await openFreshUrl(articleUrl, 'light');
     await waitUntil(
       cdp,
-      `document.documentElement.getAttribute('data-theme') === 'light' && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0`,
+      `document.documentElement.getAttribute('data-theme') === 'light' && Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0`,
       15_000,
     );
     await sleep(550);
@@ -837,11 +836,11 @@ async function main() {
     await sleep(500);
     saveShot('mobile-reader-dark', await screenshotPng(cdp));
 
-    // 4. Mobile Hot Articles Dark (with thumbnails + 6h/24h/3天 time filter!)
+    // 4. Mobile Hot Articles Dark (with unified filter strip, thumbnails + 6h/24h/3天 time filter!)
     await openFreshUrl(hotUrl, 'dark');
     await waitUntil(
       cdp,
-      `document.body.innerText.includes('全站熱門') && Array.from(document.querySelectorAll('button')).filter(b => /\\d+\\s*(分鐘|小時|天)前/.test(b.innerText)).length >= 5`,
+      `Boolean(document.querySelector('[data-testid="hot-filter-strip"]')) && document.body.innerText.includes('熱門文章') && Array.from(document.querySelectorAll('button')).filter(b => /\\d+\\s*(分鐘|小時|天)前/.test(b.innerText)).length >= 5`,
       20_000,
     );
     await sleep(1400);
@@ -856,7 +855,12 @@ async function main() {
     // 5. Mobile Boards Dark (4-tab Favorites / Hot / Bookmarks / History)
     await evalJs(
       cdp,
-      `Array.from(document.querySelectorAll('nav button')).find(b => b.innerText.includes('看板'))?.click()`,
+      `Array.from(document.querySelectorAll('[data-testid="mobile-bottom-nav"] button, nav button')).find(b => b.innerText.includes('看板'))?.click()`,
+    );
+    await waitUntil(
+      cdp,
+      `Boolean(document.querySelector('[data-testid="boards-pane"]')) && !document.querySelector('.animate-pulse')`,
+      10_000,
     );
     await sleep(450);
     saveShot('mobile-boards', await screenshotPng(cdp));
@@ -933,7 +937,7 @@ async function main() {
       })()`,
     );
     console.log('  ↳ Board Mode metrics:', JSON.stringify(boardModeMetrics));
-    saveShot('mobile-board-mode', await screenshotPng(cdp), { copyPngToSite: true });
+    saveShot('mobile-board-mode', await screenshotPng(cdp));
 
     if (!opts.noReadme) {
       console.log('\n[4/4] Composing framed README showcase mockups & OG social card...');
