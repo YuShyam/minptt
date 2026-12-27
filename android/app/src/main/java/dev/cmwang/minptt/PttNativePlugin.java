@@ -309,7 +309,7 @@ public class PttNativePlugin extends Plugin {
         OkHttpClient client = timeoutMs == 12000
             ? HTTP_CLIENT
             : HTTP_CLIENT.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .connectTimeout(Math.min(timeoutMs, 12000), TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .callTimeout(timeoutMs + 3000L, TimeUnit.MILLISECONDS)
                 .build();
@@ -331,6 +331,14 @@ public class PttNativePlugin extends Plugin {
                     out.put("status", res.code());
                     out.put("body", new String(raw, StandardCharsets.UTF_8));
                     out.put("url", res.request().url().toString());
+                    String lastModified = res.header("Last-Modified");
+                    if (lastModified != null && !lastModified.isEmpty()) {
+                        out.put("lastModified", lastModified);
+                    }
+                    String etag = res.header("ETag");
+                    if (etag != null && !etag.isEmpty()) {
+                        out.put("etag", etag);
+                    }
                     call.resolve(out);
                 } catch (Exception ex) {
                     call.reject("讀取 PTT 回應失敗: " + ex.getMessage(), ex);

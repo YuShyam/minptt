@@ -815,3 +815,69 @@ export function parseArticleDom(
     ...(warningText ? { truncatedWarning: warningText } : {}),
   };
 }
+
+/**
+ * Parses an incremental `contentHtml` snippet returned by PTT's `/poll/...` endpoint
+ * into `PushItem[]` and `MediaItem[]` without re-parsing the full article body.
+ */
+export function parsePushDeltaDom(
+  contentHtml: string,
+  authorId: string,
+  startFloor: number,
+  existingMediaUrls?: ReadonlySet<string>,
+  existingMediaCount = 0,
+): { pushes: PushItem[]; media: MediaItem[] } {
+  if (!contentHtml.trim()) return { pushes: [], media: [] };
+  const doc = new DOMParser().parseFromString(`<div id="delta-root">${contentHtml}</div>`, 'text/html');
+  const root = doc.getElementById('delta-root');
+  if (!root) return { pushes: [], media: [] };
+
+  const pushes: PushItem[] = [];
+  const media: MediaItem[] = [];
+  const seenUrls = new Set<string>(existingMediaUrls ?? []);
+
+  root.querySelectorAll('.push').forEach((p) => {
+    const rawTag = p.querySelector('.push-tag')?.textContent?.trim() || '';
+    const userId = p.querySelector('.push-userid')?.textContent?.trim() || '';
+    if (!userId) return;
+
+    const tag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+    const rawContent = p.querySelector('.push-content')?.textContent || '';
+    const content = rawContent.replace(/^:\s?/, '');
+    const ipDatetime = p.querySelector('.push-ipdatetime')?.textContent?.trim() || '';
+    const floor = startFloor + pushes.length + 1;
+    const segments = tokenizeTextWithUrls(content);
+    const pushMedia: MediaItem[] = [];
+
+    for (const seg of segments) {
+      if (seg.type === 'image') {
+        const item: MediaItem = {
+          id: `push-${existingMediaCount + media.length}`,
+          url: seg.url,
+          originalUrl: seg.originalUrl,
+          source: 'push',
+          floor,
+          author: userId,
+        };
+        if (!seenUrls.has(seg.url)) {
+          seenUrls.add(seg.url);
+          media.push(item);
+        }
+        pushMedia.push(item);
+      }
+    }
+
+    pushes.push({
+      floor,
+      tag,
+      userId,
+      content,
+      segments,
+      ipDatetime,
+      isOp: Boolean(authorId && userId === authorId),
+      media: pushMedia,
+    });
+  });
+
+  return { pushes, media };
+}

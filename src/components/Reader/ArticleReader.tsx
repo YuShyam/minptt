@@ -166,6 +166,8 @@ interface ArticleReaderProps {
   isVisible?: boolean;
   onBack?: () => void;
   onRefresh: () => void;
+  /** Optional parent-owned real-time PTT long-polling controller (`bbs.js` protocol). */
+  onLiveModeChange?: (active: boolean) => void;
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
   onComposeReply?: (article: ArticleDetail) => void;
@@ -1014,6 +1016,7 @@ export function ArticleReader({
   isVisible = true,
   onBack,
   onRefresh,
+  onLiveModeChange,
   onSearchInBoard,
   onSelectBoard,
   onComposeReply,
@@ -1063,6 +1066,9 @@ export function ArticleReader({
   const mountedRef = useRef(true);
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
+  const onLiveModeChangeRef = useRef(onLiveModeChange);
+  onLiveModeChangeRef.current = onLiveModeChange;
+  const hasExternalLivePoller = Boolean(onLiveModeChange);
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const scrollRafIdsRef = useRef<number[]>([]);
   const copiedAidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1485,10 +1491,17 @@ export function ArticleReader({
     }
   }, [article, optimisticPushes]);
 
-  // Live 15s auto-refresh mode for NBA / Baseball / Stock live threads:
-  // ref-wrapped callback avoids resetting on parent renders; gated on visibility & document focus.
+  // Sync real-time Live mode state to parent long-polling loop when supported;
+  // fall back to 15s interval only when rendered standalone without `onLiveModeChange`.
   useEffect(() => {
-    if (!liveMode || !article || !isVisible || isDemoMode()) return;
+    const active = Boolean(liveMode && article && isVisible && !isDemoMode());
+    if (hasExternalLivePoller) {
+      onLiveModeChangeRef.current?.(active);
+      return () => {
+        onLiveModeChangeRef.current?.(false);
+      };
+    }
+    if (!active) return;
 
     let timer: ReturnType<typeof setInterval> | null = null;
     const startPolling = () => {
@@ -1523,7 +1536,7 @@ export function ArticleReader({
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [liveMode, article?.id, article?.board, isVisible]);
+  }, [liveMode, article?.id, article?.board, isVisible, hasExternalLivePoller]);
 
   // When Live mode is active and user is at the bottom, gently follow newly arriving pushes
   useEffect(() => {
@@ -2301,7 +2314,7 @@ export function ArticleReader({
                       type="button"
                       onClick={handleToggleLiveMode}
                       aria-pressed={liveMode}
-                      title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
+                      title="開啟後即時推播最新推文（適合 Live 賽事／盤中閒聊）"
                       className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
                         liveMode
                           ? 'bg-emerald-500/12 font-semibold text-emerald-400'
@@ -2576,7 +2589,7 @@ export function ArticleReader({
                     onClick={handleToggleLiveMode}
                     aria-pressed={liveMode}
                     aria-label={liveMode ? '關閉 Live 自動更新' : '開啟 Live 自動更新'}
-                    title="開啟後每 15 秒自動更新最新推文"
+                    title="開啟後即時推播最新推文"
                     className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
                       liveMode
                         ? 'bg-emerald-500/12 font-semibold text-emerald-400'

@@ -1,3 +1,5 @@
+import type { ArticleDetail, MediaItem, PushItem } from './types.js';
+
 export interface ArticlePollingMeta {
   pollUrl: string;
   longPollUrl: string;
@@ -5,14 +7,118 @@ export interface ArticlePollingMeta {
   tagStart: number;
 }
 
+export interface LongPollPayload {
+  size?: number;
+  sig?: string;
+  cacheKey?: string;
+  brdname?: string;
+  filename?: string;
+}
+
+export interface PollDeltaPayload {
+  success?: boolean;
+  contentHtml?: string;
+  pollUrl?: string;
+}
+
+export interface LongPollCursor {
+  lastModified?: string | null;
+  etag?: string | null;
+}
+
+export function isSafePttRelativePath(path: string): boolean {
+  return path.startsWith('/') && !path.startsWith('//');
+}
+
 export function appendCacheBuster(path: string): string {
   const sep = path.includes('?') ? '&' : '?';
   return `${path}${sep}_t=${Date.now()}`;
 }
 
+export function extractPollCacheKey(pollUrl: string): string | null {
+  const m = /(?:[?&])cacheKey=([^&]+)/i.exec(pollUrl);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+export function replacePollCacheKey(pollUrl: string, cacheKey: string): string {
+  if (!cacheKey) return pollUrl;
+  const encoded = encodeURIComponent(cacheKey);
+  if (/(?:[?&])cacheKey=[^&]*/i.test(pollUrl)) {
+    return pollUrl.replace(/([?&])cacheKey=[^&]*/i, `$1cacheKey=${encoded}`);
+  }
+  const sep = pollUrl.includes('?') ? '&' : '?';
+  return `${pollUrl}${sep}cacheKey=${encoded}`;
+}
+
 export function buildPollingDeltaPath(pollUrl: string, size: number, sig: string): string {
   const sep = pollUrl.includes('?') ? '&' : '?';
   return `${pollUrl}${sep}size=${encodeURIComponent(String(size))}&size-sig=${encodeURIComponent(sig)}`;
+}
+
+/**
+ * Builds candidate `/poll/...` URLs for fetching trailing push HTML.
+ * When earlier posts on the board are deleted, PTT's live `cacheKey` returned by `/v1/longpoll`
+ * can shift by 1 compared to the cached static HTML's `data-pollurl`; trying the updated
+ * `cacheKey` first avoids a 404 while keeping the original `pollUrl` as fallback.
+ */
+export function buildPollingDeltaCandidates(
+  pollUrl: string,
+  size: number,
+  sig: string,
+  longPollCacheKey?: string,
+): string[] {
+  const original = buildPollingDeltaPath(pollUrl, size, sig);
+  const trimmedKey = longPollCacheKey?.trim();
+  if (!trimmedKey) return [original];
+  const existingKey = extractPollCacheKey(pollUrl);
+  if (!existingKey || existingKey === trimmedKey) {
+    return [original];
+  }
+  const updatedPollUrl = replacePollCacheKey(pollUrl, trimmedKey);
+  const updated = buildPollingDeltaPath(updatedPollUrl, size, sig);
+  return updated === original ? [original] : [updated, original];
+}
+
+/**
+ * Mirrors PTT `bbs.js` `refollow(data)` when an article was edited mid-stream.
+ */
+export function buildRefollowPollUrl(
+  pollUrl: string,
+  size: number,
+  sig: string,
+  cacheKey: string,
+): string | null {
+  if (!cacheKey || !sig || !Number.isFinite(size)) return null;
+  const qIdx = pollUrl.indexOf('?');
+  const basePath = qIdx >= 0 ? pollUrl.slice(0, qIdx) : pollUrl;
+  if (!isSafePttRelativePath(basePath)) return null;
+  return (
+    `${basePath}?cacheKey=${encodeURIComponent(cacheKey)}` +
+    `&offset=${encodeURIComponent(String(size))}` +
+    `&offset-sig=${encodeURIComponent(sig)}`
+  );
+}
+
+/**
+ * Builds HTTP headers for PTT's `/v1/longpoll` (nginx-push-stream / nchan) endpoint.
+ * Note: Cloudflare often strips `ETag`, and nchan returns HTTP 400 ("Message ID invalid")
+ * if `If-Modified-Since` is sent without `If-None-Match`. Always pair them with `'0'` fallback.
+ */
+export function buildLongPollHeaders(cursor?: LongPollCursor): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json, */*',
+  };
+  const lastModified = cursor?.lastModified?.trim();
+  if (lastModified) {
+    headers['If-Modified-Since'] = lastModified;
+    headers['If-None-Match'] = cursor?.etag?.trim() || '0';
+  }
+  return headers;
 }
 
 export function extractArticlePollingMeta(html: string): ArticlePollingMeta | null {
@@ -27,10 +133,8 @@ export function extractArticlePollingMeta(html: string): ArticlePollingMeta | nu
   const longPollUrl = longPollMatch[1].replace(/&amp;/g, '&');
   const offset = parseInt(offsetMatch[1], 10);
   if (
-    !pollUrl.startsWith('/') ||
-    pollUrl.startsWith('//') ||
-    !longPollUrl.startsWith('/') ||
-    longPollUrl.startsWith('//') ||
+    !isSafePttRelativePath(pollUrl) ||
+    !isSafePttRelativePath(longPollUrl) ||
     !Number.isFinite(offset)
   ) {
     return null;
@@ -72,4 +176,93 @@ export function splicePollingContentHtml(
   const closeMainIdx = html.lastIndexOf('</div>', tagStart);
   if (closeMainIdx < 0) return html;
   return `${html.slice(0, closeMainIdx)}${contentHtml}${html.slice(closeMainIdx)}`;
+}
+
+/**
+ * Checks whether a parsed article snapshot appears older than the board list's push count (`nrec`).
+ */
+export function isArticleLikelyStale(
+  detail: Pick<ArticleDetail, 'pushes' | 'stats'>,
+  expectedPushScore?: number,
+): boolean {
+  if (expectedPushScore === undefined || !Number.isFinite(expectedPushScore) || expectedPushScore === 0) {
+    return false;
+  }
+  if (expectedPushScore > 0) {
+    return detail.stats.score < expectedPushScore || detail.pushes.length < expectedPushScore;
+  }
+  return detail.stats.score > expectedPushScore;
+}
+
+/**
+ * Immutably appends newly polled pushes & media onto an existing `ArticleDetail`,
+ * re-numbering floors cleanly, deduplicating media by URL, and updating push stats.
+ */
+export function appendPushesToArticleDetail(
+  detail: ArticleDetail,
+  deltaPushes: PushItem[],
+  deltaMedia: MediaItem[] = [],
+): ArticleDetail {
+  if (deltaPushes.length === 0) return detail;
+
+  const existingMediaByUrl = new Map<string, MediaItem>();
+  for (const m of detail.media) {
+    existingMediaByUrl.set(m.url, m);
+  }
+  const nextMedia = [...detail.media];
+  const registerMedia = (item: MediaItem, floor: number): MediaItem => {
+    const existing = existingMediaByUrl.get(item.url);
+    if (existing) return existing;
+    const assigned: MediaItem = {
+      ...item,
+      id: `push-${nextMedia.length}`,
+      source: 'push',
+      floor,
+    };
+    existingMediaByUrl.set(assigned.url, assigned);
+    nextMedia.push(assigned);
+    return assigned;
+  };
+
+  let addPush = 0;
+  let addBoo = 0;
+  let addArrow = 0;
+  const startFloor = detail.pushes.length;
+  const normalizedDelta: PushItem[] = deltaPushes.map((p, idx) => {
+    const floor = startFloor + idx + 1;
+    if (p.tag === '推') addPush++;
+    else if (p.tag === '噓') addBoo++;
+    else addArrow++;
+    const pushMedia = p.media.map((m) => registerMedia(m, floor));
+    return {
+      ...p,
+      floor,
+      isOp: Boolean(detail.authorId && p.userId === detail.authorId),
+      media: pushMedia,
+    };
+  });
+
+  for (const m of deltaMedia) {
+    if (!existingMediaByUrl.has(m.url)) {
+      registerMedia(m, m.floor ?? startFloor + 1);
+    }
+  }
+
+  const push = detail.stats.push + addPush;
+  const boo = detail.stats.boo + addBoo;
+  const arrow = detail.stats.arrow + addArrow;
+  const pushes = [...detail.pushes, ...normalizedDelta];
+
+  return {
+    ...detail,
+    pushes,
+    media: nextMedia,
+    stats: {
+      total: pushes.length,
+      push,
+      boo,
+      arrow,
+      score: push - boo,
+    },
+  };
 }

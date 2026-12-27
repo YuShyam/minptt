@@ -6,7 +6,13 @@ import type { Server as HttpServer } from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getArticleDetail, getBoardArticles, getHotArticles, getHotBoards } from './pttClient.js';
+import {
+  getArticleDetail,
+  getBoardArticles,
+  getHotArticles,
+  getHotBoards,
+  pollArticlePushes,
+} from './pttClient.js';
 import type { HotScanMode } from '../shared/hotRank.js';
 import { attachPttWsRelay } from './wsRelay.js';
 
@@ -112,17 +118,48 @@ app.get('/api/boards/:board/articles/:articleId', async (c) => {
     const articleId = c.req.param('articleId');
     const over18 = c.req.query('over18') !== '0';
     const refresh = c.req.query('refresh') === '1';
+    const rawExpected = c.req.query('expectedPushScore');
+    const parsedExpected = rawExpected !== undefined ? parseInt(rawExpected, 10) : NaN;
+    const expectedPushScore = Number.isFinite(parsedExpected) ? parsedExpected : undefined;
 
     const article = await getArticleDetail({
       board,
       articleId,
       over18,
       refresh,
+      expectedPushScore,
     });
     return c.json(article);
   } catch (err) {
     const message = err instanceof Error ? err.message : '無法取得文章內容';
     const status = message.includes('無效') ? 400 : message.includes('不存在') ? 404 : 502;
+    return c.json({ error: message }, status);
+  }
+});
+
+app.get('/api/boards/:board/articles/:articleId/poll', async (c) => {
+  try {
+    const board = c.req.param('board');
+    const articleId = c.req.param('articleId');
+    const over18 = c.req.query('over18') !== '0';
+    const longPoll = c.req.query('long') === '1';
+    const rawWait = c.req.query('waitMs');
+    const parsedWait = rawWait !== undefined ? parseInt(rawWait, 10) : NaN;
+    const timeoutMs = Number.isFinite(parsedWait) ? parsedWait : undefined;
+
+    const result = await pollArticlePushes({
+      board,
+      articleId,
+      over18,
+      longPoll,
+      timeoutMs,
+      signal: c.req.raw.signal,
+    });
+    c.header('Cache-Control', 'no-store');
+    return c.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '無法輪詢最新推文';
+    const status = message.includes('無效') ? 400 : 502;
     return c.json({ error: message }, status);
   }
 });

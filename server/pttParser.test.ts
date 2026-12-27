@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseArticle, parseBoardPage, parseHotBoards } from './pttParser.js';
+import { parseArticle, parseBoardPage, parseHotBoards, parsePushDelta } from './pttParser.js';
 
 describe('pttParser', () => {
   it('parses hotboards HTML cleanly', () => {
@@ -318,5 +318,34 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     expect(parsed.media.map((m) => m.id)).toEqual(['push-0', 'push-1']);
     expect(parsed.pushes[1].media[0].id).toBe('push-0');
     expect(parsed.pushes[2].media[0].id).toBe('push-1');
+  });
+
+  it('parses incremental /poll contentHtml push deltas with sequential floors, OP badge, and media dedup', () => {
+    const deltaHtml = `
+      <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">alice</span><span class="f3 push-content">: 補圖 https://i.imgur.com/dup01.png https://i.imgur.com/new02.png</span><span class="push-ipdatetime"> 12/27 21:05</span></div>
+      <div class="push"><span class="f1 hl push-tag">→ </span><span class="f3 hl push-userid">bob</span><span class="f3 push-content">: 即時推文</span><span class="push-ipdatetime"> 12/27 21:06</span></div>
+    `;
+    const res = parsePushDelta(
+      deltaHtml,
+      'alice',
+      5,
+      new Set(['https://i.imgur.com/dup01.png']),
+      1,
+    );
+    expect(res.pushes).toHaveLength(2);
+    expect(res.pushes[0]).toMatchObject({
+      floor: 6,
+      tag: '推',
+      userId: 'alice',
+      isOp: true,
+    });
+    expect(res.pushes[1]).toMatchObject({
+      floor: 7,
+      tag: '→',
+      userId: 'bob',
+      isOp: false,
+      content: '即時推文',
+    });
+    expect(res.media.map((m) => m.url)).toEqual(['https://i.imgur.com/new02.png']);
   });
 });

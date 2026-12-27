@@ -8,9 +8,16 @@ import {
 } from '../shared/hotRank.js';
 import {
   appendCacheBuster,
-  buildPollingDeltaPath,
+  appendPushesToArticleDetail,
+  buildLongPollHeaders,
+  buildPollingDeltaCandidates,
+  buildRefollowPollUrl,
   extractArticlePollingMeta,
+  isArticleLikelyStale,
+  isSafePttRelativePath,
   splicePollingContentHtml,
+  type LongPollPayload,
+  type PollDeltaPayload,
 } from '../shared/polling.js';
 import type {
   ArticleDetail,
@@ -19,8 +26,10 @@ import type {
   BoardPageResponse,
   HotArticlesMode,
   HotArticlesResponse,
+  MediaItem,
+  PushItem,
 } from '../shared/types.js';
-import { parseArticle, parseBoardPage, parseHotBoards } from './pttParser.js';
+import { parseArticle, parseBoardPage, parseHotBoards, parsePushDelta } from './pttParser.js';
 
 const PTT_BASE = 'https://www.ptt.cc';
 const MAX_HTTP_BYTES = 8 * 1024 * 1024;
@@ -121,16 +130,57 @@ async function readBoundedResponseText(
   return new TextDecoder('utf-8').decode(merged);
 }
 
+interface ServerArticlePollingSession {
+  pollUrl: string;
+  longPollUrl: string;
+  offset: number;
+  lastModified: string | null;
+  etag: string | null;
+  authorId: string;
+  hydratedDetail: ArticleDetail | null;
+  updatedAt: number;
+}
+
+const serverPollingSessions = new Map<string, ServerArticlePollingSession>();
+const MAX_SERVER_POLLING_SESSIONS = 200;
+
+function getPollingSessionKey(board: string, articleId: string): string {
+  return `${board.toLowerCase()}:${articleId}`;
+}
+
+function setServerPollingSession(key: string, session: ServerArticlePollingSession): void {
+  if (serverPollingSessions.size >= MAX_SERVER_POLLING_SESSIONS && !serverPollingSessions.has(key)) {
+    const oldest = serverPollingSessions.keys().next().value;
+    if (oldest) serverPollingSessions.delete(oldest);
+  }
+  serverPollingSessions.set(key, session);
+}
+
 async function fetchPttHtml(
   path: string,
   over18: boolean,
-  opts: { noCache?: boolean; timeoutMs?: number } = {},
-): Promise<{ status: number; html: string }> {
-  const { noCache = false, timeoutMs = 12_000 } = opts;
+  opts: {
+    noCache?: boolean;
+    noStore?: boolean;
+    cacheBust?: boolean;
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ status: number; html: string; lastModified: string | null; etag: string | null }> {
+  const {
+    noCache = false,
+    noStore = noCache,
+    cacheBust = noCache,
+    timeoutMs = 12_000,
+    headers: extraHeaders,
+    signal: externalSignal,
+  } = opts;
   const headers: Record<string, string> = {
     'User-Agent': USER_AGENT,
     Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
+    ...extraHeaders,
   };
   if (over18) {
     headers.Cookie = 'over18=1';
@@ -140,16 +190,24 @@ async function fetchPttHtml(
     headers.Pragma = 'no-cache';
   }
 
-  const targetPath = noCache ? appendCacheBuster(path) : path;
+  const targetPath = cacheBust ? appendCacheBuster(path) : path;
   let currentUrl = `${PTT_BASE}${targetPath}`;
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let res = await fetch(currentUrl, {
       headers,
       redirect: 'manual',
       signal: controller.signal,
-      ...(noCache ? { cache: 'no-store' as const } : {}),
+      ...(noStore ? { cache: 'no-store' as const } : {}),
     });
 
     let redirects = 0;
@@ -177,51 +235,142 @@ async function fetchPttHtml(
         headers,
         redirect: 'manual',
         signal: controller.signal,
-        ...(noCache ? { cache: 'no-store' as const } : {}),
+        ...(noStore ? { cache: 'no-store' as const } : {}),
       });
     }
 
     const html = await readBoundedResponseText(res, controller);
-    return { status: res.status, html };
+    return {
+      status: res.status,
+      html,
+      lastModified: res.headers.get('last-modified'),
+      etag: res.headers.get('etag'),
+    };
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
+}
+
+async function fetchPollingDeltaPayload(
+  pollUrl: string,
+  size: number,
+  sig: string,
+  over18: boolean,
+  longPollCacheKey?: string,
+  signal?: AbortSignal,
+): Promise<PollDeltaPayload | null> {
+  const candidates = buildPollingDeltaCandidates(pollUrl, size, sig, longPollCacheKey);
+  for (const deltaPath of candidates) {
+    const pollRes = await fetchPttHtml(deltaPath, over18, {
+      noCache: false,
+      noStore: true,
+      cacheBust: false,
+      headers: { Accept: 'application/json, */*' },
+      timeoutMs: 4_000,
+      signal,
+    });
+    if (pollRes.status !== 200) continue;
+    try {
+      const parsed = JSON.parse(pollRes.html) as PollDeltaPayload;
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
 }
 
 /**
  * www.ptt.cc serves article HTML with `Cache-Control: max-age=900s, public` and delivers
  * newly arrived pushes via `#article-polling` (`/v1/longpoll` + `/poll/...`).
- * Hydrating the delta ensures refreshed articles & post-push reloads reflect live pushes immediately.
+ * Hydrating the delta ensures opened & refreshed articles reflect live pushes immediately.
  */
-async function hydrateLiveArticlePushes(html: string, over18: boolean): Promise<string> {
+async function hydrateLiveArticlePushes(
+  html: string,
+  over18: boolean,
+  timeoutMs = 2_500,
+): Promise<{
+  html: string;
+  pollUrl: string | null;
+  longPollUrl: string | null;
+  offset: number;
+  htmlOffset: number;
+  lastModified: string | null;
+  etag: string | null;
+}> {
   const meta = extractArticlePollingMeta(html);
-  if (!meta) return html;
+  if (!meta) {
+    return {
+      html,
+      pollUrl: null,
+      longPollUrl: null,
+      offset: 0,
+      htmlOffset: 0,
+      lastModified: null,
+      etag: null,
+    };
+  }
+
+  let nextPollUrl = meta.pollUrl;
+  let nextOffset = meta.offset;
+  let lastModified: string | null = null;
+  let etag: string | null = null;
 
   try {
     const lpRes = await fetchPttHtml(meta.longPollUrl, over18, {
-      noCache: true,
-      timeoutMs: 1_500,
-    });
-    if (lpRes.status !== 200) return html;
-    const lp = JSON.parse(lpRes.html) as { size?: number; sig?: string };
-    if (typeof lp.size !== 'number' || lp.size <= meta.offset || !lp.sig) {
-      return html;
-    }
-
-    const deltaPath = buildPollingDeltaPath(meta.pollUrl, lp.size, lp.sig);
-    const pollRes = await fetchPttHtml(deltaPath, over18, {
       noCache: false,
-      timeoutMs: 4_000,
+      noStore: true,
+      cacheBust: false,
+      headers: buildLongPollHeaders(),
+      timeoutMs,
     });
-    if (pollRes.status !== 200) return html;
-    const payload = JSON.parse(pollRes.html) as { success?: boolean; contentHtml?: string };
-    if (payload.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
-      return splicePollingContentHtml(html, meta.tagStart, payload.contentHtml);
+    if (lpRes.status === 200) {
+      lastModified = lpRes.lastModified;
+      etag = lpRes.etag;
+      const lp = JSON.parse(lpRes.html) as LongPollPayload;
+      if (typeof lp.size === 'number' && lp.size > meta.offset && lp.sig) {
+        const payload = await fetchPollingDeltaPayload(
+          meta.pollUrl,
+          lp.size,
+          lp.sig,
+          over18,
+          lp.cacheKey,
+        );
+        if (payload?.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
+          if (payload.pollUrl && isSafePttRelativePath(payload.pollUrl)) {
+            nextPollUrl = payload.pollUrl;
+          }
+          nextOffset = lp.size;
+          return {
+            html: splicePollingContentHtml(html, meta.tagStart, payload.contentHtml),
+            pollUrl: nextPollUrl,
+            longPollUrl: meta.longPollUrl,
+            offset: nextOffset,
+            htmlOffset: meta.offset,
+            lastModified,
+            etag,
+          };
+        }
+      }
     }
   } catch {
     // Graceful fallback: keep static HTML snapshot when longpoll is dormant or times out
   }
-  return html;
+
+  return {
+    html,
+    pollUrl: nextPollUrl,
+    longPollUrl: meta.longPollUrl,
+    offset: nextOffset,
+    htmlOffset: meta.offset,
+    lastModified,
+    etag,
+  };
 }
 
 export async function getHotBoards(refresh = false): Promise<BoardInfo[]> {
@@ -289,8 +438,9 @@ export async function getArticleDetail(options: {
   articleId: string;
   over18?: boolean;
   refresh?: boolean;
+  expectedPushScore?: number;
 }): Promise<ArticleDetail> {
-  const { board, articleId, over18 = true, refresh = false } = options;
+  const { board, articleId, over18 = true, refresh = false, expectedPushScore } = options;
   if (!isValidBoardName(board)) {
     throw new Error('無效的看板名稱');
   }
@@ -301,10 +451,13 @@ export async function getArticleDetail(options: {
 
   const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
   const cacheKey = `article:${path}:over18=${over18 ? 1 : 0}`;
+  const sessionKey = getPollingSessionKey(board, cleanId);
 
   if (!refresh) {
     const cached = cache.get<ArticleDetail>(cacheKey);
-    if (cached) return cached;
+    if (cached && !isArticleLikelyStale(cached, expectedPushScore)) {
+      return cached;
+    }
   }
 
   const { status, html } = await fetchPttHtml(path, over18, { noCache: refresh });
@@ -315,12 +468,233 @@ export async function getArticleDetail(options: {
     throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
   }
 
-  const hydratedHtml = refresh ? await hydrateLiveArticlePushes(html, over18) : html;
-  const detail = parseArticle(hydratedHtml, board, cleanId, over18);
-  if (!detail.requiresOver18) {
+  const prevSession = serverPollingSessions.get(sessionKey);
+  const preParsed = parseArticle(html, board, cleanId, over18);
+  const needsInlineHydration =
+    refresh || isArticleLikelyStale(preParsed, expectedPushScore);
+
+  let detail = preParsed;
+  if (!preParsed.requiresOver18) {
+    let effectivePollUrl: string | null = null;
+    let effectiveLongPollUrl: string | null = null;
+    let effectiveOffset = 0;
+    let htmlOffset = 0;
+    let effectiveLastModified: string | null = null;
+    let effectiveEtag: string | null = null;
+
+    if (needsInlineHydration) {
+      const hydrated = await hydrateLiveArticlePushes(html, over18, 2_500);
+      detail =
+        hydrated.html !== html ? parseArticle(hydrated.html, board, cleanId, over18) : preParsed;
+      effectivePollUrl = hydrated.pollUrl;
+      effectiveLongPollUrl = hydrated.longPollUrl;
+      effectiveOffset = hydrated.offset;
+      htmlOffset = hydrated.htmlOffset;
+      effectiveLastModified = hydrated.lastModified;
+      effectiveEtag = hydrated.etag;
+    } else {
+      const meta = extractArticlePollingMeta(html);
+      if (meta) {
+        effectivePollUrl = meta.pollUrl;
+        effectiveLongPollUrl = meta.longPollUrl;
+        effectiveOffset = meta.offset;
+        htmlOffset = meta.offset;
+      }
+    }
+
+    // Prevent push regression when PTT's static HTML is still 900s-stale and nchan's ~3m buffer expired
+    if (
+      prevSession &&
+      prevSession.hydratedDetail &&
+      htmlOffset <= prevSession.offset &&
+      effectiveOffset < prevSession.offset &&
+      prevSession.hydratedDetail.pushes.length > detail.pushes.length
+    ) {
+      const missingPushes = prevSession.hydratedDetail.pushes.slice(detail.pushes.length);
+      detail = appendPushesToArticleDetail(detail, missingPushes, prevSession.hydratedDetail.media);
+      effectivePollUrl = prevSession.pollUrl;
+      effectiveOffset = prevSession.offset;
+      effectiveLastModified = effectiveLastModified ?? prevSession.lastModified;
+      effectiveEtag = effectiveEtag ?? prevSession.etag;
+    }
+
+    if (effectivePollUrl && effectiveLongPollUrl) {
+      setServerPollingSession(sessionKey, {
+        pollUrl: effectivePollUrl,
+        longPollUrl: effectiveLongPollUrl,
+        offset: effectiveOffset,
+        lastModified: effectiveLastModified,
+        etag: effectiveEtag,
+        authorId: detail.authorId,
+        hydratedDetail: detail,
+        updatedAt: Date.now(),
+      });
+    }
     cache.set(cacheKey, detail, 15_000);
   }
   return detail;
+}
+
+export interface ServerPollArticleResult {
+  status: 'updated' | 'idle' | 'timeout' | 'refetch';
+  basePushCount?: number;
+  pushes?: PushItem[];
+  media?: MediaItem[];
+  totalPushes?: number;
+}
+
+export async function pollArticlePushes(options: {
+  board: string;
+  articleId: string;
+  over18?: boolean;
+  longPoll?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<ServerPollArticleResult> {
+  const {
+    board,
+    articleId,
+    over18 = true,
+    longPoll = false,
+    timeoutMs = longPoll ? 22_000 : 2_500,
+    signal,
+  } = options;
+  if (!isValidBoardName(board)) {
+    throw new Error('無效的看板名稱');
+  }
+  const cleanId = articleId.replace(/\.html$/i, '').trim();
+  if (!isValidArticleId(cleanId)) {
+    throw new Error('無效的文章編號');
+  }
+
+  const sessionKey = getPollingSessionKey(board, cleanId);
+  let session = serverPollingSessions.get(sessionKey);
+  if (!session) {
+    await getArticleDetail({ board, articleId: cleanId, over18, refresh: false });
+    session = serverPollingSessions.get(sessionKey);
+    if (!session) {
+      return { status: 'idle' };
+    }
+  }
+
+  const clampedTimeout = Math.max(1_000, Math.min(timeoutMs, 28_000));
+  const useCursor = longPoll && Boolean(session.lastModified);
+  let lpRes: { status: number; html: string; lastModified: string | null; etag: string | null };
+  try {
+    lpRes = await fetchPttHtml(session.longPollUrl, over18, {
+      noCache: false,
+      noStore: true,
+      cacheBust: false,
+      headers: buildLongPollHeaders(
+        useCursor ? { lastModified: session.lastModified, etag: session.etag } : undefined,
+      ),
+      timeoutMs: clampedTimeout,
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return { status: 'timeout' };
+  }
+
+  if (serverPollingSessions.get(sessionKey) !== session) {
+    return { status: 'idle' };
+  }
+
+  if (lpRes.status === 400 && useCursor) {
+    session.lastModified = null;
+    session.etag = null;
+    return { status: 'idle' };
+  }
+  if (lpRes.status !== 200) {
+    return { status: 'idle' };
+  }
+
+  if (lpRes.lastModified) {
+    session.lastModified = lpRes.lastModified;
+    session.etag = lpRes.etag;
+  }
+
+  let lp: LongPollPayload;
+  try {
+    lp = JSON.parse(lpRes.html) as LongPollPayload;
+  } catch {
+    return { status: 'idle' };
+  }
+
+  const pollStartOffset = session.offset;
+  if (typeof lp.size !== 'number' || lp.size <= pollStartOffset || !lp.sig) {
+    return { status: 'idle' };
+  }
+
+  const payload = await fetchPollingDeltaPayload(
+    session.pollUrl,
+    lp.size,
+    lp.sig,
+    over18,
+    lp.cacheKey,
+    signal,
+  );
+  // Guard against concurrent pollArticlePushes calls (e.g. multiple tabs) or session replacement
+  if (
+    serverPollingSessions.get(sessionKey) !== session ||
+    lp.size <= session.offset ||
+    session.offset !== pollStartOffset
+  ) {
+    return { status: 'idle' };
+  }
+  if (!payload) {
+    return { status: 'idle' };
+  }
+  if (payload.success === false) {
+    if (lp.cacheKey) {
+      const refollow = buildRefollowPollUrl(session.pollUrl, lp.size, lp.sig, lp.cacheKey);
+      if (refollow) {
+        session.pollUrl = refollow;
+        session.offset = lp.size;
+      }
+    }
+    return { status: 'refetch' };
+  }
+
+  if (payload.pollUrl && isSafePttRelativePath(payload.pollUrl)) {
+    session.pollUrl = payload.pollUrl;
+  }
+  session.offset = lp.size;
+  session.updatedAt = Date.now();
+
+  const contentHtml = typeof payload.contentHtml === 'string' ? payload.contentHtml : '';
+  if (!contentHtml.trim()) {
+    return { status: 'idle' };
+  }
+
+  const prevDetail = session.hydratedDetail;
+  const basePushCount = prevDetail?.pushes.length ?? 0;
+  const existingMediaUrls = new Set(prevDetail?.media.map((m) => m.url) ?? []);
+  const { pushes, media } = parsePushDelta(
+    contentHtml,
+    session.authorId,
+    basePushCount,
+    existingMediaUrls,
+    prevDetail?.media.length ?? 0,
+  );
+  if (pushes.length === 0) {
+    return { status: 'idle' };
+  }
+
+  if (prevDetail) {
+    const updatedDetail = appendPushesToArticleDetail(prevDetail, pushes, media);
+    session.hydratedDetail = updatedDetail;
+    const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
+    cache.set(`article:${path}:over18=${over18 ? 1 : 0}`, updatedDetail, 15_000);
+  }
+
+  return {
+    status: 'updated',
+    basePushCount,
+    pushes,
+    media,
+    totalPushes: basePushCount + pushes.length,
+  };
 }
 
 const HOT_ARTICLES_TTL_MS = 180_000;

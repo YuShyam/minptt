@@ -35,7 +35,10 @@ import {
   fetchMissingFavoriteHotBoards,
   getStaleHotArticles,
   getStaleHotBoards,
+  pollArticlePushesOnce,
+  type PollArticlePushesResult,
 } from './api/pttApi';
+import { appendPushesToArticleDetail } from '../shared/polling';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
@@ -542,6 +545,7 @@ function MinPttAppShell() {
   const [loadingArticle, setLoadingArticle] = useState(false);
   const [articleError, setArticleError] = useState<string | null>(null);
   const [articleRequiresOver18, setArticleRequiresOver18] = useState(false);
+  const [liveModeActive, setLiveModeActive] = useState(false);
 
   // Unified responsive 4-tab navigation & overlays
   const [activeSection, setActiveSection] = useState<NavSection>(() =>
@@ -826,6 +830,7 @@ function MinPttAppShell() {
   const loadingMoreRef = useRef(false);
   const articleReqSeqRef = useRef(0);
   const articleAbortRef = useRef<AbortController | null>(null);
+  const articleBgPollAbortRef = useRef<AbortController | null>(null);
   const pendingOver18BoardRefreshRef = useRef(false);
   const pendingOver18ArticleRefreshRef = useRef(false);
 
@@ -835,6 +840,7 @@ function MinPttAppShell() {
       boardAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
       articleAbortRef.current?.abort();
+      articleBgPollAbortRef.current?.abort();
     };
   }, []);
 
@@ -915,7 +921,10 @@ function MinPttAppShell() {
   const clearArticleSelection = useCallback(() => {
     articleAbortRef.current?.abort();
     articleAbortRef.current = null;
+    articleBgPollAbortRef.current?.abort();
+    articleBgPollAbortRef.current = null;
     articleReqSeqRef.current++;
+    setLiveModeActive(false);
     setSelectedArticle(null);
     setArticleDetail(null);
     setArticleError(null);
@@ -1303,14 +1312,49 @@ function MinPttAppShell() {
     }
   }, [prevPage, selectedBoard, activeQuery, settings.over18Confirmed, filterRecentlyDeleted]);
 
+  const applyPolledPushDelta = useCallback(
+    (board: string, articleId: string, result: PollArticlePushesResult) => {
+      if (result.status !== 'updated' || !result.pushes || result.pushes.length === 0) {
+        return;
+      }
+      const boardLower = board.toLowerCase();
+      const baseCount = result.basePushCount ?? 0;
+      const incomingPushes = result.pushes;
+      const incomingMedia = result.media ?? [];
+      setArticleDetail((cur) => {
+        if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
+          return cur;
+        }
+        const totalExpected = baseCount + incomingPushes.length;
+        if (cur.pushes.length >= totalExpected) {
+          return cur;
+        }
+        const overlap = Math.max(0, cur.pushes.length - baseCount);
+        const deltaSlice = overlap > 0 ? incomingPushes.slice(overlap) : incomingPushes;
+        if (deltaSlice.length === 0) {
+          return cur;
+        }
+        return appendPushesToArticleDetail(cur, deltaSlice, incomingMedia);
+      });
+    },
+    [],
+  );
+
   const loadArticle = useCallback(
     async (
       board: string,
       articleId: string,
-      opts: { refresh?: boolean; over18Override?: boolean; signal?: AbortSignal } = {},
+      opts: {
+        refresh?: boolean;
+        silent?: boolean;
+        over18Override?: boolean;
+        signal?: AbortSignal;
+      } = {},
     ) => {
       const seq = ++articleReqSeqRef.current;
       articleAbortRef.current?.abort();
+      articleBgPollAbortRef.current?.abort();
+      articleBgPollAbortRef.current = null;
       const controller = new AbortController();
       articleAbortRef.current = controller;
       const onExternalAbort = () => controller.abort();
@@ -1330,16 +1374,30 @@ function MinPttAppShell() {
             : null,
         );
       }
-      setLoadingArticle(true);
+      if (!opts.silent) {
+        setLoadingArticle(true);
+      }
       setArticleError(null);
       setArticleRequiresOver18(false);
       try {
         const effectiveOver18 = opts.over18Override ?? settings.over18Confirmed;
+        const boardLower = board.toLowerCase();
+        const summaryHint =
+          articlesRef.current.find(
+            (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+          ) ??
+          pinnedArticlesRef.current.find(
+            (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+          );
+        const expectedPushScore =
+          summaryHint && summaryHint.pushScore !== 0 ? summaryHint.pushScore : undefined;
+
         const detail = await fetchArticleDetail({
           board,
           articleId,
           over18: effectiveOver18,
           refresh: Boolean(opts.refresh),
+          expectedPushScore,
           signal: controller.signal,
         });
         if (seq !== articleReqSeqRef.current || controller.signal.aborted) return;
@@ -1360,6 +1418,34 @@ function MinPttAppShell() {
           author: merged.authorId || merged.author,
           date: merged.date,
         });
+
+        // On initial open (`refresh: false`), immediately run a non-blocking delta poll
+        // in the background so trailing pushes (e.g. `→` arrows or direct-link opens where
+        // `expectedPushScore` wasn't stale) appear within ~300ms without delaying render.
+        if (!opts.refresh && !isDemoMode()) {
+          const bgCtrl = new AbortController();
+          articleBgPollAbortRef.current = bgCtrl;
+          void pollArticlePushesOnce({
+            board: merged.board,
+            articleId: merged.id,
+            over18: effectiveOver18,
+            longPoll: false,
+            timeoutMs: 2_500,
+            signal: bgCtrl.signal,
+          })
+            .then((pollRes) => {
+              if (seq !== articleReqSeqRef.current || bgCtrl.signal.aborted) return;
+              applyPolledPushDelta(merged.board, merged.id, pollRes);
+            })
+            .catch(() => {
+              // Non-fatal: keep rendered article intact
+            })
+            .finally(() => {
+              if (articleBgPollAbortRef.current === bgCtrl) {
+                articleBgPollAbortRef.current = null;
+              }
+            });
+        }
 
         // Direct link / off-page-1 metaline-stripped post (e.g. NBA boxscore): recover real
         // title via a single lightweight author search on the board.
@@ -1431,7 +1517,7 @@ function MinPttAppShell() {
         if (articleAbortRef.current === controller) {
           articleAbortRef.current = null;
         }
-        if (seq === articleReqSeqRef.current) {
+        if (seq === articleReqSeqRef.current && !opts.silent) {
           setLoadingArticle(false);
         }
       }
@@ -1442,6 +1528,7 @@ function MinPttAppShell() {
       getFreshRecentlyEdited,
       rememberArticleMeta,
       recordArticleVisit,
+      applyPolledPushDelta,
     ],
   );
 
@@ -1548,6 +1635,13 @@ function MinPttAppShell() {
         author: article.author,
         date: article.date,
       });
+      if (
+        !selectedArticleRef.current ||
+        selectedArticleRef.current.board.toLowerCase() !== article.board.toLowerCase() ||
+        selectedArticleRef.current.id !== article.id
+      ) {
+        setLiveModeActive(false);
+      }
       setArticleDetail((prev) =>
         prev &&
         prev.board.toLowerCase() === article.board.toLowerCase() &&
@@ -1780,6 +1874,13 @@ function MinPttAppShell() {
     (board: string, articleId: string) => {
       if (board.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
         resetBoardFeedState(board);
+      }
+      if (
+        !selectedArticleRef.current ||
+        selectedArticleRef.current.board.toLowerCase() !== board.toLowerCase() ||
+        selectedArticleRef.current.id !== articleId
+      ) {
+        setLiveModeActive(false);
       }
       setArticleDetail((prev) =>
         prev &&
@@ -2058,6 +2159,202 @@ function MinPttAppShell() {
         (isDesktopViewport || mobileView === 'list')));
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
   const showMobileBottomNav = !isDesktopViewport && !(isBrowsing && mobileView === 'reader');
+  const isSelectedArticleLoaded = Boolean(
+    selectedArticle &&
+      articleDetail &&
+      articleDetail.board.toLowerCase() === selectedArticle.board.toLowerCase() &&
+      articleDetail.id === selectedArticle.id,
+  );
+
+  // True PTT `bbs.js` real-time long-polling loop when Live mode is active:
+  // holds `/v1/longpoll` open (with If-Modified-Since + If-None-Match) so new pushes
+  // stream in within ~300-600ms without re-downloading full article HTML.
+  useEffect(() => {
+    if (
+      !liveModeActive ||
+      !selectedArticle ||
+      !isSelectedArticleLoaded ||
+      !showArticleReader ||
+      isDemoMode()
+    ) {
+      return;
+    }
+
+    // Cancel any in-flight initial-open background delta poll before starting Live stream
+    articleBgPollAbortRef.current?.abort();
+    articleBgPollAbortRef.current = null;
+
+    const targetBoard = selectedArticle.board;
+    const targetId = selectedArticle.id;
+    let cancelled = false;
+    let loopGen = 0;
+    let activeCtrl: AbortController | null = null;
+    let waitTimer: ReturnType<typeof setTimeout> | null = null;
+    let waitResolve: (() => void) | null = null;
+
+    const clearWait = () => {
+      if (waitTimer !== null) {
+        clearTimeout(waitTimer);
+        waitTimer = null;
+      }
+      if (waitResolve !== null) {
+        const resolve = waitResolve;
+        waitResolve = null;
+        resolve();
+      }
+    };
+
+    const sleep = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        clearWait();
+        waitResolve = resolve;
+        waitTimer = setTimeout(() => {
+          waitTimer = null;
+          waitResolve = null;
+          resolve();
+        }, ms);
+      });
+
+    const stopLoop = () => {
+      cancelled = true;
+      loopGen++;
+      clearWait();
+      activeCtrl?.abort();
+      activeCtrl = null;
+    };
+
+    const runLoop = async (myGen: number) => {
+      let consecutiveErrors = 0;
+      let consecutiveTimeouts = 0;
+      let consecutiveIdles = 0;
+
+      const isStale = () =>
+        cancelled ||
+        myGen !== loopGen ||
+        (typeof document !== 'undefined' && document.hidden);
+
+      while (!isStale()) {
+        const ctrl = new AbortController();
+        activeCtrl = ctrl;
+        try {
+          const res = await pollArticlePushesOnce({
+            board: targetBoard,
+            articleId: targetId,
+            over18: settings.over18Confirmed,
+            longPoll: true,
+            timeoutMs: 22_000,
+            signal: ctrl.signal,
+          });
+          if (isStale() || ctrl.signal.aborted) return;
+
+          if (res.status === 'updated') {
+            consecutiveErrors = 0;
+            consecutiveTimeouts = 0;
+            consecutiveIdles = 0;
+            applyPolledPushDelta(targetBoard, targetId, res);
+            await sleep(1_000);
+          } else if (res.status === 'refetch') {
+            consecutiveErrors = 0;
+            consecutiveTimeouts = 0;
+            consecutiveIdles = 0;
+            await loadArticle(targetBoard, targetId, {
+              refresh: true,
+              silent: true,
+              signal: ctrl.signal,
+            });
+            if (isStale() || ctrl.signal.aborted) return;
+            await sleep(1_000);
+          } else if (res.status === 'timeout') {
+            consecutiveErrors = 0;
+            consecutiveIdles = 0;
+            consecutiveTimeouts++;
+            if (consecutiveTimeouts >= 2) {
+              consecutiveTimeouts = 0;
+              await loadArticle(targetBoard, targetId, {
+                refresh: true,
+                silent: true,
+                signal: ctrl.signal,
+              });
+              if (isStale() || ctrl.signal.aborted) return;
+            }
+            await sleep(300);
+          } else if (res.status === 'error') {
+            consecutiveErrors++;
+            const backoffMs = Math.min(15_000, 2_500 * 2 ** Math.min(consecutiveErrors - 1, 3));
+            await sleep(backoffMs);
+          } else {
+            // 'idle': e.g. 400 cursor reset or missing polling meta
+            consecutiveIdles++;
+            if (consecutiveIdles >= 3) {
+              consecutiveIdles = 0;
+              await loadArticle(targetBoard, targetId, {
+                refresh: true,
+                silent: true,
+                signal: ctrl.signal,
+              });
+              if (isStale() || ctrl.signal.aborted) return;
+              await sleep(10_000);
+            } else {
+              await sleep(1_200);
+            }
+          }
+        } catch (err) {
+          if (isStale() || ctrl.signal.aborted || isAbortError(err)) return;
+          consecutiveErrors++;
+          const backoffMs = Math.min(15_000, 2_500 * 2 ** Math.min(consecutiveErrors - 1, 3));
+          await sleep(backoffMs);
+        } finally {
+          if (activeCtrl === ctrl) {
+            activeCtrl = null;
+          }
+        }
+      }
+    };
+
+    let running = false;
+    const startIfVisible = () => {
+      if (cancelled || running) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      running = true;
+      const myGen = ++loopGen;
+      void runLoop(myGen).finally(() => {
+        running = false;
+        if (!cancelled && (typeof document === 'undefined' || !document.hidden)) {
+          startIfVisible();
+        }
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        loopGen++;
+        clearWait();
+        activeCtrl?.abort();
+        activeCtrl = null;
+      } else {
+        startIfVisible();
+      }
+    };
+
+    startIfVisible();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [
+    liveModeActive,
+    selectedArticle,
+    isSelectedArticleLoaded,
+    showArticleReader,
+    settings.over18Confirmed,
+    applyPolledPushDelta,
+    loadArticle,
+  ]);
 
   // Android hardware / gesture back button handling in Capacitor native shell.
   // Registered ONCE on mount via a ref so rapid back presses never hit an
@@ -2602,6 +2899,7 @@ function MinPttAppShell() {
                   void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
                 }
               }}
+              onLiveModeChange={setLiveModeActive}
               onSearchInBoard={handleSearchInBoard}
               onSelectBoard={handleSelectBoard}
               onComposeReply={(art) => {

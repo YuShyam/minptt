@@ -817,3 +817,69 @@ export function parseArticle(
     ...(warningText ? { truncatedWarning: warningText } : {}),
   };
 }
+
+/**
+ * Parses an incremental `contentHtml` snippet returned by PTT's `/poll/...` endpoint
+ * into `PushItem[]` and `MediaItem[]` without re-parsing the full article body.
+ */
+export function parsePushDelta(
+  contentHtml: string,
+  authorId: string,
+  startFloor: number,
+  existingMediaUrls?: ReadonlySet<string>,
+  existingMediaCount = 0,
+): { pushes: PushItem[]; media: MediaItem[] } {
+  if (!contentHtml.trim()) return { pushes: [], media: [] };
+  const $ = cheerio.load(`<div id="delta-root">${contentHtml}</div>`);
+  const $root = $('#delta-root');
+
+  const pushes: PushItem[] = [];
+  const media: MediaItem[] = [];
+  const seenUrls = new Set<string>(existingMediaUrls ?? []);
+
+  $root.find('.push').each((_, el) => {
+    const $p = $(el);
+    const rawTag = $p.find('.push-tag').text().trim();
+    const userId = $p.find('.push-userid').text().trim();
+    if (!userId) return;
+
+    const tag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+    const rawContent = $p.find('.push-content').text();
+    const content = rawContent.replace(/^:\s?/, '');
+    const ipDatetime = $p.find('.push-ipdatetime').text().trim();
+    const floor = startFloor + pushes.length + 1;
+    const segments = tokenizeTextWithUrls(content);
+    const pushMedia: MediaItem[] = [];
+
+    for (const seg of segments) {
+      if (seg.type === 'image') {
+        const item: MediaItem = {
+          id: `push-${existingMediaCount + media.length}`,
+          url: seg.url,
+          originalUrl: seg.originalUrl,
+          source: 'push',
+          floor,
+          author: userId,
+        };
+        if (!seenUrls.has(seg.url)) {
+          seenUrls.add(seg.url);
+          media.push(item);
+        }
+        pushMedia.push(item);
+      }
+    }
+
+    pushes.push({
+      floor,
+      tag,
+      userId,
+      content,
+      segments,
+      ipDatetime,
+      isOp: Boolean(authorId && userId === authorId),
+      media: pushMedia,
+    });
+  });
+
+  return { pushes, media };
+}

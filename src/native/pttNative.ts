@@ -12,6 +12,8 @@ export interface PttHttpResponse {
   status: number;
   body: string;
   url: string;
+  lastModified?: string;
+  etag?: string;
 }
 
 export interface PttStoredCredentials {

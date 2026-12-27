@@ -18,9 +18,9 @@
 - 透過 `hasAnsiArt` 自動偵測包含框線字元、方塊繪圖、彩色背景區塊或寬版多欄數據表的文章（同時避開簽名檔誤判），點開 NBA Boxscore 計分板、賽程表或 ANSI 畫時自動切換至 **80 欄原色看板模式**，並可隨時一鍵切回純淨閱讀。
 - **`2ch` 無縫 SVG 框線繪製（`boardModeCells.tsx`）**：為了克服各作業系統字體對 Unicode 製表符與方塊字元寬度不一致造成的斷線錯位，MinPtt 將框線與方塊繪圖字元轉為標準化 `0..20 × 0..20` SVG 儲存格（`width: 2ch; height: 1.25em; preserveAspectRatio="none"`），使相鄰欄位與上下列邊線精準銜接、在手機上零折行且無縫對齊。
 
-### 1.3 即時推文輪詢、底部上拉追文與樂觀顯示
-- 讀取文章時擷取 `#article-polling` 的 `data-pollurl`、`data-longpollurl` 與 `data-offset`，透過 `www.ptt.cc` 的 `/v1/longpoll` 與 `/poll` 增量端點即時取得新推文。
-- 閱讀器底部整合單一即時狀態卡，支援**底部上拉即時更新推文**與 **15 秒 Live 自動追文**模式；使用者送出推文後，UI 立即樂觀顯示該筆推文並同步最新狀態。
+### 1.3 即時推文長輪詢、開文補齊與樂觀顯示
+- **開文即時補齊與 `cacheKey` 飄移恢復（`shared/polling.ts`）**：`www.ptt.cc` 靜態文章 HTML 快取最長達 900 秒。開啟文章時若看板列表推文數高於靜態 HTML，會直接透過 `#article-polling` 的 `/v1/longpoll` 與 `/poll` 增量端點即時補齊最新推文（一般文章亦會於背景非阻塞補齊，且避免 nchan 緩衝過期後回退推文數）；當鄰近文章刪除導致 `cacheKey` 偏移而 `/poll` 回傳 404 時，會自動改用 `/v1/longpoll` 回傳的最新 `cacheKey` 復原。
+- **即時 `bbs.js` 長輪詢 Live 追文**：閱讀器底部整合單一即時狀態卡，支援**底部上拉即時更新推文**與真正的 **Live 即時推播追文**模式——沿用 `www.ptt.cc` 官方 `bbs.js` 長輪詢協議，以 `If-Modified-Since` 搭配 `If-None-Match`（Cloudflare 剝除 `ETag` 時自動補 `'0'`）維持 `/v1/longpoll` 連線，新推文抵達後立即增量解析並銜接下一組 `pollUrl`（背景化或切出閱讀器時自動暫停與釋放）；使用者送出推文後，UI 亦立即樂觀顯示並於實推抵達後自動去重合併。
 
 ### 1.4 熱門文章聚合與全站看板搜尋
 - **熱門文章聚合（`shared/hotRank.ts`）**：支援全站熱門與最愛熱門，以時間衰減搭配跨板多樣性演算法排序，並提供 `6h / 24h / 3天` 零延遲篩選、SWR 冷啟動秒開快取與 `48 KB` `maxBytes` 省流量縮圖預載（`src/lib/hotThumbnailHydrator.ts`）。

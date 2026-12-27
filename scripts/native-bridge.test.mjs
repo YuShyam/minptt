@@ -121,6 +121,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('"iPhone18,1": "iPhone 17 Pro"');
     expect(plugin).toContain('"iPhone18,3": "iPhone 17"');
     expect(plugin).toContain('"iPhone18,4": "iPhone Air"');
+    expect(plugin).toContain('cfg.timeoutIntervalForResource = 65');
+    expect(plugin).toContain('result["lastModified"] = lastModified');
+    expect(plugin).toContain('result["etag"] = etag');
   });
 
   it('Android PttNativePlugin implements full native method parity with Keystore & Custom Tabs', () => {
@@ -148,6 +151,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('CustomTabsIntent');
     expect(plugin).toContain('Build.MANUFACTURER');
     expect(plugin).toContain('Build.MODEL');
+    expect(plugin).toContain('out.put("lastModified", lastModified)');
+    expect(plugin).toContain('out.put("etag", etag)');
+    expect(plugin).toContain('Math.min(timeoutMs, 12000)');
   });
 
   it('Android MainActivity registers PttNativePlugin before super.onCreate', () => {

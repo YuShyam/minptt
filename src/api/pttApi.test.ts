@@ -20,7 +20,14 @@ vi.mock('../native/pttNative', async (importOriginal) => {
   };
 });
 
-import { buildPollingDeltaPath } from '../../shared/polling';
+import {
+  appendPushesToArticleDetail,
+  buildLongPollHeaders,
+  buildPollingDeltaCandidates,
+  buildPollingDeltaPath,
+  buildRefollowPollUrl,
+  isArticleLikelyStale,
+} from '../../shared/polling';
 import {
   clearPttApiCacheForTests,
   extractArticlePollingMeta,
@@ -29,6 +36,7 @@ import {
   fetchBoardPage,
   fetchHotArticles,
   fetchHotBoards,
+  pollArticlePushesOnce,
   splicePollingContentHtml,
 } from './pttApi';
 import {
@@ -126,11 +134,344 @@ describe('PTT live push polling hydration & cache-busting', () => {
       isOp: true,
     });
 
-    // First call must include cache-buster and Cache-Control: no-cache
+    // First call (article HTML) must include cache-buster and Cache-Control: no-cache
     const firstCall = httpGetMock.mock.calls[0][0];
     expect(firstCall.url).toMatch(/_t=\d+/);
     expect(firstCall.headers?.['Cache-Control']).toBe('no-cache');
     expect(firstCall.headers?.Pragma).toBe('no-cache');
+
+    // Second call (/v1/longpoll) must match bbs.js: no &_t cache-buster and Accept: application/json
+    const lpCall = httpGetMock.mock.calls[1][0];
+    expect(lpCall.url).toBe('https://www.ptt.cc/v1/longpoll?id=deadbeef');
+    expect(lpCall.url).not.toContain('_t=');
+    expect(lpCall.headers?.Accept).toBe('application/json, */*');
+  });
+
+  it('hydrates inline on initial open (refresh: false) when board pushScore exceeds static HTML, recovers drifted cacheKey 404, and prevents push regression', async () => {
+    mockNativeState.isNative = true;
+    const staleHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opUser ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">MobileComm</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[閒聊] MinPtt</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 27 20:01:24 2026</span></div>
+        Body
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: first</span><span class="push-ipdatetime"> 12/27 20:12</span></div>
+      </div>
+      <div id="article-polling" data-pollurl="/poll/MobileComm/M.1798372886.A.FE7.html?cacheKey=2119-1011344653&amp;offset=500&amp;offset-sig=sig500" data-longpollurl="/v1/longpoll?id=feedface" data-offset="500"></div>
+    `;
+
+    let longPollDormant = false;
+    const seenUrls: string[] = [];
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      seenUrls.push(opts.url);
+      if (opts.url.includes('/bbs/MobileComm/M.1798372886.A.FE7.html')) {
+        return { status: 200, body: staleHtml, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=feedface')) {
+        if (longPollDormant) {
+          throw new Error('The request timed out.');
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({
+            size: 900,
+            sig: 'sig900',
+            cacheKey: '2119-1011344652', // shifted by 1 vs static HTML
+          }),
+          url: opts.url,
+          lastModified: 'Sun, 27 Dec 2026 12:55:43 GMT',
+        };
+      }
+      // Must try drifted cacheKey first and succeed (original cacheKey would 404)
+      if (opts.url.includes('cacheKey=2119-1011344652') && opts.url.includes('size=900')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl:
+              '/poll/MobileComm/M.1798372886.A.FE7.html?cacheKey=2119-1011344652&offset=900&offset-sig=sig900',
+            contentHtml:
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: second</span><span class="push-ipdatetime"> 12/27 20:45</span></div>' +
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">u3</span><span class="push-content">: third</span><span class="push-ipdatetime"> 12/27 20:47</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      return { status: 404, body: '404', url: opts.url };
+    });
+
+    // Initial open (refresh: false) with board list expectedPushScore = 3 -> hydrates inline immediately!
+    const opened = await fetchArticleDetail({
+      board: 'MobileComm',
+      articleId: 'M.1798372886.A.FE7',
+      over18: true,
+      refresh: false,
+      expectedPushScore: 3,
+    });
+    expect(opened.pushes).toHaveLength(3);
+    expect(opened.pushes.map((p) => p.userId)).toEqual(['u1', 'u2', 'u3']);
+    expect(seenUrls.some((u) => u.includes('cacheKey=2119-1011344652'))).toBe(true);
+
+    // Later refresh when nchan buffer expired (longpoll times out) and static HTML is still 900s-stale:
+    // must NOT regress from 3 pushes back down to 1!
+    longPollDormant = true;
+    const refreshed = await fetchArticleDetail({
+      board: 'MobileComm',
+      articleId: 'M.1798372886.A.FE7',
+      over18: true,
+      refresh: true,
+    });
+    expect(refreshed.pushes).toHaveLength(3);
+    expect(refreshed.pushes.map((p) => p.userId)).toEqual(['u1', 'u2', 'u3']);
+  });
+
+  it('streams real-time Live pushes via pollArticlePushesOnce with If-Modified-Since + If-None-Match: 0 and advances pollUrl', async () => {
+    mockNativeState.isNative = true;
+    const lpCalls: PttHttpGetOptions[] = [];
+    let pollRound = 0;
+
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        lpCalls.push(opts);
+        pollRound++;
+        if (pollRound === 1) {
+          return {
+            status: 200,
+            body: JSON.stringify({ size: 512, sig: 'sig512', cacheKey: '2117-1' }),
+            url: opts.url,
+            lastModified: 'Sun, 27 Dec 2026 12:58:00 GMT',
+          };
+        }
+        if (pollRound === 2) {
+          return {
+            status: 200,
+            body: JSON.stringify({ size: 700, sig: 'sig700', cacheKey: '2117-1' }),
+            url: opts.url,
+            lastModified: 'Sun, 27 Dec 2026 12:58:05 GMT',
+            etag: '"7"',
+          };
+        }
+        throw new Error('The request timed out.');
+      }
+      if (opts.url.includes('size=512')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&offset=512&offset-sig=sig512',
+            contentHtml:
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">alice</span><span class="push-content">: 第一波</span><span class="push-ipdatetime"> 12/27 12:58</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      if (opts.url.includes('offset=512') && opts.url.includes('size=700')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&offset=700&offset-sig=sig700',
+            contentHtml:
+              '<div class="push"><span class="push-tag">→ </span><span class="push-userid">opUser</span><span class="push-content">: 第二波 https://i.imgur.com/live01.png</span><span class="push-ipdatetime"> 12/27 12:58</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    // Initial open without stale hint returns immediately without blocking on longpoll
+    const initial = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(initial.pushes).toHaveLength(0);
+    expect(lpCalls).toHaveLength(0);
+
+    // Round 1 (background or first live tick): no If-Modified-Since yet
+    const r1 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+    expect(r1.status).toBe('updated');
+    expect(r1.basePushCount).toBe(0);
+    expect(r1.pushes).toHaveLength(1);
+    expect(r1.pushes![0]).toMatchObject({ floor: 1, userId: 'alice', content: '第一波' });
+    expect(lpCalls[0].headers?.['If-Modified-Since']).toBeUndefined();
+
+    // Round 2 (live cursor active): MUST pair If-Modified-Since with If-None-Match: '0'
+    const r2 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+    expect(r2.status).toBe('updated');
+    expect(r2.basePushCount).toBe(1);
+    expect(r2.pushes).toHaveLength(1);
+    expect(r2.pushes![0]).toMatchObject({ floor: 2, userId: 'opUser', isOp: true });
+    expect(r2.media).toHaveLength(1);
+    expect(lpCalls[1].headers?.['If-Modified-Since']).toBe('Sun, 27 Dec 2026 12:58:00 GMT');
+    expect(lpCalls[1].headers?.['If-None-Match']).toBe('0');
+
+    // Round 3: passes received ETag '"7"' and maps timeout error to status: 'timeout'
+    const r3 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+    expect(r3.status).toBe('timeout');
+    expect(lpCalls[2].headers?.['If-Modified-Since']).toBe('Sun, 27 Dec 2026 12:58:05 GMT');
+    expect(lpCalls[2].headers?.['If-None-Match']).toBe('"7"');
+
+    // Cached article now reflects both streamed pushes without refetching
+    const merged = appendPushesToArticleDetail(
+      appendPushesToArticleDetail(initial, r1.pushes!, r1.media),
+      r2.pushes!,
+      r2.media,
+    );
+    expect(merged.stats).toEqual({ total: 2, push: 1, boo: 0, arrow: 1, score: 1 });
+    expect(merged.media).toHaveLength(1);
+  });
+
+  it('deduplicates concurrent pollArticlePushesOnce calls for the same lp.size so pushes never double-append', async () => {
+    mockNativeState.isNative = true;
+    const pollDeferreds: Array<() => void> = [];
+
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 512, sig: 'sig512', cacheKey: '2117-1' }),
+          url: opts.url,
+          lastModified: 'Sun, 27 Dec 2026 12:59:00 GMT',
+        };
+      }
+      if (opts.url.includes('size=512')) {
+        await new Promise<void>((resolve) => pollDeferreds.push(resolve));
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&offset=512&offset-sig=sig512',
+            contentHtml:
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">alice</span><span class="push-content">: 僅出現一次</span><span class="push-ipdatetime"> 12/27 12:59</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+
+    // Launch two overlapping pollArticlePushesOnce calls simultaneously
+    const p1 = pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: false,
+    });
+    const p2 = pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+
+    // Wait until both have entered /poll/... concurrently
+    await vi.waitFor(() => expect(pollDeferreds).toHaveLength(2));
+    pollDeferreds[0]();
+    pollDeferreds[1]();
+
+    const [res1, res2] = await Promise.all([p1, p2]);
+    const updated = [res1, res2].filter((r) => r.status === 'updated');
+    const idle = [res1, res2].filter((r) => r.status === 'idle');
+    expect(updated).toHaveLength(1);
+    expect(idle).toHaveLength(1);
+    expect(updated[0].pushes).toHaveLength(1);
+
+    // Cached article must contain exactly 1 push, never 2!
+    const cached = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(cached.pushes).toHaveLength(1);
+    expect(cached.pushes[0].content).toBe('僅出現一次');
+  });
+
+  it('builds cacheKey-recovered delta candidates, paired longpoll headers, refollow URLs, and staleness checks', () => {
+    expect(
+      buildPollingDeltaCandidates(
+        '/poll/Gossiping/M.1.A.1.html?cacheKey=2119-100&offset=10&offset-sig=a',
+        20,
+        'b',
+        '2119-99',
+      ),
+    ).toEqual([
+      '/poll/Gossiping/M.1.A.1.html?cacheKey=2119-99&offset=10&offset-sig=a&size=20&size-sig=b',
+      '/poll/Gossiping/M.1.A.1.html?cacheKey=2119-100&offset=10&offset-sig=a&size=20&size-sig=b',
+    ]);
+    expect(
+      buildPollingDeltaCandidates(
+        '/poll/Gossiping/M.1.A.1.html?cacheKey=2119-100&offset=10&offset-sig=a',
+        20,
+        'b',
+        '2119-100',
+      ),
+    ).toEqual([
+      '/poll/Gossiping/M.1.A.1.html?cacheKey=2119-100&offset=10&offset-sig=a&size=20&size-sig=b',
+    ]);
+
+    expect(buildLongPollHeaders()).toEqual({ Accept: 'application/json, */*' });
+    expect(buildLongPollHeaders({ lastModified: 'Sun, 27 Dec 2026 12:00:00 GMT', etag: null })).toEqual({
+      Accept: 'application/json, */*',
+      'If-Modified-Since': 'Sun, 27 Dec 2026 12:00:00 GMT',
+      'If-None-Match': '0',
+    });
+    expect(
+      buildRefollowPollUrl('/poll/Gossiping/M.1.A.1.html?cacheKey=1&offset=10&offset-sig=a', 55, 'sig55', '2119-99'),
+    ).toBe('/poll/Gossiping/M.1.A.1.html?cacheKey=2119-99&offset=55&offset-sig=sig55');
+
+    expect(isArticleLikelyStale({ pushes: [], stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 } }, 2)).toBe(true);
+    expect(isArticleLikelyStale({ pushes: [], stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 } }, -10)).toBe(true);
+    expect(
+      isArticleLikelyStale(
+        {
+          pushes: Array.from({ length: 5 }, (_, i) => ({
+            floor: i + 1,
+            tag: '推' as const,
+            userId: `u${i}`,
+            content: 'ok',
+            segments: [],
+            ipDatetime: '',
+            isOp: false,
+            media: [],
+          })),
+          stats: { total: 5, push: 4, boo: 0, arrow: 1, score: 4 },
+        },
+        4,
+      ),
+    ).toBe(false);
   });
 
   it('sends cache: no-store and _t cache-buster on web refresh: true', async () => {

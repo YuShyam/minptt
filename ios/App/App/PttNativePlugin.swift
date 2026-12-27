@@ -55,8 +55,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 20
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 65
         return URLSession(configuration: cfg, delegate: PttRedirectGuardDelegate(), delegateQueue: nil)
     }()
 
@@ -164,11 +164,18 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             let bodyStr = String(data: bodyData, encoding: .utf8) ?? String(decoding: bodyData, as: UTF8.self)
-            call.resolve([
+            var result: [String: Any] = [
                 "status": httpResp.statusCode,
                 "body": bodyStr,
                 "url": httpResp.url?.absoluteString ?? urlStr
-            ])
+            ]
+            if let lastModified = httpResp.value(forHTTPHeaderField: "Last-Modified"), !lastModified.isEmpty {
+                result["lastModified"] = lastModified
+            }
+            if let etag = httpResp.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
+                result["etag"] = etag
+            }
+            call.resolve(result)
         }
         task.resume()
     }
