@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>隱私權政策 Privacy Policy — MinPtt</title>
+    <meta
+      name="description"
+      content="MinPtt 隱私權政策與資料安全說明（繁體中文 / English）。開源、無廣告、帳密僅存本機硬體金鑰庫，直連批踢踢實業坊。"
+    />
+    <link rel="canonical" href="https://cmwang.dev/minptt/privacy.html" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="theme-color" content="#0b0f17" />
+    <style>
+      :root {
+        --bg: #0b0f17;
+        --surface: #111827;
+        --border: rgba(148, 163, 184, 0.2);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #34d399;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f8fafc;
+          --surface: #ffffff;
+          --border: rgba(15, 23, 42, 0.12);
+          --text: #0f172a;
+          --muted: #475569;
+          --accent: #059669;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC",
+          sans-serif;
+        line-height: 1.7;
+      }
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 32px 20px 64px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 20px;
+        margin-bottom: 28px;
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1.125rem;
+      }
+      .brand img {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 0.9rem;
+        margin-left: 14px;
+      }
+      nav a:hover {
+        color: var(--accent);
+      }
+      h1 {
+        font-size: 1.75rem;
+        margin: 0 0 8px;
+      }
+      .updated {
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin: 0 0 28px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 24px;
+        margin-bottom: 24px;
+      }
+      h2 {
+        font-size: 1.2rem;
+        margin: 24px 0 10px;
+        color: var(--accent);
+      }
+      h2:first-child {
+        margin-top: 0;
+      }
+      p,
+      li {
+        color: var(--text);
+        font-size: 0.96rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: rgba(148, 163, 184, 0.14);
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      a {
+        color: var(--accent);
+      }
+      footer {
+        margin-top: 32px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 0.88rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="./">
+          <img src="./favicon.svg" alt="MinPtt" />
+          <span>MinPtt</span>
+        </a>
+        <nav>
+          <a href="#zh-tw">繁體中文</a>
+          <a href="#en">English</a>
+          <a href="./">返回首頁</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>MinPtt 隱私權政策 / Privacy Policy</h1>
+        <p class="updated">最後更新日期 / Last Updated: 2026-12-27</p>
+
+        <section id="zh-tw" class="card" lang="zh-Hant">
+          <h2>1. 總覽與核心原則</h2>
+          <p>
+            <strong>MinPtt</strong>（應用程式 ID：<code>dev.cmwang.minptt</code>）是一款由個人開發者維護、以
+            MIT 授權開源且<strong>完全無廣告</strong>的批踢踢實業坊（PTT）第三方閱讀與互動應用程式。所有原始碼皆公開於
+            <a href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub</a>。
+            MinPtt 不設立商業帳號系統，也不販售或向第三方廣告商分享任何使用者資料。
+          </p>
+
+          <h2>2. PTT 帳號憑證與本機資料</h2>
+          <ul>
+            <li>
+              <strong>直連批踢踢官方站台</strong>：瀏覽看板與文章直接透過加密連線存取
+              <code>https://www.ptt.cc</code>；推文、發文、修文、刪文、站內信與我的最愛同步則在操作時隨需直連
+              <code>wss://ws.ptt.cc/bbs</code>，不經由開發者中繼伺服器。
+            </li>
+            <li>
+              <strong>本機硬體加密儲存</strong>：若您選擇登入並記住 PTT 帳號，憑證僅加密儲存於您裝置的系統安全金鑰庫（Android 使用
+              <code>AndroidKeyStore</code> AES-256-GCM 並停用系統雲端備份 <code>allowBackup="false"</code>；iOS 使用
+              <code>Apple Keychain</code>），絕不寫入開發者伺服器或第三方雲端。
+            </li>
+            <li>
+              <strong>本機偏好與個人資料管理</strong>：閱讀設定、最愛看板快取、書籤、瀏覽紀錄與黑名單（封鎖作者／關鍵字）皆僅儲存在您的裝置本機。您可隨時於 App「設定」中刪除個別或全部已存帳號、清除紀錄，或直接解除安裝 App 即可完整移除所有本機資料。
+            </li>
+          </ul>
+
+          <h2>3. 外部網址預覽與外部媒體</h2>
+          <ul>
+            <li>
+              當您開啟文章內的圖片預載或網址預覽卡片（Open Graph）時，App 會直接向該網址或圖片伺服器發送不含 Cookie 的精簡請求（僅讀取 HTML
+              <code>&lt;head&gt;</code> 摘要與縮圖），且圖片請求皆套用 <code>no-referrer</code>。您可隨時於設定中關閉「自動載入圖片」。
+            </li>
+            <li>點擊外部連結時會透過系統瀏覽器（Chrome Custom Tabs / SFSafariViewController）開啟。</li>
+          </ul>
+
+          <h2>4. 匿名、無 Cookie 的基本使用統計</h2>
+          <ul>
+            <li>
+              MinPtt <strong>不含任何廣告 SDK 或跨站追蹤 Cookie</strong>。
+            </li>
+            <li>
+              為了瞭解版本分佈與及早察覺 PTT 站台協議異動，App 預設會傳送極簡、無 Cookie 的匿名彙總統計（Umami），僅包含
+              App 版本號、作業系統平台（Android / iOS / Web）與基本畫面活躍訊號，<strong>絕不收集</strong>您的
+              PTT 帳號、密碼、看板名稱、文章內容、推文、站內信或任何可識別個人身分的資訊（零 PII）。
+            </li>
+            <li>
+              您可隨時在 App 內的<strong>「設定 → 匿名使用統計」</strong>一鍵關閉，關閉後即不再傳送任何統計訊號。
+            </li>
+          </ul>
+
+          <h2>5. 裝置權限</h2>
+          <p>
+            MinPtt Android 版本僅請求網路存取權限（<code>android.permission.INTERNET</code>），不要求相機、麥克風、位置、聯絡人或外部檔案儲存權限。
+          </p>
+
+          <h2>6. 使用者生成內容（UGC）與年齡分級說明</h2>
+          <p>
+            MinPtt 為批踢踢實業坊（PTT）之第三方客戶端，所有看板文章與推文內容皆由 PTT 社群使用者產生。App 預設關閉 18 歲以上看板（需使用者手動確認），並內建「封鎖特定作者」與「關鍵字過濾」工具協助使用者自訂閱讀環境。
+          </p>
+
+          <h2>7. 聯絡方式</h2>
+          <p>
+            若對本隱私權政策、資料安全或 App 內容有任何疑問，歡迎透過 Email（<a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a>）或
+            <a href="https://github.com/chiehmin/minptt/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            聯繫開發者。
+          </p>
+        </section>
+
+        <section id="en" class="card" lang="en">
+          <h2>1. Overview</h2>
+          <p>
+            <strong>MinPtt</strong> (Package ID: <code>dev.cmwang.minptt</code>) is a free,
+            ad-free, MIT-licensed open-source third-party client for PTT (批踢踢實業坊). All source
+            code is publicly auditable on
+            <a href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub</a>.
+            MinPtt does not operate user accounts of its own and never sells or shares personal data
+            with advertisers or third-party data brokers.
+          </p>
+
+          <h2>2. PTT Credentials &amp; On-Device Storage</h2>
+          <ul>
+            <li>
+              <strong>Direct Connection to PTT</strong>: Board and article browsing connects
+              directly over HTTPS to <code>https://www.ptt.cc</code>. Interactive actions (pushing,
+              posting, editing, deleting, mail, favorites sync) connect on demand directly to
+              <code>wss://ws.ptt.cc/bbs</code> without routing through any developer-owned relay
+              server.
+            </li>
+            <li>
+              <strong>Hardware-Backed Local Encryption</strong>: Optional saved PTT credentials are
+              stored exclusively on your device using <code>AndroidKeyStore</code> (AES-256-GCM,
+              with <code>android:allowBackup="false"</code>) on Android and
+              <code>Apple Keychain</code> on iOS. Credentials are never uploaded to any developer
+              server.
+            </li>
+            <li>
+              <strong>Local Preferences &amp; Data Deletion</strong>: App settings, cached
+              favorites, bookmarks, reading history, and author/keyword blocklists remain strictly
+              on your device. You can remove saved accounts or clear local data anytime in Settings,
+              or uninstall the app to delete all stored data.
+            </li>
+          </ul>
+
+          <h2>3. Link Previews &amp; External Media</h2>
+          <ul>
+            <li>
+              When auto-loading images and link preview cards (Open Graph) is enabled, the app sends
+              cookieless requests directly to the linked host to read HTML metadata and images (with
+              <code>no-referrer</code>). You can disable this anytime in Settings.
+            </li>
+            <li>
+              External links open in the system browser (Chrome Custom Tabs on Android /
+              SFSafariViewController on iOS).
+            </li>
+          </ul>
+
+          <h2>4. Cookieless Anonymous Usage Analytics</h2>
+          <ul>
+            <li>
+              MinPtt contains <strong>no advertising SDKs and no tracking cookies</strong>.
+            </li>
+            <li>
+              To monitor app version distribution and detect PTT protocol changes, MinPtt sends
+              minimal, cookieless aggregate analytics (Umami) containing only app version, OS
+              platform (Android / iOS / Web), and basic activity heartbeats. It
+              <strong>never collects</strong> your PTT username, password, boards visited, articles
+              read, comments, mail, or any personally identifiable information (PII).
+            </li>
+            <li>
+              You can opt out anytime with one tap under <strong>Settings → Anonymous Usage Analytics</strong>.
+            </li>
+          </ul>
+
+          <h2>5. Permissions</h2>
+          <p>
+            On Android, MinPtt requests only <code>android.permission.INTERNET</code>. It does not
+            request camera, microphone, location, contacts, or storage permissions.
+          </p>
+
+          <h2>6. User-Generated Content (UGC)</h2>
+          <p>
+            MinPtt displays community content hosted on PTT. Mature (18+) boards are disabled by
+            default until explicitly confirmed by the user, and built-in author blocking and keyword
+            filtering controls are provided inside the app.
+          </p>
+
+          <h2>7. Contact</h2>
+          <p>
+            For privacy or support inquiries, please contact the developer at
+            <a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a> or open an issue at
+            <a href="https://github.com/chiehmin/minptt/issues" target="_blank" rel="noopener">GitHub Issues</a>.
+          </p>
+        </section>
+      </main>
+
+      <footer>
+        <span>MinPtt · MIT License · dev.cmwang.minptt</span>
+        <span><a href="./">cmwang.dev/minptt</a></span>
+      </footer>
+    </div>
+  </body>
+</html>
