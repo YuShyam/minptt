@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, Loader2, LogOut, ShieldCheck, Sparkles, User, X } from 'lucide-react';
+import { Download, Eye, EyeOff, KeyRound, Loader2, LogOut, ShieldCheck, Sparkles, User, X } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { isNativeApp } from '../../native/pttNative';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -19,6 +20,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
   const bbs = useBbsSession();
   const [username, setUsername] = useState(() => pttBbsSession.getLastUsername());
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [twoFaCode, setTwoFaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -44,14 +46,25 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     }
   }, [open, bbs.isAuthenticated, onClose]);
 
+  const isBusy =
+    !isDemoMode() && (bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.isBusy);
+
+  const sheetSwipe = useSheetSwipeDismiss({
+    enabled: open && !isBusy,
+    onClose,
+  });
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!isBusy) onClose();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, isBusy, onClose]);
 
   if (!open) return null;
 
@@ -59,15 +72,35 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
     const isNightly = getDemoChannel() === 'nightly';
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
         role="dialog"
         aria-modal="true"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
+        aria-label={isNightly ? 'Nightly 網頁試用版' : '網頁試用版'}
+        onClick={onClose}
       >
-        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div
+          aria-hidden="true"
+          style={sheetSwipe.backdropStyle}
+          className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/70 backdrop-blur-sm"
+        />
+        <div
+          ref={sheetSwipe.sheetRef}
+          style={sheetSwipe.sheetStyle}
+          onClick={(e) => e.stopPropagation()}
+          className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
+        >
+          <div
+            {...sheetSwipe.handleProps}
+            data-sheet-grabber="true"
+            className="flex w-full shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+          >
+            <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+          </div>
+
+          <div
+            {...sheetSwipe.handleProps}
+            className="flex shrink-0 cursor-grab items-center justify-between border-b border-[var(--border-subtle)] px-5 pt-0.5 pb-3.5 select-none active:cursor-grabbing sm:py-3.5"
+          >
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
                 <Sparkles className="h-4.5 w-4.5" />
@@ -83,13 +116,13 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               type="button"
               onClick={onClose}
               aria-label="關閉"
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4.5 w-4.5" />
             </button>
           </div>
 
-          <div className="space-y-4 p-5">
+          <div ref={sheetSwipe.scrollRef} className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-5">
             <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
               {DEMO_READONLY_NOTICE}。
             </p>
@@ -101,7 +134,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 href={DEMO_APP_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                className="flex min-h-[2.75rem] w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
               >
                 <Download className="h-4 w-4" />
                 下載 iOS / Android App
@@ -109,7 +142,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="min-h-[2.75rem] w-full rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 繼續瀏覽試用版
               </button>
@@ -119,8 +152,6 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
       </div>
     );
   }
-
-  const isBusy = bbs.status === 'connecting' || bbs.status === 'logging_in' || bbs.isBusy;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -147,13 +178,38 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
+      aria-label="PTT 帳號"
+      onClick={() => {
+        if (!isBusy) onClose();
+      }}
     >
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+      <div
+        aria-hidden="true"
+        style={sheetSwipe.backdropStyle}
+        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/70 backdrop-blur-sm"
+      />
+      <div
+        ref={sheetSwipe.sheetRef}
+        style={sheetSwipe.sheetStyle}
+        onClick={(e) => e.stopPropagation()}
+        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
+      >
+        <div
+          {...sheetSwipe.handleProps}
+          data-sheet-grabber="true"
+          className="flex w-full shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+        >
+          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+        </div>
+
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div
+          {...sheetSwipe.handleProps}
+          className="flex shrink-0 cursor-grab items-center justify-between border-b border-[var(--border-subtle)] px-5 pt-0.5 pb-3.5 select-none active:cursor-grabbing sm:py-3.5"
+        >
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
               <User className="h-4.5 w-4.5" />
@@ -169,13 +225,13 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
             type="button"
             onClick={onClose}
             aria-label="關閉"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
-        <div className="p-5">
+        <div ref={sheetSwipe.scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5">
           {bbs.isAuthenticated ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-center">
@@ -295,14 +351,23 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="輸入密碼"
                     disabled={isBusy}
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2.5 pr-3.5 pl-9 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2.5 pr-11 pl-9 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                   />
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? '隱藏密碼' : '顯示密碼'}
+                    className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
               </div>
 

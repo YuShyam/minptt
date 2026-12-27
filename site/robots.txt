@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Allow: /minptt/demo/demo-snapshot.json
+Disallow: /minptt/demo/nightly/
+Disallow: /minptt/*.json$
+
+Sitemap: https://cmwang.dev/minptt/sitemap.xml

@@ -3,7 +3,13 @@ import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import NodeWebSocket from 'ws';
 import { articleIdToAid } from '../../shared/aid';
-import { getArticleDetail, getBoardArticles } from '../../server/pttClient';
+import { selectUnifiedHotScanBoards } from '../../shared/hotRank';
+import {
+  getArticleDetail,
+  getBoardArticles,
+  getHotArticles,
+  getHotBoards,
+} from '../../server/pttClient';
 import { PttBbsSession } from './session';
 
 const RUN_LIVE = process.env.PTT_LIVE_TEST === '1';
@@ -208,29 +214,53 @@ async function pollForPushOnArticle(
   );
 }
 
+async function loginWithCooldownRetry(
+  session: PttBbsSession,
+  username: string,
+  password: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await session.login(username, password, {
+        remember: false,
+        autoKeepDuplicate: true,
+      });
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < 2 && msg.includes('登入太頻繁')) {
+        await new Promise((r) => setTimeout(r, 6_000));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 const creds = RUN_LIVE ? loadPttCredentials() : null;
 
 describe.skipIf(!RUN_LIVE || !creds)(
-  'Live PTT Test-board BBS E2E (post, single/multi push, reply, delete, favorites, mail)',
+  'Live PTT E2E (post, push, reply, delete, favorites move/reconnect, hot feed, mail read, NBA ANSI)',
   () => {
     let restoreShim: (() => void) | null = null;
     let session: PttBbsSession;
     let createdArticle: { id: string; aid: string; title: string; elapsedMs: number } | null = null;
     let createdReply: { id: string; aid: string; title: string; elapsedMs: number } | null = null;
+    let syncedFavorites: string[] = [];
     const pendingCleanupAids = new Set<string>();
     const runToken = `e2e${Date.now().toString(36).slice(-5)}`;
 
     beforeAll(async () => {
       restoreShim = installDirectPttWebSocketShim();
       session = new PttBbsSession();
-      await session.login(creds!.username, creds!.password, {
-        remember: false,
-        autoKeepDuplicate: true,
-      });
-    }, 30_000);
+      await loginWithCooldownRetry(session, creds!.username, creds!.password);
+    }, 45_000);
 
     afterAll(async () => {
       // Best-effort cleanup so partial failures never leave orphan test posts on Test board
+      if (pendingCleanupAids.size > 0 && !session?.getSnapshot().isAuthenticated) {
+        await loginWithCooldownRetry(session, creds!.username, creds!.password).catch(() => {});
+      }
       for (const aid of Array.from(pendingCleanupAids)) {
         try {
           await session.deleteArticle('Test', aid);
@@ -362,11 +392,12 @@ describe.skipIf(!RUN_LIVE || !creds)(
     );
 
     it(
-      'syncs PTT favorites identically on 1st and 2nd call and safely round-trips addFavoriteBoard/removeFavoriteBoard',
+      'syncs PTT favorites deterministically, verifies cross-page moves, immediate refresh queue, and fresh reconnect .fav persistence',
       async () => {
         const firstFavs = await session.fetchFavorites({ force: true });
         expect(Array.isArray(firstFavs)).toBe(true);
         expect(session.getCachedFavorites()).toEqual(firstFavs);
+        syncedFavorites = [...firstFavs];
 
         const secondFavs = await session.fetchFavorites({ force: true });
         expect(secondFavs).toEqual(firstFavs);
@@ -385,6 +416,48 @@ describe.skipIf(!RUN_LIVE || !creds)(
             expect(afterAdd.some((b) => b.toLowerCase() === 'test')).toBe(true);
             expect(afterAdd.length).toBe(firstFavs.length + 1);
 
+            // 1. Cross-page UP: last slot (page 3) -> index 0 (page 1)
+            const movedUp = await session.moveFavoriteBoard('Test', 0);
+            expect(movedUp[0]?.toLowerCase()).toBe('test');
+            expect(movedUp.slice(1)).toEqual(firstFavs);
+
+            const persistedUp = await session.fetchFavorites({ force: true });
+            expect(persistedUp).toEqual(movedUp);
+            expect(persistedUp[0]?.toLowerCase()).toBe('test');
+
+            // 2. Cross-page DOWN: index 0 (page 1) -> index 25 (page 2, or last index if smaller)
+            const page2Idx = Math.min(25, persistedUp.length - 1);
+            const movedPage2 = await session.moveFavoriteBoard('Test', page2Idx);
+            expect(movedPage2[page2Idx]?.toLowerCase()).toBe('test');
+
+            const persistedPage2 = await session.fetchFavorites({ force: true });
+            expect(persistedPage2).toEqual(movedPage2);
+            expect(persistedPage2[page2Idx]?.toLowerCase()).toBe('test');
+            expect(persistedPage2.filter((b) => b.toLowerCase() !== 'test')).toEqual(firstFavs);
+
+            // 3. Immediate pull-to-refresh race: queue moveFavoriteBoard('Test', 1) AND
+            //    immediately fire fetchFavorites({ force: true }) without awaiting in between!
+            const targetIdx1 = Math.min(1, persistedPage2.length - 1);
+            const [movedTo1, immediateRefresh] = await Promise.all([
+              session.moveFavoriteBoard('Test', targetIdx1),
+              session.fetchFavorites({ force: true }),
+            ]);
+            expect(movedTo1[targetIdx1]?.toLowerCase()).toBe('test');
+            expect(immediateRefresh).toEqual(movedTo1);
+            expect(immediateRefresh[targetIdx1]?.toLowerCase()).toBe('test');
+
+            // 4. Fresh reconnect persistence: disconnect() + brand-new login() + force fetch
+            //    proves server-side `.fav` disk persistence (not just session memory).
+            session.disconnect(false);
+            expect(session.getCachedFavorites()).toBeNull();
+            await loginWithCooldownRetry(session, creds!.username, creds!.password);
+
+            const afterReconnect = await session.fetchFavorites({ force: true });
+            expect(afterReconnect[targetIdx1]?.toLowerCase()).toBe('test');
+            expect(afterReconnect).toEqual(movedTo1);
+            expect(afterReconnect.filter((b) => b.toLowerCase() !== 'test')).toEqual(firstFavs);
+
+            // 5. Cleanup & exact restoration check
             await session.removeFavoriteBoard('Test');
             added = false;
 
@@ -392,26 +465,125 @@ describe.skipIf(!RUN_LIVE || !creds)(
             expect(afterRemove.some((b) => b.toLowerCase() === 'test')).toBe(false);
             expect(afterRemove).toEqual(firstFavs);
             console.log(
-              `[live-e2e] Two-way favorite round-trip ('Test' add -> verify -> remove -> verify) PASSED`,
+              `[live-e2e] Cross-page fav round-trip ('Test' add -> 0 -> ${page2Idx} -> immediate refresh at ${targetIdx1} -> disconnect/login persist -> remove -> exact ${firstFavs.length}-board restore) PASSED`,
             );
           } finally {
             if (added) {
+              if (!session.getSnapshot().isAuthenticated) {
+                await loginWithCooldownRetry(session, creds!.username, creds!.password).catch(
+                  () => {},
+                );
+              }
               await session.removeFavoriteBoard('Test').catch(() => {});
             }
           }
         } else {
-          console.log(`[live-e2e] Skipped two-way 'Test' round-trip because 'Test' is already in favorites`);
+          console.log(
+            `[live-e2e] Skipped two-way 'Test' round-trip because 'Test' is already in favorites`,
+          );
         }
+      },
+      120_000,
+    );
+
+    it(
+      'generates a rich live unified Hot Feed across multiple active favorite boards from real synced PTT favorites',
+      async () => {
+        const liveFavs =
+          syncedFavorites.length > 0
+            ? syncedFavorites
+            : await session.fetchFavorites({ force: true });
+        expect(liveFavs.length).toBeGreaterThan(0);
+
+        const liveHotBoards = await getHotBoards(true);
+        expect(liveHotBoards.length).toBeGreaterThan(20);
+
+        const selectedBoards = selectUnifiedHotScanBoards({
+          hotBoards: liveHotBoards,
+          favorites: liveFavs,
+        });
+        expect(selectedBoards.length).toBeGreaterThanOrEqual(16);
+
+        const hotRes = await getHotArticles({
+          mode: 'unified',
+          favorites: liveFavs,
+          over18: true,
+          refresh: true,
+        });
+        const favSet = new Set(liveFavs.map((b) => b.toLowerCase()));
+        const favArticles = hotRes.articles.filter((a) => favSet.has(a.board.toLowerCase()));
+        const distinctFavBoards = new Set(favArticles.map((a) => a.board.toLowerCase()));
+
+        console.log(
+          `[live-e2e] Live Hot Feed with ${liveFavs.length} synced favorites: total=${hotRes.articles.length} articles, favArticles=${favArticles.length} across ${distinctFavBoards.size} distinct favorite boards (scanned=${hotRes.scannedBoards.length})`,
+        );
+        expect(hotRes.articles.length).toBeGreaterThanOrEqual(30);
+        expect(favArticles.length).toBeGreaterThanOrEqual(15);
+        expect(distinctFavBoards.size).toBeGreaterThanOrEqual(5);
       },
       60_000,
     );
 
     it(
-      'loads mailbox cleanly after post/push/reply/favorites operations',
+      'loads mailbox list and reads newest mail detail cleanly without mutating any user mail',
       async () => {
         const mails = await session.fetchMailList(1);
         expect(Array.isArray(mails)).toBe(true);
         console.log(`[live-e2e] Mailbox loaded: ${mails.length} mails on page 1`);
+
+        if (mails.length > 0) {
+          const newest = mails[0];
+          const detail = await session.fetchMailDetail(
+            newest.index,
+            {
+              author: newest.author,
+              title: newest.title,
+              date: newest.date,
+            },
+            true,
+          );
+          expect(detail.index).toBe(newest.index);
+          expect(detail.title.trim().length).toBeGreaterThan(0);
+          expect(detail.author.trim().length).toBeGreaterThan(0);
+          expect(detail.lines.some((line) => line.trim().length > 0)).toBe(true);
+          console.log(
+            `[live-e2e] Mailbox readMail verified cleanly for mail #${detail.index} (${detail.lines.length} body lines)`,
+          );
+        }
+      },
+      45_000,
+    );
+
+    it(
+      'parses live NBA boxscore articles with recovered author/date, board-list title, pushes, and hasAnsiArt === true',
+      async () => {
+        const targetIds = ['M.1798265140.A.C62', 'M.1798338673.A.B35'];
+        const [authorBoardPage, ...details] = await Promise.all([
+          getBoardArticles({ board: 'NBA', query: 'author:jason911152', over18: true }),
+          ...targetIds.map((articleId) =>
+            getArticleDetail({ board: 'NBA', articleId, over18: true, refresh: false }),
+          ),
+        ]);
+
+        const boardSummaryById = new Map(authorBoardPage.articles.map((a) => [a.id, a]));
+
+        for (let i = 0; i < targetIds.length; i++) {
+          const id = targetIds[i];
+          const d = details[i];
+          const resolvedTitle = d.title.trim() || boardSummaryById.get(id)?.title.trim() || '';
+          console.log(
+            `[live-e2e] NBA/${id}: author=${d.author}, hasAnsiArt=${d.hasAnsiArt}, lines=${d.lines.length}, pushes=${d.pushes.length}, resolvedTitle=${JSON.stringify(resolvedTitle)}`,
+          );
+          // NBA ANSI boxscore posts intentionally strip `.article-metaline`, so parser must
+          // never leak PTT's generic '閱讀文章' placeholder and must recover author/date + ANSI art.
+          expect(d.title).not.toContain('閱讀文章');
+          expect(resolvedTitle.length).toBeGreaterThan(0);
+          expect(d.author.trim().length).toBeGreaterThan(0);
+          expect(d.date.trim().length).toBeGreaterThan(0);
+          expect(d.lines.length).toBeGreaterThan(50);
+          expect(d.hasAnsiArt).toBe(true);
+          expect(d.pushes.length).toBeGreaterThan(0);
+        }
       },
       30_000,
     );

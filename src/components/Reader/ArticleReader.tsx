@@ -54,6 +54,7 @@ import {
   usePullUpToRefresh,
   useSwipeBack,
 } from '../../hooks/useMobileGestures';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -366,7 +367,7 @@ const ArticleBody = React.memo(function ArticleBody({
               <button
                 type="button"
                 onClick={onToggleBoardZoom}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-slate-800 px-2 py-1 font-medium text-slate-200 transition hover:bg-slate-700"
+                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-slate-800 px-2.5 py-1 font-medium text-slate-200 transition hover:bg-slate-700"
               >
                 {boardModeZoomed ? (
                   <>
@@ -383,7 +384,7 @@ const ArticleBody = React.memo(function ArticleBody({
               <button
                 type="button"
                 onClick={onToggleBoardMode}
-                className="shrink-0 whitespace-nowrap rounded-md bg-slate-800 px-2 py-1 font-medium text-slate-200 transition hover:bg-slate-700"
+                className="inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-md bg-slate-800 px-2.5 py-1 font-medium text-slate-200 transition hover:bg-slate-700"
               >
                 純淨閱讀
               </button>
@@ -425,7 +426,7 @@ const ArticleBody = React.memo(function ArticleBody({
           <button
             type="button"
             onClick={onToggleBoardMode}
-            className="shrink-0 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+            className="inline-flex min-h-[2rem] shrink-0 items-center rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
           >
             切換看板模式
           </button>
@@ -455,7 +456,7 @@ const ArticleBody = React.memo(function ArticleBody({
             return (
               <div
                 key={idx}
-                className="text-xs leading-relaxed text-[var(--text-muted)] opacity-85"
+                className="text-xs leading-relaxed text-[var(--text-muted)]"
               >
                 {renderRichSegments(line.segments, autoLoadImages, onOpenLightbox)}
               </div>
@@ -558,7 +559,7 @@ const PushRow = React.memo(function PushRow({
                 {p.userId}
               </button>
               {p.isOp && (
-                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.2 text-[0.625rem] font-bold text-[var(--accent-strong)]">
+                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]">
                   原PO
                 </span>
               )}
@@ -850,7 +851,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
                   key={opt.id}
                   type="button"
                   onClick={() => setPushType(opt.id)}
-                  className={`rounded-lg px-2 py-1.5 transition ${
+                  className={`min-h-[2.25rem] min-w-[2.125rem] rounded-lg px-2 py-1.5 transition ${
                     pushType === opt.id
                       ? opt.activeCls
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1137,24 +1138,72 @@ export function ArticleReader({
     }
   }, [loading, article, articleKey, finalizeBottomRefresh]);
 
+  const closePushUserSheet = useCallback(() => {
+    setPushUserSheet(null);
+  }, []);
+
+  const closeAuthorMenu = useCallback(() => {
+    setShowAuthorMenu(false);
+  }, []);
+
+  const closeMoreMenu = useCallback(() => {
+    if (deletingArticle) return;
+    setShowMoreMenu(false);
+    setConfirmDeleteArticle(false);
+    setDeleteArticleError(null);
+  }, [deletingArticle]);
+
+  const pushUserSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(article && pushUserSheet),
+    onClose: closePushUserSheet,
+  });
+
+  const authorMenuSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(article && showAuthorMenu && article.authorId),
+    onClose: closeAuthorMenu,
+  });
+
+  const moreMenuSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(article && showMoreMenu && !deletingArticle),
+    onClose: closeMoreMenu,
+  });
+
   const ptr = usePullToRefresh({
     target: scrollEl,
     onRefresh: handlePtrRefresh,
     refreshing: ptrRefreshing && loading,
-    enabled: isVisible && Boolean(article) && lightboxIdx === null && !pushUserSheet,
+    enabled:
+      isVisible &&
+      Boolean(article) &&
+      lightboxIdx === null &&
+      !pushUserSheet &&
+      !showMoreMenu &&
+      !showAuthorMenu,
   });
 
   const pullUp = usePullUpToRefresh({
     target: scrollEl,
     onRefresh: handleBottomRefresh,
     refreshing: bottomRefreshing && loading,
-    enabled: isVisible && Boolean(article) && lightboxIdx === null && !pushUserSheet,
+    enabled:
+      isVisible &&
+      Boolean(article) &&
+      lightboxIdx === null &&
+      !pushUserSheet &&
+      !showMoreMenu &&
+      !showAuthorMenu,
   });
 
   const swipeBack = useSwipeBack({
     target: readerRootEl,
     onBack: () => onBack?.(),
-    enabled: isVisible && Boolean(showBackButton && onBack) && lightboxIdx === null && !pushUserSheet,
+    enabled:
+      isVisible &&
+      Boolean(showBackButton && onBack) &&
+      lightboxIdx === null &&
+      !pushUserSheet &&
+      !showMoreMenu &&
+      !showAuthorMenu,
     edgeOnly: false,
   });
 
@@ -1618,13 +1667,6 @@ export function ArticleReader({
       articleOwnerId.toLowerCase() === bbs.username.trim().toLowerCase(),
   );
 
-  const closeMoreMenu = () => {
-    if (deletingArticle) return;
-    setShowMoreMenu(false);
-    setConfirmDeleteArticle(false);
-    setDeleteArticleError(null);
-  };
-
   const handleConfirmDeleteArticle = async () => {
     if (!article || !article.aid || deletingArticle) return;
     setDeletingArticle(true);
@@ -1663,22 +1705,6 @@ export function ArticleReader({
         }
         className="relative flex h-full flex-col bg-[var(--bg-app)]"
       >
-        {/* Backdrop to dismiss more-actions menu or author menu */}
-        {(showMoreMenu || showAuthorMenu) && (
-          <div
-            className="absolute inset-0 z-20"
-            onClick={() => {
-              if (!deletingArticle) {
-                setShowMoreMenu(false);
-                setConfirmDeleteArticle(false);
-                setDeleteArticleError(null);
-              }
-              setShowAuthorMenu(false);
-            }}
-            aria-hidden="true"
-          />
-        )}
-
         {/* Sticky Top Reader Bar */}
         <div className="pt-safe relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
           {/* Zero-shift hairline indeterminate progress bar during in-place refresh */}
@@ -1708,7 +1734,7 @@ export function ArticleReader({
                   type="button"
                   onClick={() => onSelectBoard?.(article.board)}
                   title={`前往 ${article.board} 看板`}
-                  className="shrink-0 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
+                  className="inline-flex min-h-[2.125rem] shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
                 >
                   {article.board}
                 </button>
@@ -1785,6 +1811,7 @@ export function ArticleReader({
                 }}
                 title="更多功能"
                 aria-label="更多功能"
+                aria-haspopup="dialog"
                 aria-expanded={showMoreMenu}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
                   showMoreMenu
@@ -1794,166 +1821,6 @@ export function ArticleReader({
               >
                 <MoreHorizontal className="h-4.5 w-4.5" />
               </button>
-
-              {showMoreMenu && (
-                <div className="minptt-fade-in absolute right-0 top-full z-40 mt-1.5 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
-                  {onComposeReply && article.aid && (
-                    <button
-                      type="button"
-                      disabled={deletingArticle}
-                      onClick={() => {
-                        closeMoreMenu();
-                        onComposeReply(article);
-                      }}
-                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                    >
-                      <Reply className="h-4 w-4" />
-                      回覆此篇文章
-                    </button>
-                  )}
-                  {article.cleanTitle && (
-                    <button
-                      type="button"
-                      disabled={deletingArticle}
-                      onClick={() => {
-                        closeMoreMenu();
-                        onSearchInBoard(`thread:${article.cleanTitle}`, article.board);
-                      }}
-                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                    >
-                      <Layers className="h-4 w-4 text-[var(--accent-strong)]" />
-                      搜尋同標題串
-                    </button>
-                  )}
-                  {article.media.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={deletingArticle}
-                      onClick={() => {
-                        closeMoreMenu();
-                        setLightboxIdx(0);
-                      }}
-                      className="flex min-h-[36px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <ImageIcon className="h-4 w-4 text-sky-400" />
-                        整篇相冊
-                      </span>
-                      <span className="font-mono-num rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-secondary)]">
-                        {article.media.length}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      closeMoreMenu();
-                      handleToggleBoardMode();
-                    }}
-                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <Monitor className="h-4 w-4 text-emerald-400" />
-                    {boardMode ? '切換純淨閱讀模式' : '看板模式（80 欄）'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      closeMoreMenu();
-                      onRefresh();
-                    }}
-                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <RefreshCw
-                      className={`h-4 w-4 text-[var(--text-secondary)] ${loading ? 'animate-spin' : ''}`}
-                    />
-                    重新整理推文
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingArticle}
-                    onClick={() => {
-                      closeMoreMenu();
-                      void openExternalUrl(article.url);
-                    }}
-                    className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                  >
-                    <ExternalLink className="h-4 w-4 text-[var(--text-secondary)]" />
-                    在瀏覽器開啟原文
-                  </button>
-                  {article.aid && (
-                    <button
-                      type="button"
-                      disabled={deletingArticle}
-                      onClick={() => {
-                        void handleCopyAid();
-                        closeMoreMenu();
-                      }}
-                      className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                    >
-                      <Copy className="h-4 w-4 text-[var(--text-secondary)]" />
-                      複製代碼 ({article.aid})
-                    </button>
-                  )}
-                  {canDeleteCurrentArticle && article.aid && (
-                    <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
-                      {!confirmDeleteArticle ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmDeleteArticle(true);
-                            setDeleteArticleError(null);
-                          }}
-                          className="flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="h-4 w-4 shrink-0" />
-                          刪除文章
-                        </button>
-                      ) : (
-                        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5">
-                          <p className="text-xs font-semibold text-rose-300">
-                            確定要永久刪除這篇文章？
-                          </p>
-                          {deleteArticleError && (
-                            <p className="mt-1 text-[0.6875rem] leading-snug text-rose-300">
-                              {deleteArticleError}
-                            </p>
-                          )}
-                          <div className="mt-2 flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={deletingArticle}
-                              onClick={() => {
-                                setConfirmDeleteArticle(false);
-                                setDeleteArticleError(null);
-                              }}
-                              className="flex h-9 flex-1 items-center justify-center rounded-lg bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingArticle}
-                              onClick={() => void handleConfirmDeleteArticle()}
-                              className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-lg bg-rose-500 px-2 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-60"
-                            >
-                              {deletingArticle ? (
-                                <>
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  刪除中
-                                </>
-                              ) : (
-                                '確認刪除'
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -2039,72 +1906,33 @@ export function ArticleReader({
                   </span>
                 )}
                 <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                  {article.title || '(無標題)'}
+                  {(() => {
+                    const rawTitle = article.title || '(無標題)';
+                    if (!article.category) return rawTitle;
+                    const escaped = article.category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const stripped = rawTitle.replace(
+                      new RegExp(`^((?:(?:Re|Fw|R):\\s*)?)\\[${escaped}\\]\\s*`, 'i'),
+                      '$1',
+                    );
+                    return stripped.trim() || rawTitle;
+                  })()}
                 </h1>
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
                   {(article.author || article.authorId) && (
-                    <div className="relative z-30">
-                      <button
-                        type="button"
-                        onClick={() => setShowAuthorMenu((v) => !v)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition hover:ring-[var(--accent)]"
-                      >
-                        <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                        <span>{article.author || article.authorId}</span>
-                      </button>
-                      {showAuthorMenu && article.authorId && (
-                        <div className="absolute left-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-xl">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowAuthorMenu(false);
-                              onSearchInBoard(`author:${article.authorId}`, article.board);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                          >
-                            <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                            搜尋同作者在本板文章
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowAuthorMenu(false);
-                              setFilterUserId(article.authorId);
-                              pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
-                            只看原 PO 推文
-                          </button>
-                          {onSendMailToUser && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowAuthorMenu(false);
-                                onSendMailToUser(article.authorId, `Re: ${article.title}`);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                            >
-                              <Mail className="h-3.5 w-3.5 text-emerald-400" />
-                              寄站內信給原 PO
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowAuthorMenu(false);
-                              addBlockedAuthor(article.authorId);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-400 hover:bg-rose-500/10"
-                          >
-                            <Ban className="h-3.5 w-3.5" />
-                            加入黑名單 ({article.authorId})
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      disabled={!article.authorId}
+                      onClick={() => {
+                        if (article.authorId) setShowAuthorMenu((v) => !v);
+                      }}
+                      aria-haspopup={article.authorId ? 'dialog' : undefined}
+                      aria-expanded={article.authorId ? showAuthorMenu : undefined}
+                      className="inline-flex min-h-[2.125rem] items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition hover:ring-[var(--accent)] disabled:cursor-default disabled:hover:ring-[var(--border-subtle)]"
+                    >
+                      <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                      <span>{article.author || article.authorId}</span>
+                    </button>
                   )}
 
                   {article.date && (
@@ -2146,7 +1974,7 @@ export function ArticleReader({
                         type="button"
                         onClick={handleScrollToLatestPushes}
                         title="捲動至最新推文"
-                        className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <ArrowDownToLine className="h-3.5 w-3.5" />
                         <span>到底</span>
@@ -2158,7 +1986,7 @@ export function ArticleReader({
                       onClick={handleToggleLiveMode}
                       aria-pressed={liveMode}
                       title="開啟後每 15 秒自動更新最新推文（適合 Live 賽事／盤中閒聊）"
-                      className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition active:scale-95 ${
+                      className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
                         liveMode
                           ? 'bg-emerald-500/12 font-semibold text-emerald-400'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -2198,14 +2026,14 @@ export function ArticleReader({
                           label: '推',
                           count: mergedStats.push,
                           activeText: 'text-emerald-400',
-                          countTone: 'text-emerald-400 opacity-80',
+                          countTone: 'text-emerald-400',
                         },
                         {
                           id: 'boo',
                           label: '噓',
                           count: mergedStats.boo,
                           activeText: 'text-rose-400',
-                          countTone: 'text-rose-400 opacity-80',
+                          countTone: 'text-rose-400',
                         },
                         {
                           id: 'op',
@@ -2221,7 +2049,7 @@ export function ArticleReader({
                                 label: '有圖',
                                 count: mediaPushCount,
                                 activeText: 'text-sky-400',
-                                countTone: 'text-sky-400 opacity-80',
+                                countTone: 'text-sky-400',
                               },
                             ] as const)
                           : []),
@@ -2383,7 +2211,7 @@ export function ArticleReader({
                     aria-pressed={liveMode}
                     aria-label={liveMode ? '關閉 Live 自動更新' : '開啟 Live 自動更新'}
                     title="開啟後每 15 秒自動更新最新推文"
-                    className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition active:scale-95 ${
+                    className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
                       liveMode
                         ? 'bg-emerald-500/12 font-semibold text-emerald-400'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -2524,19 +2352,375 @@ export function ArticleReader({
         )}
       </div>
 
+      {/* Article More Actions Bottom Sheet (mobile) / Anchored Popover Sheet (desktop) */}
+      {article && showMoreMenu && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="文章更多功能"
+          className="fixed inset-0 z-50 flex items-end justify-center sm:items-start sm:justify-end sm:pt-14 sm:pr-3"
+          onClick={closeMoreMenu}
+        >
+          <div
+            aria-hidden="true"
+            style={moreMenuSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs sm:bg-black/15 sm:backdrop-blur-none"
+          />
+          <div
+            ref={moreMenuSwipe.sheetRef}
+            style={moreMenuSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:w-64 sm:max-w-none sm:rounded-2xl sm:border sm:p-1.5"
+          >
+            <div
+              {...moreMenuSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+
+            <div
+              {...moreMenuSwipe.handleProps}
+              className="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5 select-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">更多功能</h2>
+                <p className="truncate text-[0.75rem] text-[var(--text-muted)]">
+                  {article.board}
+                  {article.aid ? ` · ${article.aid}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingArticle}
+                onClick={closeMoreMenu}
+                aria-label="關閉更多功能選單"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              ref={moreMenuSwipe.scrollRef}
+              className="mt-2 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:mt-0 sm:space-y-0.5 sm:pb-0"
+            >
+              {onComposeReply && article.aid && (
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    closeMoreMenu();
+                    onComposeReply(article);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-[var(--accent-strong)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  <Reply className="h-4 w-4 shrink-0" />
+                  回覆此篇文章
+                </button>
+              )}
+              {article.cleanTitle && (
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    closeMoreMenu();
+                    onSearchInBoard(`thread:${article.cleanTitle}`, article.board);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  搜尋同標題串
+                </button>
+              )}
+              {article.media.length > 0 && (
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    closeMoreMenu();
+                    setLightboxIdx(0);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:py-2 sm:text-xs"
+                >
+                  <span className="flex items-center gap-3 sm:gap-2.5">
+                    <ImageIcon className="h-4 w-4 shrink-0 text-sky-400" />
+                    整篇相冊
+                  </span>
+                  <span className="font-mono-num rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)]">
+                    {article.media.length}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingArticle}
+                onClick={() => {
+                  closeMoreMenu();
+                  handleToggleBoardMode();
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+              >
+                <Monitor className="h-4 w-4 shrink-0 text-emerald-400" />
+                {boardMode ? '切換純淨閱讀模式' : '看板模式（80 欄）'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingArticle}
+                onClick={() => {
+                  closeMoreMenu();
+                  onRefresh();
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 shrink-0 text-[var(--text-secondary)] ${loading ? 'animate-spin' : ''}`}
+                />
+                重新整理推文
+              </button>
+              <button
+                type="button"
+                disabled={deletingArticle}
+                onClick={() => {
+                  closeMoreMenu();
+                  void openExternalUrl(article.url);
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                在瀏覽器開啟原文
+              </button>
+              {article.aid && (
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    void handleCopyAid();
+                    closeMoreMenu();
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  <Copy className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                  複製代碼 ({article.aid})
+                </button>
+              )}
+              {canDeleteCurrentArticle && article.aid && (
+                <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+                  {!confirmDeleteArticle ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteArticle(true);
+                        setDeleteArticleError(null);
+                      }}
+                      className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                    >
+                      <Trash2 className="h-4 w-4 shrink-0" />
+                      刪除文章
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 sm:p-2.5">
+                      <p className="text-sm font-semibold text-rose-300 sm:text-xs">
+                        確定要永久刪除這篇文章？
+                      </p>
+                      {deleteArticleError && (
+                        <p className="mt-1 text-xs leading-snug text-rose-300 sm:text-[0.6875rem]">
+                          {deleteArticleError}
+                        </p>
+                      )}
+                      <div className="mt-2.5 flex items-center gap-2 sm:mt-2 sm:gap-1.5">
+                        <button
+                          type="button"
+                          disabled={deletingArticle}
+                          onClick={() => {
+                            setConfirmDeleteArticle(false);
+                            setDeleteArticleError(null);
+                          }}
+                          className="flex h-10 flex-1 items-center justify-center rounded-xl bg-[var(--bg-elevated)] px-2 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:h-9 sm:rounded-lg sm:text-xs"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingArticle}
+                          onClick={() => void handleConfirmDeleteArticle()}
+                          className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-rose-500 px-2 text-sm font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-60 sm:h-9 sm:rounded-lg sm:text-xs"
+                        >
+                          {deletingArticle ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              刪除中
+                            </>
+                          ) : (
+                            '確認刪除'
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Author Action Bottom Sheet */}
+      {article && showAuthorMenu && article.authorId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="作者快捷選單"
+          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          onClick={closeAuthorMenu}
+        >
+          <div
+            aria-hidden="true"
+            style={authorMenuSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+          />
+          <div
+            ref={authorMenuSwipe.sheetRef}
+            style={authorMenuSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+          >
+            <div
+              {...authorMenuSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+
+            <div
+              {...authorMenuSwipe.handleProps}
+              className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-base font-bold text-[var(--text-primary)]">
+                    {article.authorId}
+                  </span>
+                  <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]">
+                    原PO
+                  </span>
+                </div>
+                {article.author && article.author !== article.authorId && (
+                  <p className="mt-0.5 truncate text-xs text-[var(--text-muted)]">{article.author}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeAuthorMenu}
+                aria-label="關閉作者選單"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              ref={authorMenuSwipe.scrollRef}
+              className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  closeAuthorMenu();
+                  onSearchInBoard(`author:${article.authorId}`, article.board);
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <User className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                搜尋同作者在本板文章
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeAuthorMenu();
+                  setFilterUserId(article.authorId);
+                  pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <MessageSquare className="h-4 w-4 shrink-0 text-sky-400" />
+                只看原 PO 推文
+              </button>
+              {onSendMailToUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeAuthorMenu();
+                    onSendMailToUser(article.authorId, `Re: ${article.title}`);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Mail className="h-4 w-4 shrink-0 text-emerald-400" />
+                  寄站內信給原 PO
+                </button>
+              )}
+              {!(
+                bbs.isAuthenticated &&
+                bbs.username &&
+                article.authorId.toLowerCase() === bbs.username.trim().toLowerCase()
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeAuthorMenu();
+                    if (isBlockedAuthor(article.authorId)) {
+                      removeBlockedAuthor(article.authorId);
+                    } else {
+                      addBlockedAuthor(article.authorId);
+                    }
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                >
+                  <Ban className="h-4 w-4 shrink-0" />
+                  {isBlockedAuthor(article.authorId)
+                    ? `將 ${article.authorId} 移出黑名單`
+                    : `加入黑名單 (${article.authorId})`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Push User Action Bottom Sheet */}
       {article && pushUserSheet && (
         <div
-          className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
-          onClick={() => setPushUserSheet(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${pushUserSheet.userId} 操作選單`}
+          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          onClick={closePushUserSheet}
         >
           <div
+            aria-hidden="true"
+            style={pushUserSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+          />
+          <div
+            ref={pushUserSwipe.sheetRef}
+            style={pushUserSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+            <div
+              {...pushUserSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
 
-            <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+            <div
+              {...pushUserSwipe.handleProps}
+              className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+            >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-base font-bold text-[var(--text-primary)]">
@@ -2555,34 +2739,37 @@ export function ArticleReader({
                     </span>
                   )}
                   {pushUserSheet.ip && (
-                    <span className="font-mono-num opacity-80">{pushUserSheet.ip}</span>
+                    <span className="font-mono-num text-[var(--text-muted)]">{pushUserSheet.ip}</span>
                   )}
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setPushUserSheet(null)}
+                onClick={closePushUserSheet}
                 aria-label="關閉 ID 選單"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-2.5 space-y-1">
+            <div
+              ref={pushUserSwipe.scrollRef}
+              className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+            >
               <button
                 type="button"
                 onClick={() => {
                   const next = filterUserId === pushUserSheet.userId ? null : pushUserSheet.userId;
                   setFilterUserId(next);
-                  setPushUserSheet(null);
+                  closePushUserSheet();
                   if (next) {
                     pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
                   }
                 }}
-                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
               >
-                <MessageSquare className="h-4 w-4 text-sky-400" />
+                <MessageSquare className="h-4 w-4 shrink-0 text-sky-400" />
                 {filterUserId === pushUserSheet.userId
                   ? '取消篩選，顯示本篇全部推文'
                   : '只看此 ID 在本篇的所有推文'}
@@ -2592,12 +2779,12 @@ export function ArticleReader({
                 type="button"
                 onClick={() => {
                   const uid = pushUserSheet.userId;
-                  setPushUserSheet(null);
+                  closePushUserSheet();
                   onSearchInBoard(`author:${uid}`, article.board);
                 }}
-                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
               >
-                <Search className="h-4 w-4 text-[var(--accent-strong)]" />
+                <Search className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                 搜尋此作者在 {article.board} 板的文章
               </button>
 
@@ -2606,35 +2793,41 @@ export function ArticleReader({
                   type="button"
                   onClick={() => {
                     const uid = pushUserSheet.userId;
-                    setPushUserSheet(null);
+                    closePushUserSheet();
                     onSendMailToUser(uid, `Re: ${article.title}`);
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
                 >
-                  <Mail className="h-4 w-4 text-emerald-400" />
+                  <Mail className="h-4 w-4 shrink-0 text-emerald-400" />
                   寄站內信給 {pushUserSheet.userId}
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const uid = pushUserSheet.userId;
-                  if (isBlockedAuthor(uid)) {
-                    removeBlockedAuthor(uid);
-                  } else {
-                    addBlockedAuthor(uid);
-                    if (filterUserId === uid) setFilterUserId(null);
-                  }
-                  setPushUserSheet(null);
-                }}
-                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
-              >
-                <Ban className="h-4 w-4" />
-                {isBlockedAuthor(pushUserSheet.userId)
-                  ? `將 ${pushUserSheet.userId} 移出黑名單`
-                  : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
-              </button>
+              {!(
+                bbs.isAuthenticated &&
+                bbs.username &&
+                pushUserSheet.userId.toLowerCase() === bbs.username.trim().toLowerCase()
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const uid = pushUserSheet.userId;
+                    if (isBlockedAuthor(uid)) {
+                      removeBlockedAuthor(uid);
+                    } else {
+                      addBlockedAuthor(uid);
+                      if (filterUserId === uid) setFilterUserId(null);
+                    }
+                    closePushUserSheet();
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                >
+                  <Ban className="h-4 w-4 shrink-0" />
+                  {isBlockedAuthor(pushUserSheet.userId)
+                    ? `將 ${pushUserSheet.userId} 移出黑名單`
+                    : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
+                </button>
+              )}
             </div>
           </div>
         </div>

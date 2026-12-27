@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Ban,
   Check,
@@ -40,7 +40,7 @@ import {
   setAnalyticsOptOut,
 } from '../../lib/analytics';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.6';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.7';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -90,11 +90,20 @@ export function SettingsPanel({
   const [wsUrl, setWsUrl] = useState(() => window.localStorage.getItem('minptt_ws_url') || '');
   const [savedWs, setSavedWs] = useState(false);
   const [clearedHistory, setClearedHistory] = useState(false);
+  const savedWsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearedHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const analyticsDisabledByBuild = isAnalyticsDisabledByBuild();
   const [analyticsEnabled, setAnalyticsEnabled] = useState(
     () => !analyticsDisabledByBuild && !isAnalyticsOptedOut(),
   );
   const [analyticsDetailsOpen, setAnalyticsDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (savedWsTimerRef.current) clearTimeout(savedWsTimerRef.current);
+      if (clearedHistoryTimerRef.current) clearTimeout(clearedHistoryTimerRef.current);
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!open) return;
@@ -127,13 +136,21 @@ export function SettingsPanel({
       window.localStorage.removeItem('minptt_ws_url');
     }
     setSavedWs(true);
-    setTimeout(() => setSavedWs(false), 1800);
+    if (savedWsTimerRef.current) clearTimeout(savedWsTimerRef.current);
+    savedWsTimerRef.current = setTimeout(() => {
+      setSavedWs(false);
+      savedWsTimerRef.current = null;
+    }, 1800);
   };
 
   const handleClearReadHistory = () => {
     clearReadHistory();
     setClearedHistory(true);
-    setTimeout(() => setClearedHistory(false), 2000);
+    if (clearedHistoryTimerRef.current) clearTimeout(clearedHistoryTimerRef.current);
+    clearedHistoryTimerRef.current = setTimeout(() => {
+      setClearedHistory(false);
+      clearedHistoryTimerRef.current = null;
+    }, 2000);
   };
 
   const content = (
@@ -148,14 +165,14 @@ export function SettingsPanel({
             type="button"
             onClick={onClose}
             aria-label="關閉設定"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4.5 w-4.5" />
           </button>
         )}
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-5">
+      <div className="flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
         {/* PTT Account Card (integrated cleanly inside Settings) */}
         <section>
           <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -205,7 +222,7 @@ export function SettingsPanel({
                 href={DEMO_APP_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
               >
                 <Download className="h-3.5 w-3.5" />
                 下載 App
@@ -214,7 +231,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 onClick={() => pttBbsSession.disconnect(true)}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
+                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 登出
@@ -226,7 +243,7 @@ export function SettingsPanel({
                   onClose?.();
                   onOpenLogin?.();
                 }}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 登入
@@ -389,7 +406,8 @@ export function SettingsPanel({
             />
             <button
               type="submit"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+              disabled={!authorInput.trim()}
+              className="inline-flex min-h-[2.5rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <Plus className="h-3.5 w-3.5" />
               封鎖 ID
@@ -434,7 +452,8 @@ export function SettingsPanel({
             />
             <button
               type="submit"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+              disabled={!kwInput.trim()}
+              className="inline-flex min-h-[2.5rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-45"
             >
               <Plus className="h-3.5 w-3.5" />
               過濾詞
@@ -479,7 +498,7 @@ export function SettingsPanel({
             <button
               type="button"
               onClick={handleClearReadHistory}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+              className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition active:scale-95 ${
                 clearedHistory
                   ? 'bg-emerald-500/15 text-emerald-400'
                   : 'bg-rose-500/12 text-rose-400 hover:bg-rose-500/20'
@@ -606,7 +625,7 @@ export function SettingsPanel({
           </section>
         )}
 
-        {/* About MinPtt — Optional Self-Update Row (hidden on Play Store / App Store builds) */}
+        {/* About MinPtt — Optional Self-Update Card (hidden on Play Store / App Store builds) */}
         {appUpdate?.enabled && (() => {
           const displayVersion = appUpdate.currentVersion || APP_VERSION;
           const isChecking = appUpdate.status === 'checking';
@@ -620,46 +639,52 @@ export function SettingsPanel({
                 <Download className="h-3.5 w-3.5" />
                 關於 MinPtt
               </h3>
-              <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                {/* Row 1: Current version (single-line, never squeezes label) */}
                 <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[0.8125rem] font-semibold">檢查更新</span>
-                      <span className="font-mono-num rounded-md bg-[var(--bg-app)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-secondary)]">
-                        v{displayVersion}
-                      </span>
-                    </div>
-                    <div
-                      className={`mt-0.5 flex items-center gap-1 text-[0.6875rem] leading-relaxed ${
-                        isError
-                          ? 'text-rose-400'
-                          : isUpToDate || hasUpdate
-                            ? 'text-emerald-400'
-                            : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {isUpToDate && <Check className="h-3.5 w-3.5 shrink-0" />}
-                      <span className="min-w-0 break-words">
-                        {isChecking
-                          ? '檢查中…'
-                          : isUpToDate
-                            ? `已是最新版本 (v${displayVersion})`
-                            : isError
-                              ? '檢查失敗，請稍後重試'
-                              : hasUpdate && appUpdate.update
-                                ? `發現新版本 v${appUpdate.update.latestVersion}（前往下載）`
-                                : '手動檢查 GitHub Releases 是否有新版本'}
-                      </span>
-                    </div>
+                  <span className="shrink-0 whitespace-nowrap text-[0.8125rem] font-semibold text-[var(--text-primary)]">
+                    目前版本
+                  </span>
+                  <span
+                    title={`v${displayVersion}`}
+                    className="font-mono-num min-w-0 truncate rounded-md bg-[var(--bg-app)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    v{displayVersion}
+                  </span>
+                </div>
+
+                {/* Row 2: Update status + action button */}
+                <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                  <div
+                    className={`flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-snug ${
+                      isError
+                        ? 'font-medium text-rose-400'
+                        : isUpToDate || hasUpdate
+                          ? 'font-semibold text-emerald-400'
+                          : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {isUpToDate && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    <span className="min-w-0 break-words">
+                      {isChecking
+                        ? '正在檢查新版本…'
+                        : isUpToDate
+                          ? '已是最新版本'
+                          : isError
+                            ? '檢查失敗，請稍後重試'
+                            : hasUpdate && appUpdate.update
+                              ? `發現新版本 v${appUpdate.update.latestVersion}`
+                              : '點擊檢查是否有新版本'}
+                    </span>
                   </div>
 
                   {hasUpdate && appUpdate.update ? (
                     <button
                       type="button"
                       onClick={() => void appUpdate.openDownload('download')}
-                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
                     >
-                      <Download className="h-3.5 w-3.5" />
+                      <Download className="h-3.5 w-3.5 shrink-0" />
                       前往下載
                     </button>
                   ) : (
@@ -667,10 +692,10 @@ export function SettingsPanel({
                       type="button"
                       disabled={isChecking}
                       onClick={() => void appUpdate.checkNow()}
-                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-60"
                     >
                       <RefreshCw
-                        className={`h-3.5 w-3.5 ${
+                        className={`h-3.5 w-3.5 shrink-0 ${
                           isChecking ? 'animate-spin text-[var(--accent-strong)]' : ''
                         }`}
                       />
@@ -680,17 +705,17 @@ export function SettingsPanel({
                 </div>
 
                 {hasUpdate && appUpdate.update && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-emerald-500/10 px-3.5 py-2.5 text-[0.6875rem] text-emerald-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 px-3.5 py-2.5 text-[0.6875rem] text-emerald-300">
                     <span className="min-w-0 flex-1 leading-snug">
                       {appUpdate.update.downloadHint || `發現新版本 v${appUpdate.update.latestVersion}`}
                       {appUpdate.update.assetSizeLabel ? ` (${appUpdate.update.assetSizeLabel})` : ''}
                     </span>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {appUpdate.update.releaseUrl && (
                         <button
                           type="button"
                           onClick={() => void appUpdate.openDownload('release')}
-                          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 transition hover:opacity-80"
+                          className="inline-flex min-h-[2.25rem] items-center gap-1 rounded-lg px-2 font-semibold underline underline-offset-2 transition hover:opacity-80"
                         >
                           更新日誌
                           <ExternalLink className="h-3 w-3" />
@@ -701,9 +726,9 @@ export function SettingsPanel({
                         onClick={() => void appUpdate.checkNow()}
                         aria-label="重新檢查更新"
                         title="重新檢查更新"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg opacity-80 transition active:scale-95 hover:bg-emerald-500/15 hover:opacity-100"
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg transition active:scale-95 hover:bg-emerald-500/15"
                       >
-                        <RefreshCw className="h-3 w-3" />
+                        <RefreshCw className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
@@ -771,11 +796,16 @@ export function SettingsPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="minptt-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
+      aria-label="個人化設定"
+      onClick={() => onClose?.()}
     >
-      <div className="max-h-[88vh] w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="minptt-sheet-up flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
+      >
         {content}
       </div>
     </div>

@@ -80,7 +80,8 @@ export interface FavoriteSyncDelegate {
   getAuthenticatedUser: () => string | null;
   addFavoriteBoard?: (board: string) => Promise<void>;
   removeFavoriteBoard?: (board: string) => Promise<void>;
-  onError?: (message: string, board: string, action: 'add' | 'remove') => void;
+  moveBoard?: (board: string, toIndex: number) => Promise<string[] | void>;
+  onError?: (message: string, board: string, action: 'add' | 'remove' | 'move') => void;
 }
 
 interface PendingFavoriteOp {
@@ -88,6 +89,56 @@ interface PendingFavoriteOp {
   board: string;
   owner: string;
   seq: number;
+}
+
+interface PendingMoveOp {
+  id: number;
+  epoch: number;
+  owner: string;
+  board: string;
+  fromIndex: number;
+  toIndex: number;
+  version: number;
+  prevOrder: string[];
+  hadToggleAfter: boolean;
+}
+
+interface FavSlice {
+  favorites: string[];
+  pttFavorites: string[] | null;
+  pttFavoritesOwner: string | null;
+}
+
+function applyPendingToggleOps(
+  boards: string[],
+  ownerLower: string,
+  pendingOps: Map<string, PendingFavoriteOp>,
+): string[] {
+  if (pendingOps.size === 0) return boards;
+  const merged = [...boards];
+  for (const [lower, op] of pendingOps.entries()) {
+    if (op.owner !== ownerLower) continue;
+    const idx = merged.findIndex((b) => b.toLowerCase() === lower);
+    if (op.action === 'add' && idx < 0) {
+      merged.push(op.board);
+    } else if (op.action === 'remove' && idx >= 0) {
+      merged.splice(idx, 1);
+    }
+  }
+  return merged;
+}
+
+function applyBoardMove(list: readonly string[], board: string, toIndex: number): string[] {
+  if (list.length <= 1) return [...list];
+  const lower = board.toLowerCase();
+  const curIdx = list.findIndex((b) => b.toLowerCase() === lower);
+  if (curIdx < 0) return [...list];
+  const clampedTo = Math.max(0, Math.min(list.length - 1, toIndex));
+  if (curIdx === clampedTo) return [...list];
+  const next = [...list];
+  const [moved] = next.splice(curIdx, 1);
+  next.splice(clampedTo, 0, moved);
+  return next;
 }
 
 const STORAGE_KEY = 'minptt_state_v1';
@@ -247,12 +298,52 @@ export function AppStoreProvider({
   const [state, setState] = useState<PersistedState>(() => loadState());
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
+  const favSliceRef = useRef<FavSlice | null>(null);
+  if (favSliceRef.current === null) {
+    favSliceRef.current = {
+      favorites: state.favorites,
+      pttFavorites: state.pttFavorites,
+      pttFavoritesOwner: state.pttFavoritesOwner,
+    };
+  }
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const favoriteSyncRef = useRef<FavoriteSyncDelegate | null>(favoriteSync ?? null);
   if (favoriteSync !== undefined) {
     favoriteSyncRef.current = favoriteSync;
   }
   const favoriteOpSeqRef = useRef<Map<string, number>>(new Map());
   const pendingFavoriteOpsRef = useRef<Map<string, PendingFavoriteOp>>(new Map());
+  const favoriteMutationVersionRef = useRef(0);
+  const moveOpIdRef = useRef(0);
+  const moveQueueEpochRef = useRef(0);
+  const pendingMoveOpsRef = useRef<PendingMoveOp[]>([]);
+  const isMoveQueueRunningRef = useRef(false);
+
+  const commitFavSlice = useCallback((next: FavSlice) => {
+    favSliceRef.current = next;
+    setState((prev) => {
+      if (
+        prev.favorites === next.favorites &&
+        prev.pttFavorites === next.pttFavorites &&
+        prev.pttFavoritesOwner === next.pttFavoritesOwner
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        favorites: next.favorites,
+        pttFavorites: next.pttFavorites,
+        pttFavoritesOwner: next.pttFavoritesOwner,
+      };
+    });
+  }, []);
 
   const setFavoriteSyncDelegate = useCallback((delegate: FavoriteSyncDelegate | null) => {
     favoriteSyncRef.current = delegate;
@@ -326,230 +417,415 @@ export function AppStoreProvider({
     [isPttFavorites, state.pttFavorites, state.favorites],
   );
 
-  const toggleFavorite = useCallback((board: string) => {
-    const cleanBoard = board.trim();
-    if (!cleanBoard) return;
-    const lower = cleanBoard.toLowerCase();
-    const delegate = favoriteSyncRef.current;
-    const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+  const toggleFavorite = useCallback(
+    (board: string) => {
+      const cleanBoard = board.trim();
+      if (!cleanBoard) return;
+      const lower = cleanBoard.toLowerCase();
+      const delegate = favoriteSyncRef.current;
+      const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+      const cur = favSliceRef.current!;
 
-    if (!authUser) {
-      // Logged-out / guest mode: update local favorites only (never touch PTT)
-      setState((prev) => {
-        const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
-        const list = usePtt ? prev.pttFavorites! : prev.favorites;
+      if (!authUser) {
+        // Logged-out / guest mode: update local favorites only (never touch PTT)
+        const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+        const list = usePtt ? cur.pttFavorites! : cur.favorites;
         const exists = list.some((b) => b.toLowerCase() === lower);
         const next = exists
           ? list.filter((b) => b.toLowerCase() !== lower)
           : [cleanBoard, ...list];
-        return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
-      });
-      return;
-    }
+        commitFavSlice(usePtt ? { ...cur, pttFavorites: next } : { ...cur, favorites: next });
+        return;
+      }
 
-    const ownerLower = authUser.toLowerCase();
-    const curState = latestStateRef.current;
-    const curBase =
-      curState.pttFavorites !== null && curState.pttFavoritesOwner !== null
-        ? curState.pttFavorites
-        : curState.favorites;
-    const baseIdx = curBase.findIndex((b) => b.toLowerCase() === lower);
-    const pending = pendingFavoriteOpsRef.current.get(lower);
-    const isCurrentlyFav =
-      pending && pending.owner === ownerLower ? pending.action === 'add' : baseIdx >= 0;
-    const action: 'add' | 'remove' = isCurrentlyFav ? 'remove' : 'add';
-    const existingIdx = baseIdx >= 0 ? baseIdx : 0;
-    const targetBoard = baseIdx >= 0 ? curBase[baseIdx] : cleanBoard;
+      const ownerLower = authUser.toLowerCase();
+      const curBase =
+        cur.pttFavorites !== null && cur.pttFavoritesOwner !== null
+          ? cur.pttFavorites
+          : cur.favorites;
+      const baseIdx = curBase.findIndex((b) => b.toLowerCase() === lower);
+      const pending = pendingFavoriteOpsRef.current.get(lower);
+      const isCurrentlyFav =
+        pending && pending.owner === ownerLower ? pending.action === 'add' : baseIdx >= 0;
+      const action: 'add' | 'remove' = isCurrentlyFav ? 'remove' : 'add';
+      const existingIdx = baseIdx >= 0 ? baseIdx : 0;
+      const targetBoard = baseIdx >= 0 ? curBase[baseIdx] : cleanBoard;
 
-    const seq = (favoriteOpSeqRef.current.get(lower) ?? 0) + 1;
-    favoriteOpSeqRef.current.set(lower, seq);
-
-    const remoteFn =
-      action === 'add' ? delegate?.addFavoriteBoard : delegate?.removeFavoriteBoard;
-    if (remoteFn) {
-      pendingFavoriteOpsRef.current.set(lower, {
-        action,
-        board: targetBoard,
-        owner: ownerLower,
-        seq,
-      });
-    }
-
-    // Optimistically update the logged-in user's PTT favorites without mutating guest favorites
-    setState((prev) => {
-      const base =
-        prev.pttFavorites !== null && prev.pttFavoritesOwner !== null
-          ? prev.pttFavorites
-          : prev.favorites;
-      const nextPtt =
-        action === 'remove'
-          ? base.filter((b) => b.toLowerCase() !== lower)
-          : base.some((b) => b.toLowerCase() === lower)
-            ? base
-            : [...base, targetBoard];
-      return {
-        ...prev,
-        pttFavorites: nextPtt,
-        pttFavoritesOwner: authUser,
-      };
-    });
-
-    if (!remoteFn) return;
-
-    void remoteFn(targetBoard).then(
-      () => {
-        const activePending = pendingFavoriteOpsRef.current.get(lower);
-        if (activePending && activePending.seq === seq) {
-          pendingFavoriteOpsRef.current.delete(lower);
-        }
-      },
-      (err: unknown) => {
-        const activePending = pendingFavoriteOpsRef.current.get(lower);
-        if (activePending && activePending.seq === seq) {
-          pendingFavoriteOpsRef.current.delete(lower);
-        }
-        // Ignore rollback if a newer toggle superseded this op
-        if (favoriteOpSeqRef.current.get(lower) !== seq) return;
-
-        setState((prev) => {
-          if (
-            prev.pttFavorites === null ||
-            !prev.pttFavoritesOwner ||
-            prev.pttFavoritesOwner.toLowerCase() !== ownerLower
-          ) {
-            return prev;
-          }
-          if (action === 'add') {
-            return {
-              ...prev,
-              pttFavorites: prev.pttFavorites.filter((b) => b.toLowerCase() !== lower),
-            };
-          }
-          if (prev.pttFavorites.some((b) => b.toLowerCase() === lower)) {
-            return prev;
-          }
-          const restored = [...prev.pttFavorites];
-          const insertAt = Math.min(Math.max(0, existingIdx), restored.length);
-          restored.splice(insertAt, 0, targetBoard);
-          return {
-            ...prev,
-            pttFavorites: restored,
-          };
-        });
-
-        const reason = err instanceof Error && err.message ? err.message : '請稍後重試';
-        const toastMsg =
-          action === 'add'
-            ? `無法加入「${targetBoard}」至 PTT 最愛：${reason}`
-            : `無法從 PTT 最愛移除「${targetBoard}」：${reason}`;
-        delegate?.onError?.(toastMsg, targetBoard, action);
-      },
-    );
-  }, []);
-
-  const syncPttFavorites = useCallback((username: string, boards: string[]) => {
-    const cleanUser = username.trim();
-    if (!cleanUser) return;
-    const ownerLower = cleanUser.toLowerCase();
-    const deduped = dedupeCaseInsensitive(boards);
-
-    let merged = deduped;
-    if (pendingFavoriteOpsRef.current.size > 0) {
-      merged = [...deduped];
-      for (const [lower, op] of pendingFavoriteOpsRef.current.entries()) {
-        if (op.owner !== ownerLower) continue;
-        const idx = merged.findIndex((b) => b.toLowerCase() === lower);
-        if (op.action === 'add' && idx < 0) {
-          merged.push(op.board);
-        } else if (op.action === 'remove' && idx >= 0) {
-          merged.splice(idx, 1);
+      const seq = (favoriteOpSeqRef.current.get(lower) ?? 0) + 1;
+      favoriteOpSeqRef.current.set(lower, seq);
+      favoriteMutationVersionRef.current += 1;
+      for (const moveOp of pendingMoveOpsRef.current) {
+        if (moveOp.owner === ownerLower) {
+          moveOp.hadToggleAfter = true;
         }
       }
-    }
 
-    setState((prev) => ({
-      ...prev,
-      pttFavorites: merged,
-      pttFavoritesOwner: cleanUser,
-    }));
-  }, []);
+      const remoteFn =
+        action === 'add' ? delegate?.addFavoriteBoard : delegate?.removeFavoriteBoard;
+      if (remoteFn) {
+        pendingFavoriteOpsRef.current.set(lower, {
+          action,
+          board: targetBoard,
+          owner: ownerLower,
+          seq,
+        });
+      }
+
+      // Optimistically update the logged-in user's PTT favorites without mutating guest favorites
+      const nextPtt =
+        action === 'remove'
+          ? curBase.filter((b) => b.toLowerCase() !== lower)
+          : curBase.some((b) => b.toLowerCase() === lower)
+            ? curBase
+            : [...curBase, targetBoard];
+      commitFavSlice({
+        ...cur,
+        pttFavorites: nextPtt,
+        pttFavoritesOwner: authUser,
+      });
+
+      if (!remoteFn) return;
+
+      void remoteFn(targetBoard).then(
+        () => {
+          const activePending = pendingFavoriteOpsRef.current.get(lower);
+          if (activePending && activePending.seq === seq) {
+            pendingFavoriteOpsRef.current.delete(lower);
+          }
+        },
+        (err: unknown) => {
+          const activePending = pendingFavoriteOpsRef.current.get(lower);
+          if (activePending && activePending.seq === seq) {
+            pendingFavoriteOpsRef.current.delete(lower);
+          }
+          // Ignore rollback if a newer toggle superseded this op
+          if (favoriteOpSeqRef.current.get(lower) !== seq) return;
+          if (!mountedRef.current) return;
+
+          const latest = favSliceRef.current!;
+          if (
+            latest.pttFavorites !== null &&
+            latest.pttFavoritesOwner &&
+            latest.pttFavoritesOwner.toLowerCase() === ownerLower
+          ) {
+            if (action === 'add') {
+              commitFavSlice({
+                ...latest,
+                pttFavorites: latest.pttFavorites.filter((b) => b.toLowerCase() !== lower),
+              });
+            } else if (!latest.pttFavorites.some((b) => b.toLowerCase() === lower)) {
+              const restored = [...latest.pttFavorites];
+              const insertAt = Math.min(Math.max(0, existingIdx), restored.length);
+              restored.splice(insertAt, 0, targetBoard);
+              commitFavSlice({
+                ...latest,
+                pttFavorites: restored,
+              });
+            }
+          }
+
+          const reason = err instanceof Error && err.message ? err.message : '請稍後重試';
+          const toastMsg =
+            action === 'add'
+              ? `無法加入「${targetBoard}」至 PTT 最愛：${reason}`
+              : `無法從 PTT 最愛移除「${targetBoard}」：${reason}`;
+          delegate?.onError?.(toastMsg, targetBoard, action);
+        },
+      );
+    },
+    [commitFavSlice],
+  );
+
+  const syncPttFavorites = useCallback(
+    (username: string, boards: string[]) => {
+      const cleanUser = username.trim();
+      if (!cleanUser) return;
+      const ownerLower = cleanUser.toLowerCase();
+      const deduped = dedupeCaseInsensitive(boards);
+      const cur = favSliceRef.current!;
+
+      const sameOwner =
+        cur.pttFavorites !== null &&
+        cur.pttFavoritesOwner !== null &&
+        cur.pttFavoritesOwner.toLowerCase() === ownerLower;
+
+      // Account switch: discard stale pending moves belonging to a previous account
+      if (!sameOwner && pendingMoveOpsRef.current.length > 0) {
+        moveQueueEpochRef.current += 1;
+        pendingMoveOpsRef.current = [];
+      }
+
+      // Do not clobber an in-flight drag reorder with an overlapping background sync
+      const hasInFlightMoveForOwner =
+        sameOwner &&
+        pendingMoveOpsRef.current.some(
+          (op) => op.epoch === moveQueueEpochRef.current && op.owner === ownerLower,
+        );
+      if (hasInFlightMoveForOwner) {
+        return;
+      }
+
+      const merged = applyPendingToggleOps(deduped, ownerLower, pendingFavoriteOpsRef.current);
+      commitFavSlice({
+        ...cur,
+        pttFavorites: merged,
+        pttFavoritesOwner: cleanUser,
+      });
+    },
+    [commitFavSlice],
+  );
 
   const clearPttFavorites = useCallback(() => {
     pendingFavoriteOpsRef.current.clear();
     favoriteOpSeqRef.current.clear();
-    setState((prev) => {
-      if (prev.pttFavorites === null && prev.pttFavoritesOwner === null) {
-        return prev;
-      }
-      return {
-        ...prev,
-        pttFavorites: null,
-        pttFavoritesOwner: null,
-      };
-    });
-  }, []);
-
-  // Favorite ordering stays local with 0ms lag (updating pttFavorites when signed in or
-  // guestFavorites when signed out) rather than driving PTT's `(M)移動位置`, because PTT's
-  // top-level 1-based `.fav` indices interleave hidden folders/separators and depend on per-account
-  // sort/article-count modes where blind index shifts risk corrupting a user's `.fav` layout.
-  const reorderFavorite = useCallback((fromIndex: number, toIndex: number) => {
-    if (
-      !Number.isInteger(fromIndex) ||
-      !Number.isInteger(toIndex) ||
-      fromIndex === toIndex
-    ) {
+    pendingMoveOpsRef.current = [];
+    moveQueueEpochRef.current += 1;
+    favoriteMutationVersionRef.current += 1;
+    const cur = favSliceRef.current!;
+    if (cur.pttFavorites === null && cur.pttFavoritesOwner === null) {
       return;
     }
-    setState((prev) => {
-      const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
-      const list = usePtt ? prev.pttFavorites! : prev.favorites;
+    commitFavSlice({
+      ...cur,
+      pttFavorites: null,
+      pttFavoritesOwner: null,
+    });
+  }, [commitFavSlice]);
+
+  const pumpMoveQueue = useCallback(() => {
+    if (isMoveQueueRunningRef.current) return;
+    if (pendingMoveOpsRef.current.length === 0) return;
+
+    isMoveQueueRunningRef.current = true;
+
+    const runLoop = async () => {
+      try {
+        while (pendingMoveOpsRef.current.length > 0) {
+          const op = pendingMoveOpsRef.current[0];
+          if (!op) break;
+
+          if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
+            pendingMoveOpsRef.current.shift();
+            continue;
+          }
+
+          const delegate = favoriteSyncRef.current;
+          const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+          const moveBoardFn = delegate?.moveBoard;
+          if (!authUser || authUser.toLowerCase() !== op.owner || !moveBoardFn) {
+            pendingMoveOpsRef.current.shift();
+            continue;
+          }
+
+          try {
+            const canonical = await moveBoardFn(op.board, op.toIndex);
+            if (pendingMoveOpsRef.current[0]?.id === op.id) {
+              pendingMoveOpsRef.current.shift();
+            }
+
+            if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
+              continue;
+            }
+
+            const cur = favSliceRef.current!;
+            if (
+              cur.pttFavorites === null ||
+              !cur.pttFavoritesOwner ||
+              cur.pttFavoritesOwner.toLowerCase() !== op.owner
+            ) {
+              continue;
+            }
+
+            if (Array.isArray(canonical)) {
+              const deduped = dedupeCaseInsensitive(canonical);
+              const merged = applyPendingToggleOps(
+                deduped,
+                op.owner,
+                pendingFavoriteOpsRef.current,
+              );
+              if (pendingMoveOpsRef.current.length > 0) {
+                const nextOp = pendingMoveOpsRef.current[0];
+                if (nextOp && nextOp.epoch === op.epoch && !op.hadToggleAfter) {
+                  nextOp.prevOrder = merged;
+                }
+              }
+              if (
+                favoriteMutationVersionRef.current === op.version &&
+                pendingMoveOpsRef.current.length === 0
+              ) {
+                commitFavSlice({
+                  ...cur,
+                  pttFavorites: merged,
+                });
+              }
+            }
+          } catch (err: unknown) {
+            if (pendingMoveOpsRef.current[0]?.id === op.id) {
+              pendingMoveOpsRef.current.shift();
+            }
+
+            if (!mountedRef.current || op.epoch !== moveQueueEpochRef.current) {
+              continue;
+            }
+
+            const cur = favSliceRef.current!;
+            if (
+              cur.pttFavorites !== null &&
+              cur.pttFavoritesOwner &&
+              cur.pttFavoritesOwner.toLowerCase() === op.owner
+            ) {
+              const remainingForOwner = pendingMoveOpsRef.current.filter(
+                (m) => m.epoch === op.epoch && m.owner === op.owner,
+              );
+
+              if (
+                favoriteMutationVersionRef.current === op.version &&
+                remainingForOwner.length === 0
+              ) {
+                commitFavSlice({
+                  ...cur,
+                  pttFavorites: [...op.prevOrder],
+                });
+              } else if (!op.hadToggleAfter) {
+                let replayed = [...op.prevOrder];
+                for (const nextOp of remainingForOwner) {
+                  nextOp.prevOrder = [...replayed];
+                  replayed = applyBoardMove(replayed, nextOp.board, nextOp.toIndex);
+                }
+                commitFavSlice({
+                  ...cur,
+                  pttFavorites: replayed,
+                });
+              } else {
+                const restored = applyBoardMove(cur.pttFavorites, op.board, op.fromIndex);
+                commitFavSlice({
+                  ...cur,
+                  pttFavorites: restored,
+                });
+              }
+            }
+
+            const reason = err instanceof Error && err.message ? err.message : '請稍後重試';
+            const toastMsg = `同步最愛排序至 PTT 失敗：${reason}`;
+            favoriteSyncRef.current?.onError?.(toastMsg, op.board, 'move');
+          }
+        }
+      } finally {
+        isMoveQueueRunningRef.current = false;
+        if (mountedRef.current && pendingMoveOpsRef.current.length > 0) {
+          pumpMoveQueue();
+        }
+      }
+    };
+
+    void runLoop();
+  }, [commitFavSlice]);
+
+  // Optimistically reorder favorites with 0ms UI lag. When signed in with synced PTT favorites
+  // and a moveBoard delegate, serialize background PTT `(M)移動位置` writes in order, protect
+  // in-flight reorders from overlapping syncs, and roll back cleanly on failure.
+  const performReorder = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (
+        !Number.isInteger(fromIndex) ||
+        !Number.isInteger(toIndex) ||
+        fromIndex === toIndex
+      ) {
+        return;
+      }
+
+      const cur = favSliceRef.current!;
+      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const list = usePtt ? cur.pttFavorites! : cur.favorites;
       if (
         fromIndex < 0 ||
         fromIndex >= list.length ||
         toIndex < 0 ||
         toIndex >= list.length
       ) {
-        return prev;
+        return;
       }
-      const next = [...list];
-      const [moved] = next.splice(fromIndex, 1);
-      next.splice(toIndex, 0, moved);
-      return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
-    });
-  }, []);
 
-  const moveFavoriteToTop = useCallback((board: string) => {
-    const lower = board.trim().toLowerCase();
-    if (!lower) return;
-    setState((prev) => {
-      const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
-      const list = usePtt ? prev.pttFavorites! : prev.favorites;
-      const idx = list.findIndex((b) => b.toLowerCase() === lower);
-      if (idx <= 0) return prev;
+      const clampedToIndex = Math.max(0, Math.min(list.length - 1, toIndex));
+      const prevOrder = [...list];
       const next = [...list];
-      const [moved] = next.splice(idx, 1);
-      next.unshift(moved);
-      return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
-    });
-  }, []);
+      const [movedBoard] = next.splice(fromIndex, 1);
+      next.splice(clampedToIndex, 0, movedBoard);
 
-  const moveFavorite = useCallback((board: string, direction: -1 | 1) => {
-    const lower = board.trim().toLowerCase();
-    if (!lower) return;
-    setState((prev) => {
-      const usePtt = prev.pttFavorites !== null && prev.pttFavoritesOwner !== null;
-      const list = usePtt ? prev.pttFavorites! : prev.favorites;
+      if (!usePtt) {
+        commitFavSlice({
+          ...cur,
+          favorites: next,
+        });
+        return;
+      }
+
+      commitFavSlice({
+        ...cur,
+        pttFavorites: next,
+      });
+
+      const delegate = favoriteSyncRef.current;
+      const authUser = delegate?.getAuthenticatedUser()?.trim() || null;
+      const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
+      if (!authUser || authUser.toLowerCase() !== ownerLower || !delegate?.moveBoard) {
+        return;
+      }
+
+      const version = ++favoriteMutationVersionRef.current;
+      const id = ++moveOpIdRef.current;
+      pendingMoveOpsRef.current.push({
+        id,
+        epoch: moveQueueEpochRef.current,
+        owner: ownerLower,
+        board: movedBoard,
+        fromIndex,
+        toIndex: clampedToIndex,
+        version,
+        prevOrder,
+        hadToggleAfter: false,
+      });
+      pumpMoveQueue();
+    },
+    [commitFavSlice, pumpMoveQueue],
+  );
+
+  const reorderFavorite = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      performReorder(fromIndex, toIndex);
+    },
+    [performReorder],
+  );
+
+  const moveFavoriteToTop = useCallback(
+    (board: string) => {
+      const lower = board.trim().toLowerCase();
+      if (!lower) return;
+      const cur = favSliceRef.current!;
+      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const list = usePtt ? cur.pttFavorites! : cur.favorites;
       const idx = list.findIndex((b) => b.toLowerCase() === lower);
-      if (idx < 0) return prev;
+      if (idx <= 0) return;
+      performReorder(idx, 0);
+    },
+    [performReorder],
+  );
+
+  const moveFavorite = useCallback(
+    (board: string, direction: -1 | 1) => {
+      const lower = board.trim().toLowerCase();
+      if (!lower) return;
+      const cur = favSliceRef.current!;
+      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const list = usePtt ? cur.pttFavorites! : cur.favorites;
+      const idx = list.findIndex((b) => b.toLowerCase() === lower);
+      if (idx < 0) return;
       const target = idx + direction;
-      if (target < 0 || target >= list.length) return prev;
-      const next = [...list];
-      const [moved] = next.splice(idx, 1);
-      next.splice(target, 0, moved);
-      return usePtt ? { ...prev, pttFavorites: next } : { ...prev, favorites: next };
-    });
-  }, []);
+      if (target < 0 || target >= list.length) return;
+      performReorder(idx, target);
+    },
+    [performReorder],
+  );
 
   const isFavorite = useCallback(
     (board: string) => activeFavorites.some((b) => b.toLowerCase() === board.toLowerCase()),

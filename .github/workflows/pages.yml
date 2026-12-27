@@ -84,6 +84,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MINPTT_REQUIRE_DEMO: "1"
         run: node scripts/build-site.mjs
+      - name: Verify built _site/ SEO contracts (sitemap, robots, JSON-LD, hreflang, canonical/noindex)
+        run: npx vitest run scripts/seo.test.mjs
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

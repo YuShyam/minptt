@@ -713,6 +713,336 @@ describe('useAppStore', () => {
         mounted.unmount();
       }
     });
+
+    it('syncs authenticated reorderFavorite(from, to) via delegate.moveBoard and persists reconciled order', async () => {
+      let resolveMove!: (boards: string[]) => void;
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveMove = resolve;
+          }),
+      );
+      const onError = vi.fn();
+
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'alice',
+        moveBoard,
+        onError,
+      });
+
+      try {
+        const originalGuest = [...mounted.store.guestFavorites];
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+
+        // Optimistic 0ms reorder immediately updates state before PTT resolves
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+        expect(mounted.store.guestFavorites).toEqual(originalGuest);
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+        expect(moveBoard).toHaveBeenCalledWith('Gossiping', 2);
+
+        // Reconciles cleanly with canonical array returned by PTT
+        await act(async () => {
+          resolveMove(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+        expect(onError).not.toHaveBeenCalled();
+
+        // Out-of-bounds / no-op indices do not call delegate.moveBoard
+        act(() => {
+          mounted.store.reorderFavorite(1, 1);
+          mounted.store.reorderFavorite(-1, 2);
+          mounted.store.reorderFavorite(0, 99);
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+
+        flushStorage();
+        const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}');
+        expect(persisted.pttFavorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('syncs authenticated moveFavoriteToTop(board) via delegate.moveBoard(board, 0)', async () => {
+      const moveBoard = vi.fn(async () => undefined);
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'alice',
+        moveBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+
+        // Case-insensitive lookup preserves canonical board casing and targets index 0
+        act(() => {
+          mounted.store.moveFavoriteToTop('nba');
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'Gossiping', 'C_Chat', 'Stock']);
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+        expect(moveBoard).toHaveBeenCalledWith('NBA', 0);
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'Gossiping', 'C_Chat', 'Stock']);
+
+        // Already at index 0 or absent board is a no-op with zero network calls
+        act(() => {
+          mounted.store.moveFavoriteToTop('NBA');
+          mounted.store.moveFavoriteToTop('NotInFavorites');
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('rolls back cleanly and invokes onError when delegate.moveBoard rejects', async () => {
+      let rejectMove!: (err: Error) => void;
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((_resolve, reject) => {
+            rejectMove = reject;
+          }),
+      );
+      const onError = vi.fn();
+
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'alice',
+        moveBoard,
+        onError,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+        expect(moveBoard).toHaveBeenCalledWith('Gossiping', 2);
+
+        await act(async () => {
+          rejectMove(new Error('PTT 連線逾時'));
+          await Promise.resolve();
+        });
+
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(
+          '同步最愛排序至 PTT 失敗：PTT 連線逾時',
+          'Gossiping',
+          'move',
+        );
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('serializes rapid back-to-back reorders sequentially and shields in-flight reorders from overlapping syncPttFavorites', async () => {
+      const resolvers: Array<(boards: string[]) => void> = [];
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      const onError = vi.fn();
+
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'alice',
+        moveBoard,
+        onError,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+
+        // Two rapid back-to-back reorders inside the same batch:
+        // 1) Gossiping (0 -> 2): ['C_Chat', 'Stock', 'Gossiping', 'NBA']
+        // 2) NBA (3 -> 0 via moveFavoriteToTop): ['NBA', 'C_Chat', 'Stock', 'Gossiping']
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+          mounted.store.moveFavoriteToTop('NBA');
+        });
+
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+        // Strictly serialized: 2nd moveBoard must NOT start until 1st settles
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+        expect(moveBoard).toHaveBeenNthCalledWith(1, 'Gossiping', 2);
+
+        // Overlapping background syncPttFavorites with stale order must NOT wipe in-flight reorder
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat', 'Stock', 'NBA']);
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+
+        // Resolve 1st move: its intermediate canonical order must NOT clobber the queued 2nd move,
+        // and the queue immediately dispatches the 2nd move next!
+        await act(async () => {
+          resolvers[0]?.(['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+        expect(moveBoard).toHaveBeenCalledTimes(2);
+        expect(moveBoard).toHaveBeenNthCalledWith(2, 'NBA', 0);
+
+        // Another mid-flight stale sync while 2nd move is in-flight is also safely ignored
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['C_Chat', 'Stock', 'Gossiping', 'NBA']);
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+
+        // Resolve 2nd move: queue drains and canonical list reconciles cleanly
+        await act(async () => {
+          resolvers[1]?.(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping']);
+        expect(onError).not.toHaveBeenCalled();
+
+        // Once queue is empty, fresh syncPttFavorites applies normally
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['NBA', 'C_Chat', 'Stock', 'Gossiping', 'iOS']);
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'C_Chat', 'Stock', 'Gossiping', 'iOS']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('handles partial failures in queued reorders and cancels cleanly on logout (clearPttFavorites)', async () => {
+      const deferreds: Array<{
+        resolve: (v: string[] | void) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[] | void>((resolve, reject) => {
+            deferreds.push({ resolve, reject });
+          }),
+      );
+      const onError = vi.fn();
+
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'alice',
+        moveBoard,
+        onError,
+      });
+
+      try {
+        // Case 1: Move 1 succeeds, Move 2 fails -> rolls back ONLY Move 2
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['A', 'B', 'C', 'D']);
+          mounted.store.reorderFavorite(0, 2); // B, C, A, D
+          mounted.store.moveFavoriteToTop('D'); // D, B, C, A
+        });
+        await act(async () => {
+          deferreds[0]?.resolve(['B', 'C', 'A', 'D']);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          deferreds[1]?.reject(new Error('移動失敗'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['B', 'C', 'A', 'D']);
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenLastCalledWith('同步最愛排序至 PTT 失敗：移動失敗', 'D', 'move');
+
+        // Case 2: Move 1 fails while Move 2 is queued -> replays Move 2 onto pre-Move-1 order
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['A', 'B', 'C', 'D']);
+          mounted.store.reorderFavorite(0, 2); // B, C, A, D
+          mounted.store.moveFavoriteToTop('D'); // D, B, C, A
+        });
+        await act(async () => {
+          deferreds[2]?.reject(new Error('第一步逾時'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        // Move 1 rolled back while Move 2 ('D' -> 0) remains applied on top of ['A', 'B', 'C', 'D']
+        expect(mounted.store.favorites).toEqual(['D', 'A', 'B', 'C']);
+        expect(onError).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          deferreds[3]?.resolve(['D', 'A', 'B', 'C']);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['D', 'A', 'B', 'C']);
+
+        // Case 3: Logout mid-flight cancels remaining queued moves and suppresses stale error toast
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+          mounted.store.moveFavoriteToTop('C');
+        });
+        const callsBeforeLogout = moveBoard.mock.calls.length;
+        act(() => {
+          mounted.store.clearPttFavorites();
+        });
+        await act(async () => {
+          deferreds[4]?.reject(new Error('連線已關閉'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(callsBeforeLogout);
+        expect(onError).toHaveBeenCalledTimes(2);
+        expect(mounted.store.isPttFavorites).toBe(false);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('keeps reorderFavorite and moveFavoriteToTop purely local in logged-out guest mode or before PTT favorites sync', () => {
+      let authUser: string | null = null;
+      const moveBoard = vi.fn(async () => []);
+      const mounted = mountStore({
+        getAuthenticatedUser: () => authUser,
+        moveBoard,
+      });
+
+      try {
+        const initial = [...mounted.store.favorites];
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(mounted.store.favorites[2]).toBe(initial[0]);
+        expect(moveBoard).not.toHaveBeenCalled();
+
+        act(() => {
+          mounted.store.moveFavoriteToTop(initial[3]);
+        });
+        expect(mounted.store.favorites[0]).toBe(initial[3]);
+        expect(moveBoard).not.toHaveBeenCalled();
+
+        // Even after login, if PTT favorites have not synced yet (guest fallback active),
+        // local reordering must never call moveBoard against PTT.
+        authUser = 'alice';
+        act(() => {
+          mounted.store.reorderFavorite(0, 1);
+          mounted.store.moveFavoriteToTop(mounted.store.favorites[2]);
+        });
+        expect(mounted.store.isPttFavorites).toBe(false);
+        expect(moveBoard).not.toHaveBeenCalled();
+      } finally {
+        mounted.unmount();
+      }
+    });
   });
 
   describe('BoardsPanel favorites UX, pull-to-refresh & horizontal swipe', () => {

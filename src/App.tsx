@@ -1312,7 +1312,7 @@ function MinPttAppShell() {
   const pttFavoritesOwnerRef = useRef(pttFavoritesOwner);
   pttFavoritesOwnerRef.current = pttFavoritesOwner;
 
-  // Wire two-way optimistic PTT favorites sync (add/remove) into the app store
+  // Wire two-way optimistic PTT favorites sync (add/remove/move) into the app store
   useEffect(() => {
     setFavoriteSyncDelegate({
       getAuthenticatedUser: () => {
@@ -1328,6 +1328,8 @@ function MinPttAppShell() {
         }
       },
       removeFavoriteBoard: (board: string) => pttBbsSession.removeFavoriteBoard(board),
+      moveBoard: (board: string, toIndex: number) =>
+        pttBbsSession.moveFavoriteBoard(board, toIndex),
       onError: (message: string) => {
         showGlobalToast(message, 'err');
       },
@@ -1456,6 +1458,26 @@ function MinPttAppShell() {
   useBackHandler(mailModalOpen, () => {
     setMailModalOpen(false);
   });
+
+  // Dismiss tablet slide-over boards drawer on Escape (yielding to higher modals or nested sheets/drag)
+  useEffect(() => {
+    if (!tabletDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (loginOpen || mailModalOpen || settingsOpen || composerTarget) return;
+      if (
+        document.querySelector(
+          '[data-dragging="true"], [aria-label="完成排序"], [role="dialog"][aria-label="看板快捷選單"]',
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setTabletDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [tabletDrawerOpen, loginOpen, mailModalOpen, settingsOpen, composerTarget]);
 
   // Android hardware / gesture back button handling in Capacitor native shell.
   // Registered ONCE on mount via a ref so rapid back presses never hit an
@@ -1650,7 +1672,12 @@ function MinPttAppShell() {
 
         {/* Tablet Slide-Over Boards Drawer (md..xl) */}
         {tabletDrawerOpen && (
-          <div className="fixed inset-0 z-40 hidden bg-black/60 backdrop-blur-xs md:flex xl:hidden">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="看板側欄"
+            className="fixed inset-0 z-40 hidden bg-black/60 backdrop-blur-xs md:flex xl:hidden"
+          >
             <div className="relative flex h-full w-80 flex-col border-r border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
               <div className="min-h-0 flex-1">
                 <BoardsPanel
@@ -1674,7 +1701,7 @@ function MinPttAppShell() {
                     setTabletDrawerOpen(false);
                     setLoginOpen(true);
                   }}
-                  className="flex flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
+                  className="flex min-h-[2.5rem] flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold"
                 >
                   <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
                   {demoMode
@@ -1689,12 +1716,13 @@ function MinPttAppShell() {
                     setTabletDrawerOpen(false);
                     setMailModalOpen(true);
                   }}
-                  title="PTT 信箱"
-                  className="relative rounded-xl bg-[var(--bg-elevated)] p-2 text-[var(--text-secondary)]"
+                  title="PTT 站內信箱"
+                  aria-label="PTT 站內信箱"
+                  className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <Mail className="h-4 w-4" />
                   {unreadMailCount > 0 && (
-                    <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-rose-400" />
+                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-rose-400" />
                   )}
                 </button>
                 <button
@@ -1703,14 +1731,18 @@ function MinPttAppShell() {
                     setTabletDrawerOpen(false);
                     setSettingsOpen(true);
                   }}
-                  className="rounded-xl bg-[var(--bg-elevated)] p-2 text-[var(--text-secondary)]"
+                  title="個人化設定"
+                  aria-label="個人化設定"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <Settings className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setTabletDrawerOpen(false)}
-                  className="rounded-xl bg-[var(--bg-elevated)] p-2 text-[var(--text-secondary)]"
+                  title="關閉側欄"
+                  aria-label="關閉側欄"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1931,6 +1963,7 @@ function MinPttAppShell() {
             <button
               key={item.id}
               type="button"
+              aria-current={item.active ? 'page' : undefined}
               onClick={item.onClick}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 text-[0.65625rem] font-medium transition active:scale-95 ${
                 item.active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-muted)]'
@@ -1964,7 +1997,7 @@ function MinPttAppShell() {
       {globalToast && (
         <div
           role="status"
-          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
             globalToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
               : 'border-emerald-500/35 text-emerald-300'

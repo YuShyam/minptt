@@ -88,14 +88,14 @@ export function DemoBanner() {
             href={DEMO_APP_DOWNLOAD_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+            className="inline-flex min-h-[2rem] items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
           >
             <Download className="h-3 w-3 shrink-0" />
             <span>下載 App</span>
           </a>
           <a
             href={DEMO_SITE_URL}
-            className="hidden items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2 py-1 text-[0.6875rem] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] sm:inline-flex"
+            className="hidden min-h-[2rem] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-[0.6875rem] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] sm:inline-flex"
           >
             <span>返回官網</span>
             <ExternalLink className="h-3 w-3 shrink-0" />
@@ -105,9 +105,9 @@ export function DemoBanner() {
             onClick={handleDismiss}
             aria-label="關閉試用版提示"
             title="暫時隱藏"
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-black/15 hover:text-[var(--text-primary)]"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-black/15 hover:text-[var(--text-primary)]"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       </div>

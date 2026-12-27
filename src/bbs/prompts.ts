@@ -475,10 +475,14 @@ export function isFavoritesScreen(lines: string[]): boolean {
     line0.includes('操作說明') ||
     line1.includes('請輸入欲加入的看板名稱') ||
     line22.includes('請輸入看板中文關鍵字') ||
+    /^\s*請輸入新次序\s*[:：]/.test(line22) ||
+    /^\s*請輸入新次序\s*[:：]/.test(footer) ||
     footer.includes('操作說明') ||
     footer.includes('你確定刪除嗎') ||
     footer.includes('請確定刪除') ||
-    footer.includes('確定刪除')
+    footer.includes('確定刪除') ||
+    footer.includes('輸入範圍有誤') ||
+    footer.includes('任意鍵')
   ) {
     return false;
   }
@@ -533,6 +537,23 @@ export function isFavoriteDeleteConfirmPrompt(lines: string[]): boolean {
     row23.includes('請確定刪除') ||
     row23.includes('確定刪除') ||
     row23.includes('確定要刪除')
+  );
+}
+
+/**
+ * Matches PTT's `(M)移動位置` prompt (`請輸入新次序:` rendered on row 22 inside `【我的最愛】`).
+ * Returns `false` once PTT replaces row 23 with an error/press-any-key banner (e.g. `輸入範圍有誤! [按任意鍵繼續]`).
+ */
+export function isMoveFavoritePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  const line22 = lines[22] ?? '';
+  const line23 = lines[23] ?? '';
+  if (line23.includes('輸入範圍有誤') || line23.includes('任意鍵')) {
+    return false;
+  }
+  return (
+    /^\s*請輸入新次序\s*[:：]/.test(line22) ||
+    /^\s*請輸入新次序\s*[:：]/.test(line23)
   );
 }
 

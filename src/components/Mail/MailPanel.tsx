@@ -26,6 +26,7 @@ import {
 } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -115,6 +116,9 @@ export function MailPanel({
   const [composeTo, setComposeTo] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
   const [composeBody, setComposeBody] = useState('');
+  const [composeInitialTo, setComposeInitialTo] = useState('');
+  const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [confirmDiscardMail, setConfirmDiscardMail] = useState(false);
   const [saveCopy, setSaveCopy] = useState(false);
   const [sending, setSending] = useState(false);
   const [composeError, setComposeError] = useState<string | null>(null);
@@ -229,7 +233,10 @@ export function MailPanel({
     setLoadingDetail(false);
     setComposeTo(composePrefill.to);
     setComposeSubject(composePrefill.subject || '');
+    setComposeInitialTo(composePrefill.to);
+    setComposeInitialSubject(composePrefill.subject || '');
     setComposeBody('');
+    setConfirmDiscardMail(false);
     setComposeError(null);
     setComposeOpen(true);
     onConsumePrefill?.();
@@ -251,17 +258,55 @@ export function MailPanel({
     setConfirmDelete(false);
   }, []);
 
+  const hasUnsavedComposeDraft =
+    composeBody.trim().length > 0 ||
+    composeTo.trim() !== composeInitialTo.trim() ||
+    composeSubject.trim() !== composeInitialSubject.trim();
+
+  const forceCloseCompose = useCallback(() => {
+    setComposeOpen(false);
+    setConfirmDiscardMail(false);
+    setComposeError(null);
+  }, []);
+
+  const requestCloseCompose = useCallback(() => {
+    if (sending) return;
+    if (hasUnsavedComposeDraft) {
+      setConfirmDiscardMail(true);
+      return;
+    }
+    forceCloseCompose();
+  }, [sending, hasUnsavedComposeDraft, forceCloseCompose]);
+
+  const composeSwipe = useSheetSwipeDismiss({
+    enabled: composeOpen && !sending,
+    onClose: forceCloseCompose,
+    handleOnly: hasUnsavedComposeDraft,
+    canDismiss: () => {
+      if (hasUnsavedComposeDraft) {
+        setConfirmDiscardMail(true);
+        return false;
+      }
+      return true;
+    },
+  });
+
   useEffect(() => {
-    if (!asModal || !onClose) return;
+    if (!composeOpen && !selectedMail && !(asModal && onClose)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (composeOpen) setComposeOpen(false);
-      else if (selectedMail) handleCloseReader();
-      else onClose();
+      if (composeOpen) {
+        if (confirmDiscardMail) setConfirmDiscardMail(false);
+        else requestCloseCompose();
+      } else if (selectedMail) {
+        handleCloseReader();
+      } else if (asModal && onClose) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [asModal, onClose, composeOpen, selectedMail, handleCloseReader]);
+  }, [asModal, onClose, composeOpen, confirmDiscardMail, selectedMail, handleCloseReader, requestCloseCompose]);
 
   const swipeBack = useSwipeBack({
     target: readerEl,
@@ -278,7 +323,12 @@ export function MailPanel({
     setConfirmDelete(false);
   });
   useBackHandler(composeOpen, () => {
-    setComposeOpen(false);
+    if (sending) return;
+    if (confirmDiscardMail) {
+      setConfirmDiscardMail(false);
+    } else {
+      requestCloseCompose();
+    }
   });
 
   const handleOpenMail = async (mail: MailSummary) => {
@@ -328,7 +378,10 @@ export function MailPanel({
   const handleOpenNewCompose = () => {
     setComposeTo('');
     setComposeSubject('');
+    setComposeInitialTo('');
+    setComposeInitialSubject('');
     setComposeBody('');
+    setConfirmDiscardMail(false);
     setComposeError(null);
     setComposeOpen(true);
   };
@@ -339,7 +392,10 @@ export function MailPanel({
     const subject = /^Re:/i.test(rawTitle) ? rawTitle : `Re: ${rawTitle}`;
     setComposeTo(targetAuthor);
     setComposeSubject(subject);
+    setComposeInitialTo(targetAuthor);
+    setComposeInitialSubject(subject);
     setComposeBody('');
+    setConfirmDiscardMail(false);
     setComposeError(null);
     setComposeOpen(true);
   };
@@ -402,10 +458,13 @@ export function MailPanel({
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Toast banner */}
       {toast && (
-        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-emerald-500/30 bg-[var(--bg-surface)]/95 px-4 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md">
+        <div
+          role="status"
+          className="pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+3.75rem)] z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-emerald-500/30 bg-[var(--bg-surface)]/95 px-4 py-1.5 text-center text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md"
+        >
           <span className="inline-flex items-center gap-1.5">
-            <Check className="h-3.5 w-3.5" />
-            {toast}
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            <span>{toast}</span>
           </span>
         </div>
       )}
@@ -453,10 +512,21 @@ export function MailPanel({
                   <Reply className="h-3.5 w-3.5" />
                   回覆
                 </button>
+                {confirmDelete && !deleting && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="inline-flex h-9 items-center rounded-xl bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                  >
+                    取消
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleDeleteCurrent}
                   disabled={deleting}
+                  aria-label={confirmDelete ? '確認刪除此封信件' : '刪除信件'}
+                  title={confirmDelete ? '確認刪除' : '刪除信件'}
                   className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition active:scale-95 ${
                     confirmDelete
                       ? 'bg-rose-500 text-white'
@@ -474,7 +544,7 @@ export function MailPanel({
             </div>
 
             {/* Mail Reader Body */}
-            <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+            <div className="flex-1 overflow-y-auto overscroll-y-contain px-4 py-5 sm:px-6">
               {loadingDetail ? (
                 <div className="mx-auto max-w-2xl space-y-3">
                   <div className="h-6 w-3/4 animate-pulse rounded bg-[var(--bg-elevated)]" />
@@ -491,7 +561,7 @@ export function MailPanel({
                   <button
                     type="button"
                     onClick={() => handleOpenMail(selectedMail)}
-                    className="mt-3 rounded-lg bg-rose-500/20 px-4 py-1.5 font-semibold"
+                    className="mt-3 min-h-[2.25rem] rounded-lg bg-rose-500/20 px-4 py-1.5 font-semibold"
                   >
                     重試
                   </button>
@@ -647,7 +717,7 @@ export function MailPanel({
                   <button
                     type="button"
                     onClick={() => void loadInbox(true)}
-                    className="mt-2 rounded-lg bg-rose-500/20 px-3 py-1 font-medium"
+                    className="mt-2 min-h-[2.25rem] rounded-lg bg-rose-500/20 px-3.5 py-1.5 font-medium"
                   >
                     重試
                   </button>
@@ -707,7 +777,7 @@ export function MailPanel({
                             </span>
                             <span className="font-mono-num shrink-0">{mail.date}</span>
                             {mail.isReplied && (
-                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.2 text-[0.625rem] text-sky-400">
+                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-sky-400">
                                 已回
                               </span>
                             )}
@@ -724,7 +794,7 @@ export function MailPanel({
                         type="button"
                         onClick={handleLoadOlder}
                         disabled={loadingOlder}
-                        className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
+                        className="min-h-[2.5rem] w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
                       >
                         {loadingOlder ? '載入中…' : '載入更早信件'}
                       </button>
@@ -740,23 +810,74 @@ export function MailPanel({
       {/* Compose / Reply Modal */}
       {composeOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
+          aria-label="撰寫站內信"
+          onClick={requestCloseCompose}
         >
-          <div className="pb-safe-nav flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:max-w-lg sm:rounded-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+          <div
+            aria-hidden="true"
+            style={composeSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/70 backdrop-blur-sm"
+          />
+          <div
+            ref={composeSwipe.sheetRef}
+            style={composeSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:max-w-lg sm:rounded-2xl sm:border sm:pb-0"
+          >
+            <div
+              {...composeSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="flex w-full shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+
+            <div
+              {...composeSwipe.handleProps}
+              className="flex shrink-0 cursor-grab items-center justify-between border-b border-[var(--border-subtle)] px-4 pt-0.5 pb-3 select-none active:cursor-grabbing sm:py-3"
+            >
               <h2 className="text-sm font-bold text-[var(--text-primary)]">撰寫站內信</h2>
               <button
                 type="button"
-                onClick={() => setComposeOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                disabled={sending}
+                onClick={requestCloseCompose}
+                aria-label="關閉撰寫站內信"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSendMail} className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+            {confirmDiscardMail && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">
+                <span className="font-medium">尚有未寄出的信件內容，確定要放棄嗎？</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardMail(false)}
+                    className="min-h-[2.125rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    繼續編輯
+                  </button>
+                  <button
+                    type="button"
+                    onClick={forceCloseCompose}
+                    className="min-h-[2.125rem] rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
+                  >
+                    放棄草稿
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form
+              ref={composeSwipe.scrollRef}
+              onSubmit={handleSendMail}
+              className="flex flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4"
+            >
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   收件人 PTT ID
@@ -841,11 +962,16 @@ export function MailPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="minptt-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
+      aria-label="PTT 站內信"
+      onClick={() => onClose?.()}
     >
-      <div className="h-[82vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="minptt-sheet-up h-[82dvh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
+      >
         {panelBody}
       </div>
     </div>

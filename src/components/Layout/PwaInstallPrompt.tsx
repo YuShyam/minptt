@@ -48,7 +48,7 @@ export function PwaInstallPrompt() {
   };
 
   return (
-    <div className="border-b border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+    <div className="pt-safe border-b border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
       <div className="mx-auto flex max-w-5xl items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {deferredPrompt ? (
@@ -67,7 +67,7 @@ export function PwaInstallPrompt() {
             <button
               type="button"
               onClick={handleInstall}
-              className="rounded-lg bg-emerald-500 px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)]"
+              className="inline-flex min-h-[2.125rem] items-center justify-center rounded-lg bg-emerald-500 px-3 py-1.5 text-[0.75rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
             >
               安裝
             </button>
@@ -75,10 +75,11 @@ export function PwaInstallPrompt() {
           <button
             type="button"
             onClick={() => updateSettings({ pwaBannerDismissed: true })}
-            className="rounded-lg p-1 text-emerald-300 opacity-80 hover:opacity-100"
+            aria-label="關閉安裝提示"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-emerald-300 transition active:scale-95 hover:bg-black/15"
             title="不再顯示"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       </div>

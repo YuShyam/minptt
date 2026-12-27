@@ -929,4 +929,316 @@ describe('PttBbsSession protocol state machine', () => {
 
     session.disconnect(false);
   });
+
+  it('moves favorites UP/DOWN across pages with interleaved folders & separators, clamping, and no-op handling', async () => {
+    type Item = { kind: 'board' | 'folder' | 'separator'; name: string };
+    // 25 entries across 2 pages (page 1: #1..#20, page 2: #21..#25), interleaving folders & separators:
+    // #1 MyFavFolder, #2 Gossiping (board 0), #3 ---, #4 NBA (board 1), #5 C_Chat (board 2),
+    // #6..#22 Board_06..Board_22, #23 MyFavFolder, #24 Stock (board 20), #25 Test (board 21)
+    const favs: Item[] = [
+      { kind: 'folder', name: 'MyFavFolder' },
+      { kind: 'board', name: 'Gossiping' },
+      { kind: 'separator', name: '------------' },
+      { kind: 'board', name: 'NBA' },
+      { kind: 'board', name: 'C_Chat' },
+    ];
+    for (let i = 6; i <= 22; i++) {
+      favs.push({ kind: 'board', name: `Board_${String(i).padStart(2, '0')}` });
+    }
+    favs.push({ kind: 'folder', name: 'MyFavFolder' });
+    favs.push({ kind: 'board', name: 'Stock' });
+    favs.push({ kind: 'board', name: 'Test' });
+
+    const getBoardsOnly = () => favs.filter((f) => f.kind === 'board').map((f) => f.name);
+
+    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'move_prompt' | 'move_err' =
+      'login_user';
+    let cursorIdx = 0; // 0-based into favs
+    const sentLog: string[] = [];
+
+    const renderFav = (opts: { movePrompt?: boolean; moveErr?: boolean } = {}): Record<number, string> => {
+      const pageStart = Math.floor(cursorIdx / 20) * 20;
+      const pageSlice = favs.slice(pageStart, pageStart + 20);
+      const s: Record<number, string> = {
+        0: '【看板列表】                     批踢踢實業坊',
+        1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+        2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+        23: opts.moveErr
+          ? ' ◆ 輸入範圍有誤!                                               [按任意鍵繼續]'
+          : ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+      };
+      pageSlice.forEach((item, offset) => {
+        const absNum = pageStart + offset + 1;
+        const cur = pageStart + offset === cursorIdx ? '●' : ' ';
+        const num = String(absNum).padStart(3, ' ');
+        if (item.kind === 'folder') {
+          s[3 + offset] = `${cur}  ${num}   MyFavFolder  目錄 ◇ 子目錄`;
+        } else if (item.kind === 'separator') {
+          s[3 + offset] = `${cur}  ${num}   ------------ ---- ------------------------`;
+        } else {
+          s[3 + offset] = `${cur}  ${num} ˇ ${item.name.padEnd(12, ' ')} 綜合 ◎說明`;
+        }
+      });
+      if (opts.movePrompt || opts.moveErr) {
+        s[22] = '請輸入新次序:';
+      }
+      return s;
+    };
+
+    const env = installMockWs((text, ws) => {
+      sentLog.push(text);
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        stage = 'main';
+        ws.emitScreen(MAIN_MENU_SCREEN);
+        return;
+      }
+      if (stage === 'main' && text === 'f\r') {
+        stage = 'fav';
+        ws.emitScreen(renderFav());
+        return;
+      }
+      if (stage === 'fav') {
+        if (text === '\x1b[1~') {
+          cursorIdx = 0;
+          ws.emitScreen(renderFav());
+        } else if (text === '\x1b[6~') {
+          const curPageStart = Math.floor(cursorIdx / 20) * 20;
+          const nextPageStart = curPageStart + 20;
+          cursorIdx =
+            nextPageStart < favs.length
+              ? nextPageStart
+              : cursorIdx < favs.length - 1
+                ? favs.length - 1
+                : 0;
+          ws.emitScreen(renderFav());
+        } else if (/^\d+\r$/.test(text)) {
+          const target = parseInt(text, 10) - 1;
+          cursorIdx = Math.max(0, Math.min(favs.length - 1, target));
+          ws.emitScreen(renderFav());
+        } else if (text === 'M') {
+          stage = 'move_prompt';
+          ws.emitScreen(renderFav({ movePrompt: true }));
+        } else if (text.includes('\x1b[D')) {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+        return;
+      }
+      if (stage === 'move_prompt') {
+        const cleaned = text.replace(/\x08/g, '').trim();
+        const destNum = /^\d+$/.test(cleaned) ? parseInt(cleaned, 10) : NaN;
+        if (!Number.isFinite(destNum) || destNum < 1 || destNum > favs.length) {
+          stage = 'move_err';
+          ws.emitScreen(renderFav({ moveErr: true }));
+          return;
+        }
+        // Mirror exact pttbbs fav_move: remove at cursorIdx, insert at destNum-1, keep cursorIdx unchanged!
+        const [moved] = favs.splice(cursorIdx, 1);
+        favs.splice(destNum - 1, 0, moved);
+        stage = 'fav';
+        ws.emitScreen(renderFav());
+        return;
+      }
+      if (stage === 'move_err' && text === ' ') {
+        stage = 'fav';
+        ws.emitScreen(renderFav());
+      }
+    });
+    cleanup = env.restore;
+
+    const session = new PttBbsSession();
+    const loginPromise = session.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await loginPromise;
+
+    const initialBoards = await session.fetchFavorites({ force: true });
+    expect(initialBoards).toHaveLength(22);
+    expect(initialBoards[0]).toBe('Gossiping');
+    expect(initialBoards[21]).toBe('Test');
+
+    // 1. Move UP cross-page: 'test' (case-insensitive, board 21, PTT #25) -> board 0 (PTT #2, keeping #1 MyFavFolder!)
+    const afterUp = await session.moveFavoriteBoard('test', 0);
+    expect(afterUp[0]).toBe('Test');
+    expect(afterUp[1]).toBe('Gossiping');
+    expect(afterUp[2]).toBe('NBA');
+    expect(favs[0]).toEqual({ kind: 'folder', name: 'MyFavFolder' }); // folder at #1 untouched!
+    expect(favs[1]).toEqual({ kind: 'board', name: 'Test' }); // landed at PTT #2!
+    expect(session.getCachedFavorites()).toEqual(afterUp);
+    expect(await session.fetchFavorites({ force: true })).toEqual(afterUp);
+
+    // 2. Move DOWN across separator: 'Test' (board 0, PTT #2) -> board 2 (currently NBA at PTT #5 after #1 Folder, #2 Test, #3 Gossiping, #4 Sep, #5 NBA)
+    const afterDown = await session.moveFavoriteBoard('Test', 2);
+    expect(afterDown.slice(0, 4)).toEqual(['Gossiping', 'NBA', 'Test', 'C_Chat']);
+    expect(getBoardsOnly()).toEqual(afterDown);
+    expect(favs[0]).toEqual({ kind: 'folder', name: 'MyFavFolder' });
+    expect(favs[1]).toEqual({ kind: 'board', name: 'Gossiping' });
+    expect(favs[2]).toEqual({ kind: 'separator', name: '------------' });
+    expect(favs[3]).toEqual({ kind: 'board', name: 'NBA' });
+    expect(favs[4]).toEqual({ kind: 'board', name: 'Test' });
+    expect(session.getCachedFavorites()).toEqual(afterDown);
+
+    // 3. Out-of-range clamping: -10 clamps to 0; 999 clamps to last board index (21)
+    const clampedTop = await session.moveFavoriteBoard('Test', -10);
+    expect(clampedTop[0]).toBe('Test');
+    expect(getBoardsOnly()).toEqual(clampedTop);
+
+    const clampedBottom = await session.moveFavoriteBoard('Test', 999);
+    expect(clampedBottom[clampedBottom.length - 1]).toBe('Test');
+    expect(getBoardsOnly()).toEqual(clampedBottom);
+
+    // 4. No-op move (already at last index) must NOT send 'M'
+    const mCountBeforeNoop = sentLog.filter((s) => s === 'M').length;
+    const afterNoop = await session.moveFavoriteBoard('Test', clampedBottom.length - 1);
+    expect(sentLog.filter((s) => s === 'M').length).toBe(mCountBeforeNoop);
+    expect(afterNoop).toEqual(clampedBottom);
+
+    // 5. Absent board & non-finite index reject cleanly without sending 'M'
+    const mCountBeforeErr = sentLog.filter((s) => s === 'M').length;
+    await expect(session.moveFavoriteBoard('NoSuchBoard', 0)).rejects.toThrow('找不到看板');
+    await expect(session.moveFavoriteBoard('Test', Number.NaN)).rejects.toThrow('無效的目標位置');
+    expect(sentLog.filter((s) => s === 'M').length).toBe(mCountBeforeErr);
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    session.disconnect(false);
+  });
+
+  it('aborts moveFavoriteBoard safely on cursor mismatch, sort mode, range error, and article-count mode', async () => {
+    type Mode = 'cursor_mismatch' | 'sort_mode' | 'range_error' | 'count_mode';
+    let mode: Mode = 'cursor_mismatch';
+    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'move_prompt' | 'anykey' = 'login_user';
+    const sentLog: string[] = [];
+
+    const renderFav = (opts: { movePrompt?: boolean; anykeyMsg?: string } = {}): Record<number, string> => {
+      const s: Record<number, string> = {
+        0: '【看板列表】                     批踢踢實業坊',
+        1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+        2:
+          mode === 'count_mode'
+            ? '   總數   看  板       類別   中   文   敘   述                 … 板   主'
+            : '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+        3:
+          mode === 'count_mode'
+            ? '●   HOT ˇ Gossiping    綜合 ◎說明'
+            : '●    1   MyFavFolder  目錄 ◇ 資料夾',
+        4:
+          mode === 'count_mode'
+            ? '    120 ˇ NBA          綜合 ◎說明'
+            : '      2 ˇ Gossiping    綜合 ◎說明',
+        5:
+          mode === 'count_mode'
+            ? '     50 ˇ C_Chat       綜合 ◎說明'
+            : `${mode === 'cursor_mismatch' ? ' ' : '●'}    3 ˇ NBA          綜合 ◎說明`,
+        23: opts.anykeyMsg
+          ? opts.anykeyMsg
+          : ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+      };
+      if (mode !== 'cursor_mismatch' && mode !== 'count_mode') {
+        s[3] = '      1   MyFavFolder  目錄 ◇ 資料夾';
+      }
+      if (opts.movePrompt) {
+        s[22] = '請輸入新次序:';
+      }
+      return s;
+    };
+
+    const env = installMockWs((text, ws) => {
+      sentLog.push(text);
+      if (stage === 'login_user' && text.includes(',')) {
+        stage = 'login_pass';
+        ws.emitScreen({ 20: '請輸入您的密碼：' });
+        return;
+      }
+      if (stage === 'login_pass') {
+        stage = 'main';
+        ws.emitScreen(MAIN_MENU_SCREEN);
+        return;
+      }
+      if (stage === 'main' && text === 'f\r') {
+        stage = 'fav';
+        ws.emitScreen(renderFav());
+        return;
+      }
+      if (stage === 'fav') {
+        if (text === 'M') {
+          if (mode === 'sort_mode') {
+            stage = 'anykey';
+            ws.emitScreen(
+              renderFav({
+                anykeyMsg: ' ◆ 排序模式中無法移動位置!                                      [按任意鍵繼續]',
+              }),
+            );
+          } else {
+            stage = 'move_prompt';
+            ws.emitScreen(renderFav({ movePrompt: true }));
+          }
+        } else if (text.includes('\x1b[D')) {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else {
+          // In cursor_mismatch mode, ignore jump & j/k so cursor stays stuck on #1 MyFavFolder!
+          ws.emitScreen(renderFav());
+        }
+        return;
+      }
+      if (stage === 'move_prompt') {
+        stage = 'anykey';
+        ws.emitScreen(
+          renderFav({
+            movePrompt: true,
+            anykeyMsg: ' ◆ 輸入範圍有誤!                                               [按任意鍵繼續]',
+          }),
+        );
+        return;
+      }
+      if (stage === 'anykey' && text === ' ') {
+        stage = 'fav';
+        ws.emitScreen(renderFav());
+      }
+    });
+    cleanup = env.restore;
+
+    const session = new PttBbsSession();
+    const loginPromise = session.login('demo', 'secret', { remember: false });
+    await new Promise((r) => setTimeout(r, 15));
+    env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+    await loginPromise;
+
+    // 1. Cursor mismatch (stuck on folder #1): MUST abort BEFORE sending 'M'!
+    mode = 'cursor_mismatch';
+    vi.useFakeTimers();
+    const mismatchPromise = session.moveFavoriteBoard('NBA', 0);
+    const mismatchErr = mismatchPromise.catch((e) => e as Error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    const err = await mismatchErr;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('無法安全定位');
+    expect(sentLog.filter((s) => s === 'M')).toHaveLength(0);
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    // 2. PTT sort mode: dismisses [按任意鍵繼續], throws clear zh-TW error, returns to Main Menu
+    mode = 'sort_mode';
+    await expect(session.moveFavoriteBoard('NBA', 0)).rejects.toThrow('排序模式');
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    // 3. PTT range error on destination: dismisses [按任意鍵繼續], throws clear zh-TW error
+    mode = 'range_error';
+    await expect(session.moveFavoriteBoard('NBA', 0)).rejects.toThrow('輸入範圍有誤');
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    // 4. Article-count (c) mode: rejects cleanly without sending 'M'
+    const mCountBeforeCountMode = sentLog.filter((s) => s === 'M').length;
+    mode = 'count_mode';
+    await expect(session.moveFavoriteBoard('NBA', 0)).rejects.toThrow('文章數模式');
+    expect(sentLog.filter((s) => s === 'M').length).toBe(mCountBeforeCountMode);
+    expect(session.getSnapshot().status).toBe('logged_in');
+
+    session.disconnect(false);
+  });
 });

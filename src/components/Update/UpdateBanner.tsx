@@ -84,7 +84,7 @@ export function UpdateBanner({
           <button
             type="button"
             onClick={handleOpenDownload}
-            className="inline-flex min-h-[2rem] shrink-0 items-center justify-center whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+            className="inline-flex min-h-[2.25rem] shrink-0 items-center justify-center whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
           >
             {actionLabel}
           </button>
@@ -93,7 +93,7 @@ export function UpdateBanner({
             onClick={onDismiss}
             aria-label="略過此版本更新"
             title="略過此版本更新"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>

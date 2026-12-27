@@ -479,7 +479,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
       ) as HTMLButtonElement;
       expect(checkingBtn.disabled).toBe(true);
 
-      // 3. up-to-date
+      // 3. up-to-date (verifies clean 2-row layout with long nightly version string without repeating version!)
       mounted.rerender(
         <AppStoreProvider>
           <SettingsPanel
@@ -489,14 +489,20 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
               enabled: true,
               status: 'up-to-date',
               update: null,
-              currentVersion: '0.3.5',
+              currentVersion: '0.3.6-nightly+36.645a257',
               checkNow,
               openDownload,
             }}
           />
         </AppStoreProvider>,
       );
-      expect(mounted.container.textContent).toContain('已是最新版本 (v0.3.5)');
+      const aboutSection = mounted.container.querySelector('section[aria-label="關於 MinPtt"]')!;
+      expect(aboutSection.textContent).toContain('目前版本');
+      expect(aboutSection.textContent).toContain('v0.3.6-nightly+36.645a257');
+      expect(aboutSection.textContent).toContain('已是最新版本');
+      expect(aboutSection.textContent).not.toContain('已是最新版本 (v');
+      // Version pill must appear only once in the About card (never duplicated)
+      expect(aboutSection.textContent?.split('0.3.6-nightly+36.645a257').length).toBe(2);
 
       // 4. available
       mounted.rerender(
@@ -515,7 +521,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
           />
         </AppStoreProvider>,
       );
-      expect(mounted.container.textContent).toContain('發現新版本 v0.4.0（前往下載）');
+      expect(mounted.container.textContent).toContain('發現新版本 v0.4.0');
       const dlBtn = Array.from(mounted.container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === '前往下載',
       )!;

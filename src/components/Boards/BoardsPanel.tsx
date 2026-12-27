@@ -26,6 +26,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
@@ -317,6 +318,7 @@ export function BoardsPanel({
   const [filter, setFilter] = useState('');
   const [batchReorderMode, setBatchReorderMode] = useState(false);
   const [actionSheetBoard, setActionSheetBoard] = useState<string | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [dragState, setDragState] = useState<ActiveDragVisualState | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
@@ -904,6 +906,11 @@ export function BoardsPanel({
     setActionSheetBoard(null);
   }, []);
 
+  const boardActionSwipe = useSheetSwipeDismiss({
+    enabled: actionSheetBoard !== null,
+    onClose: closeActionSheet,
+  });
+
   // Android hardware / gesture Back button LIFO handlers:
   // Action Sheet dismisses before Batch-Reorder Mode; Batch-Reorder Mode exits before leaving panel.
   useBackHandler(batchReorderMode, () => {
@@ -1020,6 +1027,16 @@ export function BoardsPanel({
     [isBoardSearchMode, trimmed, hotBoards, favorites],
   );
 
+  const filteredBookmarks = useMemo(() => {
+    if (!lower) return bookmarks;
+    return bookmarks.filter(
+      (bm) =>
+        bm.title.toLowerCase().includes(lower) ||
+        bm.board.toLowerCase().includes(lower) ||
+        bm.author.toLowerCase().includes(lower),
+    );
+  }, [bookmarks, lower]);
+
   const filteredHistory = useMemo(() => {
     if (!lower) return history;
     return history.filter(
@@ -1029,6 +1046,12 @@ export function BoardsPanel({
         h.author.toLowerCase().includes(lower),
     );
   }, [history, lower]);
+
+  useEffect(() => {
+    if (tab !== 'history' || history.length === 0) {
+      setConfirmClearHistory(false);
+    }
+  }, [tab, history.length]);
 
   const canDirectJump =
     isBoardSearchMode &&
@@ -1222,7 +1245,7 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('favorites')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
                 tab === 'favorites'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1234,7 +1257,7 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('hot')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
                 tab === 'hot'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1246,7 +1269,7 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('bookmarks')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
                 tab === 'bookmarks'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1258,7 +1281,7 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
                 tab === 'history'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1270,79 +1293,79 @@ export function BoardsPanel({
           </div>
         </div>
 
-        {/* Search / Direct Board & #AID Jump Input (compact 完成 pill shown ONLY in batch-reorder mode) */}
-        {tab !== 'bookmarks' && (
-          <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
-            <div className="flex items-stretch gap-1.5">
-              <div className="relative flex min-w-0 flex-1 items-center">
-                <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <input
-                  type="text"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  placeholder={
-                    tab === 'history'
+        {/* Search / Direct Board & #AID Jump Input (shown across all 4 tabs to prevent tab-switch layout jump) */}
+        <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
+          <div className="flex items-stretch gap-1.5">
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder={
+                  tab === 'bookmarks'
+                    ? '篩選收藏文章或貼上 #AID 網址...'
+                    : tab === 'history'
                       ? '篩選瀏覽紀錄或貼上 #AID 網址...'
                       : '搜尋全站看板、#AID 代碼或網址...'
-                  }
-                  className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
-                    filter ? 'pr-9' : 'pr-3'
-                  }`}
-                />
-                {filter && (
-                  <button
-                    type="button"
-                    onClick={() => setFilter('')}
-                    aria-label="清除搜尋"
-                    title="清除搜尋"
-                    className="absolute right-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {tab === 'favorites' &&
-                !isBoardSearchMode &&
-                batchReorderMode &&
-                favorites.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cancelAllDrag();
-                      setBatchReorderMode(false);
-                    }}
-                    title="完成排序"
-                    aria-label="完成排序"
-                    className="inline-flex shrink-0 items-center justify-center gap-1 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
-                  >
-                    <Check className="h-3.5 w-3.5 shrink-0" />
-                    <span>完成</span>
-                  </button>
-                )}
+                }
+                className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
+                  filter ? 'pr-9' : 'pr-3'
+                }`}
+              />
+              {filter && (
+                <button
+                  type="button"
+                  onClick={() => setFilter('')}
+                  aria-label="清除搜尋"
+                  title="清除搜尋"
+                  className="absolute right-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            {parsedJump && parsedJump.board && (
-              <button
-                type="submit"
-                className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
-              >
-                <span className="flex min-w-0 items-center gap-1.5 truncate">
-                  <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    直達文章：{parsedJump.board} · {parsedJump.aid}
-                  </span>
+
+            {tab === 'favorites' &&
+              !isBoardSearchMode &&
+              batchReorderMode &&
+              favorites.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelAllDrag();
+                    setBatchReorderMode(false);
+                  }}
+                  title="完成排序"
+                  aria-label="完成排序"
+                  className="inline-flex shrink-0 items-center justify-center gap-1 rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span>完成</span>
+                </button>
+              )}
+          </div>
+          {parsedJump && parsedJump.board && (
+            <button
+              type="submit"
+              className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  直達文章：{parsedJump.board} · {parsedJump.aid}
                 </span>
-                <span className="font-mono-num shrink-0 text-[0.6875rem] opacity-80">開啟 ↵</span>
-              </button>
-            )}
-            {parsedJump && !parsedJump.board && (
-              <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
-                已辨識文章代碼 <span className="font-mono-num font-bold">{parsedJump.aid}</span>
-                ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
-              </div>
-            )}
-          </form>
-        )}
+              </span>
+              <span className="font-mono-num shrink-0 text-[0.6875rem]">開啟 ↵</span>
+            </button>
+          )}
+          {parsedJump && !parsedJump.board && (
+            <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
+              已辨識文章代碼 <span className="font-mono-num font-bold">{parsedJump.aid}</span>
+              ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
+            </div>
+          )}
+        </form>
 
         {/* Zero-shift hairline indeterminate progress bar while syncing PTT favorites in background */}
         {tab === 'favorites' && syncingFavorites && (
@@ -1356,7 +1379,10 @@ export function BoardsPanel({
       </div>
 
       {/* List Content */}
-      <div ref={setListScrollEl} className="flex-1 overflow-x-hidden overflow-y-auto px-2 pb-4">
+      <div
+        ref={setListScrollEl}
+        className="flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pb-4"
+      >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}
           state={ptr.state}
@@ -1400,7 +1426,7 @@ export function BoardsPanel({
                       onClick={() => toggleFavorite(liveProbe.board)}
                       title={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
                       aria-label={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
                         isFavorite(liveProbe.board)
                           ? 'text-amber-400 hover:bg-amber-500/10'
                           : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -1500,10 +1526,10 @@ export function BoardsPanel({
                             onClick={() => toggleFavorite(board.name)}
                             title={fav ? '取消最愛' : '加入最愛'}
                             aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+                            className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
                               fav
                                 ? 'text-amber-400 hover:bg-amber-500/10'
-                                : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                             }`}
                           >
                             <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
@@ -1576,10 +1602,10 @@ export function BoardsPanel({
                             onClick={() => toggleFavorite(board.name)}
                             title={fav ? '取消最愛' : '加入最愛'}
                             aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+                            className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
                               fav
                                 ? 'text-amber-400 hover:bg-amber-500/10'
-                                : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                             }`}
                           >
                             <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
@@ -1926,7 +1952,7 @@ export function BoardsPanel({
                           onClick={() => toggleFavorite(name)}
                           title="移出我的最愛"
                           aria-label={`移出我的最愛 ${displayName}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400"
+                          className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400 md:h-8 md:w-8"
                         >
                           <X className="h-4 w-4" />
                         </button>
@@ -2018,10 +2044,10 @@ export function BoardsPanel({
                         onClick={() => toggleFavorite(board.name)}
                         title={fav ? '取消最愛' : '加入最愛'}
                         aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
-                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+                        className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
                           fav
                             ? 'text-amber-400 hover:bg-amber-500/10'
-                            : 'text-[var(--text-muted)] opacity-60 hover:opacity-100'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                         }`}
                       >
                         <Star className={`h-4 w-4 ${fav ? 'fill-current' : ''}`} />
@@ -2035,17 +2061,21 @@ export function BoardsPanel({
         )}
 
         {tab === 'bookmarks' && (
-          <div className="space-y-1 pt-2">
-            {bookmarks.length === 0 ? (
+          <div className="space-y-1 pt-1">
+            {filteredBookmarks.length === 0 ? (
               <div className="px-4 py-12 text-center">
                 <Bookmark className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
-                <p className="text-xs font-medium text-[var(--text-secondary)]">尚未收藏任何文章</p>
-                <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                  閱讀文章時點選書籤圖示，即可離線保留清單隨時重看
+                <p className="text-xs font-medium text-[var(--text-secondary)]">
+                  {bookmarks.length === 0 ? '尚未收藏任何文章' : '找不到符合的收藏文章'}
                 </p>
+                {bookmarks.length === 0 && (
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    閱讀文章時點選書籤圖示，即可離線保留清單隨時重看
+                  </p>
+                )}
               </div>
             ) : (
-              bookmarks.map((bm) => (
+              filteredBookmarks.map((bm) => (
                 <div
                   key={`${bm.board}:${bm.id}`}
                   className="flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 transition hover:bg-[var(--bg-hover)]"
@@ -2057,8 +2087,8 @@ export function BoardsPanel({
                   >
                     <div className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
                       <span className="font-semibold">{bm.board}</span>
-                      <span className="text-[var(--text-muted)]">· {bm.author}</span>
-                      <span className="text-[var(--text-muted)]">· {bm.date}</span>
+                      <span className="truncate text-[var(--text-muted)]">· {bm.author}</span>
+                      <span className="shrink-0 text-[var(--text-muted)]">· {bm.date}</span>
                     </div>
                     <p className="mt-0.5 line-clamp-2 text-xs font-medium text-[var(--text-primary)]">
                       {bm.title}
@@ -2069,7 +2099,7 @@ export function BoardsPanel({
                     onClick={() => toggleBookmark(bm)}
                     title="移除收藏"
                     aria-label="移除收藏"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400 md:h-8 md:w-8"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -2082,15 +2112,37 @@ export function BoardsPanel({
         {tab === 'history' && (
           <div className="space-y-1 pt-1">
             {history.length > 0 && (
-              <div className="flex items-center justify-between px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
+              <div className="flex items-center justify-between gap-2 px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
                 <span>最近閱讀 {history.length} 篇</span>
-                <button
-                  type="button"
-                  onClick={clearHistory}
-                  className="text-rose-400 hover:underline"
-                >
-                  清除紀錄
-                </button>
+                {confirmClearHistory ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="min-h-[2rem] rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClearHistory(false);
+                        clearHistory();
+                      }}
+                      className="min-h-[2rem] rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
+                    >
+                      確認清除？
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="min-h-[2rem] rounded-lg px-2 py-1 text-xs font-medium text-rose-400 transition active:scale-95 hover:bg-rose-500/10"
+                  >
+                    清除紀錄
+                  </button>
+                )}
               </div>
             )}
             {filteredHistory.length === 0 ? (
@@ -2132,7 +2184,7 @@ export function BoardsPanel({
                     onClick={() => removeHistoryItem(item.board, item.id)}
                     title="移除此筆紀錄"
                     aria-label="移除此筆紀錄"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400 md:h-8 md:w-8"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -2163,17 +2215,33 @@ export function BoardsPanel({
             role="dialog"
             aria-modal="true"
             aria-label="看板快捷選單"
-            className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
             onClick={closeActionSheet}
           >
             <div
+              aria-hidden="true"
+              style={boardActionSwipe.backdropStyle}
+              className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+            />
+            <div
+              ref={boardActionSwipe.sheetRef}
+              style={boardActionSwipe.sheetStyle}
               onClick={(e) => e.stopPropagation()}
-              className="minptt-sheet-up pb-safe-nav w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 shadow-2xl sm:rounded-2xl sm:border sm:pb-4"
+              className="minptt-sheet-up pb-safe-nav pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
             >
-              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+              <div
+                {...boardActionSwipe.handleProps}
+                data-sheet-grabber="true"
+                className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+              >
+                <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+              </div>
 
               {/* Header */}
-              <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+              <div
+                {...boardActionSwipe.handleProps}
+                className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+              >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
@@ -2193,14 +2261,17 @@ export function BoardsPanel({
                   type="button"
                   onClick={closeActionSheet}
                   aria-label="關閉看板選單"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
               {/* Actions */}
-              <div className="mt-2.5 space-y-1 pb-3 sm:pb-0">
+              <div
+                ref={boardActionSwipe.scrollRef}
+                className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+              >
                 {showMoveToTop && (
                   <button
                     type="button"

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,6 +11,15 @@ import {
 } from 'lucide-react';
 import type { MediaItem } from '../../../shared/types';
 import { openExternalUrl } from '../../native/pttNative';
+import {
+  SHEET_DISMISS_OUT_MS,
+  SHEET_SNAP_BACK_MS,
+  SHEET_SNAP_EASING,
+  computeRecentVelocity,
+  computeSheetBackdropOpacity,
+  shouldDismissSheet,
+  type VelocitySample,
+} from '../../hooks/useSheetSwipeDismiss';
 
 interface AutoImageProps {
   url: string;
@@ -67,7 +76,7 @@ export function AutoImage({
       <button
         type="button"
         onClick={() => setExpanded(true)}
-        className="my-1 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+        className="my-1 inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
       >
         <ImageIcon className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
         點擊展開圖片
@@ -160,7 +169,7 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
             e.preventDefault();
             void openExternalUrl(url);
           }}
-          className="ml-2 shrink-0 text-sky-400 hover:underline"
+          className="ml-2 inline-flex min-h-[2rem] shrink-0 items-center rounded-md px-2 text-sky-400 hover:underline"
         >
           另開
         </a>
@@ -179,20 +188,36 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomed, setZoomed] = useState(false);
   const [zoomWidth, setZoomWidth] = useState<number | null>(null);
+  const [imgFailed, setImgFailed] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [isSnappingBack, setIsSnappingBack] = useState(false);
+  const [isDismissing, setIsDismissing] = useState(false);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const touchRef = useRef<{ x: number; y: number; time: number; axis: 'none' | 'x' | 'y' } | null>(
-    null,
-  );
+  const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const suppressClickUntilRef = useRef(0);
 
   const current = media[index];
 
-  const resetZoom = () => {
+  useEffect(() => {
+    setImgFailed(false);
+    const activeThumb = thumbRefs.current[index];
+    if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
+      activeThumb.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    }
+  }, [index, current?.url]);
+
+  const resetZoom = useCallback(() => {
     setZoomed(false);
     setZoomWidth(null);
-  };
+  }, []);
 
-  const toggleZoom = () => {
+  const toggleZoom = useCallback((fromImageClick = false) => {
+    if (fromImageClick && Date.now() < suppressClickUntilRef.current) return;
+    if (imgFailed) return;
     if (zoomed) {
       resetZoom();
       return;
@@ -213,107 +238,353 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     }
     setDragOffset({ x: 0, y: 0 });
     setZoomed(true);
-  };
+  }, [zoomed, imgFailed, resetZoom]);
 
-  const goPrev = () => {
+  const goPrev = useCallback(() => {
     resetZoom();
     setIndex((i) => (i - 1 + media.length) % media.length);
-  };
+  }, [media.length, resetZoom]);
 
-  const goNext = () => {
+  const goNext = useCallback(() => {
     resetZoom();
     setIndex((i) => (i + 1) % media.length);
-  };
+  }, [media.length, resetZoom]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'ArrowRight') {
-        setZoomed(false);
-        setZoomWidth(null);
-        setIndex((i) => (i + 1) % media.length);
-      } else if (e.key === 'ArrowLeft') {
-        setZoomed(false);
-        setZoomWidth(null);
-        setIndex((i) => (i - 1 + media.length) % media.length);
+      if (e.key === 'Escape') onCloseRef.current();
+      else if (e.key === 'ArrowRight' && media.length > 1) {
+        goNext();
+      } else if (e.key === 'ArrowLeft' && media.length > 1) {
+        goPrev();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media.length, onClose]);
+  }, [media.length, goNext, goPrev]);
 
-  const handleStageTouchStart = (e: React.TouchEvent) => {
-    if (zoomed || e.touches.length !== 1) return;
-    touchRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
-      time: Date.now(),
-      axis: 'none',
-    };
-  };
-
-  const handleStageTouchMove = (e: React.TouchEvent) => {
-    const start = touchRef.current;
-    if (!start || zoomed || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - start.x;
-    const dy = e.touches[0].clientY - start.y;
-
-    if (start.axis === 'none') {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      start.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
-    }
-
-    if (start.axis === 'x' && media.length > 1) {
-      setDragOffset({ x: Math.max(-160, Math.min(160, dx)), y: 0 });
-    } else if (start.axis === 'y' && dy > 0) {
-      setDragOffset({ x: 0, y: Math.min(180, dy) });
-    }
-  };
-
-  const handleStageTouchEnd = () => {
-    const start = touchRef.current;
-    touchRef.current = null;
-    if (!start) return;
-    const { x, y } = dragOffset;
-    setDragOffset({ x: 0, y: 0 });
-
-    if (start.axis === 'y' && y >= 72) {
-      onClose();
+  // Native non-passive touch + mouse swipe-down-to-close (and horizontal album swipe) when zoom <= 1
+  useEffect(() => {
+    if (!stageEl || zoomed) {
+      setDragOffset({ x: 0, y: 0 });
+      setIsDragging(false);
+      setIsSnappingBack(false);
       return;
     }
-    if (start.axis === 'x' && media.length > 1) {
-      if (x <= -54) goNext();
-      else if (x >= 54) goPrev();
-    }
-  };
+
+    let mode: 'idle' | 'touch' | 'mouse' = 'idle';
+    let axis: 'none' | 'x' | 'y' = 'none';
+    let startX = 0;
+    let startY = 0;
+    let lastDx = 0;
+    let lastDy = 0;
+    let samplesY: VelocitySample[] = [];
+    let samplesX: VelocitySample[] = [];
+    let lastTouchTime = 0;
+    let dismissing = false;
+    let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+    let mouseCleanup: (() => void) | null = null;
+
+    const clearTimers = () => {
+      if (snapBackTimer !== null) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+      }
+      if (dismissTimer !== null) {
+        clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+    };
+
+    const detachMouse = () => {
+      if (mouseCleanup) {
+        mouseCleanup();
+        mouseCleanup = null;
+      }
+    };
+
+    const resetSession = () => {
+      mode = 'idle';
+      axis = 'none';
+      lastDx = 0;
+      lastDy = 0;
+      samplesY = [];
+      samplesX = [];
+      detachMouse();
+    };
+
+    const triggerSnapBack = () => {
+      if (snapBackTimer !== null) clearTimeout(snapBackTimer);
+      setIsSnappingBack(true);
+      snapBackTimer = setTimeout(() => {
+        snapBackTimer = null;
+        setIsSnappingBack(false);
+      }, SHEET_SNAP_BACK_MS);
+    };
+
+    const reducedMotion = () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const finishGesture = (cancelled: boolean) => {
+      const finalAxis = axis;
+      const finalDx = lastDx;
+      const finalDy = lastDy;
+      const now = Date.now();
+      const velY = cancelled ? 0 : computeRecentVelocity(samplesY, now);
+      const velX = cancelled ? 0 : computeRecentVelocity(samplesX, now);
+      resetSession();
+
+      if (finalAxis === 'none') return;
+
+      suppressClickUntilRef.current = now + 350;
+
+      if (!cancelled && finalAxis === 'y' && shouldDismissSheet(finalDy, velY)) {
+        dismissing = true;
+        setIsDragging(false);
+        setIsSnappingBack(false);
+        const dur = reducedMotion() ? 0 : SHEET_DISMISS_OUT_MS;
+        if (dur <= 0) {
+          setDragOffset({ x: 0, y: 0 });
+          onCloseRef.current();
+          return;
+        }
+        setIsDismissing(true);
+        setDragOffset({ x: 0, y: Math.max(finalDy + 120, 220) });
+        dismissTimer = setTimeout(() => {
+          dismissTimer = null;
+          onCloseRef.current();
+        }, dur);
+        return;
+      }
+
+      if (!cancelled && finalAxis === 'x' && media.length > 1) {
+        const fastLeft = finalDx <= -28 && velX <= -0.4;
+        const fastRight = finalDx >= 28 && velX >= 0.4;
+        setIsDragging(false);
+        setDragOffset({ x: 0, y: 0 });
+        if (finalDx <= -54 || fastLeft) {
+          goNext();
+          return;
+        }
+        if (finalDx >= 54 || fastRight) {
+          goPrev();
+          return;
+        }
+        triggerSnapBack();
+        return;
+      }
+
+      setIsDragging(false);
+      setDragOffset({ x: 0, y: 0 });
+      if (finalDx !== 0 || finalDy !== 0) {
+        triggerSnapBack();
+      }
+    };
+
+    const handleMove = (clientX: number, clientY: number, ev: Event) => {
+      const dx = clientX - startX;
+      const dy = clientY - startY;
+
+      if (axis === 'none') {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dx) > Math.abs(dy)) {
+          if (media.length <= 1) {
+            resetSession();
+            return;
+          }
+          axis = 'x';
+        } else if (dy > 0) {
+          axis = 'y';
+        } else {
+          resetSession();
+          return;
+        }
+        setIsDragging(true);
+      }
+
+      if (ev.cancelable) ev.preventDefault();
+      const now = Date.now();
+
+      if (axis === 'x') {
+        const clampedX = Math.max(-200, Math.min(200, Math.round(dx)));
+        lastDx = clampedX;
+        samplesX.push({ y: clientX, t: now });
+        if (samplesX.length > 10) samplesX.shift();
+        setDragOffset({ x: clampedX, y: 0 });
+      } else {
+        const clampedY = Math.max(0, Math.round(dy));
+        lastDy = clampedY;
+        samplesY.push({ y: clientY, t: now });
+        if (samplesY.length > 10) samplesY.shift();
+        setDragOffset({ x: 0, y: clampedY });
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      lastTouchTime = Date.now();
+      if (dismissing) return;
+      if (e.touches.length !== 1) {
+        if (mode === 'touch' && axis !== 'none') finishGesture(true);
+        else resetSession();
+        return;
+      }
+      if (snapBackTimer !== null) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+        setIsSnappingBack(false);
+      }
+      const touch = e.touches[0];
+      mode = 'touch';
+      axis = 'none';
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastDx = 0;
+      lastDy = 0;
+      samplesY = [{ y: touch.clientY, t: Date.now() }];
+      samplesX = [{ y: touch.clientX, t: Date.now() }];
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (mode !== 'touch' || dismissing) return;
+      if (e.touches.length !== 1) {
+        if (axis !== 'none') finishGesture(true);
+        else resetSession();
+        return;
+      }
+      handleMove(e.touches[0].clientX, e.touches[0].clientY, e);
+    };
+
+    const onTouchEnd = () => {
+      lastTouchTime = Date.now();
+      if (mode !== 'touch') return;
+      finishGesture(false);
+    };
+
+    const onTouchCancel = () => {
+      lastTouchTime = Date.now();
+      if (mode !== 'touch') return;
+      finishGesture(true);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (dismissing || e.button !== 0) return;
+      if (Date.now() - lastTouchTime < 600) return;
+      if (e.target instanceof Element && e.target.closest('button, a')) return;
+
+      if (snapBackTimer !== null) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+        setIsSnappingBack(false);
+      }
+
+      mode = 'mouse';
+      axis = 'none';
+      startX = e.clientX;
+      startY = e.clientY;
+      lastDx = 0;
+      lastDy = 0;
+      samplesY = [{ y: e.clientY, t: Date.now() }];
+      samplesX = [{ y: e.clientX, t: Date.now() }];
+
+      const onWinMove = (mv: MouseEvent) => {
+        if (mode !== 'mouse' || dismissing) return;
+        handleMove(mv.clientX, mv.clientY, mv);
+      };
+      const onWinUp = () => {
+        if (mode !== 'mouse') return;
+        finishGesture(false);
+      };
+      const onWinBlur = () => {
+        if (mode !== 'mouse') return;
+        finishGesture(true);
+      };
+
+      window.addEventListener('mousemove', onWinMove, { passive: false });
+      window.addEventListener('mouseup', onWinUp);
+      window.addEventListener('blur', onWinBlur);
+      mouseCleanup = () => {
+        window.removeEventListener('mousemove', onWinMove);
+        window.removeEventListener('mouseup', onWinUp);
+        window.removeEventListener('blur', onWinBlur);
+      };
+    };
+
+    stageEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    stageEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    stageEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    stageEl.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    stageEl.addEventListener('mousedown', onMouseDown);
+
+    return () => {
+      stageEl.removeEventListener('touchstart', onTouchStart);
+      stageEl.removeEventListener('touchmove', onTouchMove);
+      stageEl.removeEventListener('touchend', onTouchEnd);
+      stageEl.removeEventListener('touchcancel', onTouchCancel);
+      stageEl.removeEventListener('mousedown', onMouseDown);
+      clearTimers();
+      resetSession();
+    };
+  }, [stageEl, zoomed, media.length, goNext, goPrev]);
 
   if (!current) return null;
+
+  const refHeight = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.6) : 480;
+  const backdropOpacity = isDismissing
+    ? 0
+    : isDragging && dragOffset.y > 0
+      ? computeSheetBackdropOpacity(dragOffset.y, refHeight)
+      : 1;
 
   return (
     <div
       data-surface="dark"
-      className="fixed inset-0 z-50 flex flex-col bg-black/95 text-white backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex flex-col text-white"
       role="dialog"
       aria-modal="true"
+      aria-label="圖片檢視器"
     >
+      <div
+        aria-hidden="true"
+        style={{
+          opacity: backdropOpacity,
+          transition: isDragging
+            ? 'none'
+            : isDismissing
+              ? `opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
+              : `opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
+        }}
+        className="pointer-events-none absolute inset-0 bg-black/95 backdrop-blur-sm"
+      />
+
       {/* Top Bar */}
-      <div className="pt-safe flex items-center justify-between border-b border-white/10 px-4 py-3">
-        <div className="min-w-0 text-xs">
-          <span className="font-mono-num font-bold text-emerald-400">
+      <div
+        style={{
+          opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
+          transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+        }}
+        className="pt-safe relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-2.5"
+      >
+        <div className="flex min-w-0 items-center pr-2 text-xs">
+          <span className="font-mono-num shrink-0 font-bold text-emerald-400">
             {index + 1} / {media.length}
           </span>
-          <span className="ml-2 text-slate-300">
+          <span className="ml-2 truncate text-slate-300">
             {current.source === 'body'
               ? `內文圖片${current.author ? ` · ${current.author}` : ''}`
               : `${current.floor}F 推文圖片 · ${current.author || ''}`}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={toggleZoom}
-            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            disabled={imgFailed}
+            onClick={() => toggleZoom(false)}
+            aria-label={zoomed ? '縮小圖片' : '放大圖片'}
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20 disabled:opacity-40"
             title={zoomed ? '縮小' : '放大'}
           >
             {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
@@ -326,7 +597,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               e.preventDefault();
               void openExternalUrl(current.originalUrl);
             }}
-            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            aria-label="開啟原圖"
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
             title="開啟原圖"
           >
             <ExternalLink className="h-4 w-4" />
@@ -334,7 +606,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-white/10 p-2 hover:bg-white/20"
+            aria-label="關閉圖片檢視器"
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
             title="關閉 (Esc)"
           >
             <X className="h-4 w-4" />
@@ -343,7 +616,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       </div>
 
       {/* Main Image Stage (supports swipe left/right between photos & swipe down to close) */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         {media.length > 1 && (
           <button
             type="button"
@@ -356,39 +629,78 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         )}
 
         <div
-          onTouchStart={handleStageTouchStart}
-          onTouchMove={handleStageTouchMove}
-          onTouchEnd={handleStageTouchEnd}
-          onTouchCancel={() => {
-            touchRef.current = null;
-            setDragOffset({ x: 0, y: 0 });
+          ref={setStageEl}
+          data-testid="lightbox-stage"
+          onClick={(e) => {
+            if (
+              e.target === e.currentTarget &&
+              !zoomed &&
+              Date.now() >= suppressClickUntilRef.current
+            ) {
+              onClose();
+            }
           }}
-          style={{ touchAction: zoomed ? 'pan-x pan-y' : 'none' }}
-          className="flex h-full w-full overflow-auto p-4"
+          style={{ touchAction: zoomed ? 'pan-x pan-y' : 'pinch-zoom' }}
+          className="flex h-full w-full overflow-auto overscroll-contain p-4"
         >
-          <img
-            ref={imgRef}
-            src={current.url}
-            alt=""
-            referrerPolicy="no-referrer"
-            onClick={toggleZoom}
-            style={{
-              ...(zoomed && zoomWidth
-                ? { width: `${zoomWidth}px`, height: 'auto' }
-                : undefined),
-              ...(dragOffset.x !== 0 || dragOffset.y !== 0
-                ? {
-                    transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-                    opacity: dragOffset.y > 0 ? Math.max(0.45, 1 - dragOffset.y / 240) : 1,
-                  }
-                : undefined),
-            }}
-            className={`m-auto shrink-0 rounded-lg ${
-              zoomed
-                ? `max-h-none max-w-none cursor-zoom-out ${zoomWidth ? '' : 'w-[150%] h-auto'}`
-                : 'max-h-[82vh] max-w-full cursor-zoom-in object-contain transition-transform duration-200'
-            }`}
-          />
+          {imgFailed ? (
+            <div className="m-auto flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-5 text-center">
+              <ImageIcon className="h-8 w-8 text-slate-400" />
+              <p className="text-sm font-semibold text-white">圖片無法載入</p>
+              <a
+                href={current.originalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(current.originalUrl);
+                }}
+                className="inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                開啟原圖
+              </a>
+            </div>
+          ) : (
+            <img
+              ref={imgRef}
+              src={current.url}
+              alt=""
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onClick={() => toggleZoom(true)}
+              onError={() => {
+                resetZoom();
+                setImgFailed(true);
+              }}
+              style={{
+                ...(zoomed && zoomWidth
+                  ? { width: `${zoomWidth}px`, height: 'auto' }
+                  : undefined),
+                ...(isDragging || isSnappingBack || isDismissing
+                  ? {
+                      transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                      opacity: isDismissing
+                        ? 0
+                        : dragOffset.y > 0
+                          ? Math.max(0.45, 1 - dragOffset.y / 320)
+                          : 1,
+                      transition: isDragging
+                        ? 'none'
+                        : isDismissing
+                          ? `transform ${SHEET_DISMISS_OUT_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
+                          : `transform ${SHEET_SNAP_BACK_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
+                      willChange: 'transform',
+                    }
+                  : undefined),
+              }}
+              className={`m-auto shrink-0 select-none rounded-lg ${
+                zoomed
+                  ? `max-h-none max-w-none cursor-zoom-out ${zoomWidth ? '' : 'w-[150%] h-auto'}`
+                  : 'max-h-[82dvh] max-w-full cursor-zoom-in object-contain'
+              }`}
+            />
+          )}
         </div>
 
         {media.length > 1 && (
@@ -405,27 +717,43 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
       {/* Thumbnail Strip */}
       {media.length > 1 && (
-        <div className="pb-safe flex items-center justify-center gap-2 overflow-x-auto border-t border-white/10 px-4 py-2.5">
-          {media.map((m, idx) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => {
-                resetZoom();
-                setIndex(idx);
-              }}
-              className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
-                idx === index ? 'border-emerald-400 opacity-100' : 'border-transparent opacity-50 hover:opacity-80'
-              }`}
-            >
-              <img
-                src={m.url}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            </button>
-          ))}
+        <div
+          data-testid="lightbox-thumb-strip"
+          style={{
+            opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
+            transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+          }}
+          className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
+        >
+          <div className="mx-auto flex w-max items-center gap-2 px-4 py-2.5">
+            {media.map((m, idx) => (
+              <button
+                key={m.id}
+                ref={(el) => {
+                  thumbRefs.current[idx] = el;
+                }}
+                type="button"
+                aria-label={`切換至第 ${idx + 1} 張圖片`}
+                aria-current={idx === index ? 'true' : undefined}
+                onClick={() => {
+                  resetZoom();
+                  setIndex(idx);
+                }}
+                className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition ${
+                  idx === index
+                    ? 'border-emerald-400 opacity-100'
+                    : 'border-transparent opacity-50 hover:opacity-80'
+                }`}
+              >
+                <img
+                  src={m.url}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

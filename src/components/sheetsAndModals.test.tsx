@@ -1,0 +1,803 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ArticleDetail, ArticleSummary, HotArticleItem, MailSummary, MediaItem } from '../../shared/types';
+import { HOT_ARTICLES_BOARD } from '../../shared/types';
+import { clearAllBackHandlers, dispatchBackButton } from '../lib/backButton';
+import { SHEET_DISMISS_OUT_MS } from '../hooks/useSheetSwipeDismiss';
+
+const mocks = vi.hoisted(() => ({
+  bbsSnapshot: {
+    status: 'logged_in' as 'disconnected' | 'connecting' | 'logging_in' | 'logged_in' | 'busy' | 'needs_kick_confirm' | 'needs_2fa',
+    statusMessage: '已登入',
+    username: 'myuser' as string | null,
+    isAuthenticated: true,
+    hasSavedCredentials: true,
+    isBusy: false,
+    lastError: null as string | null,
+  },
+  cachedMails: [] as MailSummary[],
+  fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
+  sendMail: vi.fn<(opts: unknown) => Promise<void>>(async () => {}),
+  login: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  disconnect: vi.fn<(...args: unknown[]) => void>(),
+  deleteArticle: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => false,
+    getPlatform: () => 'web',
+  },
+  registerPlugin: () => ({}),
+  SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  SystemBars: { setStyle: vi.fn(async () => {}) },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
+vi.mock('../hooks/useBbsSession', () => ({
+  useBbsSession: () => mocks.bbsSnapshot,
+}));
+
+vi.mock('../bbs/session', () => ({
+  pttBbsSession: {
+    getSnapshot: () => mocks.bbsSnapshot,
+    getLastUsername: () => 'myuser',
+    getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: Date.now() }),
+    getCachedMailDetail: () => null,
+    fetchMailList: () => mocks.fetchMailList(),
+    fetchOlderMails: vi.fn(async () => []),
+    fetchMailDetail: vi.fn(),
+    sendMail: (opts: unknown) => mocks.sendMail(opts),
+    deleteMail: vi.fn(async () => {}),
+    login: (...args: unknown[]) => mocks.login(...args),
+    disconnect: (...args: unknown[]) => mocks.disconnect(...args),
+    deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
+    postArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
+    replyArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
+    pushArticle: vi.fn(async () => 1),
+    tryAutoLogin: vi.fn(async () => false),
+    handleAppResume: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock('../lib/hotThumbnailHydrator', () => ({
+  getThumbCacheKey: (board: string, id: string) => `${board.toLowerCase()}:${id}`,
+  hydrateHotThumbnails: () => () => {},
+}));
+
+vi.mock('../native/pttNative', async () => {
+  const actual = await vi.importActual<typeof import('../native/pttNative')>('../native/pttNative');
+  return {
+    ...actual,
+    isNativeApp: () => false,
+    shareArticleNative: vi.fn(async () => 'copied'),
+    openExternalUrl: vi.fn(async () => {}),
+  };
+});
+
+import { AppStoreProvider, useAppStore } from '../store/useAppStore';
+import { ArticleList } from './Articles/ArticleList';
+import { BoardsPanel } from './Boards/BoardsPanel';
+import { ArticleReader } from './Reader/ArticleReader';
+import { ImageLightbox } from './Reader/MediaWidgets';
+import { LoginModal } from './Terminal/LoginModal';
+import { MailPanel } from './Mail/MailPanel';
+import { PostComposerModal } from './Composer/PostComposerModal';
+import { SettingsPanel } from './Settings/SettingsPanel';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function makeTouchEvent(type: string, x: number, y: number): Event {
+  const evt = new Event(type, { bubbles: true, cancelable: true });
+  const touchList = [{ clientX: x, clientY: y }];
+  Object.defineProperty(evt, 'touches', { value: type === 'touchend' ? [] : touchList });
+  Object.defineProperty(evt, 'changedTouches', { value: touchList });
+  return evt;
+}
+
+function swipeDown(el: Element, distance = 120, durationMs = 60, startY = 120) {
+  act(() => {
+    el.dispatchEvent(makeTouchEvent('touchstart', 180, startY));
+    vi.advanceTimersByTime(durationMs);
+    el.dispatchEvent(makeTouchEvent('touchmove', 180, startY + distance));
+    el.dispatchEvent(makeTouchEvent('touchend', 180, startY + distance));
+  });
+  act(() => {
+    vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS + 20);
+  });
+}
+
+function setNativeInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function renderWithStore(ui: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  act(() => {
+    root.render(<AppStoreProvider>{ui}</AppStoreProvider>);
+  });
+  return {
+    container,
+    rerender(nextUi: React.ReactElement) {
+      act(() => {
+        root.render(<AppStoreProvider>{nextUi}</AppStoreProvider>);
+      });
+    },
+    unmount() {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+function makeHotArticle(overrides: Partial<HotArticleItem> = {}): HotArticleItem {
+  return {
+    id: 'M.1798265140.A.C62',
+    board: 'NBA',
+    title: '[Live] 熱門測試文章',
+    category: 'Live',
+    cleanTitle: '熱門測試文章',
+    isReply: false,
+    author: 'tester',
+    date: '12/27',
+    pushRaw: '爆',
+    pushScore: 100,
+    url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+    aid: '#1abcdefg',
+    isPinned: false,
+    isDeleted: false,
+    hotScore: 120,
+    ageHours: 2,
+    createdAt: Math.floor(Date.now() / 1000) - 7200,
+    ...overrides,
+  };
+}
+
+function makeDetail(overrides: Partial<ArticleDetail> = {}): ArticleDetail {
+  return {
+    id: 'M.1419434423.A.DF0',
+    board: 'NBA',
+    aid: '#1Kcjcttm',
+    author: 'authorOne (作者暱稱)',
+    authorId: 'authorOne',
+    title: '[討論] 範例文章標題',
+    category: '討論',
+    cleanTitle: '範例文章標題',
+    date: 'Sun Dec 27 09:00:00 2026',
+    url: 'https://www.ptt.cc/bbs/NBA/M.1419434423.A.DF0.html',
+    lines: [{ segments: [{ type: 'text', text: '內文測試' }] }],
+    pushes: [
+      {
+        floor: 1,
+        tag: '推',
+        userId: 'commenterA',
+        content: '推一個好文',
+        segments: [{ type: 'text', text: '推一個好文' }],
+        ipDatetime: '1.2.3.4 12/27 10:00',
+        isOp: false,
+        media: [],
+      },
+      {
+        floor: 2,
+        tag: '推',
+        userId: 'myuser',
+        content: '自己推一下',
+        segments: [{ type: 'text', text: '自己推一下' }],
+        ipDatetime: '1.2.3.5 12/27 10:05',
+        isOp: false,
+        media: [],
+      },
+    ],
+    media: [],
+    stats: { total: 2, push: 2, boo: 0, arrow: 0, score: 2 },
+    ...overrides,
+  };
+}
+
+describe('Bottom sheets, modals & UI audit regression tests', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T12:00:00.000Z'));
+    clearAllBackHandlers();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: createMemoryStorage(),
+    });
+    mocks.bbsSnapshot = {
+      status: 'logged_in',
+      statusMessage: '已登入',
+      username: 'myuser',
+      isAuthenticated: true,
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+    };
+    mocks.cachedMails = [
+      {
+        index: 1,
+        date: '12/27',
+        author: 'friend1',
+        title: '測試站內信',
+        isUnread: false,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    mocks.fetchMailList.mockReset();
+    mocks.fetchMailList.mockResolvedValue(mocks.cachedMails);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearAllBackHandlers();
+    document.body.innerHTML = '';
+  });
+
+  it('BoardFilterSheet supports handle swipe-down, scrollTop===0 body pull-down, scroll protection, search filter, and Escape/Back', () => {
+    const articles: ArticleSummary[] = [
+      makeHotArticle({ id: 'M.1.A.001', board: 'Gossiping', title: '[問卦] 八卦熱文' }),
+      makeHotArticle({ id: 'M.1.A.002', board: 'NBA', title: '[Live] NBA 熱文' }),
+      makeHotArticle({ id: 'M.1.A.003', board: 'Stock', title: '[新聞] 股板熱文' }),
+    ];
+
+    const { container, unmount } = renderWithStore(
+      <ArticleList
+        board={HOT_ARTICLES_BOARD}
+        isHotFeed
+        hotMode="all"
+        articles={articles}
+        pinnedArticles={[]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+      />,
+    );
+
+    const openPicker = () => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('依看板'),
+      )!;
+      expect(btn).toBeTruthy();
+      act(() => btn.click());
+      const dialog = container.querySelector('[role="dialog"][aria-label="依看板篩選"]') as HTMLElement;
+      expect(dialog).not.toBeNull();
+      return dialog;
+    };
+
+    // 1. Swipe down on grabber handle dismisses BoardFilterSheet smoothly
+    let dialog = openPicker();
+    const grabber = dialog.querySelector('[data-sheet-grabber="true"]')!;
+    expect(grabber).toBeTruthy();
+    swipeDown(grabber, 120);
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+
+    // 2. Inside scrollable board list: when scrollTop > 0 do NOT dismiss; when scrollTop === 0 dismiss!
+    dialog = openPicker();
+    const scroller = dialog.querySelector('.overflow-y-auto') as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 80 });
+    swipeDown(scroller, 140);
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).not.toBeNull();
+
+    scroller.scrollTop = 0;
+    swipeDown(scroller, 120);
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+
+    // 3. Search & select board filters list and closes sheet
+    dialog = openPicker();
+    const searchInput = dialog.querySelector('input[aria-label="篩選看板"]') as HTMLInputElement;
+    act(() => setNativeInputValue(searchInput, 'stock'));
+    const stockBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Stock'),
+    )!;
+    expect(stockBtn).toBeTruthy();
+    act(() => stockBtn.click());
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+    expect(container.textContent).toContain('股板熱文');
+    expect(container.textContent).not.toContain('八卦熱文');
+
+    // 4. Android Back dismisses BoardFilterSheet cleanly
+    openPicker();
+    act(() => {
+      expect(dispatchBackButton()).toBe(true);
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="依看板篩選"]')).toBeNull();
+
+    unmount();
+  });
+
+  it('ArticleActionSheet dismisses via swipe-down on grabber handle', () => {
+    const art = makeHotArticle({ id: 'M.1419434423.A.DF0', board: 'Test', title: '[測試] 下滑測試' });
+    const { container, unmount } = renderWithStore(
+      <ArticleList
+        board="Test"
+        articles={[art]}
+        pinnedArticles={[]}
+        selectedArticleKey={null}
+        loading={false}
+        loadingMore={false}
+        error={null}
+        requiresOver18={false}
+        activeQuery=""
+        hasMore={false}
+        onSelectArticle={() => {}}
+        onRefresh={() => {}}
+        onLoadMore={() => {}}
+        onSearch={() => {}}
+        onConfirmOver18={() => {}}
+      />,
+    );
+
+    const row = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('下滑測試'),
+    )!;
+    act(() => {
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const dialog = container.querySelector('[role="dialog"][aria-label="文章快捷選單"]')!;
+    expect(dialog).not.toBeNull();
+
+    const grabber = dialog.querySelector('[data-sheet-grabber="true"]')!;
+    swipeDown(grabber, 120);
+    expect(container.querySelector('[role="dialog"][aria-label="文章快捷選單"]')).toBeNull();
+
+    unmount();
+  });
+
+  it('BoardsPanel supports BoardActionSheet swipe-down, bookmark search filtering, and 2-step clear-history confirmation', () => {
+    function SeededBoardsPanel() {
+      const { toggleBookmark, recordArticleVisit } = useAppStore();
+      const seededRef = React.useRef(false);
+      React.useEffect(() => {
+        if (seededRef.current) return;
+        seededRef.current = true;
+        toggleBookmark({ id: 'M.1.A.001', board: 'NBA', title: '金塊逆轉勝', author: 'a1', date: '12/27' });
+        toggleBookmark({ id: 'M.1.A.002', board: 'Stock', title: '台積電法說', author: 'a2', date: '12/27' });
+        recordArticleVisit({ id: 'M.1.A.003', board: 'Tech_Job', title: '面試心得分享', author: 'a3', date: '12/27' });
+      }, [toggleBookmark, recordArticleVisit]);
+      return (
+        <BoardsPanel
+          hotBoards={[]}
+          loadingHot={false}
+          hotError={null}
+          selectedBoard="Gossiping"
+          onSelectBoard={() => {}}
+          onSelectBookmark={() => {}}
+          onRefreshHot={() => {}}
+        />
+      );
+    }
+
+    const { container, unmount } = renderWithStore(<SeededBoardsPanel />);
+
+    // 1. BoardActionSheet swipe-down & Escape
+    const favRow = container.querySelector('[data-favorite-board="NBA"]') as HTMLElement;
+    expect(favRow).toBeTruthy();
+    act(() => {
+      favRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const dialog = container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')!;
+    expect(dialog).not.toBeNull();
+    swipeDown(dialog.querySelector('[data-sheet-grabber="true"]')!, 110);
+    expect(container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')).toBeNull();
+
+    // 2. Bookmarks tab keeps search bar mounted and filters bookmarks cleanly
+    const bookmarksTab = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('收藏'),
+    )!;
+    act(() => bookmarksTab.click());
+    const searchInput = container.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(searchInput).not.toBeNull();
+    expect(container.textContent).toContain('金塊逆轉勝');
+    expect(container.textContent).toContain('台積電法說');
+    act(() => setNativeInputValue(searchInput, '台積電'));
+    expect(container.textContent).toContain('台積電法說');
+    expect(container.textContent).not.toContain('金塊逆轉勝');
+    act(() => setNativeInputValue(searchInput, ''));
+
+    // 3. History tab requires 2-step confirmation before wiping browsing history
+    const historyTab = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('紀錄'),
+    )!;
+    act(() => historyTab.click());
+    expect(container.textContent).toContain('面試心得分享');
+
+    const clearBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '清除紀錄',
+    )!;
+    act(() => clearBtn.click());
+    // Still visible until confirmed
+    expect(container.textContent).toContain('面試心得分享');
+    expect(container.textContent).toContain('確認清除？');
+
+    const confirmClearBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '確認清除？',
+    )!;
+    act(() => confirmClearBtn.click());
+    expect(container.textContent).toContain('尚無瀏覽紀錄');
+
+    unmount();
+  });
+
+  it('ArticleReader sheets swipe down, strip redundant title category, hide self-block, and guard empty authorId', () => {
+    const { container, rerender, unmount } = renderWithStore(
+      <ArticleReader
+        article={makeDetail()}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+
+    // Stripped redundant [討論] in <h1> beneath the category badge
+    const h1 = container.querySelector('h1')!;
+    expect(h1.textContent?.trim()).toBe('範例文章標題');
+
+    // 1. PushUserSheet for other user shows block option & dismisses on swipe-down
+    const otherPushBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'commenterA',
+    )!;
+    act(() => otherPushBtn.click());
+    const pushDialog = container.querySelector('[role="dialog"][aria-label="commenterA 操作選單"]')!;
+    expect(pushDialog).not.toBeNull();
+    expect(pushDialog.textContent).toContain('封鎖 commenterA');
+    swipeDown(pushDialog.querySelector('[data-sheet-grabber="true"]')!, 115);
+    expect(container.querySelector('[role="dialog"][aria-label="commenterA 操作選單"]')).toBeNull();
+
+    // 2. PushUserSheet for own username hides self-block option!
+    const selfPushBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'myuser',
+    )!;
+    act(() => selfPushBtn.click());
+    const selfPushDialog = container.querySelector('[role="dialog"][aria-label="myuser 操作選單"]')!;
+    expect(selfPushDialog).not.toBeNull();
+    expect(selfPushDialog.textContent).not.toContain('封鎖 myuser');
+    swipeDown(selfPushDialog.querySelector('[data-sheet-grabber="true"]')!, 115);
+
+    // 3. MoreMenu opens as swipe-dismissible bottom sheet
+    const moreBtn = container.querySelector('button[aria-label="更多功能"]') as HTMLButtonElement;
+    act(() => moreBtn.click());
+    const moreDialog = container.querySelector('[role="dialog"][aria-label="文章更多功能"]')!;
+    expect(moreDialog).not.toBeNull();
+    swipeDown(moreDialog.querySelector('[data-sheet-grabber="true"]')!, 115);
+    expect(container.querySelector('[role="dialog"][aria-label="文章更多功能"]')).toBeNull();
+
+    // 4. AuthorMenu opens & dismisses via swipe-down
+    const authorBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('authorOne'),
+    )!;
+    act(() => authorBtn.click());
+    const authorDialog = container.querySelector('[role="dialog"][aria-label="作者快捷選單"]')!;
+    expect(authorDialog).not.toBeNull();
+    swipeDown(authorDialog.querySelector('[data-sheet-grabber="true"]')!, 115);
+    expect(container.querySelector('[role="dialog"][aria-label="作者快捷選單"]')).toBeNull();
+
+    // 5. Author pill with empty authorId is disabled & never mounts a broken dialog
+    rerender(
+      <ArticleReader
+        article={makeDetail({ author: '匿名作者', authorId: '' })}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />,
+    );
+    const anonBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('匿名作者'),
+    ) as HTMLButtonElement;
+    expect(anonBtn.disabled).toBe(true);
+    act(() => anonBtn.click());
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    unmount();
+  });
+
+  it('ImageLightbox supports swipe-down/flick, horizontal swipe, zoom lock, backdrop tap, non-clipped thumb strip, and error fallback', () => {
+    const onClose = vi.fn();
+    const media: MediaItem[] = [
+      { id: '1', url: 'https://example.com/1.jpg', originalUrl: 'https://example.com/1.jpg', source: 'body' },
+      { id: '2', url: 'https://example.com/2.jpg', originalUrl: 'https://example.com/2.jpg', source: 'push', floor: 5, author: 'u1' },
+    ];
+
+    const { container, unmount } = renderWithStore(
+      <ImageLightbox media={media} initialIndex={0} onClose={onClose} />,
+    );
+
+    const stage = container.querySelector('[data-testid="lightbox-stage"]') as HTMLElement;
+    const thumbStrip = container.querySelector('[data-testid="lightbox-thumb-strip"]') as HTMLElement;
+    expect(container.textContent).toContain('1 / 2');
+    expect(thumbStrip.className).toContain('shrink-0');
+    expect(thumbStrip.firstElementChild?.className).toContain('w-max');
+
+    // Horizontal swipe left -> advances to photo 2
+    act(() => {
+      stage.dispatchEvent(makeTouchEvent('touchstart', 260, 300));
+      vi.advanceTimersByTime(60);
+      stage.dispatchEvent(makeTouchEvent('touchmove', 160, 305));
+      stage.dispatchEvent(makeTouchEvent('touchend', 160, 305));
+    });
+    expect(container.textContent).toContain('2 / 2');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Toolbar zoom button works right after swipe (never blocked by image-click guard)
+    const zoomBtn = container.querySelector('button[aria-label="放大圖片"]') as HTMLButtonElement;
+    act(() => zoomBtn.click());
+    expect(container.querySelector('button[aria-label="縮小圖片"]')).not.toBeNull();
+
+    // While zoomed -> swipe down MUST NOT dismiss!
+    swipeDown(stage, 140);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Zoom back out -> failed image displays fallback UI with 開啟原圖
+    act(() => {
+      (container.querySelector('button[aria-label="縮小圖片"]') as HTMLButtonElement).click();
+    });
+    const img = stage.querySelector('img')!;
+    act(() => {
+      img.dispatchEvent(new Event('error'));
+    });
+    expect(container.textContent).toContain('圖片無法載入');
+    expect(container.textContent).toContain('開啟原圖');
+
+    // Fast downward flick dismisses cleanly!
+    swipeDown(stage, 48, 50);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Stage backdrop click also closes when not zoomed
+    onClose.mockReset();
+    act(() => {
+      vi.advanceTimersByTime(400);
+      stage.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it('LoginModal supports swipe-down, password visibility toggle, busy lock, and capture-phase Escape isolation over PostComposerModal', () => {
+    const onCloseLogin = vi.fn();
+    const onCloseComposer = vi.fn();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      isAuthenticated: false,
+      isBusy: false,
+    };
+
+    const { container, rerender, unmount } = renderWithStore(
+      <>
+        <PostComposerModal
+          target={{ kind: 'post', board: 'Test' }}
+          onClose={onCloseComposer}
+          onOpenLogin={() => {}}
+          onPublished={() => {}}
+        />
+        <LoginModal open onClose={onCloseLogin} />
+      </>,
+    );
+
+    // Pressing Escape while LoginModal is stacked over PostComposerModal closes ONLY LoginModal!
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    expect(onCloseLogin).toHaveBeenCalledTimes(1);
+    expect(onCloseComposer).not.toHaveBeenCalled();
+
+    // Password toggle switches input type between password and text
+    const loginDialog = container.querySelector('[role="dialog"][aria-label="PTT 帳號"]') as HTMLElement;
+    const pwdInput = loginDialog.querySelector('input[placeholder="輸入密碼"]') as HTMLInputElement;
+    expect(pwdInput.type).toBe('password');
+    const toggleBtn = loginDialog.querySelector('button[aria-label="顯示密碼"]') as HTMLButtonElement;
+    act(() => toggleBtn.click());
+    expect(pwdInput.type).toBe('text');
+
+    // Swipe down dismisses LoginModal
+    onCloseLogin.mockReset();
+    swipeDown(loginDialog.querySelector('[data-sheet-grabber="true"]')!, 120);
+    expect(onCloseLogin).toHaveBeenCalledTimes(1);
+
+    // While busy connecting -> swipe & backdrop click do not close
+    onCloseLogin.mockReset();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'connecting',
+      isAuthenticated: false,
+      isBusy: true,
+    };
+    rerender(<LoginModal open onClose={onCloseLogin} />);
+    const busyDialog = container.querySelector('[role="dialog"][aria-label="PTT 帳號"]') as HTMLElement;
+    swipeDown(busyDialog.querySelector('[data-sheet-grabber="true"]')!, 140);
+    act(() => busyDialog.click());
+    expect(onCloseLogin).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('MailPanel compose sheet swipes down when empty, guards unsaved draft, and handles Escape on mobile (asModal=false)', () => {
+    const { container, unmount } = renderWithStore(
+      <MailPanel onOpenLogin={() => {}} />,
+    );
+
+    const openCompose = () => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('寫信'),
+      )!;
+      act(() => btn.click());
+      return container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    };
+
+    // 1. Empty compose sheet dismisses immediately on swipe-down
+    let dialog = openCompose();
+    swipeDown(dialog.querySelector('[data-sheet-grabber="true"]')!, 120);
+    expect(container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    // 2. Empty compose sheet dismisses on Escape even when asModal=false!
+    openCompose();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    // 3. Dirty compose sheet shows discard confirmation guard instead of silently closing
+    dialog = openCompose();
+    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => setNativeInputValue(textarea, '還沒寄出的站內信'));
+
+    swipeDown(dialog.querySelector('[data-sheet-grabber="true"]')!, 120);
+    expect(container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).not.toBeNull();
+    expect(dialog.textContent).toContain('尚有未寄出的信件內容，確定要放棄嗎？');
+
+    // Keep editing preserves draft
+    const keepBtn = Array.from(dialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '繼續編輯',
+    )!;
+    act(() => keepBtn.click());
+    expect((dialog.querySelector('textarea') as HTMLTextAreaElement).value).toBe('還沒寄出的站內信');
+
+    // Trigger again and confirm discard
+    swipeDown(dialog.querySelector('[data-sheet-grabber="true"]')!, 120);
+    const discardBtn = Array.from(dialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '放棄草稿',
+    )!;
+    act(() => discardBtn.click());
+    expect(container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    unmount();
+  });
+
+  it('PostComposerModal swipes down when empty, flushes draft synchronously & confirms on dirty grabber drag', () => {
+    const onClose = vi.fn();
+    const { container, unmount } = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+
+    const dialog = container.querySelector('[role="dialog"]')!;
+    const grabber = dialog.querySelector('[data-sheet-grabber="true"]')!;
+
+    // 1. Empty composer dismisses cleanly on grabber swipe
+    swipeDown(grabber, 120);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 2. Remount & type draft -> grabber swipe flushes draft synchronously & prompts confirmation!
+    unmount();
+    onClose.mockReset();
+
+    const second = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+
+    const dialog2 = second.container.querySelector('[role="dialog"]')!;
+    const bodyTa = dialog2.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => setNativeInputValue(bodyTa, '重要未發表文章'));
+
+    swipeDown(dialog2.querySelector('[data-sheet-grabber="true"]')!, 120);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog2.textContent).toContain('草稿已暫存於本機，確定離開撰文？');
+    expect(window.localStorage.getItem('minptt_draft_post_test')).toContain('重要未發表文章');
+
+    // Click 保留並離開 -> closes while keeping saved draft
+    const leaveBtn = Array.from(dialog2.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '保留並離開',
+    )!;
+    act(() => leaveBtn.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem('minptt_draft_post_test')).toContain('重要未發表文章');
+
+    second.unmount();
+  });
+
+  it('SettingsPanel desktop modal dismisses on backdrop click and disables blank blacklist submissions', () => {
+    const onClose = vi.fn();
+    const { container, unmount } = renderWithStore(
+      <SettingsPanel open asModal onClose={onClose} />,
+    );
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="個人化設定"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+
+    // Blacklist buttons disabled while inputs are blank
+    const blockIdBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('封鎖 ID'),
+    ) as HTMLButtonElement;
+    const blockKwBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('過濾詞'),
+    ) as HTMLButtonElement;
+    expect(blockIdBtn.disabled).toBe(true);
+    expect(blockKwBtn.disabled).toBe(true);
+
+    // Typing an ID enables submit & adds chip
+    const idInput = dialog.querySelector('input[placeholder="新增封鎖 PTT ID..."]') as HTMLInputElement;
+    act(() => setNativeInputValue(idInput, 'trollUser'));
+    expect(blockIdBtn.disabled).toBe(false);
+    act(() => {
+      idInput.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(dialog.textContent).toContain('trollUser');
+
+    // Clicking backdrop closes modal
+    act(() => dialog.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+});

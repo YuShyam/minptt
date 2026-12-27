@@ -164,7 +164,7 @@
   color: #be123c;
 }
 [data-theme="light"] :where(.text-amber-200, .text-amber-300, .text-amber-400):not([data-surface="dark"], [data-surface="dark"] *) {
-  color: #b45309;
+  color: #92400e;
 }
 [data-theme="light"] :where(.text-sky-200, .text-sky-300, .text-sky-400):not([data-surface="dark"], [data-surface="dark"] *) {
   color: #0369a1;
@@ -185,6 +185,12 @@
 }
 [data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15):not([data-surface="dark"], [data-surface="dark"] *) {
   background-color: #d1fae5;
+}
+[data-theme="light"] .bg-emerald-500\/\[0\.04\]:not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: rgba(4, 120, 87, 0.065);
+}
+[data-theme="light"] .bg-emerald-500\/\[0\.07\]:not([data-surface="dark"], [data-surface="dark"] *) {
+  background-color: rgba(4, 120, 87, 0.11);
 }
 [data-theme="light"] :where(.bg-sky-500\/20):not([data-surface="dark"], [data-surface="dark"] *) {
   background-color: #e0f2fe;
@@ -221,8 +227,11 @@
 [data-theme="light"] :where(.border-rose-500\/30, .border-rose-500\/40):not([data-surface="dark"], [data-surface="dark"] *) {
   border-color: #fda4af;
 }
-[data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/30, .border-emerald-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
+[data-theme="light"] :where(.border-emerald-500\/20, .border-emerald-500\/25, .border-emerald-500\/30, .border-emerald-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
   border-color: #6ee7b7;
+}
+[data-theme="light"] :where(.border-fuchsia-500\/25, .border-fuchsia-500\/35):not([data-surface="dark"], [data-surface="dark"] *) {
+  border-color: #f0abfc;
 }
 [data-theme="light"] .segment-active {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.05);
@@ -270,17 +279,20 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Safe area utilities for iOS/Android standalone PWA */
-.pt-safe {
+/* Safe area utilities for iOS/Android standalone PWA (@utility ensures Tailwind responsive overrides like sm:pb-4 / md:pb-0 always win cleanly) */
+@utility pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
-.pb-safe {
+@utility pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-.pb-safe-nav {
+@utility pb-safe-nav {
   padding-bottom: max(4px, env(safe-area-inset-bottom, 0px));
 }
-html[data-platform="ios"] .pb-safe-nav {
+@utility pb-sheet-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+html[data-platform="ios"] .pb-safe-nav:not(.pb-sheet-safe) {
   padding-bottom: max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
 }
 
@@ -540,11 +552,11 @@ html[data-platform="ios"] .pb-safe-nav {
 }
 
 .minptt-sheet-up {
-  animation: minptt-sheet-up 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: minptt-sheet-up 210ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .minptt-fade-in {
-  animation: minptt-fade-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: minptt-fade-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .minptt-indeterminate {

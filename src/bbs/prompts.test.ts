@@ -10,6 +10,7 @@ import {
   isFavoriteDeleteConfirmPrompt,
   isFavoritesScreen,
   isModRemovalFormScreen,
+  isMoveFavoritePrompt,
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
@@ -349,6 +350,44 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
     });
     expect(isFavoritesScreen(searchOverlay)).toBe(false);
+
+    // Move favorite position prompt ('M' -> row 22 '請輸入新次序:')
+    const movePrompt = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '●    1   Prob_Solve   研討 ◎計算數學版, 請勿亂入',
+      22: '請輸入新次序:',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isMoveFavoritePrompt(movePrompt)).toBe(true);
+    expect(isFavoritesScreen(movePrompt)).toBe(false);
+
+    const movePromptWithDigits = makeScreen({
+      ...Object.fromEntries(movePrompt.map((v, i) => [i, v])),
+      22: '請輸入新次序：12',
+    });
+    expect(isMoveFavoritePrompt(movePromptWithDigits)).toBe(true);
+    expect(isFavoritesScreen(movePromptWithDigits)).toBe(false);
+
+    // After blank Enter or out-of-range input, row 23 becomes error + pressanykey banner
+    const moveRangeError = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      22: '請輸入新次序:',
+      23: ' ◆ 輸入範圍有誤!                                               [按任意鍵繼續]',
+    });
+    expect(isMoveFavoritePrompt(moveRangeError)).toBe(false);
+    expect(isFavoritesScreen(moveRangeError)).toBe(false);
+
+    // Board row on row 22 whose description mentions '請輸入新次序:' must NEVER match move prompt
+    const boardRow22WithTrickyDesc = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      22: '     20 ˇ Test         嘰哩 ◎請輸入新次序: 測試說明              2 mod',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isMoveFavoritePrompt(boardRow22WithTrickyDesc)).toBe(false);
+    expect(isFavoritesScreen(boardRow22WithTrickyDesc)).toBe(true);
+    expect(isMoveFavoritePrompt(mainMenu)).toBe(false);
   });
 
   it('parses all real PTT Favorites markers, tight 7X hidden boards, folders, separators, and preserves order', () => {

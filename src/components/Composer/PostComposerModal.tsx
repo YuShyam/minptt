@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Download,
@@ -13,6 +13,7 @@ import {
 import { pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -67,6 +68,7 @@ export function PostComposerModal({
   const [quoteOriginal, setQuoteOriginal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmCloseDraft, setConfirmCloseDraft] = useState(false);
 
   const defaultReplyTitle = useMemo(() => {
     if (!target || target.kind !== 'reply') return '';
@@ -80,6 +82,7 @@ export function PostComposerModal({
     if (!target) return;
     setError(null);
     setSubmitting(false);
+    setConfirmCloseDraft(false);
     try {
       const raw = window.localStorage.getItem(getDraftKey(target));
       if (raw) {
@@ -105,43 +108,84 @@ export function PostComposerModal({
     setQuoteOriginal(false);
   }, [target, defaultReplyTitle]);
 
+  const hasDraftContent = Boolean(
+    target &&
+      (body.trim().length > 0 ||
+        (target.kind === 'post' && title.trim().length > 0) ||
+        (target.kind === 'reply' && title.trim() !== defaultReplyTitle.trim())),
+  );
+
+  const flushDraftRef = useRef<() => void>(() => {});
+  const flushDraftSync = useCallback(() => {
+    if (!target) return;
+    const key = getDraftKey(target);
+    try {
+      if (hasDraftContent) {
+        const payload: DraftPayload = { category, title, body, quoteOriginal };
+        window.localStorage.setItem(key, JSON.stringify(payload));
+      } else {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [target, hasDraftContent, category, title, body, quoteOriginal]);
+  flushDraftRef.current = flushDraftSync;
+
   // Persist draft automatically while typing
   useEffect(() => {
     if (!target) return;
-    const key = getDraftKey(target);
-    const hasContent =
-      body.trim().length > 0 ||
-      (target.kind === 'post' && title.trim().length > 0) ||
-      (target.kind === 'reply' && title.trim() !== defaultReplyTitle.trim());
-
-    const timer = setTimeout(() => {
-      try {
-        if (hasContent) {
-          const payload: DraftPayload = { category, title, body, quoteOriginal };
-          window.localStorage.setItem(key, JSON.stringify(payload));
-        } else {
-          window.localStorage.removeItem(key);
-        }
-      } catch {
-        // ignore storage quota errors
-      }
-    }, 300);
+    const timer = setTimeout(flushDraftSync, 300);
     return () => clearTimeout(timer);
-  }, [target, category, title, body, quoteOriginal, defaultReplyTitle]);
+  }, [target, flushDraftSync]);
+
+  // Ensure any recent typing within 300ms is flushed synchronously if composer unmounts unexpectedly
+  useEffect(() => {
+    return () => {
+      flushDraftRef.current();
+    };
+  }, []);
+
+  const handleCloseKeepingDraft = useCallback(() => {
+    flushDraftSync();
+    setConfirmCloseDraft(false);
+    onClose();
+  }, [flushDraftSync, onClose]);
+
+  const sheetSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(target) && !submitting,
+    onClose: handleCloseKeepingDraft,
+    handleOnly: hasDraftContent,
+    canDismiss: () => {
+      if (hasDraftContent) {
+        flushDraftSync();
+        setConfirmCloseDraft(true);
+        return false;
+      }
+      return true;
+    },
+  });
 
   // Android Back & Escape close
   useBackHandler(Boolean(target), () => {
-    if (!submitting) onClose();
+    if (submitting) return;
+    if (confirmCloseDraft) {
+      setConfirmCloseDraft(false);
+    } else {
+      handleCloseKeepingDraft();
+    }
   });
 
   useEffect(() => {
     if (!target) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) onClose();
+      if (e.key !== 'Escape' || submitting) return;
+      if (confirmCloseDraft) setConfirmCloseDraft(false);
+      else handleCloseKeepingDraft();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [target, submitting, onClose]);
+  }, [target, submitting, confirmCloseDraft, handleCloseKeepingDraft]);
 
   if (!target) return null;
 
@@ -237,24 +281,53 @@ export function PostComposerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-xs sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+      role="dialog"
+      aria-modal="true"
+      aria-label={isReply ? `回覆文章 · ${target.board}` : `發表文章 · ${target.board}`}
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      onClick={() => {
+        if (submitting) return;
+        if (hasDraftContent) {
+          flushDraftSync();
+          setConfirmCloseDraft(true);
+        } else {
+          handleCloseKeepingDraft();
+        }
       }}
     >
+      <div
+        aria-hidden="true"
+        style={sheetSwipe.backdropStyle}
+        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/70 backdrop-blur-xs"
+      />
       <form
+        ref={sheetSwipe.sheetRef}
+        style={sheetSwipe.sheetStyle}
+        onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="flex h-full w-full flex-col bg-[var(--bg-surface)] sm:h-[85vh] sm:max-h-[720px] sm:max-w-xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-[var(--border-strong)] sm:shadow-2xl"
+        className="minptt-sheet-up relative z-10 flex h-full w-full flex-col bg-[var(--bg-surface)] sm:h-[85dvh] sm:max-h-[720px] sm:max-w-xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-[var(--border-strong)] sm:shadow-2xl"
       >
+        {/* Mobile Swipe-Down Grabber */}
+        <div
+          {...sheetSwipe.handleProps}
+          data-sheet-grabber="true"
+          className="pt-safe flex w-full shrink-0 cursor-grab items-center justify-center py-2.5 touch-none active:cursor-grabbing sm:hidden"
+        >
+          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+        </div>
+
         {/* Top Bar */}
-        <div className="pt-safe flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div
+          {...sheetSwipe.handleProps}
+          className="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 pt-0.5 pb-2.5 select-none active:cursor-grabbing sm:py-2.5"
+        >
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               disabled={submitting}
-              onClick={onClose}
+              onClick={handleCloseKeepingDraft}
               aria-label="關閉撰文視窗"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               <X className="h-4.5 w-4.5" />
             </button>
@@ -284,7 +357,7 @@ export function PostComposerModal({
                 onClick={handleClearDraft}
                 title="清除草稿"
                 aria-label="清除草稿"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/10 hover:text-rose-400"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -294,7 +367,7 @@ export function PostComposerModal({
               disabled={
                 demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong
               }
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-40"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-55"
             >
               {submitting ? (
                 <>
@@ -311,8 +384,45 @@ export function PostComposerModal({
           </div>
         </div>
 
+        {/* Unsaved Draft Close Confirmation Guard */}
+        {confirmCloseDraft && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">
+            <span className="font-medium">草稿已暫存於本機，確定離開撰文？</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setConfirmCloseDraft(false)}
+                className="min-h-[2.125rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                繼續編輯
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleClearDraft();
+                  setConfirmCloseDraft(false);
+                  onClose();
+                }}
+                className="min-h-[2.125rem] rounded-lg bg-rose-500/18 px-2.5 py-1 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/25"
+              >
+                捨棄草稿
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseKeepingDraft}
+                className="min-h-[2.125rem] rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95"
+              >
+                保留並離開
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Body Area */}
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
+        <div
+          ref={sheetSwipe.scrollRef}
+          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3.5"
+        >
           {demoMode && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
               <span>{DEMO_READONLY_NOTICE}</span>
@@ -334,7 +444,7 @@ export function PostComposerModal({
               <button
                 type="button"
                 onClick={onOpenLogin}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[0.75rem] font-bold text-[var(--accent-fg)]"
+                className="inline-flex min-h-[2.125rem] shrink-0 items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 text-[0.75rem] font-bold text-[var(--accent-fg)] transition active:scale-95"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 登入
@@ -358,7 +468,7 @@ export function PostComposerModal({
                     key={cat}
                     type="button"
                     onClick={() => setCategory((cur) => (cur === cat ? '' : cat))}
-                    className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+                    className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
                       category === cat
                         ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)]'
                         : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -401,7 +511,10 @@ export function PostComposerModal({
 
           {/* Reply Quote Toggle */}
           {isReply && (
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-2">
+            <div
+              onClick={() => setQuoteOriginal((v) => !v)}
+              className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-2.5 transition active:bg-[var(--bg-hover)]"
+            >
               <span className="text-xs text-[var(--text-secondary)]">
                 送出時自動附加原文引文
               </span>
@@ -409,7 +522,11 @@ export function PostComposerModal({
                 type="button"
                 role="switch"
                 aria-checked={quoteOriginal}
-                onClick={() => setQuoteOriginal((v) => !v)}
+                aria-label="送出時自動附加原文引文"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setQuoteOriginal((v) => !v);
+                }}
                 className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${
                   quoteOriginal ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
                 }`}

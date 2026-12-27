@@ -41,6 +41,7 @@ import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -102,6 +103,10 @@ function BoardFilterSheet({
 }: BoardFilterSheetProps) {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const sheetSwipe = useSheetSwipeDismiss({
+    enabled: open,
+    onClose,
+  });
 
   useEffect(() => {
     if (!open) {
@@ -162,17 +167,33 @@ function BoardFilterSheet({
       role="dialog"
       aria-modal="true"
       aria-label="依看板篩選"
-      className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs md:items-center md:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-4"
       onClick={onClose}
     >
       <div
+        aria-hidden="true"
+        style={sheetSwipe.backdropStyle}
+        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+      />
+      <div
+        ref={sheetSwipe.sheetRef}
+        style={sheetSwipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-safe-nav flex max-h-[82dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl md:max-h-[75dvh] md:rounded-2xl md:border"
+        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[84dvh] w-full max-w-lg flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl md:max-h-[75dvh] md:rounded-2xl md:border md:pb-0"
       >
-        <div className="mx-auto mt-2.5 mb-1 h-1 w-10 shrink-0 rounded-full bg-[var(--border-strong)] md:hidden" />
+        <div
+          {...sheetSwipe.handleProps}
+          data-sheet-grabber="true"
+          className="flex w-full shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing md:hidden"
+        >
+          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+        </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 pt-2 pb-2.5">
+        <div
+          {...sheetSwipe.handleProps}
+          className="flex cursor-grab items-center justify-between gap-2 px-4 pt-0.5 pb-2.5 select-none active:cursor-grabbing md:pt-3.5"
+        >
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-[var(--text-primary)]">依看板篩選</h2>
             <p className="text-[0.75rem] text-[var(--text-muted)]">
@@ -183,7 +204,7 @@ function BoardFilterSheet({
             type="button"
             onClick={onClose}
             aria-label="關閉看板篩選"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -235,12 +256,15 @@ function BoardFilterSheet({
         </div>
 
         {/* Grouped Board Grid */}
-        <div className="flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-4 py-3">
+        <div
+          ref={sheetSwipe.scrollRef}
+          className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3"
+        >
           {(filteredFavorites.length > 0 || filteredInactiveFavs.length > 0) && (
             <section>
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
-                  <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                  <Star className="h-3.5 w-3.5 fill-current text-amber-400" />
                   <span>我的最愛看板</span>
                 </h3>
                 <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
@@ -658,7 +682,7 @@ const ArticleRow = React.memo(function ArticleRow({
             {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
           </span>
           {art.aid && !thumbUrl && (
-            <span className="font-mono-num ml-auto hidden opacity-60 group-hover:inline sm:inline">
+            <span className="font-mono-num ml-auto hidden text-[var(--text-muted)] group-hover:inline sm:inline">
               {art.aid}
             </span>
           )}
@@ -922,6 +946,11 @@ export function ArticleList({
     setConfirmDelete(false);
     setDeleteError(null);
   }, [deletingArticle]);
+
+  const articleActionSwipe = useSheetSwipeDismiss({
+    enabled: Boolean(actionSheetArticle) && !deletingArticle,
+    onClose: closeActionSheet,
+  });
 
   const handleThumbError = useCallback((thumbKey: string) => {
     setBrokenThumbs((prev) => (prev[thumbKey] ? prev : { ...prev, [thumbKey]: true }));
@@ -1469,7 +1498,7 @@ export function ArticleList({
                     key={w.id}
                     type="button"
                     onClick={() => setHotTimeWindow(w.id)}
-                    className={`rounded-lg px-2 py-1 transition ${
+                    className={`min-h-[2rem] min-w-[2.25rem] rounded-lg px-2.5 py-1.5 transition ${
                       hotTimeWindow === w.id
                         ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -1554,7 +1583,7 @@ export function ArticleList({
                   setSelectedHotBoard('__all__');
                   onHotModeChange?.('favorites');
                 }}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 transition active:scale-95 ${
+                className={`inline-flex min-h-[2.125rem] shrink-0 items-center gap-1 rounded-full px-3 py-1.5 transition active:scale-95 ${
                   effectiveHotMode === 'favorites' && selectedHotBoard === '__all__'
                     ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
                     : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1569,7 +1598,7 @@ export function ArticleList({
                 />
                 <span>我的最愛</span>
                 {favoriteTimeFilteredCount > 0 && (
-                  <span className="font-mono-num text-[0.6875rem] opacity-85">
+                  <span className="font-mono-num text-[0.6875rem]">
                     ({favoriteTimeFilteredCount})
                   </span>
                 )}
@@ -1583,7 +1612,7 @@ export function ArticleList({
                 setSelectedHotBoard('__all__');
                 onHotModeChange?.('all');
               }}
-              className={`shrink-0 rounded-full px-2.5 py-1 transition active:scale-95 ${
+              className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 transition active:scale-95 ${
                 effectiveHotMode === 'all' && selectedHotBoard === '__all__'
                   ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
                   : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1601,16 +1630,16 @@ export function ArticleList({
 
             {selectedHotBoard !== '__all__' ? (
               <>
-                <div className="inline-flex shrink-0 items-center overflow-hidden rounded-full bg-[var(--text-primary)] text-[var(--bg-app)] shadow-xs">
+                <div className="inline-flex min-h-[2.125rem] shrink-0 items-center overflow-hidden rounded-full bg-[var(--text-primary)] text-[var(--bg-app)] shadow-xs">
                   <button
                     type="button"
                     onClick={() => setBoardPickerOpen(true)}
                     title="切換看板"
-                    className="inline-flex items-center gap-1 py-1 pr-1.5 pl-2.5 font-semibold transition hover:opacity-85"
+                    className="inline-flex min-h-[2.125rem] items-center gap-1 py-1.5 pr-1.5 pl-3 font-semibold transition hover:opacity-85"
                   >
                     <span>{selectedHotBoard}</span>
                     {selectedHotBoardCount > 0 && (
-                      <span className="font-mono-num text-[0.6875rem] opacity-75">
+                      <span className="font-mono-num text-[0.6875rem]">
                         {selectedHotBoardCount}
                       </span>
                     )}
@@ -1620,7 +1649,7 @@ export function ArticleList({
                     onClick={() => setSelectedHotBoard('__all__')}
                     aria-label={`清除 ${selectedHotBoard} 看板篩選`}
                     title="清除看板篩選"
-                    className="flex items-center justify-center py-1 pr-2 pl-1 transition hover:opacity-75"
+                    className="flex min-h-[2.125rem] min-w-[1.875rem] items-center justify-center py-1.5 pr-2.5 pl-1 transition hover:opacity-75"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1632,10 +1661,10 @@ export function ArticleList({
                     onClick={() => setBoardPickerOpen(true)}
                     aria-haspopup="dialog"
                     aria-expanded={boardPickerOpen}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    className="inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   >
                     <span>依看板</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   </button>
                 )}
               </>
@@ -1647,13 +1676,13 @@ export function ArticleList({
                     onClick={() => setBoardPickerOpen(true)}
                     aria-haspopup="dialog"
                     aria-expanded={boardPickerOpen}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    className="inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   >
                     <span>依看板</span>
-                    <span className="font-mono-num text-[0.6875rem] opacity-80">
+                    <span className="font-mono-num text-[0.6875rem]">
                       ({totalHotBoardCount})
                     </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   </button>
                 )}
 
@@ -1663,7 +1692,7 @@ export function ArticleList({
                     type="button"
                     data-quick-hot-board={b.name}
                     onClick={() => setSelectedHotBoard(b.name)}
-                    className="shrink-0 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                    className="inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full bg-[var(--bg-elevated)] px-3 py-1.5 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
                   >
                     {b.name}
                   </button>
@@ -1745,7 +1774,7 @@ export function ArticleList({
                         onSearch(preset.q);
                       }
                     }}
-                    className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                    className="min-h-[2rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                   >
                     {preset.label}
                   </button>
@@ -1764,7 +1793,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={() => setSelectedCategory('__all__')}
-              className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+              className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
                 selectedCategory === '__all__'
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1775,7 +1804,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={() => setSelectedCategory('__boom__')}
-              className={`flex shrink-0 items-center gap-0.5 rounded-full px-2.5 py-1 font-medium transition ${
+              className={`inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full px-3 py-1.5 font-medium transition ${
                 selectedCategory === '__boom__'
                   ? 'bg-rose-500 text-white'
                   : 'bg-[var(--bg-elevated)] text-rose-400 hover:bg-rose-500/15'
@@ -1787,7 +1816,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={() => setSelectedCategory('__hot30__')}
-              className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+              className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
                 selectedCategory === '__hot30__'
                   ? 'bg-amber-500 text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-amber-400 hover:bg-amber-500/15'
@@ -1800,7 +1829,7 @@ export function ArticleList({
                 key={cat}
                 type="button"
                 onClick={() => setSelectedCategory(cat === selectedCategory ? '__all__' : cat)}
-                className={`shrink-0 rounded-full px-2.5 py-1 font-medium transition ${
+                className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
                   selectedCategory === cat
                     ? 'bg-[var(--text-primary)] text-[var(--bg-app)]'
                     : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1830,7 +1859,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={onApplyPendingHotUpdate}
-              className="minptt-fade-in pointer-events-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] shadow-lg transition active:scale-95 hover:brightness-110"
+              className="minptt-fade-in pointer-events-auto inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-bold text-[var(--accent-fg)] shadow-lg transition active:scale-95 hover:brightness-110"
             >
               <ArrowUp className="h-3.5 w-3.5 shrink-0" />
               <span>有最新熱門文章 · 點擊更新</span>
@@ -1902,7 +1931,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={onRefresh}
-              className="mt-2 rounded-lg bg-rose-500/20 px-3 py-1 font-medium text-rose-200 hover:bg-rose-500/30"
+              className="mt-2 min-h-[2.25rem] rounded-lg bg-rose-500/20 px-3.5 py-1.5 font-medium text-rose-200 hover:bg-rose-500/30"
             >
               重試
             </button>
@@ -1930,7 +1959,7 @@ export function ArticleList({
             <button
               type="button"
               onClick={() => setShowPinned((v) => !v)}
-              className="flex w-full items-center justify-between px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="flex min-h-[2.5rem] w-full items-center justify-between px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             >
               <span className="flex items-center gap-1.5">
                 <Pin className="h-3.5 w-3.5 text-amber-400" />
@@ -2183,16 +2212,32 @@ export function ArticleList({
             role="dialog"
             aria-modal="true"
             aria-label="文章快捷選單"
-            className="minptt-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
             onClick={closeActionSheet}
           >
             <div
+              aria-hidden="true"
+              style={articleActionSwipe.backdropStyle}
+              className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+            />
+            <div
+              ref={articleActionSwipe.sheetRef}
+              style={articleActionSwipe.sheetStyle}
               onClick={(e) => e.stopPropagation()}
-              className="minptt-sheet-up pb-safe w-full max-w-md rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-2.5 pb-4 shadow-2xl sm:rounded-2xl sm:border"
+              className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
             >
-              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)] sm:hidden" />
+              <div
+                {...articleActionSwipe.handleProps}
+                data-sheet-grabber="true"
+                className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+              >
+                <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+              </div>
 
-              <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+              <div
+                {...articleActionSwipe.handleProps}
+                className="flex shrink-0 cursor-grab items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 select-none active:cursor-grabbing"
+              >
                 <div className="min-w-0 flex-1">
                   <h2 className="line-clamp-2 text-sm font-bold leading-snug text-[var(--text-primary)]">
                     {art.title}
@@ -2208,7 +2253,7 @@ export function ArticleList({
                     )}
                     {art.date && <span className="font-mono-num shrink-0">{art.date}</span>}
                     {resolvedAid && (
-                      <span className="font-mono-num shrink-0 opacity-75">{resolvedAid}</span>
+                      <span className="font-mono-num shrink-0 text-[var(--text-muted)]">{resolvedAid}</span>
                     )}
                   </div>
                 </div>
@@ -2217,13 +2262,16 @@ export function ArticleList({
                   disabled={deletingArticle}
                   onClick={closeActionSheet}
                   aria-label="關閉文章選單"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="mt-2.5 space-y-1">
+              <div
+                ref={articleActionSwipe.scrollRef}
+                className="mt-2.5 flex-1 space-y-1 overflow-y-auto overscroll-contain pb-3 sm:pb-0"
+              >
                 {!art.id.startsWith('optimistic-') && (
                   <button
                     type="button"
@@ -2239,7 +2287,7 @@ export function ArticleList({
                       closeActionSheet();
                       notify('ok', bookmarked ? '已取消收藏' : '已收藏文章');
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <Bookmark
                       className={`h-4 w-4 shrink-0 ${
@@ -2258,7 +2306,7 @@ export function ArticleList({
                       closeActionSheet();
                       onSearch(`thread:${art.cleanTitle}`, isHotFeed ? art.board : undefined);
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                     {isHotFeed ? `在 ${art.board} 搜尋同標題討論串` : '搜尋同標題討論串'}
@@ -2273,7 +2321,7 @@ export function ArticleList({
                       closeActionSheet();
                       onSearch(`author:${authorClean}`, isHotFeed ? art.board : undefined);
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <User className="h-4 w-4 shrink-0 text-sky-400" />
                     {isHotFeed
@@ -2297,7 +2345,7 @@ export function ArticleList({
                         notify('ok', '已複製文章連結');
                       }
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
                   >
                     <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
                     分享／複製文章網址
@@ -2318,7 +2366,7 @@ export function ArticleList({
                       }
                       closeActionSheet();
                     }}
-                    className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
                   >
                     <Ban className="h-4 w-4 shrink-0" />
                     {authorBlocked
@@ -2336,7 +2384,7 @@ export function ArticleList({
                           setConfirmDelete(true);
                           setDeleteError(null);
                         }}
-                        className="flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                        className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
                       >
                         <Trash2 className="h-4 w-4 shrink-0" />
                         刪除文章
