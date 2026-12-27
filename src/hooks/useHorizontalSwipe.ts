@@ -1,0 +1,515 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+
+export const HORIZONTAL_SWIPE_EDGE_EXCLUSION_PX = 28;
+export const HORIZONTAL_SWIPE_LOCK_DX = 14;
+export const HORIZONTAL_SWIPE_DIRECTION_RATIO = 1.45;
+export const HORIZONTAL_SWIPE_VERTICAL_LOCK_DY = 10;
+export const HORIZONTAL_SWIPE_TRIGGER_DISTANCE = 56;
+export const HORIZONTAL_SWIPE_FLICK_DISTANCE = 30;
+export const HORIZONTAL_SWIPE_FLICK_VELOCITY = 0.35; // px/ms
+export const HORIZONTAL_SWIPE_DAMPING = 0.55;
+export const HORIZONTAL_SWIPE_BOUNDARY_DAMPING = 0.25;
+export const HORIZONTAL_SWIPE_MAX_OFFSET = 72;
+export const HORIZONTAL_SWIPE_BOUNDARY_MAX_OFFSET = 36;
+export const HORIZONTAL_SWIPE_SNAP_BACK_MS = 180;
+
+export type SwipeDirection = 'left' | 'right';
+export type TabSlideDirection = SwipeDirection | null;
+
+function resolveTargetElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
+function isInteractiveFormControl(target: EventTarget | null): boolean {
+  const el = resolveTargetElement(target);
+  if (!el) return false;
+  return Boolean(
+    el.closest('input, textarea, select, [contenteditable="true"], [data-no-swipe="true"], [data-no-gesture="true"]'),
+  );
+}
+
+function isInsideHorizontallyScrollableChild(
+  target: EventTarget | null,
+  container?: HTMLElement | null,
+): boolean {
+  let cur = resolveTargetElement(target);
+  while (cur && cur !== container && cur !== document.body && cur !== document.documentElement) {
+    if (cur.scrollWidth > cur.clientWidth + 2) {
+      const overflowX =
+        typeof window !== 'undefined' ? window.getComputedStyle(cur).overflowX : '';
+      if (
+        overflowX === 'auto' ||
+        overflowX === 'scroll' ||
+        overflowX === 'overlay' ||
+        cur.classList.contains('overflow-x-auto') ||
+        cur.classList.contains('overflow-x-scroll') ||
+        cur.classList.contains('ptt-board-mode')
+      ) {
+        return true;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/**
+ * Returns true if a touch target should opt out of horizontal tab swiping
+ * (form inputs, explicit opt-out attributes, or horizontally scrollable descendants).
+ */
+export function shouldIgnoreHorizontalSwipeTarget(
+  target: EventTarget | null,
+  container?: HTMLElement | null,
+): boolean {
+  return isInteractiveFormControl(target) || isInsideHorizontallyScrollableChild(target, container);
+}
+
+/**
+ * Decide whether a released horizontal swipe should switch tabs.
+ * Triggers on `|dx| >= 56px` OR fast flick (`|dx| >= 30px` with velocity `>= 0.35 px/ms`).
+ */
+export function shouldTriggerHorizontalSwipe(
+  dx: number,
+  durationMs: number,
+): SwipeDirection | null {
+  const absDx = Math.abs(dx);
+  const triggered =
+    absDx >= HORIZONTAL_SWIPE_TRIGGER_DISTANCE ||
+    (absDx >= HORIZONTAL_SWIPE_FLICK_DISTANCE &&
+      durationMs > 0 &&
+      absDx / durationMs >= HORIZONTAL_SWIPE_FLICK_VELOCITY);
+  if (!triggered) return null;
+  return dx < 0 ? 'left' : 'right';
+}
+
+/**
+ * Compute damped finger-follow offset in px for live mobile-first swipe feedback.
+ * Rubber-bands at 0.25x when dragging past the first/last tab boundary.
+ */
+export function computeHorizontalDragOffset(
+  dx: number,
+  canSwipeLeft: boolean,
+  canSwipeRight: boolean,
+): number {
+  if (dx === 0) return 0;
+  const isLeft = dx < 0;
+  const canSwipe = isLeft ? canSwipeLeft : canSwipeRight;
+  const absDx = Math.abs(dx);
+  const damped = canSwipe
+    ? Math.min(HORIZONTAL_SWIPE_MAX_OFFSET, absDx * HORIZONTAL_SWIPE_DAMPING)
+    : Math.min(HORIZONTAL_SWIPE_BOUNDARY_MAX_OFFSET, absDx * HORIZONTAL_SWIPE_BOUNDARY_DAMPING);
+  const rounded = Math.round(damped);
+  if (rounded === 0) return 0;
+  return isLeft ? -rounded : rounded;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export interface UseHorizontalSwipeOptions {
+  /** Scroll container / panel element to listen for touch swipes on */
+  target: HTMLElement | null;
+  /** Called on left-swipe release (finger right -> left: next tab) */
+  onSwipeLeft?: () => void;
+  /** Called on right-swipe release (finger left -> right: previous tab) */
+  onSwipeRight?: () => void;
+  /** Whether a next tab exists on the right; false applies 0.25x rubber-band & suppresses onSwipeLeft */
+  canSwipeLeft?: boolean;
+  /** Whether a previous tab exists on the left; false applies 0.25x rubber-band & suppresses onSwipeRight */
+  canSwipeRight?: boolean;
+  /** Enable/disable the gesture listener (default true) */
+  enabled?: boolean;
+  /** Left-edge back-gesture exclusion zone in px (default 28) */
+  edgeExclusionPx?: number;
+}
+
+export interface UseHorizontalSwipeResult {
+  /** Signed damped finger-follow offset in px (negative = left, positive = right; 0 at rest) */
+  dragOffset: number;
+  /** True while a horizontal swipe gesture is locked and actively tracking the finger */
+  isSwiping: boolean;
+  /** True briefly (~180ms) while smoothly snapping back after a cancelled or boundary swipe */
+  isSnappingBack: boolean;
+  /** Ready-to-spread style for the swipeable inner content wrapper */
+  swipeStyle: CSSProperties;
+}
+
+/**
+ * Mobile-first horizontal swipe gesture hook for segmented tab panels.
+ *
+ * Conflict-free by design:
+ * - Ignores right-swipes starting in the left-edge back zone (`startX <= 28px`)
+ * - Ignores touches inside `<input>` / `<textarea>` / `<select>` or horizontally scrollable children
+ * - Locks out on vertical intent (`|dy| >= 10px && |dy| > |dx|`) so vertical scroll & pull-to-refresh stay silky
+ * - Locks horizontal only when `|dx| >= 14px && |dx| > |dy| * 1.45`
+ * - Suppresses stray synthetic click on release after a locked horizontal drag
+ */
+export function useHorizontalSwipe(
+  options: UseHorizontalSwipeOptions,
+): UseHorizontalSwipeResult {
+  const {
+    target,
+    onSwipeLeft,
+    onSwipeRight,
+    canSwipeLeft = true,
+    canSwipeRight = true,
+    enabled = true,
+    edgeExclusionPx = HORIZONTAL_SWIPE_EDGE_EXCLUSION_PX,
+  } = options;
+
+  const [dragOffset, setDragOffset] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+  const [isSnappingBack, setIsSnappingBack] = useState(false);
+
+  const onSwipeLeftRef = useRef(onSwipeLeft);
+  onSwipeLeftRef.current = onSwipeLeft;
+  const onSwipeRightRef = useRef(onSwipeRight);
+  onSwipeRightRef.current = onSwipeRight;
+  const canSwipeLeftRef = useRef(canSwipeLeft);
+  canSwipeLeftRef.current = canSwipeLeft;
+  const canSwipeRightRef = useRef(canSwipeRight);
+  canSwipeRightRef.current = canSwipeRight;
+
+  useEffect(() => {
+    const el = target;
+    if (!enabled || !el) return;
+
+    let active = false;
+    let directionLock: 'undecided' | 'horizontal' | 'vertical' = 'undecided';
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let startedInLeftEdge = false;
+    let lastDx = 0;
+    let lastOffset = 0;
+    let startTarget: EventTarget | null = null;
+    let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
+    let clickGuardCleanup: (() => void) | null = null;
+
+    const clearSnapBackTimer = () => {
+      if (snapBackTimer !== null) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+      }
+    };
+
+    const disarmClickGuard = () => {
+      if (clickGuardCleanup) {
+        clickGuardCleanup();
+        clickGuardCleanup = null;
+      }
+    };
+
+    const armClickGuard = () => {
+      disarmClickGuard();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        el.removeEventListener('click', onCaptureClick, true);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (clickGuardCleanup === cleanup) {
+          clickGuardCleanup = null;
+        }
+      };
+
+      const onCaptureClick = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup();
+      };
+
+      el.addEventListener('click', onCaptureClick, true);
+      timer = setTimeout(cleanup, 350);
+      clickGuardCleanup = cleanup;
+    };
+
+    const startSnapBack = () => {
+      clearSnapBackTimer();
+      if (prefersReducedMotion()) {
+        setIsSnappingBack(false);
+        return;
+      }
+      setIsSnappingBack(true);
+      snapBackTimer = setTimeout(() => {
+        snapBackTimer = null;
+        setIsSnappingBack(false);
+      }, HORIZONTAL_SWIPE_SNAP_BACK_MS);
+    };
+
+    const resetGestureState = () => {
+      active = false;
+      directionLock = 'undecided';
+      startedInLeftEdge = false;
+      lastDx = 0;
+      lastOffset = 0;
+      startTarget = null;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      disarmClickGuard();
+      if (e.touches.length !== 1) {
+        if (active && directionLock === 'horizontal') {
+          const hadOffset = lastOffset !== 0;
+          resetGestureState();
+          setIsSwiping(false);
+          setDragOffset(0);
+          if (hadOffset) startSnapBack();
+        } else {
+          resetGestureState();
+        }
+        return;
+      }
+      if (isInteractiveFormControl(e.target)) {
+        resetGestureState();
+        return;
+      }
+      clearSnapBackTimer();
+      setIsSnappingBack(false);
+
+      const touch = e.touches[0];
+      active = true;
+      directionLock = 'undecided';
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = Date.now();
+      startedInLeftEdge = edgeExclusionPx > 0 && startX <= edgeExclusionPx;
+      lastDx = 0;
+      lastOffset = 0;
+      startTarget = e.target;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        const wasLocked = directionLock === 'horizontal';
+        const hadOffset = lastOffset !== 0;
+        resetGestureState();
+        if (wasLocked) {
+          setIsSwiping(false);
+          setDragOffset(0);
+          if (hadOffset) startSnapBack();
+        }
+        return;
+      }
+      if (directionLock === 'vertical') return;
+
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      const absDx = Math.abs(dx);
+      const absDy = Math.abs(dy);
+
+      if (directionLock === 'undecided') {
+        if (e.defaultPrevented) {
+          directionLock = 'vertical';
+          active = false;
+          return;
+        }
+        if (absDy >= HORIZONTAL_SWIPE_VERTICAL_LOCK_DY && absDy > absDx) {
+          directionLock = 'vertical';
+          active = false;
+          return;
+        }
+        if (
+          absDx >= HORIZONTAL_SWIPE_LOCK_DX &&
+          absDx > absDy * HORIZONTAL_SWIPE_DIRECTION_RATIO
+        ) {
+          if (startedInLeftEdge && dx > 0) {
+            directionLock = 'vertical';
+            active = false;
+            return;
+          }
+          if (isInsideHorizontallyScrollableChild(startTarget, el)) {
+            directionLock = 'vertical';
+            active = false;
+            return;
+          }
+          directionLock = 'horizontal';
+          setIsSwiping(true);
+        } else {
+          return;
+        }
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      const effectiveDx = startedInLeftEdge && dx > 0 ? 0 : dx;
+      lastDx = effectiveDx;
+
+      const canLeft = Boolean(onSwipeLeftRef.current) && canSwipeLeftRef.current;
+      const canRight = Boolean(onSwipeRightRef.current) && canSwipeRightRef.current;
+      const nextOffset = computeHorizontalDragOffset(effectiveDx, canLeft, canRight);
+      if (nextOffset !== lastOffset) {
+        lastOffset = nextOffset;
+        setDragOffset(nextOffset);
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (!active) return;
+      const wasLocked = directionLock === 'horizontal';
+      const finalDx = lastDx;
+      const finalOffset = lastOffset;
+      const wasLeftEdge = startedInLeftEdge;
+      const durationMs = Math.max(1, Date.now() - startTime);
+      resetGestureState();
+
+      if (!wasLocked) return;
+
+      armClickGuard();
+
+      const direction = shouldTriggerHorizontalSwipe(finalDx, durationMs);
+      const canLeft = Boolean(onSwipeLeftRef.current) && canSwipeLeftRef.current;
+      const canRight = Boolean(onSwipeRightRef.current) && canSwipeRightRef.current;
+      const willTriggerLeft = direction === 'left' && canLeft;
+      const willTriggerRight = direction === 'right' && canRight && !wasLeftEdge;
+      const triggered = willTriggerLeft || willTriggerRight;
+
+      setIsSwiping(false);
+      setDragOffset(0);
+
+      if (triggered) {
+        clearSnapBackTimer();
+        setIsSnappingBack(false);
+        if (willTriggerLeft) {
+          onSwipeLeftRef.current?.();
+        } else {
+          onSwipeRightRef.current?.();
+        }
+      } else if (finalOffset !== 0) {
+        startSnapBack();
+      }
+    };
+
+    const onTouchCancel = () => {
+      if (!active) return;
+      const wasLocked = directionLock === 'horizontal';
+      const hadOffset = lastOffset !== 0;
+      resetGestureState();
+      if (!wasLocked) return;
+      setIsSwiping(false);
+      setDragOffset(0);
+      if (hadOffset) {
+        startSnapBack();
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+      clearSnapBackTimer();
+      disarmClickGuard();
+      resetGestureState();
+      setIsSwiping(false);
+      setIsSnappingBack(false);
+      setDragOffset(0);
+    };
+  }, [target, enabled, edgeExclusionPx]);
+
+  const swipeStyle = useMemo<CSSProperties>(() => {
+    if (isSwiping && dragOffset !== 0) {
+      return {
+        transform: `translate3d(${dragOffset}px, 0, 0)`,
+        transition: 'none',
+        willChange: 'transform',
+      };
+    }
+    if (isSnappingBack) {
+      return {
+        transform: 'translate3d(0, 0, 0)',
+        transition: `transform ${HORIZONTAL_SWIPE_SNAP_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+        willChange: 'transform',
+      };
+    }
+    return {};
+  }, [isSwiping, isSnappingBack, dragOffset]);
+
+  return {
+    dragOffset,
+    isSwiping,
+    isSnappingBack,
+    swipeStyle,
+  };
+}
+
+export interface TabSlideAnimationResult {
+  direction: TabSlideDirection;
+  /** CSS class name: `'animate-tab-slide-left' | 'animate-tab-slide-right' | ''` */
+  className: string;
+  /** Monotonic key that increments on tab switches while enabled; pass as React `key` on the animated content wrapper */
+  slideKey: number;
+}
+
+/**
+ * Tracks directional slide-in animation state across segmented tab switches
+ * (triggered by either horizontal swipe or segmented control tap) without initial-mount flicker.
+ */
+export function useTabSlideAnimation(
+  activeIndex: number,
+  enabled = true,
+): TabSlideAnimationResult {
+  const [state, setState] = useState<{
+    prevIndex: number;
+    prevEnabled: boolean;
+    direction: TabSlideDirection;
+    slideKey: number;
+  }>({
+    prevIndex: activeIndex,
+    prevEnabled: enabled,
+    direction: null,
+    slideKey: 0,
+  });
+
+  if (!enabled) {
+    if (state.prevEnabled || state.direction !== null || state.prevIndex !== activeIndex) {
+      setState({
+        prevIndex: activeIndex,
+        prevEnabled: false,
+        direction: null,
+        slideKey: state.slideKey,
+      });
+    }
+  } else if (!state.prevEnabled) {
+    setState({
+      prevIndex: activeIndex,
+      prevEnabled: true,
+      direction: null,
+      slideKey: state.slideKey,
+    });
+  } else if (state.prevIndex !== activeIndex) {
+    setState({
+      prevIndex: activeIndex,
+      prevEnabled: true,
+      direction: activeIndex > state.prevIndex ? 'left' : 'right',
+      slideKey: state.slideKey + 1,
+    });
+  }
+
+  const className =
+    state.direction === 'left'
+      ? 'animate-tab-slide-left'
+      : state.direction === 'right'
+        ? 'animate-tab-slide-right'
+        : '';
+
+  return {
+    direction: state.direction,
+    className,
+    slideKey: state.slideKey,
+  };
+}

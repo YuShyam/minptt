@@ -20,9 +20,12 @@ import {
   findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
   getBottomPromptText,
+  isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
   isEditorScreen,
+  isFavoriteDeleteConfirmPrompt,
+  isFavoritesScreen,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isNewMultilineCommentScreen,
@@ -35,7 +38,11 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
+  parseFavoritesScreen,
+  type FavoriteScreenEntry,
+  type ParsedFavoritesScreen,
 } from './prompts';
 import { encodeUtf8Bytes, PttStreamDecoder } from './protocol';
 import { AnsiScreen } from './screen';
@@ -62,12 +69,15 @@ export interface PublishArticleResult {
 type Listener = (snapshot: BbsSnapshot) => void;
 
 const KEY_LEFT = '\x1b[D';
+const KEY_HOME = '\x1b[1~';
 const KEY_PAGE_UP = '\x1b[5~';
+const KEY_PAGE_DOWN = '\x1b[6~';
 const KEY_CTRL_C = '\x03';
 const KEY_CTRL_L = '\x0c';
 const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
 const KEY_CTRL_Y = '\x19';
+const MAX_FAVORITES_PAGES = 30;
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
@@ -93,8 +103,13 @@ export class PttBbsSession {
   private opLock = false;
   private opQueue: Promise<void> = Promise.resolve();
   private inFlightMailList: Promise<MailSummary[]> | null = null;
+  private inFlightFavorites: Promise<string[]> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private autoLoginPromise: Promise<boolean> | null = null;
+
+  // In-memory favorites cache (cleared on logout/disconnect/account switch)
+  private cachedFavorites: string[] | null = null;
+  private cachedFavoritesOwner: string | null = null;
 
   // In-memory mail cache so switching tabs or reopening a mail is 0ms instant
   private cachedMailList: MailSummary[] = [];
@@ -134,6 +149,23 @@ export class PttBbsSession {
     } catch {
       return '';
     }
+  }
+
+  getCachedFavorites(): string[] | null {
+    if (
+      !this.username ||
+      this.cachedFavoritesOwner !== this.username ||
+      this.cachedFavorites === null
+    ) {
+      return null;
+    }
+    return [...this.cachedFavorites];
+  }
+
+  private clearFavoritesCache(): void {
+    this.cachedFavorites = null;
+    this.cachedFavoritesOwner = null;
+    this.inFlightFavorites = null;
   }
 
   getCachedMailList(): { mails: MailSummary[]; updatedAt: number } {
@@ -513,6 +545,7 @@ export class PttBbsSession {
     this.username = null;
     this.opLock = false;
     this.clearMailCache();
+    this.clearFavoritesCache();
     if (clearSavedCredentials && isNativeApp()) {
       this.hasSavedCredentials = false;
       PttNative.clearCredentials().catch(() => {});
@@ -618,6 +651,12 @@ export class PttBbsSession {
       }
 
       this.sendRaw(`${password}\r`);
+      if (this.cachedFavoritesOwner && this.cachedFavoritesOwner !== cleanId) {
+        this.clearFavoritesCache();
+      }
+      if (this.cachedMailOwner && this.cachedMailOwner !== cleanId) {
+        this.clearMailCache();
+      }
       this.username = cleanId;
       await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate));
 
@@ -802,7 +841,11 @@ export class PttBbsSession {
         this.sendRaw(`${KEY_CTRL_X}a\r`);
       } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
         this.sendRaw(KEY_CTRL_C);
-      } else if (isDeleteConfirmPrompt(lines)) {
+      } else if (isAddFavoritePrompt(lines)) {
+        // pttbbs CompleteBoard ignores Ctrl-Y / Left; backspaces + Enter cancels cleanly
+        const echoedLen = parseAddFavoriteEcho(lines)?.length ?? 0;
+        this.sendRaw(`${'\x08'.repeat(Math.max(echoedLen + 4, 24))}\r`);
+      } else if (isFavoriteDeleteConfirmPrompt(lines) || isDeleteConfirmPrompt(lines)) {
         this.sendRaw('n\r');
       } else if (isModRemovalFormScreen(lines)) {
         this.sendRaw(KEY_CTRL_C);
@@ -841,39 +884,449 @@ export class PttBbsSession {
     }
   }
 
-  async fetchFavorites(): Promise<string[]> {
-    return this.runQueuedOp('正在同步 PTT 我的最愛...', async () => {
-      try {
-        await this.ensureMainMenu();
-        this.sendRaw('f\r');
-        await this.waitForCondition((t) => t.includes('【我的最愛】') || t.includes('看板列表'), 6_000);
-        await this.delay(140);
+  private async enterFavorites(): Promise<ParsedFavoritesScreen> {
+    await this.ensureMainMenu();
+    this.sendRaw('f\r');
+    const enteredLines = await this.waitForLines((l) => isFavoritesScreen(l), 7_000).catch(
+      () => {
+        const snap = this.getScreenLines();
+        throw new Error(`無法進入 PTT 我的最愛（${formatScreenDebugSnippet(snap)}）`);
+      },
+    );
 
-        const collected = new Set<string>();
-        const boardRowRegex = /^\s*[●ˇ\s]*\d+\s+[ˇ●\s]*([A-Za-z0-9_.-]{2,24})\s+/;
+    let parsed = parseFavoritesScreen(enteredLines);
+    if (parsed.entries.length === 0) {
+      // Allow a brief settle window in case rows 3..22 arrive in a trailing packet before
+      // concluding the user's favorites list is genuinely empty.
+      const settledLines = await this.waitForLines(
+        (l) => !isFavoritesScreen(l) || parseFavoritesScreen(l).entries.length > 0,
+        220,
+      ).catch(() => this.getScreenLines());
+      if (!isFavoritesScreen(settledLines)) {
+        throw new Error(`進入 PTT 我的最愛後畫面異常（${formatScreenDebugSnippet(settledLines)}）`);
+      }
+      parsed = parseFavoritesScreen(settledLines);
+    }
+    return parsed;
+  }
 
-        for (let page = 0; page < 4; page++) {
-          const beforeCount = collected.size;
-          for (let r = 3; r <= 22; r++) {
-            const line = this.screen.getLineText(r);
-            const m = boardRowRegex.exec(line);
-            if (m && !['目錄', '分隔線'].includes(m[1])) {
-              collected.add(m[1]);
-            }
+  /**
+   * PTT remembers the last cursor position inside `【我的最愛】` across re-entries.
+   * Always jump back to item #1 (Home / `1\r`) before scanning from page 1.
+   */
+  private async jumpToFavoritesTop(current: ParsedFavoritesScreen): Promise<ParsedFavoritesScreen> {
+    if (current.entries.length === 0 || current.minIndex === 1) {
+      return current;
+    }
+
+    const beforeHome = this.screen.getPlainText();
+    this.sendRaw(KEY_HOME);
+    const afterHomeLines = await this.waitForLines(
+      (l) =>
+        isFavoritesScreen(l) &&
+        (parseFavoritesScreen(l).minIndex === 1 || this.screen.getPlainText() !== beforeHome),
+      2_500,
+    ).catch(() => this.getScreenLines());
+
+    let parsed = parseFavoritesScreen(afterHomeLines);
+    if (parsed.minIndex !== null && parsed.minIndex > 1) {
+      const beforeJump = this.screen.getPlainText();
+      this.sendRaw('1\r');
+      const afterJumpLines = await this.waitForLines(
+        (l) =>
+          isFavoritesScreen(l) &&
+          (parseFavoritesScreen(l).minIndex === 1 || this.screen.getPlainText() !== beforeJump),
+        2_000,
+      ).catch(() => this.getScreenLines());
+      parsed = parseFavoritesScreen(afterJumpLines);
+    }
+
+    if (!isFavoritesScreen(this.getScreenLines())) {
+      throw new Error('讀取我的最愛時畫面異常，請稍後重試');
+    }
+    return parsed;
+  }
+
+  private async scanAllFavorites(
+    initial: ParsedFavoritesScreen,
+    stopPredicate?: (entry: FavoriteScreenEntry, page: ParsedFavoritesScreen) => boolean,
+  ): Promise<{
+    boards: string[];
+    matchedEntry: FavoriteScreenEntry | null;
+    currentPage: ParsedFavoritesScreen;
+  }> {
+    let page = await this.jumpToFavoritesTop(initial);
+    const boards: string[] = [];
+    const seenBoardsLower = new Set<string>();
+    const seenPageSignatures = new Set<string>();
+    let highestRowIndex = 0;
+
+    for (let pageNum = 0; pageNum < MAX_FAVORITES_PAGES; pageNum++) {
+      if (!isFavoritesScreen(this.getScreenLines())) {
+        throw new Error('讀取我的最愛時離開看板列表，請稍後重試');
+      }
+
+      const pageSig = page.entries
+        .map((e) => `${e.index ?? '?'}:${e.kind}:${e.board ?? ''}`)
+        .join('|');
+      if (pageNum > 0 && seenPageSignatures.has(pageSig)) {
+        break;
+      }
+      seenPageSignatures.add(pageSig);
+
+      for (const entry of page.entries) {
+        if (entry.kind === 'board' && entry.board) {
+          const lower = entry.board.toLowerCase();
+          if (!seenBoardsLower.has(lower)) {
+            seenBoardsLower.add(lower);
+            boards.push(entry.board);
           }
-          const snap = this.screen.getPlainText();
-          this.sendRaw(' ');
-          const afterText = await this.waitForScreenUpdate(snap, 800);
-          if (!afterText.includes('【我的最愛】') || (page > 0 && collected.size === beforeCount)) {
-            break;
+        }
+        if (stopPredicate?.(entry, page)) {
+          return { boards, matchedEntry: entry, currentPage: page };
+        }
+      }
+
+      if (page.maxIndex !== null && page.maxIndex > highestRowIndex) {
+        highestRowIndex = page.maxIndex;
+      }
+
+      // Empty list or partial last page (< 20 rows): guaranteed at end of favorites
+      if (page.entries.length === 0 || !page.isFullPage) {
+        break;
+      }
+
+      const snapBeforePageDown = this.screen.getPlainText();
+      this.sendRaw(KEY_PAGE_DOWN);
+      const afterText = await this.waitForScreenUpdate(snapBeforePageDown, 1_500);
+      if (afterText === snapBeforePageDown) {
+        break;
+      }
+
+      const nextLines = this.getScreenLines();
+      if (!isFavoritesScreen(nextLines)) {
+        if (!this.isTransportOpen()) {
+          throw new Error('同步我的最愛時連線已中斷');
+        }
+        break;
+      }
+
+      const nextPage = parseFavoritesScreen(nextLines);
+      if (nextPage.entries.length === 0) {
+        break;
+      }
+      // PTT PageDown on the final page first moves cursor to the bottom row (same maxIndex),
+      // and a subsequent PageDown wraps around to page 1 (maxIndex <= highestRowIndex).
+      if (nextPage.maxIndex !== null && highestRowIndex > 0 && nextPage.maxIndex <= highestRowIndex) {
+        break;
+      }
+
+      page = nextPage;
+    }
+
+    return { boards, matchedEntry: null, currentPage: page };
+  }
+
+  private async cancelAddFavoritePrompt(echoedLen: number): Promise<void> {
+    const count = Math.max(echoedLen + 4, 24);
+    this.sendRaw(`${'\x08'.repeat(count)}\r`);
+    await this.waitForLines((l) => isFavoritesScreen(l), 3_000).catch(() => {});
+  }
+
+  private async deleteHighlightedFavoriteRow(expectedBoard: string): Promise<void> {
+    const targetLower = expectedBoard.toLowerCase();
+    const preParsed = parseFavoritesScreen(this.getScreenLines());
+    const preCursor = preParsed.cursorEntry;
+    if (
+      !preCursor ||
+      preCursor.kind !== 'board' ||
+      preCursor.board?.toLowerCase() !== targetLower
+    ) {
+      throw new Error(`無法安全定位我的最愛中的看板「${expectedBoard}」`);
+    }
+
+    this.sendRaw('d');
+    const promptLines = await this.waitForLines(
+      (l) => isFavoriteDeleteConfirmPrompt(l),
+      4_000,
+    ).catch(() => {
+      const snap = this.getScreenLines();
+      throw new Error(`無法開啟刪除最愛確認畫面（${formatScreenDebugSnippet(snap)}）`);
+    });
+
+    // Re-verify the highlighted cursor row is STILL the exact target board before confirming 'y\r'
+    const confirmCursor = parseFavoritesScreen(promptLines).cursorEntry;
+    if (
+      !confirmCursor ||
+      confirmCursor.kind !== 'board' ||
+      confirmCursor.board?.toLowerCase() !== targetLower
+    ) {
+      this.sendRaw('n\r');
+      await this.waitForLines((l) => isFavoritesScreen(l), 2_000).catch(() => {});
+      throw new Error(`刪除確認時游標位置異常，已取消移除「${expectedBoard}」`);
+    }
+
+    const beforeConfirm = this.screen.getPlainText();
+    this.sendRaw('y\r');
+    await this.waitForLines(
+      (l) => isFavoritesScreen(l) && this.screen.getPlainText() !== beforeConfirm,
+      4_000,
+    );
+    await this.delay(60);
+  }
+
+  /**
+   * Fetch all top-level boards in the user's PTT `【我的最愛】` in exact PTT order.
+   * - Deduplicates concurrent calls via `inFlightFavorites`.
+   * - Returns in-memory cache when `!options.force`; bypasses cache when `options.force === true`.
+   * - Returns `[]` ONLY for genuinely empty favorites; throws on navigation/timeout/network failure.
+   */
+  async fetchFavorites(options: { force?: boolean } = {}): Promise<string[]> {
+    const force = Boolean(options.force);
+    if (!force) {
+      const cached = this.getCachedFavorites();
+      if (cached !== null) {
+        return cached;
+      }
+    }
+    if (this.inFlightFavorites) {
+      return this.inFlightFavorites.then((list) => [...list]);
+    }
+
+    const promise = this.runQueuedOp('正在同步 PTT 我的最愛...', async () => {
+      if (!force) {
+        const cachedAfterQueue = this.getCachedFavorites();
+        if (cachedAfterQueue !== null) {
+          return cachedAfterQueue;
+        }
+      }
+      try {
+        const initial = await this.enterFavorites();
+        const { boards } = await this.scanAllFavorites(initial);
+
+        await this.ensureMainMenu().catch(() => {});
+        this.cachedFavorites = [...boards];
+        this.cachedFavoritesOwner = this.username;
+        this.setStatus('logged_in', `已同步 ${boards.length} 個最愛看板`);
+        void trackBbsAction('favorites_sync', 'ok');
+        return [...boards];
+      } catch (err) {
+        await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
+        throw err;
+      }
+    }).finally(() => {
+      if (this.inFlightFavorites === promise) {
+        this.inFlightFavorites = null;
+      }
+    });
+
+    this.inFlightFavorites = promise;
+    return promise.then((list) => [...list]);
+  }
+
+  /**
+   * Safely add a board to the user's PTT `【我的最愛】` (`a` + CompleteBoard echo check + `\r`).
+   * - Pre-Enter echo verification prevents pttbbs `CompleteBoard` from auto-completing invalid
+   *   input into an unrelated board.
+   * - Post-Enter cursor verification rolls back any unintended prefix-completed row if added.
+   * - Idempotent when the board is already in favorites; never disturbs existing order or folders.
+   */
+  async addFavoriteBoard(board: string): Promise<void> {
+    const cleanBoard = board.trim();
+    if (
+      !cleanBoard ||
+      !/^[A-Za-z0-9_.-]{1,24}$/.test(cleanBoard) ||
+      !/[A-Za-z0-9]/.test(cleanBoard) ||
+      cleanBoard.toLowerCase() === 'myfavfolder'
+    ) {
+      throw new Error('無效的看板名稱');
+    }
+    const targetLower = cleanBoard.toLowerCase();
+
+    return this.runQueuedOp(`正在將 ${cleanBoard} 加入我的最愛...`, async () => {
+      try {
+        let page = await this.enterFavorites();
+        let prevMaxIndex = page.maxIndex ?? 0;
+
+        if (
+          page.entries.length > 0 &&
+          (page.isFullPage || !page.cursorEntry || page.cursorEntry.index !== page.maxIndex)
+        ) {
+          const snapBeforeEnd = this.screen.getPlainText();
+          this.sendRaw('$');
+          await this.waitForScreenUpdate(snapBeforeEnd, 700);
+          const endLines = this.getScreenLines();
+          if (isFavoritesScreen(endLines)) {
+            page = parseFavoritesScreen(endLines);
+            prevMaxIndex = page.maxIndex ?? prevMaxIndex;
           }
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已同步 ${collected.size} 個最愛看板`);
+        this.sendRaw('a');
+        await this.waitForLines((l) => isAddFavoritePrompt(l), 4_000).catch(() => {
+          const snap = this.getScreenLines();
+          throw new Error(`無法開啟加入最愛輸入畫面（${formatScreenDebugSnippet(snap)}）`);
+        });
+
+        // Type board name WITHOUT Enter first to verify PTT CompleteBoard accepted every character
+        this.sendRaw(cleanBoard);
+        const afterTypeLines = await this.waitForLines(
+          (l) => {
+            const echo = parseAddFavoriteEcho(l);
+            return echo !== null && echo.toLowerCase() === targetLower;
+          },
+          700,
+        ).catch(() => this.getScreenLines());
+
+        const echoed = parseAddFavoriteEcho(afterTypeLines) ?? '';
+        if (echoed.toLowerCase() !== targetLower) {
+          await this.cancelAddFavoritePrompt(echoed.length);
+          throw new Error(`找不到看板「${cleanBoard}」`);
+        }
+
+        const beforeSubmit = this.screen.getPlainText();
+        this.sendRaw('\r');
+        const afterSubmitLines = await this.waitForLines(
+          (l) =>
+            isFavoritesScreen(l) ||
+            (!isAddFavoritePrompt(l) && this.screen.getPlainText() !== beforeSubmit),
+          4_000,
+        ).catch(() => this.getScreenLines());
+
+        if (isAddFavoritePrompt(afterSubmitLines)) {
+          await this.cancelAddFavoritePrompt(cleanBoard.length);
+          throw new Error(`找不到看板「${cleanBoard}」`);
+        }
+
+        if (!isFavoritesScreen(afterSubmitLines)) {
+          throw new Error(
+            `加入最愛後未返回看板列表（${formatScreenDebugSnippet(afterSubmitLines)}）`,
+          );
+        }
+
+        const afterParsed = parseFavoritesScreen(afterSubmitLines);
+        const cursorEntry = afterParsed.cursorEntry;
+        const matched =
+          cursorEntry &&
+          cursorEntry.kind === 'board' &&
+          cursorEntry.board?.toLowerCase() === targetLower
+            ? cursorEntry
+            : afterParsed.entries.find(
+                (e) => e.kind === 'board' && e.board?.toLowerCase() === targetLower,
+              ) ?? null;
+
+        if (!matched || !matched.board) {
+          // Roll back ONLY if CompleteBoard auto-completed a partial prefix into a brand-new row
+          if (
+            cursorEntry &&
+            cursorEntry.kind === 'board' &&
+            cursorEntry.board &&
+            cursorEntry.index !== null &&
+            cursorEntry.index > prevMaxIndex
+          ) {
+            await this.deleteHighlightedFavoriteRow(cursorEntry.board).catch(() => {});
+          }
+          throw new Error(`找不到看板「${cleanBoard}」`);
+        }
+
+        const canonicalBoard = matched.board;
+
+        // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
+        await this.ensureMainMenu();
+
+        if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+          if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
+            this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
+          }
+        }
+
+        this.setStatus('logged_in', `已將 ${canonicalBoard} 加入我的最愛`);
         void trackBbsAction('favorites_sync', 'ok');
-        return Array.from(collected);
       } catch (err) {
+        if (isAddFavoritePrompt(this.getScreenLines())) {
+          await this.cancelAddFavoritePrompt(cleanBoard.length).catch(() => {});
+        }
+        await this.ensureMainMenu().catch(() => {});
+        void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Safely remove a board from the user's PTT `【我的最愛】`.
+   * - Scans from page 1 for an exact `kind === 'board'` match (never targets folders/separators).
+   * - Verifies the highlighted cursor row matches `board` both before pressing `d` and before `y\r`.
+   * - Idempotent when the board is already absent; exits via `←` so PTT flushes `.fav` to disk.
+   */
+  async removeFavoriteBoard(board: string): Promise<void> {
+    const cleanBoard = board.trim();
+    if (!cleanBoard) {
+      throw new Error('請指定要移除的看板');
+    }
+    const targetLower = cleanBoard.toLowerCase();
+
+    return this.runQueuedOp(`正在將 ${cleanBoard} 移出我的最愛...`, async () => {
+      try {
+        const initial = await this.enterFavorites();
+        const { matchedEntry, currentPage } = await this.scanAllFavorites(
+          initial,
+          (entry) => entry.kind === 'board' && entry.board?.toLowerCase() === targetLower,
+        );
+
+        if (!matchedEntry || !matchedEntry.board) {
+          await this.ensureMainMenu().catch(() => {});
+          if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+            this.cachedFavorites = this.cachedFavorites.filter(
+              (b) => b.toLowerCase() !== targetLower,
+            );
+          }
+          this.setStatus('logged_in', `${cleanBoard} 已不在我的最愛中`);
+          void trackBbsAction('favorites_sync', 'ok');
+          return;
+        }
+
+        if (!matchedEntry.isCursor) {
+          const snapBeforeJump = this.screen.getPlainText();
+          if (matchedEntry.index !== null) {
+            this.sendRaw(`${matchedEntry.index}\r`);
+          } else if (currentPage.cursorEntry) {
+            const delta = matchedEntry.row - currentPage.cursorEntry.row;
+            if (delta > 0) this.sendRaw('j'.repeat(delta));
+            else if (delta < 0) this.sendRaw('k'.repeat(-delta));
+          }
+          await this.waitForLines(
+            (l) => {
+              const cur = parseFavoritesScreen(l).cursorEntry;
+              return (
+                cur !== null &&
+                cur.kind === 'board' &&
+                cur.board?.toLowerCase() === targetLower
+              );
+            },
+            3_000,
+          ).catch(() => this.waitForScreenUpdate(snapBeforeJump, 400));
+        }
+
+        await this.deleteHighlightedFavoriteRow(matchedEntry.board);
+
+        // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
+        await this.ensureMainMenu();
+
+        if (this.cachedFavoritesOwner === this.username && this.cachedFavorites !== null) {
+          this.cachedFavorites = this.cachedFavorites.filter(
+            (b) => b.toLowerCase() !== targetLower,
+          );
+        }
+
+        this.setStatus('logged_in', `已將 ${matchedEntry.board} 移出我的最愛`);
+        void trackBbsAction('favorites_sync', 'ok');
+      } catch (err) {
+        if (isFavoriteDeleteConfirmPrompt(this.getScreenLines())) {
+          this.sendRaw('n\r');
+          await this.delay(150);
+        }
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;

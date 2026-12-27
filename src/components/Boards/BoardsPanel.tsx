@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Bookmark,
+  Check,
   CheckCircle2,
   Clock,
   CornerDownRight,
@@ -10,7 +12,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  Sparkles,
   Star,
   Trash2,
   X,
@@ -23,11 +24,13 @@ import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
 import { useAppStore } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
-import { pttBbsSession } from '../../bbs/session';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
+import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export type BoardTab = 'favorites' | 'hot' | 'bookmarks' | 'history';
+
+const BOARD_TABS: readonly BoardTab[] = ['favorites', 'hot', 'bookmarks', 'history'];
 
 type LiveBoardProbe =
   | { status: 'checking'; query: string }
@@ -71,13 +74,14 @@ interface BoardsPanelProps {
   hotBoards: BoardInfo[];
   loadingHot: boolean;
   hotError: string | null;
+  syncingFavorites?: boolean;
   selectedBoard: string;
   activeTab?: BoardTab;
   onTabChange?: (tab: BoardTab) => void;
   onSelectBoard: (board: string) => void;
   onSelectBookmark: (board: string, articleId: string) => void;
-  onRefreshHot: () => void;
-  onOpenLogin: () => void;
+  onRefreshHot: () => void | Promise<void>;
+  onRefreshFavorites?: (opts?: { force?: boolean }) => void | Promise<void>;
 }
 
 function getHotnessColor(nuser: number, raw: string): string {
@@ -91,25 +95,29 @@ export function BoardsPanel({
   hotBoards,
   loadingHot,
   hotError,
+  syncingFavorites = false,
   selectedBoard,
   activeTab: controlledTab,
   onTabChange,
   onSelectBoard,
   onSelectBookmark,
   onRefreshHot,
-  onOpenLogin,
+  onRefreshFavorites,
 }: BoardsPanelProps) {
   const [internalTab, setInternalTab] = useState<BoardTab>('favorites');
   const tab = controlledTab ?? internalTab;
-  const setTab = (next: BoardTab) => {
-    setInternalTab(next);
-    onTabChange?.(next);
-  };
+  const setTab = useCallback(
+    (next: BoardTab) => {
+      setInternalTab(next);
+      onTabChange?.(next);
+    },
+    [onTabChange],
+  );
+  const tabIndex = Math.max(0, BOARD_TABS.indexOf(tab));
 
   const [filter, setFilter] = useState('');
   const [editMode, setEditMode] = useState(false);
-  const [syncingFavs, setSyncingFavs] = useState(false);
-  const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [liveProbe, setLiveProbe] = useState<LiveBoardProbe | null>(null);
   const liveProbeCacheRef = useRef<Map<string, LiveBoardProbe>>(new Map());
@@ -118,19 +126,12 @@ export function BoardsPanel({
   const trimmed = filter.trim();
   const lower = trimmed.toLowerCase();
 
-  const ptr = usePullToRefresh({
-    target: listScrollEl,
-    onRefresh: onRefreshHot,
-    refreshing: loadingHot,
-    enabled: (tab === 'favorites' || tab === 'hot') && !trimmed,
-  });
-
   const {
     favorites,
+    isPttFavorites,
     bookmarks,
     history,
     toggleFavorite,
-    mergeFavorites,
     moveFavorite,
     isFavorite,
     toggleBookmark,
@@ -138,6 +139,34 @@ export function BoardsPanel({
     clearHistory,
   } = useAppStore();
   const bbs = useBbsSession();
+
+  const handleCombinedRefresh = useCallback(async () => {
+    if (tab === 'favorites') {
+      const tasks: Array<Promise<unknown>> = [Promise.resolve(onRefreshHot())];
+      if (bbs.isAuthenticated && onRefreshFavorites) {
+        tasks.push(Promise.resolve(onRefreshFavorites({ force: true })));
+      }
+      await Promise.allSettled(tasks);
+    } else {
+      await Promise.resolve(onRefreshHot());
+    }
+  }, [tab, onRefreshHot, onRefreshFavorites, bbs.isAuthenticated]);
+
+  const handlePullRefresh = useCallback(async () => {
+    setPtrRefreshing(true);
+    try {
+      await handleCombinedRefresh();
+    } finally {
+      setPtrRefreshing(false);
+    }
+  }, [handleCombinedRefresh]);
+
+  const ptr = usePullToRefresh({
+    target: listScrollEl,
+    onRefresh: handlePullRefresh,
+    refreshing: tab === 'favorites' ? ptrRefreshing : ptrRefreshing || loadingHot,
+    enabled: (tab === 'favorites' || tab === 'hot') && !trimmed,
+  });
 
   const hotMap = useMemo(() => {
     const m = new Map<string, BoardInfo>();
@@ -154,6 +183,38 @@ export function BoardsPanel({
 
   const isBoardSearchMode =
     (tab === 'favorites' || tab === 'hot') && trimmed.length > 0 && !parsedJump;
+
+  const handleSwipeLeft = useCallback(() => {
+    if (tabIndex < BOARD_TABS.length - 1) {
+      setTab(BOARD_TABS[tabIndex + 1]);
+    }
+  }, [tabIndex, setTab]);
+
+  const handleSwipeRight = useCallback(() => {
+    if (tabIndex > 0) {
+      setTab(BOARD_TABS[tabIndex - 1]);
+    }
+  }, [tabIndex, setTab]);
+
+  const swipe = useHorizontalSwipe({
+    target: listScrollEl,
+    onSwipeLeft: handleSwipeLeft,
+    onSwipeRight: handleSwipeRight,
+    canSwipeLeft: tabIndex < BOARD_TABS.length - 1,
+    canSwipeRight: tabIndex > 0,
+    enabled: !isBoardSearchMode && !editMode,
+  });
+  const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
+
+  const prevTabRef = useRef(tab);
+  useEffect(() => {
+    if (prevTabRef.current !== tab) {
+      prevTabRef.current = tab;
+      if (listScrollEl) {
+        listScrollEl.scrollTop = 0;
+      }
+    }
+  }, [tab, listScrollEl]);
 
   const siteSearch = useMemo(
     () => (isBoardSearchMode ? searchAllBoards(trimmed, hotBoards, favorites) : null),
@@ -279,28 +340,13 @@ export function BoardsPanel({
     }
   };
 
-  const handleSyncPttFavorites = async () => {
-    if (!bbs.isAuthenticated && !bbs.hasSavedCredentials) {
-      onOpenLogin();
-      return;
+  useEffect(() => {
+    if (tab !== 'favorites' || isBoardSearchMode || favorites.length === 0) {
+      setEditMode(false);
     }
-    setSyncingFavs(true);
-    setSyncToast(null);
-    try {
-      const synced = await pttBbsSession.fetchFavorites();
-      if (synced.length > 0) {
-        mergeFavorites(synced);
-        setSyncToast(`已從 PTT 同步 ${synced.length} 個最愛看板`);
-      } else {
-        setSyncToast('目前 PTT 最愛清單為空');
-      }
-    } catch (err) {
-      setSyncToast(err instanceof Error ? err.message : '同步失敗');
-    } finally {
-      setSyncingFavs(false);
-      setTimeout(() => setSyncToast(null), 4000);
-    }
-  };
+  }, [tab, isBoardSearchMode, favorites.length]);
+
+  const headerRefreshSpinning = loadingHot || (tab === 'favorites' && syncingFavorites);
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-surface)]">
@@ -319,12 +365,20 @@ export function BoardsPanel({
 
         <button
           type="button"
-          onClick={onRefreshHot}
-          title="重新整理熱門看板"
-          aria-label="重新整理熱門看板"
+          onClick={() => void handleCombinedRefresh()}
+          title={
+            tab === 'favorites' && bbs.isAuthenticated
+              ? '重新整理最愛與熱門看板'
+              : '重新整理熱門看板'
+          }
+          aria-label={
+            tab === 'favorites' && bbs.isAuthenticated
+              ? '重新整理最愛與熱門看板'
+              : '重新整理熱門看板'
+          }
           className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
         >
-          <RefreshCw className={`h-4 w-4 ${loadingHot ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-4 w-4 ${headerRefreshSpinning ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
@@ -356,151 +410,164 @@ export function BoardsPanel({
         </button>
       </div>
 
-      {/* Mobile safe-area spacer above segmented tabs */}
-      <div className="pt-safe md:hidden" />
+      {/* Top Navigation Chrome + Zero-Shift Background Sync Bar */}
+      <div className="relative">
+        {/* Mobile safe-area spacer above segmented tabs */}
+        <div className="pt-safe md:hidden" />
 
-      {/* Segmented Tabs */}
-      <div className="px-3 pt-2.5">
-        <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => setTab('favorites')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
-              tab === 'favorites'
-                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Star className="h-3.5 w-3.5 shrink-0" />
-            最愛
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('hot')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
-              tab === 'hot'
-                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Flame className="h-3.5 w-3.5 shrink-0" />
-            熱門
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('bookmarks')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
-              tab === 'bookmarks'
-                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Bookmark className="h-3.5 w-3.5 shrink-0" />
-            收藏
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('history')}
-            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
-              tab === 'history'
-                ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5 shrink-0" />
-            紀錄
-          </button>
-        </div>
-      </div>
-
-      {/* Search / Direct Board & #AID Jump Input */}
-      {tab !== 'bookmarks' && (
-        <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
-          <div className="relative flex items-center">
-            <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <input
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={
-                tab === 'history'
-                  ? '篩選瀏覽紀錄或貼上 #AID 網址...'
-                  : '搜尋全站看板、#AID 代碼或網址...'
-              }
-              className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
-                filter ? 'pr-9' : 'pr-3'
+        {/* Segmented Tabs */}
+        <div className="px-3 pt-2.5">
+          <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setTab('favorites')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                tab === 'favorites'
+                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
-            />
-            {filter && (
+            >
+              <Star className="h-3.5 w-3.5 shrink-0" />
+              最愛
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('hot')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                tab === 'hot'
+                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5 shrink-0" />
+              熱門
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('bookmarks')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                tab === 'bookmarks'
+                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Bookmark className="h-3.5 w-3.5 shrink-0" />
+              收藏
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('history')}
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                tab === 'history'
+                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              紀錄
+            </button>
+          </div>
+        </div>
+
+        {/* Search / Direct Board & #AID Jump Input + Inline Sort Toggle */}
+        {tab !== 'bookmarks' && (
+          <form onSubmit={handleSearchSubmit} className="px-3 pt-2.5 pb-2">
+            <div className="flex items-stretch gap-1.5">
+              <div className="relative flex min-w-0 flex-1 items-center">
+                <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder={
+                    tab === 'history'
+                      ? '篩選瀏覽紀錄或貼上 #AID 網址...'
+                      : '搜尋全站看板、#AID 代碼或網址...'
+                  }
+                  className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-2 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
+                    filter ? 'pr-9' : 'pr-3'
+                  }`}
+                />
+                {filter && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter('')}
+                    aria-label="清除搜尋"
+                    title="清除搜尋"
+                    className="absolute right-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {tab === 'favorites' && !isBoardSearchMode && favorites.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEditMode((v) => !v)}
+                  title={editMode ? '完成排序' : '排序或管理最愛'}
+                  aria-label={editMode ? '完成排序' : '排序最愛'}
+                  aria-pressed={editMode}
+                  className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition active:scale-95 ${
+                    editMode
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {editMode ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>完成</span>
+                    </>
+                  ) : (
+                    <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+              )}
+            </div>
+            {parsedJump && parsedJump.board && (
               <button
-                type="button"
-                onClick={() => setFilter('')}
-                aria-label="清除搜尋"
-                title="清除搜尋"
-                className="absolute right-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                type="submit"
+                className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
               >
-                <X className="h-3.5 w-3.5" />
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    直達文章：{parsedJump.board} · {parsedJump.aid}
+                  </span>
+                </span>
+                <span className="font-mono-num shrink-0 text-[0.6875rem] opacity-80">開啟 ↵</span>
               </button>
             )}
+            {parsedJump && !parsedJump.board && (
+              <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
+                已辨識文章代碼 <span className="font-mono-num font-bold">{parsedJump.aid}</span>
+                ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
+              </div>
+            )}
+          </form>
+        )}
+
+        {/* Zero-shift hairline indeterminate progress bar while syncing PTT favorites in background */}
+        {tab === 'favorites' && syncingFavorites && (
+          <div
+            aria-label="正在同步 PTT 我的最愛"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
+          >
+            <div className="minptt-indeterminate h-full w-2/5 rounded-full bg-[var(--accent)]" />
           </div>
-          {parsedJump && parsedJump.board && (
-            <button
-              type="submit"
-              className="mt-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-[var(--accent-soft)] px-3 py-2 text-left text-xs font-semibold text-[var(--accent-strong)] transition active:scale-[0.99] hover:brightness-110"
-            >
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
-                <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  直達文章：{parsedJump.board} · {parsedJump.aid}
-                </span>
-              </span>
-              <span className="font-mono-num shrink-0 text-[0.6875rem] opacity-80">開啟 ↵</span>
-            </button>
-          )}
-          {parsedJump && !parsedJump.board && (
-            <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[0.6875rem] text-amber-200">
-              已辨識文章代碼 <span className="font-mono-num font-bold">{parsedJump.aid}</span>
-              ，請加上看板名稱（例：<span className="font-mono-num">{parsedJump.aid} Baseball</span>）
-            </div>
-          )}
-        </form>
-      )}
-
-      {/* Favorites toolbar (hidden while searching across all boards) */}
-      {tab === 'favorites' && !isBoardSearchMode && (
-        <div className="flex items-center justify-between px-3.5 pb-1.5 text-[0.6875rem]">
-          <button
-            type="button"
-            onClick={handleSyncPttFavorites}
-            disabled={syncingFavs}
-            className="flex items-center gap-1 text-[var(--accent-strong)] transition hover:underline disabled:opacity-50"
-          >
-            <Sparkles className={`h-3 w-3 ${syncingFavs ? 'animate-spin' : ''}`} />
-            {bbs.isAuthenticated ? '從 PTT 同步最愛' : '登入同步 PTT 最愛'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditMode((v) => !v)}
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {editMode ? '完成排序' : '排序'}
-          </button>
-        </div>
-      )}
-
-      {syncToast && (
-        <div className="mx-3 mb-2 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1.5 text-[0.6875rem] text-[var(--accent-strong)]">
-          {syncToast}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* List Content */}
-      <div ref={setListScrollEl} className="flex-1 overflow-y-auto px-2 pb-4">
+      <div ref={setListScrollEl} className="flex-1 overflow-x-hidden overflow-y-auto px-2 pb-4">
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}
           state={ptr.state}
           isDragging={ptr.isDragging}
         />
+        <div style={swipe.swipeStyle}>
+          <div key={tabSlide.slideKey} className={tabSlide.className || undefined}>
         {/* Unified Full-Site Board Search Results (active on both Favorites & Hot tabs) */}
         {isBoardSearchMode && siteSearch && (
           <div className="space-y-3 pt-0.5">
@@ -748,9 +815,28 @@ export function BoardsPanel({
         {tab === 'favorites' && !isBoardSearchMode && (
           <div className="space-y-0.5">
             {favorites.length === 0 ? (
-              <div className="px-4 py-10 text-center text-xs text-[var(--text-muted)]">
-                尚未加入最愛看板，可用上方搜尋或切換到「熱門」點擊星號加入！
-              </div>
+              syncingFavorites && !isPttFavorites ? (
+                <div className="space-y-2 p-2">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="h-12 animate-pulse rounded-xl bg-[var(--bg-elevated)]"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="px-4 py-12 text-center">
+                  <Star className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">
+                    {bbs.isAuthenticated || isPttFavorites
+                      ? 'PTT 我的最愛目前沒有看板'
+                      : '尚未加入最愛看板'}
+                  </p>
+                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    可至熱門看板或搜尋頁點擊 ★ 加入
+                  </p>
+                </div>
+              )
             ) : (
               favorites.map((name) => {
                 const info = hotMap.get(name.toLowerCase()) ?? getDirectoryBoard(name);
@@ -1030,6 +1116,8 @@ export function BoardsPanel({
             )}
           </div>
         )}
+          </div>
+        </div>
       </div>
     </div>
   );

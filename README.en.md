@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**A clean, ad-free, open-source PTT client for Android, iOS & Web — connecting directly to PTT from your phone with zero relay server required.**
+**A clean, ad-free, open-source PTT client for Android, iOS & Web — built so elevators and Wi-Fi↔5G switches never interrupt your reading.**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -26,20 +26,31 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt Standalone Mobile App Showcase" width="100%" />
+  <img src="docs/screenshots/readme-mobile.png" alt="MinPtt Mobile App Showcase" width="100%" />
 </p>
 
 ---
 
-## Install (Zero-Server Standalone Mobile App)
+## Install
 
 ### Android (`.apk` · Obtainium Supported)
 - ✨ **[One-Tap Add to Obtainium (Stable)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D)** · JSON: `https://cmwang.dev/minptt/obtainium-stable.json`
 - 👉 **[Download Latest Signed APK](https://github.com/chiehmin/minptt/releases/latest)**
 
-### iOS / iPadOS (`.ipa` · AltStore Source Supported)
+### iOS / iPadOS (`.ipa` · Sideloadly Recommended, AltStore / SideStore Supported)
+
+No paid Apple Developer account required — sideload with a free Apple ID (see **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)** for details):
+
+#### Option 1: Sideloadly (Recommended — No AltServer Needed, Windows / macOS)
+A reliable alternative when AltStore has issues:
+1. Download and install **[Sideloadly](https://sideloadly.io/)** (Windows / macOS; on Windows, install the non-Microsoft Store versions of iTunes and iCloud).
+2. Download the latest `minptt-*-ios-unsigned.ipa` from **[GitHub Releases](https://github.com/chiehmin/minptt/releases/latest)**.
+3. Connect your iPhone / iPad via USB, open Sideloadly, drag in the `.ipa`, sign in with your Apple ID, and click **Start** (supports automatic Wi-Fi refreshing on the same network).
+4. On first install, trust the developer certificate in **Settings → General → VPN & Device Management** (on iOS 16+, also enable **Privacy & Security → Developer Mode**).
+
+#### Option 2: AltStore / SideStore (Official Source Feed)
 - ✨ **[One-Tap Add to AltStore](https://cmwang.dev/minptt/#altstore-source)** (`https://cmwang.dev/minptt/altstore-source.json`)
-- 👉 **[Download Latest Unsigned ARM64 IPA](https://github.com/chiehmin/minptt/releases/latest)** · 📖 **[iOS Sideload Guide](docs/ios-sideload.md#english-guide)**
+- Also works with **SideStore** and **LiveContainer** by importing the `.ipa`.
 
 <details>
 <summary><b>🧪 Nightly Preview Channel</b> — Obtainium &amp; AltStore</summary>
@@ -53,11 +64,12 @@
 
 ## Why MinPtt?
 
-In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Everything runs directly on your device with zero relay servers, zero ads, and zero commercial trackers.
+In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Clean, fast, and built so elevators or Wi-Fi↔5G switches never interrupt your reading.
 
 ## Highlights
 
-- **Zero-Server Native Transport & Secure Auto-Login:** Android (`OkHttp` + `AndroidKeyStore`) and iOS (`URLSession` + Apple Keychain) connect directly to `www.ptt.cc` and `wss://ws.ptt.cc/bbs` with `Origin: https://term.ptt.cc` injected on-device.
+- **Ultra-Stable Connection (No Elevator / Wi-Fi ↔ 5G Disconnects):** Browsing boards, reading articles, and real-time push updates run over stateless HTTPS — no fragile BBS long-connection means zero "disconnected" popups in elevators, during Wi-Fi ↔ 5G switches, or when switching apps. Interactive actions (push, post, delete, mail, favorites sync) use on-demand `wss://ws.ptt.cc/bbs` with heartbeat keepalive, OS Keychain / AndroidKeyStore encrypted silent auto-login, and background auto-reconnect that automatically preserves other active sessions (never kicking your desktop login offline).
+- **Seamless Favorites Auto-Sync & Swipe Tabs:** Multi-page PTT favorites auto-sync seamlessly on login and pull-to-refresh with two-way star toggle sync; swipe horizontally across mobile tabs (`Hot All ⇄ Hot Favorites`, `Favorites ⇄ Hot ⇄ Bookmarks ⇄ History`).
 - **Hot Articles Feed:** Client-side aggregation across top & favorite boards with `6h / 24h / 3d` instant filtering, right-side thumbnail previews, and SWR instant cold-start caching.
 - **Full-Site Board Search & `#AID` Direct Jump:** Search across favorites, live hot boards, a curated 280+ board directory, and live `www.ptt.cc` verification from any board tab, plus 100-item reading history and instant `#AID` / PTT URL jumping.
 - **Modern Reader, 80-Col ANSI Board Mode & Instant Pushes:** Streamlined 3-button header, auto-detected **80-column ANSI Board Mode** (full-width edge-to-edge NBA boxscores & ANSI art with authentic fg/bg colors), unified body + push lightbox, **instant optimistic push + real-time `/poll` hydration**, 15s Live refresh mode, Jump-to-Latest pushes, auto-split long comments, and Push User Bottom Sheet.

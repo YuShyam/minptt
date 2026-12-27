@@ -19,7 +19,7 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
   - `screen.ts`: 24×80 double-width CJK ANSI screen emulator.
   - `prompts.ts`: Pure bottom-line prompt & restriction detectors (strictly tested).
   - `mailParser.ts`: PTT mailbox list, pager merge, and letter content parser.
-  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, foreground reconnect, keepalive, FIFO serialized operation queue (`runQueuedOp`), in-flight mail list deduplication, classic & 2026 multiline push, post/reply (`Ctrl-P` / `y` returning `{ aid, articleId }`), delete article (`d`), favorites sync, and mailbox CRUD.
+  - `session.ts`: Singleton `pttBbsSession` handling silent Keychain/Keystore auto-login, foreground reconnect, keepalive, FIFO serialized operation queue (`runQueuedOp`), in-flight deduplication (`inFlightMailList`, `inFlightFavorites`), classic & 2026 multiline push, post/reply (`Ctrl-P` / `y` returning `{ aid, articleId }`), delete article (`d`), multi-page auto-synced favorites + safe two-way `addFavoriteBoard`/`removeFavoriteBoard`, and mailbox CRUD.
 - **Shared Core (`shared/`)**:
   - `aid.ts`: Deterministic 48-bit `pttbbs` `#AID` ↔ `M./G.` conversion, Big5 byte budgeting (`splitPushText`), and `#AID` / PTT URL direct-jump parser (`parseArticleJumpTarget`).
   - `hotRank.ts`: Time-decay + per-board diversity ranking for Hot Articles.
@@ -50,7 +50,7 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 ### Native Bridge & Platform Contracts (`scripts/native-bridge.test.mjs`)
 1. **iOS `SceneDelegate.swift` trap**: Capacitor 8's iOS template instantiates a view controller directly in `SceneDelegate.swift`, bypassing `Main.storyboard`. `SceneDelegate.swift` **MUST** mount `AppBridgeViewController()` (never bare `CAPBridgeViewController()`), otherwise `PttNative` is never registered on iOS.
 2. **Android `MainActivity.java`**: `registerPlugin(PttNativePlugin.class)` **MUST** be called before `super.onCreate(savedInstanceState)`.
-3. **iOS Zoom Lock**: Both `index.html` (`maximum-scale=1.0, user-scalable=no`) and `AppBridgeViewController.swift` (`bouncesZoom = false`, `maximumZoomScale = 1.0`, pinch disabled) must remain intact so focusing inputs never leaves the app zoomed in.
+3. **iOS Zoom Lock & Shake-to-Undo Suppression**: Both `index.html` (`maximum-scale=1.0, user-scalable=no`) and `AppBridgeViewController.swift` (`bouncesZoom = false`, `maximumZoomScale = 1.0`, pinch disabled) must remain intact so focusing inputs never leaves the app zoomed in; `AppDelegate.swift` sets `application.applicationSupportsShakeToEdit = false` so reading on iPhone never triggers native "Undo Typing" alerts.
 4. **Android Non-Exit Back Navigation**: `src/App.tsx` registers `@capacitor/app`'s `backButton` listener **once on mount (`[]`)** through a ref and dispatches through the LIFO overlay stack in `src/lib/backButton.ts`. **Never call `CapApp.exitApp()`**; pressing Back at the root Hot Articles screen scrolls to top and stays in the app.
 
 ### PTT BBS 24×80 Protocol Invariants (`src/bbs/prompts.ts`, `src/bbs/session.ts`)
@@ -70,6 +70,8 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
    - Top-left icon in `ArticleList`: **no left icon** on mobile `熱門` feed, **`←` Back arrow** (`md:hidden`) when drilled into a specific board on mobile, and **`☰` drawer menu** (`hidden md:flex xl:hidden`) on tablet only.
    - Keep Article Reader top-right bar minimal (3 icons: Bookmark, Share, `⋯` More menu).
    - Do **not** re-introduce a raw BBS Terminal UI or a `跳樓層` input box.
+   - Mobile segmented tabs support horizontal touch swipe (`src/hooks/useHorizontalSwipe.ts`, excluding left-edge `startX <= 28px`, scrollable children, and vertical scroll/PTR) on Hot Articles (`全站熱門 ⇄ 最愛熱門`) and Boards (`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`); PTT favorites auto-sync seamlessly on login and pull-to-refresh (with two-way star sync, no manual sync buttons).
+   - Master brand icon (`public/favicon.svg`, synced to `site/favicon.svg`) is a flat 2D dark-canvas (`#090E1A`) folded-ribbon mark regenerated across Web/PWA, opaque 1024px iOS AppIcon, and Android adaptive + monochrome mipmaps via `npm run icons`.
    - Settings footer stays clean and minimal (`© 2026 cmwang.dev · GitHub` / `MinPtt · vX.Y.Z`) without internal architecture jargon.
 
 ### Copywriting & Security

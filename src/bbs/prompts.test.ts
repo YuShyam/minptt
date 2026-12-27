@@ -4,8 +4,11 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   findLatestRegularBoardArticle,
+  isAddFavoritePrompt,
   isBoardListScreen,
   isDeleteConfirmPrompt,
+  isFavoriteDeleteConfirmPrompt,
+  isFavoritesScreen,
   isModRemovalFormScreen,
   isPagerScreen,
   isPostCategoryPrompt,
@@ -16,7 +19,9 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
+  parseFavoritesScreen,
 } from './prompts';
 
 function makeScreen(overrides: Record<number, string>): string[] {
@@ -266,5 +271,178 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       aid: '#1Kd-77xF',
       articleId: 'M.1419764167.A.ECF',
     });
+  });
+
+  it('strictly identifies PTT Favorites screen and rejects partial frames, main menu, class list, and overlays', () => {
+    const realFavorites = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '●    1   Prob_Solve   研討 ◎計算數學版, 請勿亂入',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(realFavorites)).toBe(true);
+
+    // Partial chunk 1: row 0 changed to 【看板列表】 while row 23 is still 主選單
+    const partialChunk1 = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 主選單  [ 處女時 ]    12/27 週日 10:09 | demo | 線上17998人       (h)說明',
+    });
+    expect(isFavoritesScreen(partialChunk1)).toBe(false);
+
+    // Main menu must never match
+    const mainMenu = makeScreen({
+      0: '【主功能表】                     批踢踢實業坊',
+      14: '                      (F)avorite     【 我 的 最愛 】',
+      22: '                      (G)oodbye         離開，再見…',
+      23: ' 主選單  | demo | 線上100人 (h)說明',
+    });
+    expect(isFavoritesScreen(mainMenu)).toBe(false);
+
+    // Regular Class / All-boards list (has 看板列表 + 加入/移出最愛, NOT 我的最愛)
+    const classBoardList = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 選擇看板  (m)加入/移出最愛 (v/V)已讀/未讀 (←)離開 (h)說明',
+    });
+    expect(isFavoritesScreen(classBoardList)).toBe(false);
+
+    // Add favorite overlay ('a')
+    const addPrompt = makeScreen({
+      0: '【 增加我的最愛 】',
+      1: '請輸入欲加入的看板名稱(按空白鍵自動搜尋)：Test',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(addPrompt)).toBe(false);
+    expect(isAddFavoritePrompt(addPrompt)).toBe(true);
+    expect(parseAddFavoriteEcho(addPrompt)).toBe('Test');
+
+    const partialEchoPrompt = makeScreen({
+      0: '【 增加我的最愛 】',
+      1: '請輸入欲加入的看板名稱(按空白鍵自動搜尋)：NoteBo',
+    });
+    expect(isAddFavoritePrompt(partialEchoPrompt)).toBe(true);
+    expect(parseAddFavoriteEcho(partialEchoPrompt)).toBe('NoteBo');
+
+    // Help overlay ('h')
+    const helpOverlay = makeScreen({
+      0: '【我的最愛】                    操作說明 (Help)',
+      23: ' 操作說明  [第 1/2 頁] (PgUp)上頁 (PgDn)下頁 (Enter)執行 (h)小天使  (q/←)離開',
+    });
+    expect(isFavoritesScreen(helpOverlay)).toBe(false);
+
+    // Delete confirmation prompt ('d')
+    const deletePrompt = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      3: '●   56   Test         嘰哩 ◎[測試] 每週定期清除本板文章        2 hank2579',
+      23: '你確定刪除嗎? [N/y]',
+    });
+    expect(isFavoritesScreen(deletePrompt)).toBe(false);
+    expect(isFavoriteDeleteConfirmPrompt(deletePrompt)).toBe(true);
+
+    // Chinese keyword search overlay ('/')
+    const searchOverlay = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      22: '請輸入看板中文關鍵字:',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(searchOverlay)).toBe(false);
+  });
+
+  it('parses all real PTT Favorites markers, tight 7X hidden boards, folders, separators, and preserves order', () => {
+    const favPage = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '●    1   Prob_Solve   研討 ◎計算數學版, 請勿亂入',
+      4: '      2 ˇ CodeJob      工作 ◎Codejob板 新版規v1.2出爐           1 femlro/joh',
+      5: '      3X  forsale      [隱板]  [唯讀] 有意參選者請洽管理群',
+      6: '      4 ☆ SecretFriend 好友 ◎好友私密板                          2 mod',
+      7: '      5 ● UnreadHot    綜合 ◎熱門未讀                         HOTmod',
+      8: '      6 ★ StarBoard    綜合 ◎星號標記                          爆!mod',
+      9: '      7 ◆ DiamondBd    綜合 ◎菱形標記                           10 mod',
+      10: '      8 ◇ HollowBd     綜合 ◎空心菱形                            3 mod',
+      11: '      9 ◎ CircleBd     綜合 ◎雙圈標記                            4 mod',
+      12: '     10   MyFavFolder  目錄 ◇ 我的遊戲資料夾',
+      13: '     11   ------------ ---- ------------------------------------------',
+      14: '          ------------ ---- ------------------------------------------',
+      15: '     12 ˇ nb-shopping  硬體 ◎板主徵選中                          16 lio',
+      16: '     13   XBox         遊戲 ◎微軟主機                            5 mod',
+      17: '     14X  X_Files      [隱板] ◎檔案板',
+      18: '     15 ˇ NBA          NBA. ◎NBA 26-27 聖誕大戰 [樂透]爆!hasebe',
+      19: '     16 ˇ GO           棋類 ◎圍棋                                1 CLloyd',
+      20: '     17   1Class       Σ生活娛樂館',
+      21: '     18   (看板已消失)',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+
+    const parsed = parseFavoritesScreen(favPage);
+    expect(parsed.boards).toEqual([
+      'Prob_Solve',
+      'CodeJob',
+      'forsale',
+      'SecretFriend',
+      'UnreadHot',
+      'StarBoard',
+      'DiamondBd',
+      'HollowBd',
+      'CircleBd',
+      'nb-shopping',
+      'XBox',
+      'X_Files',
+      'NBA',
+      'GO',
+    ]);
+    expect(parsed.cursorEntry).toEqual({
+      index: 1,
+      row: 3,
+      isCursor: true,
+      kind: 'board',
+      board: 'Prob_Solve',
+    });
+    expect(parsed.minIndex).toBe(1);
+    expect(parsed.maxIndex).toBe(18);
+    expect(parsed.isFullPage).toBe(false);
+
+    // Verify folders & separators were classified properly (not dropped from index tracking)
+    expect(parsed.entries.find((e) => e.index === 10)?.kind).toBe('folder');
+    expect(parsed.entries.find((e) => e.index === 11)?.kind).toBe('separator');
+    expect(parsed.entries.find((e) => e.row === 14)?.kind).toBe('separator');
+    expect(parsed.entries.find((e) => e.index === 17)?.kind).toBe('folder');
+    expect(parsed.entries.find((e) => e.index === 18)?.kind).toBe('separator');
+  });
+
+  it('handles empty favorites and article-count (c) mode cleanly', () => {
+    const emptyFav = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(emptyFav)).toBe(true);
+    expect(parseFavoritesScreen(emptyFav)).toEqual({
+      entries: [],
+      boards: [],
+      cursorEntry: null,
+      minIndex: null,
+      maxIndex: null,
+      isFullPage: false,
+    });
+
+    const countModeFav = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   總數   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '>   HOT ˇ Gossiping    綜合 ◎[八卦] 討論板',
+      4: '    爆! ˇ Stock        學術 ◎[股票] 討論板',
+      5: '  12345   C_Chat       希洽 ◎[希洽]',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(countModeFav)).toBe(true);
+    const parsed = parseFavoritesScreen(countModeFav);
+    expect(parsed.boards).toEqual(['Gossiping', 'Stock', 'C_Chat']);
+    expect(parsed.cursorEntry?.board).toBe('Gossiping');
+    expect(parsed.minIndex).toBeNull();
+    expect(parsed.maxIndex).toBeNull();
   });
 });

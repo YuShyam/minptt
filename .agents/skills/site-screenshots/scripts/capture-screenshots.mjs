@@ -553,14 +553,14 @@ function buildOgImageHtml(iconDataUrl, desktopImg, phoneImg) {
   <div class="canvas">
     <div class="left">
       <div class="brand"><img src="${iconDataUrl}" alt="" /><span>MinPtt</span></div>
-      <div class="pill">零廣告 · 零伺服器原生直連 PTT</div>
+      <div class="pill">純淨開源 · 進電梯切網路也不斷線</div>
       <h1>把純淨與流暢<br /><span class="grad">還給 PTT 閱讀</span></h1>
-      <p>單一獨立 Android APK 與 iOS IPA，手機直接連線批踢踢官方伺服器，支援 Obtainium &amp; AltStore 自動更新。</p>
+      <p>開源無廣告的現代化 PTT App（iOS / Android / Web），進電梯或切換 Wi-Fi / 5G 也不斷線，支援 Sideloadly &amp; Obtainium 安裝。</p>
       <div class="tags">
+        <span class="tag">iOS IPA (Sideloadly)</span>
         <span class="tag">Android APK</span>
-        <span class="tag">iOS IPA (AltStore)</span>
-        <span class="tag">熱門文章 &amp; 站內信</span>
-        <span class="tag">MIT 開源</span>
+        <span class="tag">不斷線閱讀 &amp; 站內信</span>
+        <span class="tag">開源免費</span>
       </div>
     </div>
     <div class="right">

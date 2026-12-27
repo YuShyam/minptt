@@ -362,13 +362,48 @@ describe.skipIf(!RUN_LIVE || !creds)(
     );
 
     it(
-      'syncs PTT favorites cleanly after post/push/reply operations',
+      'syncs PTT favorites identically on 1st and 2nd call and safely round-trips addFavoriteBoard/removeFavoriteBoard',
       async () => {
-        const favs = await session.fetchFavorites();
-        expect(Array.isArray(favs)).toBe(true);
-        console.log(`[live-e2e] Favorites synced: ${favs.length} boards`);
+        const firstFavs = await session.fetchFavorites({ force: true });
+        expect(Array.isArray(firstFavs)).toBe(true);
+        expect(session.getCachedFavorites()).toEqual(firstFavs);
+
+        const secondFavs = await session.fetchFavorites({ force: true });
+        expect(secondFavs).toEqual(firstFavs);
+        console.log(
+          `[live-e2e] Favorites synced deterministically on 1st & 2nd try: ${firstFavs.length} boards`,
+        );
+
+        const alreadyHasTest = firstFavs.some((b) => b.toLowerCase() === 'test');
+        if (!alreadyHasTest) {
+          let added = false;
+          try {
+            await session.addFavoriteBoard('Test');
+            added = true;
+
+            const afterAdd = await session.fetchFavorites({ force: true });
+            expect(afterAdd.some((b) => b.toLowerCase() === 'test')).toBe(true);
+            expect(afterAdd.length).toBe(firstFavs.length + 1);
+
+            await session.removeFavoriteBoard('Test');
+            added = false;
+
+            const afterRemove = await session.fetchFavorites({ force: true });
+            expect(afterRemove.some((b) => b.toLowerCase() === 'test')).toBe(false);
+            expect(afterRemove).toEqual(firstFavs);
+            console.log(
+              `[live-e2e] Two-way favorite round-trip ('Test' add -> verify -> remove -> verify) PASSED`,
+            );
+          } finally {
+            if (added) {
+              await session.removeFavoriteBoard('Test').catch(() => {});
+            }
+          }
+        } else {
+          console.log(`[live-e2e] Skipped two-way 'Test' round-trip because 'Test' is already in favorites`);
+        }
       },
-      30_000,
+      60_000,
     );
 
     it(
@@ -395,13 +430,27 @@ describe.skipIf(!RUN_LIVE || !creds)(
         pendingCleanupAids.delete(createdArticle!.aid);
         console.log(`[live-e2e] Deleted post ${createdArticle!.id} (${createdArticle!.aid})`);
 
-        // Verify via cache-busted Test/index.html that neither deleted article remains listed
-        const verifyDeadline = Date.now() + 15_000;
+        // Verify via fresh uncached search queries (bypassing www.ptt.cc's ~60s index.html CDN cache)
+        // that neither deleted article remains live on www.ptt.cc/bbs/Test.
+        const verifyDeadline = Date.now() + 20_000;
         let leftovers: string[] = [];
+        const deletedIds = new Set([createdArticle!.id, createdReply!.id]);
         while (Date.now() < verifyDeadline) {
-          const boardPage = await getBoardArticles({ board: 'Test', over18: true, refresh: true });
-          const deletedIds = new Set([createdArticle!.id, createdReply!.id]);
-          leftovers = boardPage.articles
+          const [postSearch, replySearch] = await Promise.all([
+            getBoardArticles({
+              board: 'Test',
+              query: `MinPtt ${runToken}`,
+              over18: true,
+              refresh: true,
+            }),
+            getBoardArticles({
+              board: 'Test',
+              query: `MinPtt r${runToken}`,
+              over18: true,
+              refresh: true,
+            }),
+          ]);
+          leftovers = [...postSearch.articles, ...replySearch.articles]
             .filter((a) => !a.isDeleted && deletedIds.has(a.id))
             .map((a) => a.id);
           if (leftovers.length === 0) break;
@@ -409,8 +458,11 @@ describe.skipIf(!RUN_LIVE || !creds)(
         }
         expect(leftovers).toHaveLength(0);
 
-        // Verify on live PTT BBS itself that the deleted #AID can no longer be deleted/found
+        // Verify on live PTT BBS itself that both deleted #AIDs can no longer be found/deleted
         await expect(session.deleteArticle('Test', createdArticle!.aid)).rejects.toThrow(
+          /找不到文章代碼|無權刪除/,
+        );
+        await expect(session.deleteArticle('Test', createdReply!.aid)).rejects.toThrow(
           /找不到文章代碼|無權刪除/,
         );
       },

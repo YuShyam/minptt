@@ -3,26 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App（Android / iOS / Web）</title>
+    <title>MinPtt — 純淨、開源的現代化 PTT App（iOS / Android / Web）</title>
     <meta
       name="description"
-      content="免費開源、零廣告的現代化 PTT 手機與平板 App（Android APK / iOS IPA）。單一 App 原生直連批踢踢官方伺服器，免架設中繼主機，支援熱門文章、推文、發文回文、站內信箱與 Obtainium／AltStore 自動更新。"
+      content="開源、無廣告的現代化 PTT 手機與平板 App（iOS IPA / Android APK）。進電梯或切換 Wi-Fi / 5G 也不斷線，支援熱門文章、推文、發文回文、站內信箱與 Sideloadly／Obtainium／AltStore 安裝更新。"
     />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App" />
+    <meta property="og:title" content="MinPtt — 純淨、開源的現代化 PTT App" />
     <meta
       property="og:description"
-      content="純淨無廣告的開源 PTT 客戶端。單一 App 原生直連 PTT，支援熱門文章、推文發文、站內信與 Obtainium／AltStore 自動更新。"
+      content="開源無廣告的現代化 PTT 客戶端。進電梯、切網路也不斷線，支援熱門文章、推文發文、站內信與 Sideloadly／Obtainium／AltStore 安裝更新。"
     />
     <meta property="og:image" content="https://cmwang.dev/minptt/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:url" content="https://cmwang.dev/minptt/" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="MinPtt — Ad-Free, Zero-Server Open-Source PTT App" />
+    <meta name="twitter:title" content="MinPtt — Clean, Open-Source PTT App for iOS, Android & Web" />
     <meta
       name="twitter:description"
-      content="Standalone Android APK & iOS IPA connecting directly to PTT with zero ads and zero relay server. Supports Obtainium & AltStore."
+      content="Open-source, ad-free PTT client for iOS, Android & Web. Never disconnects in elevators or on Wi-Fi↔5G. Supports Sideloadly, Obtainium & AltStore."
     />
     <meta name="twitter:image" content="https://cmwang.dev/minptt/og-image.png" />
     <link rel="canonical" href="https://cmwang.dev/minptt/" />
@@ -74,8 +74,8 @@
     <script>
       (function () {
         var TITLES = {
-          'zh-TW': 'MinPtt — 零廣告、單一獨立、零伺服器直連 PTT App（Android / iOS / Web）',
-          en: 'MinPtt — Ad-Free, Zero-Server Open-Source PTT Client for Android, iOS & Web',
+          'zh-TW': 'MinPtt — 純淨、開源的現代化 PTT App（iOS / Android / Web）',
+          en: 'MinPtt — Clean, Open-Source PTT Client for iOS, Android & Web',
         };
         var t = null;
         var l = null;
@@ -405,7 +405,7 @@
 
       /* Sections */
       section { padding: 92px 0 0; position: relative; z-index: 1; }
-      section[id], #android-download, #altstore-source, #nightly-channel, #docker-deploy {
+      section[id], #android-download, #altstore-source, #sideloadly, #nightly-channel, #docker-deploy {
         scroll-margin-top: 90px;
       }
       .eyebrow {
@@ -590,6 +590,7 @@
       }
       @media (max-width: 860px) { .platform-grid { grid-template-columns: 1fr; } }
       .platform-card {
+        position: relative;
         border-radius: 22px;
         padding: 26px;
         border: 1px solid var(--border);
@@ -631,6 +632,22 @@
       .platform-desc { margin: 12px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.65; }
       .mini-steps { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; color: var(--muted); }
       .mini-steps li { display: flex; gap: 8px; align-items: flex-start; }
+      .mini-steps li > span:not(.n) { min-width: 0; flex: 1; }
+      .mini-steps a {
+        color: var(--cyan);
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .mini-steps a:hover { color: var(--text); }
+      .mini-steps code {
+        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+        font-size: 12px;
+        padding: 1px 5px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--text) 8%, transparent);
+        word-break: break-all;
+      }
       .mini-steps .n {
         flex: none;
         width: 20px;
@@ -647,6 +664,62 @@
       .platform-card.android .mini-steps .n {
         background: color-mix(in srgb, var(--emerald) 16%, transparent);
         color: var(--emerald);
+      }
+      .ios-tabs {
+        margin-top: 14px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        padding: 4px;
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
+        border: 1px solid var(--border);
+      }
+      .ios-tab {
+        appearance: none;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 650;
+        padding: 7px 10px;
+        border-radius: 9px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .ios-tab:hover { color: var(--text); }
+      .ios-tab.is-active {
+        background: color-mix(in srgb, var(--cyan) 14%, var(--card));
+        border-color: color-mix(in srgb, var(--cyan) 34%, transparent);
+        color: var(--text);
+      }
+      .tab-badge {
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1;
+        padding: 3px 6px;
+        border-radius: 999px;
+        color: var(--emerald);
+        background: color-mix(in srgb, var(--emerald) 16%, transparent);
+        border: 1px solid color-mix(in srgb, var(--emerald) 30%, transparent);
+      }
+      .ios-panel {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 18px;
+        flex: 1;
+      }
+      .ios-panel[hidden] { display: none; }
+      @media (max-width: 420px) {
+        .ios-tab { padding: 7px 6px; font-size: 12px; gap: 4px; }
+        .tab-badge { font-size: 10px; padding: 2px 5px; }
       }
       .platform-actions { display: flex; flex-direction: column; gap: 10px; }
       .platform-btns { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -857,7 +930,7 @@
         <div class="nav-links">
           <a href="#why"><span lang="zh-TW">為什麼做</span><span lang="en">Why</span></a>
           <a href="#features"><span lang="zh-TW">功能亮點</span><span lang="en">Features</span></a>
-          <a href="#direct-engine"><span lang="zh-TW">零伺服器引擎</span><span lang="en">Engine</span></a>
+          <a href="#direct-engine"><span lang="zh-TW">不斷線架構</span><span lang="en">Reliability</span></a>
           <a href="#preview"><span lang="zh-TW">介面預覽</span><span lang="en">Preview</span></a>
           <a href="#download"><span lang="zh-TW">下載安裝</span><span lang="en">Download</span></a>
           <a href="#faq">FAQ</a>
@@ -883,21 +956,21 @@
       <div class="wrap">
         <div class="pill">
           <span class="dot"></span>
-          <span lang="zh-TW">零廣告 · 單一 App 零伺服器直連 PTT · MIT 開源</span>
-          <span lang="en">Zero Ads · Standalone Direct-to-PTT App · MIT Open Source</span>
+          <span lang="zh-TW">純淨開源 · 進電梯切網路也不斷線</span>
+          <span lang="en">Open Source · No Elevator or Wi-Fi/5G Disconnects</span>
         </div>
 
         <h1>
           <span lang="zh-TW">把純淨與流暢<br /><span class="grad">還給 PTT 閱讀</span></span>
-          <span lang="en">Pure, Ad-Free PTT<br /><span class="grad">Without Any Server</span></span>
+          <span lang="en">Pure, Fluid PTT<br /><span class="grad">Built for Daily Reading</span></span>
         </h1>
 
         <p class="lead">
           <span lang="zh-TW">
-            都 AI 時代了，居然還沒有一款開源無廣告的 PTT App，乾脆自己做一個。單一 Android APK / iOS IPA 原生直連批踢踢，免架伺服器、打開就能滑。
+            都 AI 時代了，居然還沒有一款開源無廣告的 PTT App，乾脆自己做一個。支援 iOS、Android 與 Web PWA，進電梯或切換 Wi-Fi / 5G 也不動不動斷線重連。
           </span>
           <span lang="en">
-            In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Standalone Android APK &amp; iOS IPA connecting directly to PTT with zero servers.
+            In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Available on iOS, Android &amp; Web PWA, built so elevators and Wi-Fi↔5G switches never interrupt your reading.
           </span>
         </p>
 
@@ -907,9 +980,9 @@
             <span lang="zh-TW">下載 Android / iOS App</span>
             <span lang="en">Download Android / iOS</span>
           </a>
-          <a class="btn btn-ghost" href="#altstore-source" data-umami-event="minptt-hero-sources">
-            <span lang="zh-TW">AltStore / Obtainium 軟體源</span>
-            <span lang="en">AltStore / Obtainium Feeds</span>
+          <a class="btn btn-ghost" href="#sideloadly" data-umami-event="minptt-hero-sources">
+            <span lang="zh-TW">iOS Sideloadly / AltStore</span>
+            <span lang="en">iOS Sideloadly / AltStore</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">
             <span lang="zh-TW">技術與協議 Wiki</span>
@@ -918,8 +991,8 @@
         </div>
 
         <p class="hero-note">
-          <span lang="zh-TW">支援 Android 7.0+、iOS / iPadOS 15.0+（免付費開發者帳號）與桌面／平板 Web PWA</span>
-          <span lang="en">Supports Android 7.0+, iOS / iPadOS 15.0+ (free Apple ID via AltStore), and Desktop/Tablet PWA</span>
+          <span lang="zh-TW">支援 Android 7.0+、iOS / iPadOS 15.0+（免付費開發者帳號，支援 Sideloadly / AltStore）與桌面／平板 Web PWA</span>
+          <span lang="en">Supports Android 7.0+, iOS / iPadOS 15.0+ (free Apple ID via Sideloadly / AltStore), and Desktop/Tablet PWA</span>
         </p>
 
         <div class="metrics">
@@ -930,13 +1003,13 @@
           </div>
           <div class="metric">
             <strong style="color:var(--cyan)">0</strong>
-            <span lang="zh-TW">需架設的中繼伺服器</span>
-            <span lang="en">Relay Servers Needed</span>
+            <span lang="zh-TW">進電梯／切 5G 斷線彈窗</span>
+            <span lang="en">Elevator / 5G Disconnect Popups</span>
           </div>
           <div class="metric">
-            <strong style="color:var(--indigo)">100%</strong>
-            <span lang="zh-TW">裝置端原生直連與加密</span>
-            <span lang="en">On-Device Direct &amp; Keychain</span>
+            <strong style="color:var(--indigo)">3</strong>
+            <span lang="zh-TW">大平台開源（iOS / Android / Web）</span>
+            <span lang="en">Open-Source Platforms (iOS / Android / Web)</span>
           </div>
         </div>
       </div>
@@ -981,8 +1054,8 @@
             <span lang="en">In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one</span>
           </h2>
           <p class="sub">
-            <span lang="zh-TW">就這麼簡單。連線與解析全部在手機本機完成，不用養伺服器，自然不需要放廣告。</span>
-            <span lang="en">Simple as that. Everything runs natively on your phone with zero relay server costs — so it stays ad-free and open source.</span>
+            <span lang="zh-TW">就這麼簡單。沒有廣告、沒有商業追蹤，而且進電梯、切換 Wi-Fi / 5G 也不會動不動斷線重連。</span>
+            <span lang="en">Simple as that. Open source, ad-free, and built so elevators or Wi-Fi↔5G switches never interrupt your reading.</span>
           </p>
         </div>
       </div>
@@ -998,15 +1071,15 @@
 
         <div class="grid">
           <div class="feat" style="--c:var(--emerald)">
-            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
-            <h3><span lang="zh-TW">單一 App 直連＋系統金鑰自動登入</span><span lang="en">Zero-Server Direct &amp; Auto-Login</span></h3>
-            <p><span lang="zh-TW">原生直連 <code>www.ptt.cc</code> 與 <code>wss://ws.ptt.cc/bbs</code>；帳密加密存於 Apple Keychain / AndroidKeyStore，啟動即自動靜默連線。</span><span lang="en">Native Swift &amp; Java bridges connect directly to PTT over TLS with OS Keychain/Keystore encrypted silent auto-login.</span></p>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
+            <h3><span lang="zh-TW">進電梯、切 Wi-Fi / 5G 也不斷線</span><span lang="en">Never Drops in Elevators or Wi-Fi ↔ 5G</span></h3>
+            <p><span lang="zh-TW">滑看板、看文章與即時推文全走無狀態 HTTPS，進電梯、切網路或鎖屏回 App 完全無感、不彈「已斷線」；推文／發文／信箱才按需走 <code>wss</code> 並背景靜默補連，自動保留電腦版不踢下線。</span><span lang="en">Reading &amp; live pushes run over stateless HTTPS — zero "disconnected" popups in elevators, Wi-Fi↔5G handoffs, or app switches. Interactive actions use on-demand <code>wss</code> with silent reconnect that preserves desktop logins.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--cyan)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div>
             <h3><span lang="zh-TW">全站與最愛熱門文章聚合</span><span lang="en">Hot Articles &amp; Time Filters</span></h3>
-            <p><span lang="zh-TW">免後端即時彙整全站與最愛高推文，提供 <code>6h / 24h / 3天</code> 即時篩選、看板快篩與右側省流量文章縮圖預覽。</span><span lang="en">Client-side hot feed across top &amp; favorite boards with instant 6h/24h/3d filtering, board chips, and thumbnail previews.</span></p>
+            <p><span lang="zh-TW">即時彙整全站與最愛高推文，提供 <code>6h / 24h / 3天</code> 即時篩選、看板快篩與右側省流量文章縮圖預覽。</span><span lang="en">Client-side hot feed across top &amp; favorite boards with instant 6h/24h/3d filtering, board chips, and thumbnail previews.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
@@ -1036,26 +1109,26 @@
       </div>
     </section>
 
-    <!-- Zero-Server Direct Engine Spotlight -->
+    <!-- Zero-Drop Connection Architecture Spotlight -->
     <section id="direct-engine">
       <div class="wrap">
         <div class="spotlight-box">
           <div>
-            <div class="eyebrow"><span lang="zh-TW">零伺服器原生直連引擎</span><span lang="en">Zero-Server Native Engine</span></div>
-            <h2><span lang="zh-TW">純文字 BBS 協議，現代化重新封裝</span><span lang="en">Classic BBS Protocol, Modernized On-Device</span></h2>
+            <div class="eyebrow"><span lang="zh-TW">不斷線連線架構</span><span lang="en">Zero-Drop Architecture</span></div>
+            <h2><span lang="zh-TW">進電梯、切 Wi-Fi / 5G，閱讀與互動依然順暢</span><span lang="en">Stay Connected Through Elevators &amp; Wi-Fi ↔ 5G</span></h2>
             <p class="sub" style="font-size:15.5px;">
               <span lang="zh-TW">
-                傳統純網頁無法連線 PTT WebSocket（因瀏覽器禁止偽造 <code>Origin: https://term.ptt.cc</code>）。MinPtt 在 Android（OkHttp）與 iOS（URLSessionWebSocketTask）實作極簡原生橋接，讓單一手機 App 就能直連批踢踢，並完整內建 Telnet IAC 過濾、Big5 → UTF-8 自動切換與雙寬字元 24×80 ANSI 畫面引擎。
+                瀏覽看板、看文章與即時推文全採無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、移動切網或鎖屏切 App 絕不彈出「已斷線」。推文、發文、刪文、站內信與最愛同步才按需啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配心跳保活、回前景靜默補連（自動保留其他登入、不踢電腦版）與系統 Keychain / Keystore 加密自動登入。
               </span>
               <span lang="en">
-                MinPtt pairs native Swift URLSessionWebSocketTask and Android OkHttp bridges with a pure TypeScript Telnet/Big5→UTF-8 decoder, 24×80 double-width ANSI screen emulator, and 48-bit #AID state machine — running 100% on your phone.
+                Browsing boards, reading articles, and real-time push polling run over stateless HTTPS — no fragile BBS long-connection means zero "disconnected" dialogs in elevators or Wi-Fi↔5G handoffs. Interactive actions use on-demand <code>wss://ws.ptt.cc/bbs</code> with heartbeat keepalive, silent background reconnect (preserving desktop sessions), and OS Keychain / Keystore encrypted auto-login.
               </span>
             </p>
             <div class="chips">
-              <span class="chip" style="--c:var(--emerald)">HTTPS www.ptt.cc 直連</span>
-              <span class="chip" style="--c:var(--cyan)">WSS Origin 原生注入</span>
-              <span class="chip" style="--c:var(--amber)">Big5 → UTF-8 自動切換</span>
-              <span class="chip" style="--c:var(--indigo)">48-bit #AID 精準推文</span>
+              <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">無狀態 HTTPS 不斷線</span><span lang="en">Stateless HTTPS Reading</span></span>
+              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">WSS 背景靜默重連</span><span lang="en">Silent WSS Reconnect</span></span>
+              <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">不踢電腦版下線</span><span lang="en">Keeps Desktop Login</span></span>
+              <span class="chip" style="--c:var(--indigo)">48-bit #AID</span>
             </div>
             <div style="margin-top:20px;">
               <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/PTT-Protocol-and-Engine" target="_blank" rel="noopener">
@@ -1068,7 +1141,7 @@
           <div class="term-preview" style="background:#f4f6fa;">
             <div class="term-bar" style="background:#ffffff;color:#475569;border-bottom:1px solid rgba(15,23,42,0.1);">
               <span>MinPtt · 日間高對比淺色三欄</span>
-              <span style="color:#047857">● Direct TLS</span>
+              <span style="color:#047857">● Auto-Reconnect</span>
             </div>
             <picture>
               <source srcset="./screenshots/desktop-light.webp" type="image/webp" />
@@ -1145,10 +1218,10 @@
       <div class="wrap">
         <div class="center">
           <div class="eyebrow"><span lang="zh-TW">下載與自動更新</span><span lang="en">Install &amp; Auto-Updates</span></div>
-          <h2><span lang="zh-TW">選擇你的裝置，30 秒開始零廣告 PTT</span><span lang="en">Pick your platform — zero server setup</span></h2>
+          <h2><span lang="zh-TW">選擇你的裝置，30 秒開始滑 PTT</span><span lang="en">Install on your device in 30 seconds</span></h2>
           <p class="sub">
-            <span lang="zh-TW">Android 與 iOS 皆由 GitHub Actions 公開自動編譯，推薦使用 Obtainium 或 AltStore 訂閱軟體源自動接收更新。</span>
-            <span lang="en">Both APK and unsigned ARM64 IPA are built transparently via GitHub Actions with official Obtainium &amp; AltStore feeds.</span>
+            <span lang="zh-TW">Android 與 iOS 皆由 GitHub Actions 公開自動編譯；Android 推薦 Obtainium 自動更新，iOS 推薦使用 Sideloadly（亦支援 AltStore / SideStore）。</span>
+            <span lang="en">Both APK and unsigned ARM64 IPA are built transparently via GitHub Actions — Obtainium on Android, and Sideloadly (recommended) or AltStore / SideStore on iOS.</span>
           </p>
         </div>
 
@@ -1172,7 +1245,7 @@
               <ol class="mini-steps">
                 <li><span class="n">1</span><span lang="zh-TW">推薦安裝 <strong>Obtainium</strong> 後點擊下方一鍵訂閱按鈕</span><span lang="en">Tap <strong>Add to Obtainium</strong> for automatic release tracking</span></li>
                 <li><span class="n">2</span><span lang="zh-TW">或直接下載 <code>minptt-*-android.apk</code> 手動安裝</span><span lang="en">Or download the direct signed <code>.apk</code> manually</span></li>
-                <li><span class="n">3</span><span lang="zh-TW">開啟即直連 PTT，完全免架設伺服器</span><span lang="en">Open and browse PTT directly — zero server needed</span></li>
+                <li><span class="n">3</span><span lang="zh-TW">開啟即可登入滑 PTT，登入後自動同步我的最愛</span><span lang="en">Open and sign in — your PTT favorites sync automatically</span></li>
               </ol>
             </div>
             <div class="platform-actions">
@@ -1196,8 +1269,9 @@
             </div>
           </div>
 
-          <!-- iOS / AltStore Card -->
+          <!-- iOS / Sideloadly & AltStore Card -->
           <div id="altstore-source" class="platform-card ios">
+            <span id="sideloadly" style="position:absolute;top:0;left:0;" aria-hidden="true"></span>
             <div>
               <div class="platform-head">
                 <h3 class="platform-title">
@@ -1208,17 +1282,83 @@
                 </h3>
                 <span class="ver-pill">__LATEST_IPA_VERSION__</span>
               </div>
-              <p class="platform-desc">
-                <span lang="zh-TW">未簽章 ARM64 <code>.ipa</code>（支援 iOS 15.0+），無需付費開發者帳號，透過 AltStore 訂閱軟體源即可 Wi-Fi 自動續簽與一鍵更新。</span>
-                <span lang="en">Unsigned ARM64 <code>.ipa</code> (iOS 15.0+) with zero paid entitlements. Subscribe via AltStore for one-tap updates using a free Apple ID.</span>
-              </p>
-              <ol class="mini-steps">
-                <li><span class="n">1</span><span lang="zh-TW">在 iPhone / iPad Safari 點擊 <strong>一鍵加入 AltStore</strong></span><span lang="en">Tap <strong>Add to AltStore</strong> in Safari on iPhone/iPad</span></li>
-                <li><span class="n">2</span><span lang="zh-TW">或於 AltStore → Sources → <code>+</code> 貼上軟體源 JSON</span><span lang="en">Or paste the source URL in AltStore → Sources → <code>+</code></span></li>
-                <li><span class="n">3</span><span lang="zh-TW">也支援 Sideloadly / LiveContainer 手動匯入 <code>.ipa</code></span><span lang="en">Also compatible with Sideloadly &amp; LiveContainer</span></li>
-              </ol>
+
+              <div class="ios-tabs" role="tablist" aria-label="iOS Sideload Method">
+                <button type="button" class="ios-tab is-active" role="tab" id="tab-sideloadly" aria-selected="true" aria-controls="panel-sideloadly" data-ios-tab="sideloadly">
+                  <span>Sideloadly</span>
+                  <span class="tab-badge"><span lang="zh-TW">推薦</span><span lang="en">Recommended</span></span>
+                </button>
+                <button type="button" class="ios-tab" role="tab" id="tab-altstore" aria-selected="false" aria-controls="panel-altstore" data-ios-tab="altstore">
+                  <span>AltStore / SideStore</span>
+                </button>
+              </div>
             </div>
-            <div class="platform-actions">
+
+            <!-- Sideloadly Panel (Default) -->
+            <div class="ios-panel" role="tabpanel" id="panel-sideloadly" aria-labelledby="tab-sideloadly" data-ios-panel="sideloadly">
+              <div>
+                <p class="platform-desc" style="margin-top:0;">
+                  <span lang="zh-TW">未簽章 ARM64 <code>.ipa</code>（iOS 15.0+），免付費開發者帳號、免架設 AltServer，支援 Windows / macOS；若近期 AltStore 異常建議優先使用。</span>
+                  <span lang="en">Unsigned ARM64 <code>.ipa</code> (iOS 15.0+) with a free Apple ID. No AltServer needed on Windows / macOS — recommended when AltStore has issues.</span>
+                </p>
+                <ol class="mini-steps">
+                  <li>
+                    <span class="n">1</span>
+                    <span lang="zh-TW">下載並安裝 <a href="https://sideloadly.io/" target="_blank" rel="noopener">Sideloadly</a>（Windows 需安裝非 Microsoft Store 版 iTunes 與 iCloud）</span>
+                    <span lang="en">Install <a href="https://sideloadly.io/" target="_blank" rel="noopener">Sideloadly</a> (Windows requires non-Microsoft Store iTunes &amp; iCloud)</span>
+                  </li>
+                  <li>
+                    <span class="n">2</span>
+                    <span lang="zh-TW">下載最新 <a href="__LATEST_IPA_URL__" data-umami-event="minptt-download-ipa-step"><code>minptt-*-ios-unsigned.ipa</code></a>（或自 <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 取得）</span>
+                    <span lang="en">Download the latest <a href="__LATEST_IPA_URL__" data-umami-event="minptt-download-ipa-step"><code>minptt-*-ios-unsigned.ipa</code></a> (or via <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>)</span>
+                  </li>
+                  <li>
+                    <span class="n">3</span>
+                    <span lang="zh-TW">USB 連接 iPhone / iPad，開啟 Sideloadly 拖入 <code>.ipa</code>、登入 Apple ID，點擊 <strong>Start</strong> 安裝（支援同區網 Wi-Fi 自動續簽）</span>
+                    <span lang="en">Connect via USB, drag the <code>.ipa</code> into Sideloadly, sign in with Apple ID, and click <strong>Start</strong> (auto Wi-Fi refresh supported)</span>
+                  </li>
+                  <li>
+                    <span class="n">4</span>
+                    <span lang="zh-TW">首次安裝至 <strong>設定 → 一般 → VPN 與裝置管理</strong> 信任憑證（iOS 16+ 需於 <strong>隱私權與安全性 → 開發者模式</strong> 開啟）</span>
+                    <span lang="en">First install: trust certificate in <strong>Settings → General → VPN &amp; Device Management</strong> (iOS 16+: enable <strong>Privacy &amp; Security → Developer Mode</strong>)</span>
+                  </li>
+                </ol>
+              </div>
+              <div class="platform-btns">
+                <a class="btn btn-primary btn-sm" data-umami-event="minptt-download-ipa" href="__LATEST_IPA_URL__">
+                  <span lang="zh-TW">直接下載最新 IPA</span><span lang="en">Download Latest IPA</span>
+                </a>
+                <a class="btn btn-ghost btn-sm" data-umami-event="minptt-sideloadly-site" href="https://sideloadly.io/" target="_blank" rel="noopener">
+                  <span lang="zh-TW">前往 Sideloadly 官網</span><span lang="en">Get Sideloadly</span>
+                </a>
+              </div>
+            </div>
+
+            <!-- AltStore / SideStore Panel -->
+            <div class="ios-panel" role="tabpanel" id="panel-altstore" aria-labelledby="tab-altstore" data-ios-panel="altstore" hidden>
+              <div>
+                <p class="platform-desc" style="margin-top:0;">
+                  <span lang="zh-TW">透過 <strong>AltStore / SideStore</strong> 訂閱官方軟體源即可 Wi-Fi 自動續簽與一鍵更新（亦支援 LiveContainer 匯入 <code>.ipa</code>）。</span>
+                  <span lang="en">Subscribe via <strong>AltStore / SideStore</strong> for one-tap updates and Wi-Fi refreshes with a free Apple ID (also works with LiveContainer).</span>
+                </p>
+                <ol class="mini-steps">
+                  <li>
+                    <span class="n">1</span>
+                    <span lang="zh-TW">在 iPhone / iPad Safari 點擊下方 <strong>一鍵加入 AltStore</strong></span>
+                    <span lang="en">Tap <strong>Add to AltStore</strong> below in Safari on iPhone / iPad</span>
+                  </li>
+                  <li>
+                    <span class="n">2</span>
+                    <span lang="zh-TW">或於 AltStore / SideStore → Sources → <code>+</code> 貼上軟體源 JSON 網址</span>
+                    <span lang="en">Or paste the source URL in AltStore / SideStore → Sources → <code>+</code></span>
+                  </li>
+                  <li>
+                    <span class="n">3</span>
+                    <span lang="zh-TW">若近期 AltStore 異常，可改切換左側 <strong>Sideloadly</strong> 方式直接安裝</span>
+                    <span lang="en">If AltStore has issues, switch to the <strong>Sideloadly</strong> tab above to install directly</span>
+                  </li>
+                </ol>
+              </div>
               <div class="platform-btns">
                 <a class="btn btn-primary btn-sm" data-umami-event="minptt-altstore-stable" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-source.json">
                   <span lang="zh-TW">一鍵加入 AltStore</span><span lang="en">Add to AltStore</span>
@@ -1227,15 +1367,18 @@
                   <span lang="zh-TW">直接下載 IPA</span><span lang="en">Download IPA</span>
                 </a>
               </div>
-              <div class="platform-foot">
-                <button type="button" class="foot-btn" data-umami-event="minptt-copy-altstore-stable" data-copy="https://cmwang.dev/minptt/altstore-source.json">
-                  <span lang="zh-TW">複製 AltStore 軟體源網址</span><span lang="en">Copy AltStore Source URL</span>
-                </button>
-                <span>·</span>
-                <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md" target="_blank" rel="noopener">
-                  <span lang="zh-TW">iOS 側載教學</span><span lang="en">Sideload Guide</span>
-                </a>
-              </div>
+            </div>
+
+            <div class="platform-foot">
+              <button type="button" class="foot-btn" data-umami-event="minptt-copy-altstore-stable" data-copy="https://cmwang.dev/minptt/altstore-source.json">
+                <span lang="zh-TW">複製 AltStore 軟體源網址</span><span lang="en">Copy AltStore Source URL</span>
+              </button>
+              <span>·</span>
+              <a href="https://github.com/chiehmin/minptt/releases/latest" target="_blank" rel="noopener">Releases</a>
+              <span>·</span>
+              <a href="https://github.com/chiehmin/minptt/blob/main/docs/ios-sideload.md" target="_blank" rel="noopener">
+                <span lang="zh-TW">iOS 側載教學</span><span lang="en">Sideload Guide</span>
+              </a>
             </div>
           </div>
         </div>
@@ -1285,7 +1428,7 @@
             <div class="nightly-col">
               <div>
                 <h3>GitHub Nightly Release</h3>
-                <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA 或檢視當次建置記錄。</span><span lang="en">Browse direct pre-release assets and CI build logs on GitHub.</span></p>
+                <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA（可搭配 Sideloadly 安裝）或檢視建置記錄。</span><span lang="en">Download pre-release APK / IPA (compatible with Sideloadly) or inspect CI build logs.</span></p>
               </div>
               <div>
                 <a class="btn btn-ghost btn-xs" data-umami-event="minptt-nightly-release" href="https://github.com/chiehmin/minptt/releases/tag/nightly" target="_blank" rel="noopener">Nightly Release →</a>
@@ -1304,8 +1447,8 @@
                 <span class="selfhost-pill">Desktop &amp; NAS</span>
               </h3>
               <p>
-                <span lang="zh-TW">手機請直接使用上方零伺服器獨立 App；若想在電腦瀏覽器或家中 NAS 以 PWA 使用（無需 7 天重簽），可透過 Docker 一行啟動。</span>
-                <span lang="en">Mobile users need no server at all — use the native APK/IPA above. For desktop browsers or NAS-hosted PWA, run our single-container Docker image.</span>
+                <span lang="zh-TW">若想在電腦瀏覽器或家中 NAS 以 Web PWA 使用，可透過 Docker 一行啟動。</span>
+                <span lang="en">Want to browse in a desktop browser or host a Web PWA on your NAS? Run our single-container Docker image.</span>
               </p>
             </div>
             <a class="btn btn-ghost btn-xs" href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">
@@ -1336,12 +1479,16 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
         <h2><span lang="zh-TW">常見問題</span><span lang="en">Frequently Asked Questions</span></h2>
         <div class="faq-list">
           <details class="faq-item">
-            <summary><span lang="zh-TW">手機 App 真的不需要架伺服器嗎？我的帳號密碼安全嗎？</span><span lang="en">Does the mobile app really need zero server? Are my credentials safe?</span></summary>
-            <p><span lang="zh-TW">是的！Android APK（使用 OkHttp）與 iOS IPA（使用 Apple 原生 URLSession / URLSessionWebSocketTask）都直接由你的手機透過 HTTPS 與 WSS（TLS 加密）連線到 PTT 官方伺服器，中間不經過任何開發者或第三方伺服器，也不會將密碼存到雲端。</span><span lang="en">Yes. Both the Android APK (OkHttp) and iOS IPA (URLSession / URLSessionWebSocketTask) connect directly from your device to PTT's official HTTPS and WSS endpoints over TLS with zero middleman servers.</span></p>
+            <summary><span lang="zh-TW">進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？</span><span lang="en">Will MinPtt disconnect in elevators or when switching Wi-Fi ↔ 5G?</span></summary>
+            <p><span lang="zh-TW">不會。滑看板、看文章與即時推文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 都完全無感、絕不彈「已斷線」視窗。推文、發文、刪文、站內信與最愛同步才按需啟用 <code>wss://ws.ptt.cc/bbs</code>，搭配心跳保活與回前景／操作前靜默自動重連，且背景重連自動保留其他登入，不會把電腦版踢下線。</span><span lang="en">No. Browsing boards, reading articles, and live push polling run over stateless HTTPS with no fragile BBS long-connection — elevators, Wi-Fi↔5G switches, and app switching never trigger "disconnected" popups. Interactive actions (push, post, delete, mail, favorites sync) use on-demand <code>wss://ws.ptt.cc/bbs</code> with heartbeat keepalive and silent auto-reconnect that automatically preserves other active logins without kicking desktop sessions offline.</span></p>
+          </details>
+          <details class="faq-item">
+            <summary><span lang="zh-TW">我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？</span><span lang="en">Are my PTT credentials safe?</span></summary>
+            <p><span lang="zh-TW">完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。</span><span lang="en">Yes. MinPtt is 100% open source and communicates over TLS with PTT's official endpoints — credentials are never uploaded to any cloud, and saved logins are encrypted locally in Apple Keychain (iOS) or hardware-backed AndroidKeyStore (Android).</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？</span><span lang="en">Is sideloading on iOS with a free Apple ID difficult?</span></summary>
-            <p><span lang="zh-TW">透過 AltStore 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code> 只要設定一次；之後只要手機與電腦（AltServer）連在同一個 Wi-Fi，AltStore 就會在背景自動續簽（解決免費帳號 7 天限制）並推送新版更新通知。</span><span lang="en">Subscribe once to our AltStore source URL. Whenever your iPhone and computer (running AltServer) share the same Wi-Fi, AltStore automatically refreshes the 7-day signature in the background and notifies you of new MinPtt releases.</span></p>
+            <p><span lang="zh-TW">不會。推薦直接使用 <strong>Sideloadly</strong>（支援 Windows / macOS、免架設 AltServer）：下載最新 <code>.ipa</code> 後用 USB 連接 iPhone / iPad，拖入 Sideloadly 登入 Apple ID 點擊 Start 即可安裝（支援同區網 Wi-Fi 自動續簽）；首次安裝請至「設定 → 一般 → VPN 與裝置管理」信任憑證（iOS 16+ 需開啟開發者模式）。也可搭配 <strong>AltStore / SideStore</strong> 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code>。</span><span lang="en">Not at all. We recommend <strong>Sideloadly</strong> (Windows / macOS, no AltServer required): download the latest <code>.ipa</code>, connect via USB, drag it into Sideloadly, sign in with your Apple ID, and click Start (automatic Wi-Fi refresh on the same network is supported). On first install, trust the certificate in Settings → General → VPN &amp; Device Management (and enable Developer Mode on iOS 16+). You can also subscribe via <strong>AltStore / SideStore</strong> using <code>https://cmwang.dev/minptt/altstore-source.json</code>.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">每次重新打開 App 都要重新輸入帳號密碼嗎？</span><span lang="en">Do I have to type my PTT password every time I open the app?</span></summary>
@@ -1364,8 +1511,8 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
       <div class="final">
         <h2><span lang="zh-TW">準備好擺脫廣告、純淨滑 PTT 了嗎？</span><span lang="en">Ready for a clean, ad-free PTT experience?</span></h2>
         <p class="sub" style="margin:12px auto 0;">
-          <span lang="zh-TW">100% MIT 開源免費，立即安裝 Android APK 或訂閱 iOS AltStore 軟體源。</span>
-          <span lang="en">100% MIT open source. Install on Android or subscribe in AltStore today.</span>
+          <span lang="zh-TW">100% MIT 開源免費，立即安裝 Android APK，或透過 Sideloadly / AltStore 側載 iOS IPA。</span>
+          <span lang="en">100% MIT open source. Install on Android or sideload on iOS via Sideloadly / AltStore today.</span>
         </p>
         <div class="cta">
           <a class="btn btn-primary" href="#download" data-umami-event="minptt-footer-download"><span lang="zh-TW">立即下載 MinPtt</span><span lang="en">Download MinPtt</span></a>
@@ -1410,6 +1557,45 @@ docker run -d -p 3000:3000 --name minptt minptt</pre>
             try { localStorage.setItem('minptt-site-lang', next); } catch (_) {}
           });
         }
+
+        var iosTabs = Array.prototype.slice.call(document.querySelectorAll('[data-ios-tab]'));
+        var iosPanels = Array.prototype.slice.call(document.querySelectorAll('[data-ios-panel]'));
+        function setIosTab(name) {
+          iosTabs.forEach(function (tab) {
+            var active = tab.getAttribute('data-ios-tab') === name;
+            tab.classList.toggle('is-active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
+          iosPanels.forEach(function (panel) {
+            panel.hidden = panel.getAttribute('data-ios-panel') !== name;
+          });
+        }
+        iosTabs.forEach(function (tab, idx) {
+          tab.addEventListener('click', function () {
+            var name = tab.getAttribute('data-ios-tab');
+            if (name) setIosTab(name);
+          });
+          tab.addEventListener('keydown', function (e) {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            e.preventDefault();
+            var nextTab = iosTabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + iosTabs.length) % iosTabs.length];
+            if (!nextTab) return;
+            setIosTab(nextTab.getAttribute('data-ios-tab'));
+            nextTab.focus();
+          });
+        });
+        function syncIosTabFromHash() {
+          var h = window.location.hash;
+          if (h === '#altstore-source') setIosTab('altstore');
+          else if (h === '#sideloadly') setIosTab('sideloadly');
+        }
+        document.querySelectorAll('a[href="#sideloadly"], a[href="#altstore-source"]').forEach(function (link) {
+          link.addEventListener('click', function () {
+            setIosTab(link.getAttribute('href') === '#altstore-source' ? 'altstore' : 'sideloadly');
+          });
+        });
+        syncIosTabFromHash();
+        window.addEventListener('hashchange', syncIosTabFromHash);
 
         document.querySelectorAll('[data-copy]').forEach(function (btn) {
           btn.addEventListener('click', function () {

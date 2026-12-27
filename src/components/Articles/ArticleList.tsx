@@ -39,6 +39,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -493,6 +494,7 @@ export function ArticleList({
   const feedScrollElRef = useRef<HTMLDivElement | null>(null);
   feedScrollElRef.current = feedScrollEl;
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionSheetArticleRef = useRef<ArticleSummary | null>(null);
@@ -643,6 +645,31 @@ export function ArticleList({
     edgeOnly: true,
   });
 
+  const hotModeIndex = hotMode === 'favorites' ? 1 : 0;
+
+  const handleSwipeHotLeft = useCallback(() => {
+    if (hotMode === 'all') {
+      onHotModeChange?.('favorites');
+    }
+  }, [hotMode, onHotModeChange]);
+
+  const handleSwipeHotRight = useCallback(() => {
+    if (hotMode === 'favorites') {
+      onHotModeChange?.('all');
+    }
+  }, [hotMode, onHotModeChange]);
+
+  const hotSwipe = useHorizontalSwipe({
+    target: feedScrollEl,
+    onSwipeLeft: handleSwipeHotLeft,
+    onSwipeRight: handleSwipeHotRight,
+    canSwipeLeft: hotMode === 'all',
+    canSwipeRight: hotMode === 'favorites',
+    enabled: isHotFeed && Boolean(onHotModeChange) && !requiresOver18 && actionSheetArticle === null,
+  });
+
+  const hotTabSlide = useTabSlideAnimation(hotModeIndex, isHotFeed);
+
   // Android back closes open search bar & clears active search query instead of leaving the board
   useBackHandler(isVisible && searchOpen, () => {
     setSearchOpen(false);
@@ -678,6 +705,13 @@ export function ArticleList({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [actionSheetArticle, deletingArticle]);
+
+  // Release hidden search input focus when navigating away from the list on mobile
+  useEffect(() => {
+    if (!isVisible) {
+      searchInputRef.current?.blur();
+    }
+  }, [isVisible]);
 
   // Restore saved scroll position when returning from Reader on mobile
   useLayoutEffect(() => {
@@ -882,6 +916,7 @@ export function ArticleList({
 
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    searchInputRef.current?.blur();
     if (parsedSearchJump && parsedSearchJump.board && onJumpToArticle) {
       onJumpToArticle(parsedSearchJump.board, parsedSearchJump.articleId);
       setSearchInput('');
@@ -1095,6 +1130,7 @@ export function ArticleList({
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={isHotFeed ? localHotFilter : searchInput}
                   onChange={(e) =>
@@ -1105,7 +1141,7 @@ export function ArticleList({
                       ? '篩選熱門文章，或貼上 #AID (看板) / 網址...'
                       : '搜尋標題、author:ID、#AID 或網址...'
                   }
-                  autoFocus
+                  autoFocus={isVisible && !activeQuery}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] py-1.5 pr-9 pl-8 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
                 />
                 {(isHotFeed ? localHotFilter : searchInput) && (
@@ -1289,7 +1325,7 @@ export function ArticleList({
             }
             onScrollTopChange?.(st);
           }}
-          className="flex-1 overflow-y-auto overscroll-y-contain"
+          className="flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
         >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}
@@ -1320,8 +1356,19 @@ export function ArticleList({
           </div>
         )}
 
+        {/* Swipeable + Directional Slide Feed Content (Hot Articles: 全站熱門 ⇄ 最愛熱門) */}
+        {!requiresOver18 && (
+        <div
+          data-swipe-drag-container={isHotFeed ? 'true' : undefined}
+          style={isHotFeed ? hotSwipe.swipeStyle : undefined}
+        >
+          <div
+            key={hotTabSlide.slideKey}
+            data-hot-tab-slide={isHotFeed ? hotTabSlide.direction ?? 'none' : undefined}
+            className={isHotFeed && hotTabSlide.className ? hotTabSlide.className : undefined}
+          >
         {/* Error Box */}
-        {!requiresOver18 && error && (
+        {error && (
           <div className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300">
             <p>{error}</p>
             <button
@@ -1466,7 +1513,7 @@ export function ArticleList({
         )}
 
         {/* Load Older Pagination Button + Infinite Scroll Sentinel */}
-        {!requiresOver18 && hasMore && articles.length > 0 && (
+        {hasMore && articles.length > 0 && (
           <div ref={loadMoreSentinelRef} className="p-4 text-center">
             <button
               type="button"
@@ -1477,6 +1524,9 @@ export function ArticleList({
               {loadingMore ? '正在載入更早文章...' : '載入更早的文章'}
             </button>
           </div>
+        )}
+          </div>
+        </div>
         )}
         </div>
       </div>

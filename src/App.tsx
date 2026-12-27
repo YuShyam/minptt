@@ -287,14 +287,25 @@ function parseHashRoute(): { board: string; article: SelectedArticleRef | null }
 
 function MinPttAppShell() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
-  const { settings, favorites, bookmarks, history, updateSettings, recordArticleVisit } =
-    useAppStore();
+  const {
+    settings,
+    favorites,
+    pttFavoritesOwner,
+    bookmarks,
+    history,
+    updateSettings,
+    recordArticleVisit,
+    syncPttFavorites,
+    clearPttFavorites,
+    setFavoriteSyncDelegate,
+  } = useAppStore();
   const bbs = useBbsSession();
 
   // Hot boards (SWR instant hydrate from last session)
   const [hotBoards, setHotBoards] = useState<BoardInfo[]>(() => getStaleHotBoards());
   const [loadingHot, setLoadingHot] = useState(false);
   const [hotError, setHotError] = useState<string | null>(null);
+  const [syncingFavorites, setSyncingFavorites] = useState(false);
   const [boardTab, setBoardTab] = useState<BoardTab>('favorites');
 
   // Active board & articles (SWR instant hydrate when launching into Hot Articles)
@@ -1200,12 +1211,122 @@ function MinPttAppShell() {
     setMailPrefill(null);
   }, []);
 
+  const syncedFavUserRef = useRef<string | null>(null);
+  const wasAuthenticatedRef = useRef(false);
+  const favSyncInFlightRef = useRef(0);
+  const pttFavoritesOwnerRef = useRef(pttFavoritesOwner);
+  pttFavoritesOwnerRef.current = pttFavoritesOwner;
+
+  // Wire two-way optimistic PTT favorites sync (add/remove) into the app store
+  useEffect(() => {
+    setFavoriteSyncDelegate({
+      getAuthenticatedUser: () => {
+        const snap = pttBbsSession.getSnapshot();
+        return snap.isAuthenticated && snap.username ? snap.username : null;
+      },
+      addFavoriteBoard: async (board: string) => {
+        await pttBbsSession.addFavoriteBoard(board);
+        const cached = pttBbsSession.getCachedFavorites();
+        const snap = pttBbsSession.getSnapshot();
+        if (cached && snap.isAuthenticated && snap.username) {
+          syncPttFavorites(snap.username, cached);
+        }
+      },
+      removeFavoriteBoard: (board: string) => pttBbsSession.removeFavoriteBoard(board),
+      onError: (message: string) => {
+        showGlobalToast(message, 'err');
+      },
+    });
+    return () => {
+      setFavoriteSyncDelegate(null);
+    };
+  }, [setFavoriteSyncDelegate, syncPttFavorites, showGlobalToast]);
+
+  const refreshFavorites = useCallback(
+    async (opts: { force?: boolean } = {}) => {
+      const snap = pttBbsSession.getSnapshot();
+      if (!snap.isAuthenticated || !snap.username) return;
+      const targetUser = snap.username;
+      const targetLower = targetUser.toLowerCase();
+
+      favSyncInFlightRef.current++;
+      setSyncingFavorites(true);
+      try {
+        const synced = await pttBbsSession.fetchFavorites({ force: Boolean(opts.force) });
+        const afterSnap = pttBbsSession.getSnapshot();
+        if (
+          !afterSnap.isAuthenticated ||
+          !afterSnap.username ||
+          afterSnap.username.toLowerCase() !== targetLower
+        ) {
+          return;
+        }
+        syncPttFavorites(targetUser, synced);
+      } catch {
+        // Keep previous/cached favorites intact; never flash a jarring red banner on background sync
+      } finally {
+        favSyncInFlightRef.current = Math.max(0, favSyncInFlightRef.current - 1);
+        if (favSyncInFlightRef.current === 0) {
+          setSyncingFavorites(false);
+        }
+      }
+    },
+    [syncPttFavorites],
+  );
+
+  // Auto-sync PTT favorites once per authenticated session (both manual login & silent auto-login),
+  // and cleanly reset/fallback on logout so re-login or account switch syncs immediately.
+  useEffect(() => {
+    if (bbs.isAuthenticated && bbs.username) {
+      wasAuthenticatedRef.current = true;
+      const userLower = bbs.username.trim().toLowerCase();
+      const cachedOwner = pttFavoritesOwnerRef.current;
+      const switchedAccount = Boolean(
+        cachedOwner && cachedOwner.trim().toLowerCase() !== userLower,
+      );
+      if (switchedAccount) {
+        clearPttFavorites();
+      }
+
+      const memCached = pttBbsSession.getCachedFavorites();
+      if (memCached) {
+        syncPttFavorites(bbs.username, memCached);
+      }
+
+      if (syncedFavUserRef.current === userLower) {
+        return;
+      }
+      // Mark synchronously before async fetch so React StrictMode double-effects never fire twice
+      syncedFavUserRef.current = userLower;
+      void refreshFavorites({ force: switchedAccount });
+      return;
+    }
+
+    syncedFavUserRef.current = null;
+    if (wasAuthenticatedRef.current && !bbs.username) {
+      wasAuthenticatedRef.current = false;
+      clearPttFavorites();
+    }
+  }, [bbs.isAuthenticated, bbs.username, clearPttFavorites, syncPttFavorites, refreshFavorites]);
+
   // Auto-login with saved OS Keychain / Keystore credentials on startup & reconnect on foreground resume.
   // Also send coarse anonymous heartbeat telemetry on mount & foreground resume.
   useEffect(() => {
     void trackHeartbeat();
-    if (!isNativeApp()) return;
-    void pttBbsSession.tryAutoLogin(true);
+    if (!isNativeApp()) {
+      if (!pttBbsSession.getSnapshot().isAuthenticated) {
+        clearPttFavorites();
+      }
+      return;
+    }
+    void pttBbsSession.tryAutoLogin(true).then((ok) => {
+      if (!ok) {
+        const snap = pttBbsSession.getSnapshot();
+        if (!snap.isAuthenticated && !snap.hasSavedCredentials && !snap.username) {
+          clearPttFavorites();
+        }
+      }
+    });
 
     let active = true;
     let stateHandle: { remove: () => Promise<void> } | null = null;
@@ -1227,7 +1348,7 @@ function MinPttAppShell() {
       active = false;
       stateHandle?.remove().catch(() => {});
     };
-  }, []);
+  }, [clearPttFavorites]);
 
   // Register top-level overlays on the shared LIFO back-button stack so nested
   // sub-views (e.g. MailPanel reader/compose) always dismiss before their host modal.
@@ -1378,13 +1499,14 @@ function MinPttAppShell() {
               hotBoards={hotBoards}
               loadingHot={loadingHot}
               hotError={hotError}
+              syncingFavorites={syncingFavorites}
               selectedBoard={selectedBoard}
               activeTab={boardTab}
               onTabChange={setBoardTab}
               onSelectBoard={handleSelectBoard}
               onSelectBookmark={handleSelectBookmark}
               onRefreshHot={() => loadHot(true)}
-              onOpenLogin={() => setLoginOpen(true)}
+              onRefreshFavorites={refreshFavorites}
             />
           </div>
 
@@ -1435,16 +1557,14 @@ function MinPttAppShell() {
                   hotBoards={hotBoards}
                   loadingHot={loadingHot}
                   hotError={hotError}
+                  syncingFavorites={syncingFavorites}
                   selectedBoard={selectedBoard}
                   activeTab={boardTab}
                   onTabChange={setBoardTab}
                   onSelectBoard={handleSelectBoard}
                   onSelectBookmark={handleSelectBookmark}
                   onRefreshHot={() => loadHot(true)}
-                  onOpenLogin={() => {
-                    setTabletDrawerOpen(false);
-                    setLoginOpen(true);
-                  }}
+                  onRefreshFavorites={refreshFavorites}
                 />
               </div>
               <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3 py-2.5">
@@ -1508,13 +1628,14 @@ function MinPttAppShell() {
               hotBoards={hotBoards}
               loadingHot={loadingHot}
               hotError={hotError}
+              syncingFavorites={syncingFavorites}
               selectedBoard={selectedBoard}
               activeTab={boardTab}
               onTabChange={setBoardTab}
               onSelectBoard={handleSelectBoard}
               onSelectBookmark={handleSelectBookmark}
               onRefreshHot={() => loadHot(true)}
-              onOpenLogin={() => setLoginOpen(true)}
+              onRefreshFavorites={refreshFavorites}
             />
           </div>
         )}

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Generates all Web PWA, iOS AppIcon (1024x1024), and Android Adaptive Icon mipmap PNGs
-// directly from public/favicon.svg using local headless Chrome CDP (zero extra deps).
+// Generates all Web/PWA, Landing Site, iOS AppIcon (1024x1024 opaque), and Android Adaptive
+// Icon mipmap PNGs (legacy, round, foreground, monochrome) directly from public/favicon.svg
+// using local headless Chrome CDP (zero extra deps).
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,20 +19,25 @@ const CHROME_CANDIDATES = [
 ].filter(Boolean);
 
 const CHROME = CHROME_CANDIDATES.find((c) => c.includes('/') && existsSync(c)) || CHROME_CANDIDATES[0];
+const BG_HEX = '#090E1A';
+const BG_RGBA = { r: 9, g: 14, b: 26, a: 1 };
+
 const svgSource = readFileSync(join(ROOT, 'public/favicon.svg'), 'utf8');
 
-// Full-bleed opaque variant (for iOS AppIcon, apple-touch-icon, maskable)
-const fullBleedSvg = svgSource
-  .replace(/rx="116"/g, 'rx="0"')
-  .replace(/<rect id="outerRim"[\s\S]*?\/>/, '');
+// Full-bleed opaque variant (for iOS AppIcon, apple-touch-icon, maskable, round launcher)
+const fullBleedSvg = svgSource.replace(/rx="116"/g, 'rx="0"');
 
-// Foreground-only variant for Android Adaptive Icons (transparent bg, scaled into 66% safe zone)
+// Foreground-only variant for Android Adaptive Icons (transparent bg, scaled comfortably inside 66% safe circle)
 const foregroundSvg = svgSource
-  .replace(/<!-- Squircle background -->[\s\S]*?<\/g>/, '')
+  .replace(/<!-- Strictly flat deep midnight-obsidian squircle canvas -->[\s\S]*?<\/g>/, '')
+  .replace(/<g id="bg">[\s\S]*?<\/g>/, '')
   .replace(
-    '<g id="emblem"',
-    '<g id="emblem" transform="translate(256 256) scale(0.72) translate(-256 -256)"',
+    /id="emblem"[^>]*>/,
+    'id="emblem" transform="translate(256 256) scale(0.76) translate(-256 -256)">',
   );
+
+// Monochrome silhouette variant for Android 13+ Material You themed icons (solid white inside 66% safe circle)
+const monochromeSvg = foregroundSvg.replace(/fill="url\([^)]+\)"/g, 'fill="#FFFFFF"');
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -102,12 +108,14 @@ async function renderSvgToPng(cdp, svg, size, outRelPath, opts = {}) {
     mobile: false,
   });
   await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
-    color: transparent ? { r: 0, g: 0, b: 0, a: 0 } : { r: 8, g: 18, b: 29, a: 1 },
+    color: transparent ? { r: 0, g: 0, b: 0, a: 0 } : BG_RGBA,
   });
 
   const pad = Math.round((size * paddingPct) / 100);
   const inner = size - pad * 2;
-  const html = `<!doctype html><html><body style="margin:0;width:${size}px;height:${size}px;display:grid;place-items:center;background:${transparent ? 'transparent' : '#08121d'};overflow:hidden;"><div style="width:${inner}px;height:${inner}px;overflow:hidden;${circle ? 'border-radius:50%;' : ''}">${svg.replace('<svg ', `<svg width="${inner}" height="${inner}" style="display:block;" `)}</div></body></html>`;
+  const bodyBg = transparent ? 'transparent' : BG_HEX;
+  const wrapBg = circle ? BG_HEX : 'transparent';
+  const html = `<!doctype html><html><body style="margin:0;width:${size}px;height:${size}px;display:grid;place-items:center;background:${bodyBg};overflow:hidden;"><div style="width:${size}px;height:${size}px;display:grid;place-items:center;background:${wrapBg};overflow:hidden;${circle ? 'border-radius:50%;' : ''}">${svg.replace('<svg ', `<svg width="${inner}" height="${inner}" style="display:block;" `)}</div></body></html>`;
 
   await cdp.send('Page.setDocumentContent', {
     frameId: (await cdp.send('Page.getFrameTree')).frameTree.frame.id,
@@ -134,12 +142,18 @@ try {
   const cdp = new CDP(ws);
   await cdp.send('Page.enable');
 
-  console.log('Generating MinPtt icons from public/favicon.svg...');
+  console.log('Generating MinPtt flat dark ribbon icons from public/favicon.svg...');
 
-  // Web / PWA / AltStore icons
+  // Keep landing site favicon.svg synced with master SVG
+  writeFileSync(join(ROOT, 'site/favicon.svg'), svgSource, 'utf8');
+  console.log('  ✓ site/favicon.svg (synced from public/favicon.svg)');
+
+  // Web / PWA / Landing Site / AltStore icons
   await renderSvgToPng(cdp, svgSource, 512, 'public/icons/icon-512.png', { transparent: true });
+  await renderSvgToPng(cdp, svgSource, 512, 'site/icon.png', { transparent: true });
   await renderSvgToPng(cdp, svgSource, 192, 'public/icons/icon-192.png', { transparent: true });
   await renderSvgToPng(cdp, fullBleedSvg, 180, 'public/icons/apple-touch-icon.png', { transparent: false });
+  await renderSvgToPng(cdp, fullBleedSvg, 180, 'public/apple-touch-icon.png', { transparent: false });
   await renderSvgToPng(cdp, fullBleedSvg, 512, 'public/icons/icon-maskable-512.png', {
     transparent: false,
     paddingPct: 8,
@@ -154,7 +168,7 @@ try {
     { transparent: false },
   );
 
-  // Android launcher & adaptive foreground icons
+  // Android launcher, adaptive foreground & Material You monochrome icons
   const densities = [
     ['mdpi', 48, 108],
     ['hdpi', 72, 162],
@@ -175,13 +189,20 @@ try {
       fullBleedSvg,
       legacyPx,
       `android/app/src/main/res/mipmap-${d}/ic_launcher_round.png`,
-      { transparent: true, circle: true },
+      { transparent: true, circle: true, paddingPct: 4 },
     );
     await renderSvgToPng(
       cdp,
       foregroundSvg,
       fgPx,
       `android/app/src/main/res/mipmap-${d}/ic_launcher_foreground.png`,
+      { transparent: true },
+    );
+    await renderSvgToPng(
+      cdp,
+      monochromeSvg,
+      fgPx,
+      `android/app/src/main/res/mipmap-${d}/ic_launcher_monochrome.png`,
       { transparent: true },
     );
   }

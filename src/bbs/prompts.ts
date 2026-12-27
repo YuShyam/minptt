@@ -425,3 +425,245 @@ export function formatScreenDebugSnippet(lines: string[]): string {
   const bot = clean(lines[23] ?? '') || clean(lines[22] ?? '') || '(空)';
   return `頂:${top} / 底:${bot}`;
 }
+
+export interface FavoriteScreenEntry {
+  /** 1-based PTT row number (e.g. 1..55), or null when in article-count (`c`) mode or unnumbered separator */
+  index: number | null;
+  /** Terminal row index (3..22) */
+  row: number;
+  /** Whether PTT's selection cursor (`●` or `>`) highlights this row */
+  isCursor: boolean;
+  /** Row classification */
+  kind: 'board' | 'folder' | 'separator';
+  /** Canonical PTT board ID when `kind === 'board'`, otherwise `null` */
+  board: string | null;
+}
+
+export interface ParsedFavoritesScreen {
+  entries: FavoriteScreenEntry[];
+  boards: string[];
+  cursorEntry: FavoriteScreenEntry | null;
+  minIndex: number | null;
+  maxIndex: number | null;
+  /** True when the last list slot (row 22) is populated, meaning more pages may follow */
+  isFullPage: boolean;
+}
+
+/**
+ * Matches PTT's `【我的最愛】` list screen strictly — requiring BOTH the board-list header
+ * (rows 0..2) AND the Favorites-specific footer on row 23 (`我的最愛` + action keys).
+ *
+ * Why strict footer matching matters:
+ * - PTT's real Favorites screen renders `【看板列表】` on row 0 (NOT `【我的最愛】`) and
+ *   transmits row 23 (`我的最愛  (a)增加看板 (d)刪除 ...`) LAST after rows 3..22.
+ * - Rejects partial first chunks where row 0 changed while row 23 is still `主選單`.
+ * - Rejects overlays (`【 增加我的最愛 】`, `操作說明`, `你確定刪除嗎`, `/` Chinese keyword search)
+ *   and non-favorites Class/All-boards lists.
+ */
+export function isFavoritesScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+
+  const line0 = lines[0] ?? '';
+  const line1 = lines[1] ?? '';
+  const line2 = lines[2] ?? '';
+  const line22 = lines[22] ?? '';
+  const footer = lines[23] ?? '';
+
+  // Exclude overlays & prompts drawn over the Favorites list
+  if (
+    line0.includes('增加我的最愛') ||
+    line0.includes('操作說明') ||
+    line1.includes('請輸入欲加入的看板名稱') ||
+    line22.includes('請輸入看板中文關鍵字') ||
+    footer.includes('操作說明') ||
+    footer.includes('你確定刪除嗎') ||
+    footer.includes('請確定刪除') ||
+    footer.includes('確定刪除')
+  ) {
+    return false;
+  }
+
+  const hasHeader =
+    line0.includes('看板列表') ||
+    line0.includes('我的最愛') ||
+    ((line2.includes('編號') || line2.includes('總數') || line2.includes('文章數')) &&
+      (line2.includes('看  板') || line2.includes('看板')));
+
+  const hasFavoritesFooter =
+    (footer.includes('我的最愛') &&
+      (footer.includes('增加看板') ||
+        footer.includes('刪除') ||
+        footer.includes('新增目錄') ||
+        footer.includes('回上層') ||
+        footer.includes('(a)') ||
+        footer.includes('(d)'))) ||
+    (line0.includes('【我的最愛】') &&
+      (footer.includes('我的最愛') || footer.includes('增加看板') || footer.includes('回上層')));
+
+  return hasHeader && hasFavoritesFooter;
+}
+
+/** Matches PTT's `a` (`【 增加我的最愛 】` / `CompleteBoard`) prompt inside Favorites. */
+export function isAddFavoritePrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  const line0 = lines[0] ?? '';
+  const line1 = lines[1] ?? '';
+  return (
+    line0.includes('增加我的最愛') ||
+    line1.includes('請輸入欲加入的看板名稱') ||
+    line1.includes('欲加入的看板')
+  );
+}
+
+/** Extracts the echoed board input currently shown on row 1 of `【 增加我的最愛 】`. */
+export function parseAddFavoriteEcho(lines: string[]): string | null {
+  const line1 = lines[1] ?? '';
+  const match =
+    /(?:請輸入欲加入的看板名稱(?:\([^)]*\))?|欲加入的看板名稱?)\s*[:：]\s*(.*)$/.exec(line1);
+  if (!match) return null;
+  return match[1].trim();
+}
+
+/** Matches PTT's bottom-line confirmation (`你確定刪除嗎? [N/y]`) when pressing `d` in Favorites. */
+export function isFavoriteDeleteConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  const row23 = lines[23] ?? '';
+  return (
+    row23.includes('你確定刪除嗎') ||
+    row23.includes('請確定刪除') ||
+    row23.includes('確定刪除') ||
+    row23.includes('確定要刪除')
+  );
+}
+
+const NUMBERED_FAV_ROW_RE =
+  /^\s*([●>])?\s*(\d{1,5})(?:([Xx!+*ˇ●☆◎★◆◇‧·])[ˇ●☆◎★◆◇‧·!+*]*\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*|\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(?:[Xx]\s+(?=[A-Za-z0-9_.-]))?)(\S+)(?:\s+(.*))?$/;
+
+const COUNT_FAV_ROW_RE =
+  /^\s*([●>])?\s*(?:HOT|爆!?|\d{1,6}|-)(?:[Xx!+*ˇ●☆◎★◆◇‧·]+\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*|\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(?:[Xx]\s+(?=[A-Za-z0-9_.-]))?)(\S+)(?:\s+(.*))?$/;
+
+const UNNUMBERED_SEPARATOR_RE = /^\s*([●>])?\s*(?:[-_=─━═]{3,}|分隔線)(?:\s|$)/;
+
+function classifyFavoriteToken(
+  token: string,
+  rest: string,
+): { kind: 'board' | 'folder' | 'separator'; board: string | null } {
+  const trimmedRest = rest.trim();
+  const firstRestToken = trimmedRest.split(/\s+/)[0] ?? '';
+
+  if (
+    /^[-_=─━═·.]+$/.test(token) ||
+    token === '分隔線' ||
+    token === '[分隔線]' ||
+    firstRestToken === '分隔線'
+  ) {
+    return { kind: 'separator', board: null };
+  }
+
+  if (
+    token.toLowerCase() === 'myfavfolder' ||
+    token === '目錄' ||
+    token === '[目錄]' ||
+    token === '我的最愛目錄' ||
+    firstRestToken === '目錄' ||
+    firstRestToken === '[目錄]' ||
+    firstRestToken === '我的最愛' ||
+    firstRestToken.startsWith('Σ') ||
+    trimmedRest.startsWith('Σ')
+  ) {
+    return { kind: 'folder', board: null };
+  }
+
+  if (/^[A-Za-z0-9_.-]{1,24}$/.test(token) && /[A-Za-z0-9]/.test(token)) {
+    return { kind: 'board', board: token };
+  }
+
+  return { kind: 'separator', board: null };
+}
+
+/**
+ * Parses rows 3..22 of a PTT `【我的最愛】` screen into structured entries, preserving exact order
+ * and board IDs while handling all real PTT markers (`●`, `ˇ`, `☆`, `◎`, `★`, `>`, `◆`, `◇`,
+ * tight hidden-board `7X  forsale`, hot/explode indicators) and skipping folders (`MyFavFolder` / `目錄`)
+ * and separators (`------------` / `分隔線`).
+ */
+export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
+  const line2 = lines[2] ?? '';
+  const isArticleCountMode =
+    (line2.includes('總數') || line2.includes('文章數')) && !line2.includes('編號');
+
+  const entries: FavoriteScreenEntry[] = [];
+  const boards: string[] = [];
+  let cursorEntry: FavoriteScreenEntry | null = null;
+  let minIndex: number | null = null;
+  let maxIndex: number | null = null;
+
+  for (let r = 3; r <= 22; r++) {
+    const line = lines[r] ?? '';
+    if (!line.trim()) continue;
+
+    const sepMatch = UNNUMBERED_SEPARATOR_RE.exec(line);
+    if (sepMatch) {
+      const entry: FavoriteScreenEntry = {
+        index: null,
+        row: r,
+        isCursor: Boolean(sepMatch[1]),
+        kind: 'separator',
+        board: null,
+      };
+      entries.push(entry);
+      if (entry.isCursor) cursorEntry = entry;
+      continue;
+    }
+
+    let isCursor = false;
+    let index: number | null = null;
+    let token = '';
+    let rest = '';
+
+    if (!isArticleCountMode) {
+      const m = NUMBERED_FAV_ROW_RE.exec(line);
+      if (!m) continue;
+      isCursor = Boolean(m[1]);
+      const parsedNum = parseInt(m[2], 10);
+      index = Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : null;
+      token = m[4];
+      rest = m[5] ?? '';
+    } else {
+      const m = COUNT_FAV_ROW_RE.exec(line);
+      if (!m) continue;
+      isCursor = Boolean(m[1]);
+      token = m[2];
+      rest = m[3] ?? '';
+    }
+
+    const { kind, board } = classifyFavoriteToken(token, rest);
+    const entry: FavoriteScreenEntry = {
+      index,
+      row: r,
+      isCursor,
+      kind,
+      board,
+    };
+    entries.push(entry);
+    if (entry.isCursor) cursorEntry = entry;
+    if (kind === 'board' && board) {
+      boards.push(board);
+    }
+    if (index !== null) {
+      if (minIndex === null || index < minIndex) minIndex = index;
+      if (maxIndex === null || index > maxIndex) maxIndex = index;
+    }
+  }
+
+  const isFullPage = entries.length >= 20 || Boolean((lines[22] ?? '').trim());
+
+  return {
+    entries,
+    boards,
+    cursorEntry,
+    minIndex,
+    maxIndex,
+    isFullPage,
+  };
+}

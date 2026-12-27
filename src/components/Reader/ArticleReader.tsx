@@ -596,6 +596,7 @@ interface QuickPushBarProps {
   aid: string | null;
   articleKey: string;
   authorId: string;
+  isVisible?: boolean;
   onOpenLogin: () => void;
   onScrollTop: () => void;
   onScrollToPushes: () => void;
@@ -615,6 +616,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
   aid,
   articleKey,
   authorId,
+  isVisible = true,
   onOpenLogin,
   onScrollTop,
   onScrollToPushes,
@@ -631,6 +633,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
   const [pushFeedback, setPushFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
+  const pushInputRef = useRef<HTMLInputElement | null>(null);
   const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearFeedbackTimer = useCallback(() => {
@@ -661,7 +664,14 @@ const QuickPushBar = React.memo(function QuickPushBar({
   useEffect(() => {
     clearFeedbackTimer();
     setPushFeedback(null);
+    pushInputRef.current?.blur();
   }, [articleKey, clearFeedbackTimer]);
+
+  useEffect(() => {
+    if (!isVisible) {
+      pushInputRef.current?.blur();
+    }
+  }, [isVisible]);
 
   useEffect(() => clearFeedbackTimer, [clearFeedbackTimer]);
 
@@ -699,6 +709,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
         },
       );
       setPushText('');
+      pushInputRef.current?.blur();
       const resolvedUser =
         pttBbsSession.getSnapshot().username || bbs.username || '';
       const isOp = Boolean(
@@ -822,6 +833,7 @@ const QuickPushBar = React.memo(function QuickPushBar({
         <form onSubmit={handlePushSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
           <div className="relative flex-1">
             <input
+              ref={pushInputRef}
               type="text"
               value={pushText}
               onChange={(e) => setPushText(e.target.value)}
@@ -2061,6 +2073,7 @@ export function ArticleReader({
             aid={article.aid}
             articleKey={articleKey}
             authorId={article.authorId}
+            isVisible={isVisible && lightboxIdx === null && !pushUserSheet && !showMoreMenu && !showAuthorMenu}
             onOpenLogin={onOpenLogin}
             onScrollTop={handleScrollTop}
             onScrollToPushes={handleScrollToPushes}

@@ -44,6 +44,20 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(scene).not.toMatch(/rootViewController\s*=\s*CAPBridgeViewController\(\)/);
   });
 
+  it('iOS AppDelegate disables Shake-to-Undo alerts and src/ avoids legacy document.execCommand', () => {
+    const appDelegate = readFileSync(join(root, 'ios/App/App/AppDelegate.swift'), 'utf8');
+    expect(appDelegate).toContain('application.applicationSupportsShakeToEdit = false');
+
+    const srcFiles = walkFiles(join(root, 'src'));
+    const execCommandOffenders = [];
+    for (const file of srcFiles) {
+      if (/\bexecCommand\s*\(/.test(readFileSync(file, 'utf8'))) {
+        execCommandOffenders.push(file.slice(root.length + 1));
+      }
+    }
+    expect(execCommandOffenders).toEqual([]);
+  });
+
   it('iOS AppBridgeViewController registers PttNativePlugin, locks zoom, and syncs Dynamic Type', () => {
     const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(vc).toContain('capacitorDidLoad()');

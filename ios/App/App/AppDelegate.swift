@@ -7,7 +7,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // Prevent iOS Shake-to-Undo ("Undo Typing") alerts from popping up while
+        // reading articles after prior typing in search, push, or composer inputs.
+        application.applicationSupportsShakeToEdit = false
         return true
     }
 
