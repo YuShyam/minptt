@@ -1,0 +1,458 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ArticleSummary, BoardInfo, MailSummary } from '../shared/types';
+import { clearAllBackHandlers } from './lib/backButton';
+
+const appMocks = vi.hoisted(() => ({
+  bbsSnapshot: {
+    status: 'logged_in' as const,
+    statusMessage: '已登入',
+    username: 'myuser' as string | null,
+    savedUsername: 'myuser' as string | null,
+    effectiveUsername: 'myuser' as string | null,
+    isAuthenticated: true,
+    isReconnecting: false,
+    accountState: 'connected' as 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected',
+    hasSavedCredentials: true,
+    savedAccounts: ['myuser'] as string[],
+    isBusy: false,
+    lastError: null as string | null,
+  },
+  hotBoards: [
+    { name: 'Gossiping', className: '綜合', title: '八卦板', nuser: 12000, nuserRaw: '爆' },
+    { name: 'NBA', className: '籃球', title: 'NBA 板', nuser: 4500, nuserRaw: '4500' },
+  ] as BoardInfo[],
+  hotArticles: [
+    {
+      id: 'M.1798265140.A.C62',
+      board: 'NBA',
+      title: '[Live] 熱門測試文章',
+      category: 'Live',
+      cleanTitle: '熱門測試文章',
+      isReply: false,
+      author: 'tester',
+      date: '12/27',
+      pushRaw: '爆',
+      pushScore: 100,
+      url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+      aid: '#1abcdefg',
+      isPinned: false,
+      isDeleted: false,
+    },
+  ] as ArticleSummary[],
+  boardArticles: [
+    {
+      id: 'M.1798265200.A.111',
+      board: 'NBA',
+      title: '[討論] 看板文章測試',
+      category: '討論',
+      cleanTitle: '看板文章測試',
+      isReply: false,
+      author: 'fan1',
+      date: '12/27',
+      pushRaw: '35',
+      pushScore: 35,
+      url: 'https://www.ptt.cc/bbs/NBA/M.1798265200.A.111.html',
+      aid: '#1bcdefgh',
+      isPinned: false,
+      isDeleted: false,
+    },
+  ] as ArticleSummary[],
+  cachedMails: [
+    {
+      index: 1,
+      date: '12/27',
+      author: 'friend1',
+      title: '歡迎使用 MinPtt',
+      isUnread: true,
+      isReplied: false,
+      isMarked: false,
+      isReply: false,
+    },
+  ] as MailSummary[],
+  fetchHotArticles: vi.fn(),
+  fetchBoardPage: vi.fn(),
+  fetchArticleDetail: vi.fn(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => false,
+    getPlatform: () => 'web',
+  },
+  registerPlugin: () => ({}),
+  SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  SystemBars: { setStyle: vi.fn(async () => {}) },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: {
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+  },
+}));
+
+vi.mock('./native/pttNative', async () => {
+  const actual = await vi.importActual<typeof import('./native/pttNative')>('./native/pttNative');
+  return {
+    ...actual,
+    isNativeApp: () => false,
+    getNativeDeviceInfo: vi.fn(async () => null),
+    openExternalUrl: vi.fn(async () => {}),
+    shareArticleNative: vi.fn(async () => 'copied'),
+  };
+});
+
+vi.mock('./hooks/useBbsSession', () => ({
+  useBbsSession: () => appMocks.bbsSnapshot,
+}));
+
+vi.mock('./bbs/session', () => ({
+  pttBbsSession: {
+    getSnapshot: () => appMocks.bbsSnapshot,
+    subscribe: () => () => {},
+    getLastUsername: () => 'myuser',
+    getCachedFavorites: () => ['NBA', 'Gossiping'],
+    fetchFavorites: vi.fn(async () => ['NBA', 'Gossiping']),
+    addFavoriteBoard: vi.fn(async () => {}),
+    removeFavoriteBoard: vi.fn(async () => {}),
+    moveFavoriteBoard: vi.fn(async () => {}),
+    getCachedMailList: () => ({ mails: appMocks.cachedMails, updatedAt: Date.now() }),
+    getCachedMailDetail: () => null,
+    fetchMailList: vi.fn(async () => appMocks.cachedMails),
+    fetchOlderMails: vi.fn(async () => []),
+    fetchMailDetail: vi.fn(async (index: number) => ({
+      index,
+      author: 'friend1',
+      authorId: 'friend1',
+      title: '歡迎使用 MinPtt',
+      date: '12/27',
+      lines: ['站內信內文'],
+    })),
+    sendMail: vi.fn(async () => {}),
+    deleteMail: vi.fn(async () => {}),
+    disconnect: vi.fn(),
+    reconnectNow: vi.fn(async () => true),
+    tryAutoLogin: vi.fn(async () => false),
+    refreshSavedAccounts: vi.fn(async () => ['myuser']),
+    handleAppResume: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock('./api/pttApi', () => ({
+  getStaleHotBoards: () => appMocks.hotBoards,
+  getStaleHotArticles: () => ({
+    articles: appMocks.hotArticles,
+    scannedBoards: ['NBA', 'Gossiping'],
+    skippedOver18Boards: [],
+    updatedAt: Date.now(),
+  }),
+  fetchHotBoards: vi.fn(async () => appMocks.hotBoards),
+  fetchHotArticles: (...args: unknown[]) => appMocks.fetchHotArticles(...args),
+  fetchMissingFavoriteHotBoards: vi.fn(async () => null),
+  fetchBoardPage: (...args: unknown[]) => appMocks.fetchBoardPage(...args),
+  fetchArticleDetail: (...args: unknown[]) => appMocks.fetchArticleDetail(...args),
+}));
+
+vi.mock('./lib/hotThumbnailHydrator', () => ({
+  getThumbCacheKey: (board: string, id: string) => `${board.toLowerCase()}:${id}`,
+  hydrateHotThumbnails: () => () => {},
+}));
+
+vi.mock('./lib/analytics', () => ({
+  trackHeartbeat: vi.fn(async () => {}),
+  isAnalyticsDisabledByBuild: () => false,
+  isAnalyticsOptedOut: () => false,
+  setAnalyticsOptOut: vi.fn(),
+}));
+
+vi.mock('./lib/update', () => ({
+  useAppUpdate: () => ({
+    enabled: false,
+    status: 'idle' as const,
+    update: null,
+    dismissed: false,
+    currentVersion: '0.3.15',
+    checkNow: vi.fn(async () => {}),
+    dismissUpdate: vi.fn(),
+    openDownload: vi.fn(),
+  }),
+}));
+
+import App from './App';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+function mockViewport(width: number) {
+  const listeners = new Map<string, Set<(e: MediaQueryListEvent) => void>>();
+  window.matchMedia = vi.fn((query: string) => {
+    const matchMin = /min-width:\s*(\d+)px/.exec(query);
+    const minPx = matchMin ? Number(matchMin[1]) : 0;
+    const matches = width >= minPx;
+    if (!listeners.has(query)) listeners.set(query, new Set());
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => {
+        listeners.get(query)!.add(cb);
+      },
+      removeEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => {
+        listeners.get(query)!.delete(cb);
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    } as unknown as MediaQueryList;
+  });
+}
+
+async function waitForSelector(container: HTMLElement, selector: string, maxTurns = 20) {
+  for (let i = 0; i < maxTurns; i++) {
+    const found = container.querySelector(selector);
+    if (found) return found as HTMLElement;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  return container.querySelector(selector) as HTMLElement | null;
+}
+
+async function renderApp() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  await act(async () => {
+    root.render(<App />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  return {
+    container,
+    unmount() {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+describe('Unified responsive 4-tab App navigation shell', () => {
+  beforeEach(() => {
+    clearAllBackHandlers();
+    window.history.replaceState(null, '', '#/_hot');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: createMemoryStorage(),
+    });
+    appMocks.fetchHotArticles.mockReset();
+    appMocks.fetchHotArticles.mockResolvedValue({
+      articles: appMocks.hotArticles,
+      scannedBoards: ['NBA', 'Gossiping'],
+      skippedOver18Boards: [],
+      updatedAt: Date.now(),
+    });
+    appMocks.fetchBoardPage.mockReset();
+    appMocks.fetchBoardPage.mockResolvedValue({
+      board: 'NBA',
+      articles: appMocks.boardArticles,
+      pinnedArticles: [],
+      prevPage: null,
+      requiresOver18: false,
+    });
+    appMocks.fetchArticleDetail.mockReset();
+    appMocks.fetchArticleDetail.mockResolvedValue({
+      id: 'M.1798265140.A.C62',
+      board: 'NBA',
+      aid: '#1abcdefg',
+      author: 'tester (測試)',
+      authorId: 'tester',
+      title: '[Live] 熱門測試文章',
+      category: 'Live',
+      cleanTitle: '熱門測試文章',
+      date: 'Sun Dec 27 09:00:00 2026',
+      url: 'https://www.ptt.cc/bbs/NBA/M.1798265140.A.C62.html',
+      lines: [{ segments: [{ type: 'text', text: '內文' }] }],
+      pushes: [],
+      media: [],
+      stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+    });
+  });
+
+  afterEach(() => {
+    clearAllBackHandlers();
+    document.body.innerHTML = '';
+  });
+
+  it('Desktop (xl+): renders Left Nav Rail with 4 shared tabs, 3-pane browsing, inline scrollable Settings & Mail (zero modals), and guards shortcuts', async () => {
+    mockViewport(1440);
+    const { container, unmount } = await renderApp();
+
+    // Left Nav Rail present, Mobile Bottom Nav absent
+    const rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement;
+    expect(rail).not.toBeNull();
+    expect(rail.className).toContain('w-[4.5rem]');
+    expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).toBeNull();
+
+    // Exact 4 shared tabs in Left Nav Rail
+    const railButtons = Array.from(rail.querySelectorAll('button'));
+    const tabLabels = railButtons
+      .filter((b) => ['熱門', '看板', '信箱', '設定'].includes(b.textContent?.trim() || ''))
+      .map((b) => b.textContent?.trim());
+    expect(tabLabels).toEqual(['熱門', '看板', '信箱', '設定']);
+
+    // Bottom account status button present
+    expect(rail.querySelector('[data-testid="nav-rail-account-btn"]')).not.toBeNull();
+
+    // 3-pane browsing: BoardsPanel + ArticleList + ArticleReader all visible; no menu/back button on xl+
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+    const readerPane = container.querySelector('[data-testid="article-reader-pane"]') as HTMLElement;
+    expect(listPane.classList.contains('hidden')).toBe(false);
+    expect(readerPane.classList.contains('hidden')).toBe(false);
+    expect(listPane.querySelector('button[aria-label="返回看板列表"]')).toBeNull();
+    expect(listPane.querySelector('button[aria-label="切換看板"]')).toBeNull();
+
+    // Click 設定 -> mounts ONE inline scrollable SettingsPanel (NO modal dialog!)
+    const settingsBtn = railButtons.find((b) => b.textContent?.trim() === '設定')!;
+    act(() => settingsBtn.click());
+    const settingsRoot = await waitForSelector(container, '[data-testid="settings-panel-root"]');
+    expect(settingsRoot).not.toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="個人化設定"]')).toBeNull();
+    expect(settingsRoot!.className).toContain('min-h-0');
+    expect(settingsRoot!.className).toContain('flex-1');
+    const settingsScroll = container.querySelector(
+      '[data-testid="settings-panel-scroll"]',
+    ) as HTMLElement;
+    expect(settingsScroll.className).toContain('min-h-0');
+    expect(settingsScroll.className).toContain('flex-1');
+    expect(settingsScroll.className).toContain('overflow-y-auto');
+
+    // Keyboard shortcuts (j / r) MUST NOT fire while in settings
+    appMocks.fetchArticleDetail.mockClear();
+    appMocks.fetchHotArticles.mockClear();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }));
+    });
+    expect(appMocks.fetchArticleDetail).not.toHaveBeenCalled();
+    expect(appMocks.fetchHotArticles).not.toHaveBeenCalled();
+
+    // Click 信箱 -> mounts ONE inline MailPanel (NO modal dialog!)
+    const mailBtn = railButtons.find((b) => b.textContent?.trim() === '信箱')!;
+    act(() => mailBtn.click());
+    const mailRoot = await waitForSelector(container, '[data-testid="mail-panel-root"]');
+    expect(mailRoot).not.toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="PTT 站內信"]')).toBeNull();
+    expect(mailRoot!.className).toContain('min-h-0');
+    expect(mailRoot!.className).toContain('flex-1');
+
+    // Click 熱門 -> returns to 3-pane browsing workspace
+    const hotBtn = railButtons.find((b) => b.textContent?.trim() === '熱門')!;
+    act(() => hotBtn.click());
+    expect(container.querySelector('[data-testid="mail-panel-root"]')).toBeNull();
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(false);
+
+    unmount();
+  });
+
+  it('Tablet (md..xl): uses Left Nav Rail + 2-pane layout without hidden drawer, with ← back on drilled board', async () => {
+    mockViewport(1024);
+    const { container, unmount } = await renderApp();
+
+    const rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement;
+    expect(rail).not.toBeNull();
+
+    // Starts on 熱門: ArticleList + ArticleReader (no BoardsPanel, no menu icon)
+    expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
+    const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+    const readerPane = container.querySelector('[data-testid="article-reader-pane"]') as HTMLElement;
+    expect(listPane.classList.contains('hidden')).toBe(false);
+    expect(readerPane.classList.contains('hidden')).toBe(false);
+    expect(listPane.querySelector('button[aria-label="切換看板"]')).toBeNull();
+    expect(listPane.querySelector('button[aria-label="返回看板列表"]')).toBeNull();
+
+    // Click 看板 -> left pane becomes BoardsPanel alongside ArticleReader
+    const boardsBtn = Array.from(rail.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '看板',
+    )!;
+    act(() => boardsBtn.click());
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(true);
+    expect(readerPane.classList.contains('hidden')).toBe(false);
+
+    // Select a board -> drills into ArticleList with ← back-to-boards button
+    const nbaRowBtn = container.querySelector(
+      '[data-favorite-board="NBA"] button',
+    ) as HTMLButtonElement;
+    expect(nbaRowBtn).not.toBeNull();
+    await act(async () => {
+      nbaRowBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(false);
+
+    const backBtn = listPane.querySelector(
+      'button[aria-label="返回看板列表"]',
+    ) as HTMLButtonElement;
+    expect(backBtn).not.toBeNull();
+
+    // Clicking ← returns cleanly to BoardsPanel
+    act(() => backBtn.click());
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(true);
+
+    unmount();
+  });
+
+  it('Mobile (< md): renders shared 4-tab Bottom Nav and switches smoothly to inline Settings & Boards', async () => {
+    mockViewport(390);
+    const { container, unmount } = await renderApp();
+
+    expect(container.querySelector('[data-testid="desktop-nav-rail"]')).toBeNull();
+    const bottomNav = container.querySelector('[data-testid="mobile-bottom-nav"]') as HTMLElement;
+    expect(bottomNav).not.toBeNull();
+    const labels = Array.from(bottomNav.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(labels).toEqual(['熱門', '看板', '信箱', '設定']);
+
+    // Tap 設定 -> renders inline SettingsPanel
+    const settingsBtn = Array.from(bottomNav.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '設定',
+    )!;
+    act(() => settingsBtn.click());
+    const settingsRoot = await waitForSelector(container, '[data-testid="settings-panel-root"]');
+    expect(settingsRoot).not.toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="個人化設定"]')).toBeNull();
+
+    unmount();
+  });
+});

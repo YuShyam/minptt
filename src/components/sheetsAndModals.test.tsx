@@ -1074,7 +1074,14 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     const dialog = container.querySelector('[role="dialog"][aria-label="個人化設定"]') as HTMLElement;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('發文附上裝置簽名檔');
-    expect(dialog.textContent).toContain('Sent from MinPtt on my iPhone 17 Pro Max');
+    const sigPreview = dialog.querySelector(
+      '[data-testid="settings-signature-preview"]',
+    ) as HTMLElement;
+    expect(sigPreview).not.toBeNull();
+    expect(sigPreview.textContent).toBe('-----\nSent from MinPtt on my iPhone 17 Pro Max');
+    expect(sigPreview.className).toContain('break-words');
+    expect(sigPreview.className).toContain('whitespace-pre-wrap');
+    expect(sigPreview.className).not.toContain('truncate');
 
     const sigSwitch = dialog.querySelector(
       'button[role="switch"][aria-label="發文附上裝置簽名檔"]',
@@ -3289,5 +3296,60 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     view3.unmount();
+  });
+
+  it('SettingsPanel and MailPanel enforce min-h-0 flex-1 overflow-y-auto scroll geometry in both inline and modal modes', () => {
+    // 1. SettingsPanel inline mode: root has min-h-0 flex-1, scroll body has min-h-0 flex-1 overflow-y-auto, centered max-w-2xl
+    const settingsInline = renderWithStore(<SettingsPanel open asModal={false} />);
+    const inlineRoot = settingsInline.container.querySelector(
+      '[data-testid="settings-panel-root"]',
+    ) as HTMLElement;
+    const inlineScroll = settingsInline.container.querySelector(
+      '[data-testid="settings-panel-scroll"]',
+    ) as HTMLElement;
+    expect(inlineRoot.className).toContain('min-h-0');
+    expect(inlineRoot.className).toContain('flex-1');
+    expect(inlineScroll.className).toContain('min-h-0');
+    expect(inlineScroll.className).toContain('flex-1');
+    expect(inlineScroll.className).toContain('overflow-y-auto');
+    expect(inlineScroll.firstElementChild?.className).toContain('max-w-2xl');
+    settingsInline.unmount();
+
+    // 2. SettingsPanel modal mode: wrapper uses explicit h-[88dvh] max-h-[88dvh] and root/scroll keep min-h-0 flex-1
+    const settingsModal = renderWithStore(<SettingsPanel open asModal onClose={() => {}} />);
+    const modalDialog = settingsModal.container.querySelector(
+      '[role="dialog"][aria-label="個人化設定"]',
+    ) as HTMLElement;
+    const modalSheet = modalDialog.firstElementChild as HTMLElement;
+    const modalRoot = modalDialog.querySelector(
+      '[data-testid="settings-panel-root"]',
+    ) as HTMLElement;
+    const modalScroll = modalDialog.querySelector(
+      '[data-testid="settings-panel-scroll"]',
+    ) as HTMLElement;
+    expect(modalSheet.className).toContain('h-[88dvh]');
+    expect(modalSheet.className).toContain('max-h-[88dvh]');
+    expect(modalRoot.className).toContain('min-h-0');
+    expect(modalRoot.className).toContain('flex-1');
+    expect(modalScroll.className).toContain('min-h-0');
+    expect(modalScroll.className).toContain('flex-1');
+    expect(modalScroll.className).toContain('overflow-y-auto');
+    settingsModal.unmount();
+
+    // 3. MailPanel inline & modal modes enforce min-h-0 flex-1 scroll geometry & comfortable max-w-4xl inline width
+    const mailInline = renderWithStore(<MailPanel asModal={false} onOpenLogin={() => {}} />);
+    const mailRoot = mailInline.container.querySelector(
+      '[data-testid="mail-panel-root"]',
+    ) as HTMLElement;
+    const mailScroll = mailInline.container.querySelector(
+      '[data-testid="mail-panel-scroll"]',
+    ) as HTMLElement;
+    expect(mailRoot.className).toContain('min-h-0');
+    expect(mailRoot.className).toContain('flex-1');
+    expect(mailScroll.className).toContain('min-h-0');
+    expect(mailScroll.className).toContain('flex-1');
+    expect(mailScroll.className).toContain('overflow-y-auto');
+    expect(mailScroll.innerHTML).toContain('max-w-4xl');
+    mailInline.unmount();
   });
 });

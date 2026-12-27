@@ -393,6 +393,7 @@ interface ArticleListProps {
   requiresOver18: boolean;
   activeQuery: string;
   hasMore: boolean;
+  showBackButton?: boolean;
   showMenuButton?: boolean;
   isHotFeed?: boolean;
   hotMode?: HotArticlesMode;
@@ -1140,6 +1141,7 @@ export function ArticleList({
   requiresOver18,
   activeQuery,
   hasMore,
+  showBackButton,
   showMenuButton,
   isHotFeed = false,
   hotMode = 'favorites',
@@ -1775,29 +1777,43 @@ export function ArticleList({
       <div className="pt-safe relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {showMenuButton && (
-              <>
-                {!isHotFeed && (
-                  <button
-                    type="button"
-                    onClick={onOpenBoardsDrawer}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:hidden"
-                    title="返回看板列表"
-                    aria-label="返回看板列表"
-                  >
-                    <ArrowLeft className="h-4.5 w-4.5" />
-                  </button>
-                )}
+            {showBackButton ? (
+              !isHotFeed && (
                 <button
                   type="button"
                   onClick={onOpenBoardsDrawer}
-                  className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:flex xl:hidden"
-                  title="切換看板"
-                  aria-label="切換看板"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                  title="返回看板列表"
+                  aria-label="返回看板列表"
                 >
-                  <Menu className="h-4.5 w-4.5" />
+                  <ArrowLeft className="h-4.5 w-4.5" />
                 </button>
-              </>
+              )
+            ) : (
+              showMenuButton && (
+                <>
+                  {!isHotFeed && (
+                    <button
+                      type="button"
+                      onClick={onOpenBoardsDrawer}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:hidden"
+                      title="返回看板列表"
+                      aria-label="返回看板列表"
+                    >
+                      <ArrowLeft className="h-4.5 w-4.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenBoardsDrawer}
+                    className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] md:flex xl:hidden"
+                    title="切換看板"
+                    aria-label="切換看板"
+                  >
+                    <Menu className="h-4.5 w-4.5" />
+                  </button>
+                </>
+              )
             )}
             <button
               type="button"

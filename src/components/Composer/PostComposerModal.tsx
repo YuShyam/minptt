@@ -20,6 +20,7 @@ import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shar
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
+import { useKeyboardOpen } from '../../lib/keyboardInset';
 import {
   DEMO_APP_DOWNLOAD_URL,
   DEMO_READONLY_NOTICE,
@@ -154,6 +155,7 @@ export function PostComposerModal({
 }: PostComposerModalProps) {
   const bbs = useBbsSession();
   const { settings } = useAppStore();
+  const keyboardOpen = useKeyboardOpen();
   const [category, setCategory] = useState('閒聊');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -389,7 +391,7 @@ export function PostComposerModal({
   }, [flushDraftSync, onClose]);
 
   const sheetSwipe = useSheetSwipeDismiss({
-    enabled: Boolean(target) && !submitting,
+    enabled: Boolean(target) && !submitting && !keyboardOpen,
     onClose: handleCloseKeepingDraft,
     handleOnly: hasDraftContent,
     canDismiss: () => {
@@ -594,7 +596,7 @@ export function PostComposerModal({
             ? `回覆文章 · ${target.board}`
             : `發表文章 · ${target.board}`
       }
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay z-50 flex items-end justify-center sm:items-center sm:p-4"
       onClick={() => {
         if (submitting) return;
         if (hasDraftContent) {
@@ -615,22 +617,28 @@ export function PostComposerModal({
         style={sheetSwipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="minptt-sheet-up relative z-10 flex h-full w-full flex-col bg-[var(--bg-surface)] sm:h-[85dvh] sm:max-h-[720px] sm:max-w-xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-[var(--border-strong)] sm:shadow-2xl"
+        className="minptt-sheet-up relative z-10 flex h-full w-full flex-col bg-[var(--bg-surface)] sm:h-[85dvh] sm:max-h-[min(720px,100%)] sm:max-w-xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-[var(--border-strong)] sm:shadow-2xl"
       >
-        {/* Mobile Swipe-Down Grabber */}
-        <div
-          {...sheetSwipe.handleProps}
-          data-sheet-grabber="true"
-          className="pt-safe flex w-full shrink-0 cursor-grab items-center justify-center py-2.5 touch-none active:cursor-grabbing sm:hidden"
-        >
-          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
+        {/* Sticky Top Header Wrapper (keeps Top Bar pinned right below Dynamic Island / status bar) */}
+        <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] sm:pt-0">
+          {/* Mobile Swipe-Down Grabber (hidden while software keyboard is open) */}
+          {!keyboardOpen && (
+            <div
+              {...sheetSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="flex w-full shrink-0 cursor-grab items-center justify-center pt-2.5 pb-1.5 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+          )}
 
-        {/* Top Bar */}
-        <div
-          {...sheetSwipe.handleProps}
-          className="flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 pt-0.5 pb-2.5 select-none active:cursor-grabbing sm:py-2.5"
-        >
+          {/* Top Bar */}
+          <div
+            {...(keyboardOpen ? {} : sheetSwipe.handleProps)}
+            className={`flex shrink-0 items-center justify-between gap-2 px-3.5 select-none sm:py-2.5 ${
+              keyboardOpen ? 'py-2' : 'cursor-grab pt-0.5 pb-2.5 active:cursor-grabbing'
+            }`}
+          >
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -727,6 +735,7 @@ export function PostComposerModal({
               )}
             </button>
           </div>
+          </div>
         </div>
 
         {/* Unsaved Draft Close Confirmation Guard */}
@@ -768,7 +777,7 @@ export function PostComposerModal({
         {/* Body Area */}
         <div
           ref={sheetSwipe.scrollRef}
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3.5"
+          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-4 py-3"
         >
           {demoMode && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
@@ -945,7 +954,7 @@ export function PostComposerModal({
           )}
 
           {/* Body Textarea (with loading overlay when fetching original body in edit mode) */}
-          <div className="relative flex min-h-[12rem] flex-1 flex-col">
+          <div className="relative flex min-h-[8rem] flex-1 flex-col">
             <textarea
               value={body}
               onChange={(e) => {
@@ -962,7 +971,7 @@ export function PostComposerModal({
                     : '輸入文章內文（支援自動保存草稿）...'
               }
               disabled={submitting || (isEdit && !bodyReady)}
-              className="min-h-[12rem] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
+              className="min-h-[8rem] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-[0.9375rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
             />
             {isEdit && loadingBody && (
               <div
@@ -987,10 +996,10 @@ export function PostComposerModal({
 
           {/* Compact Device Signature Preview & Per-Post Toggle (Post / Reply only) */}
           {!isEdit && settings.appendPostSignature && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3 py-2">
               <div
                 title={`${SIGNATURE_SEPARATOR}\n${signatureLine}`}
-                className={`font-mono-num min-w-0 flex-1 truncate text-[0.6875rem] text-[var(--text-muted)] transition-opacity ${
+                className={`font-mono-num min-w-0 flex-1 break-words text-[0.6875rem] leading-snug text-[var(--text-muted)] transition-opacity ${
                   includeSignature ? '' : 'line-through opacity-55'
                 }`}
               >
@@ -1016,11 +1025,13 @@ export function PostComposerModal({
         </div>
 
         {/* Footer status */}
-        <div className="pb-safe flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-          <span>{isEdit ? '修改草稿自動暫存於本機' : '草稿自動儲存於本機'}</span>
-          <span className="font-mono-num">
-            {lineCount} 行 · {charCount} 字
-          </span>
+        <div className="pb-safe shrink-0 border-t border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
+            <span>{isEdit ? '修改草稿自動暫存於本機' : '草稿自動儲存於本機'}</span>
+            <span className="font-mono-num">
+              {lineCount} 行 · {charCount} 字
+            </span>
+          </div>
         </div>
       </form>
     </div>

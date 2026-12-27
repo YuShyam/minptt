@@ -143,7 +143,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     const isNightly = getDemoChannel() === 'nightly';
     return (
       <div
-        className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+        className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label={isNightly ? 'Nightly 網頁試用版' : '網頁試用版'}
@@ -158,7 +158,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
           ref={sheetSwipe.sheetRef}
           style={sheetSwipe.sheetStyle}
           onClick={(e) => e.stopPropagation()}
-          className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
+          className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[min(90dvh,100%)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
         >
           <div
             {...sheetSwipe.handleProps}
@@ -333,7 +333,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="PTT 帳號"
@@ -350,7 +350,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
         ref={sheetSwipe.sheetRef}
         style={sheetSwipe.sheetStyle}
         onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
+        className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[min(90dvh,100%)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:rounded-2xl sm:border sm:pb-0"
       >
         <div
           {...sheetSwipe.handleProps}

@@ -58,12 +58,22 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(execCommandOffenders).toEqual([]);
   });
 
-  it('iOS AppBridgeViewController registers PttNativePlugin, locks zoom, and syncs Dynamic Type', () => {
+  it('iOS AppBridgeViewController registers PttNativePlugin, locks zoom/scroll, syncs Dynamic Type, and tracks keyboard inset', () => {
     const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
     expect(vc).toContain('capacitorDidLoad()');
     expect(vc).toContain('registerPluginInstance(PttNativePlugin())');
     expect(vc).toContain('bouncesZoom = false');
     expect(vc).toContain('maximumZoomScale = 1.0');
+    expect(vc).toContain('scrollView.isScrollEnabled = false');
+    expect(vc).toContain('scrollView.bounces = false');
+    expect(vc).toContain('scrollView.contentInsetAdjustmentBehavior = .never');
+    expect(vc).toContain('scrollOffsetObservation');
+    expect(vc).toContain('\\.contentOffset');
+    expect(vc).toContain('keyboardWillChangeFrameNotification');
+    expect(vc).toContain('keyboardWillHideNotification');
+    expect(vc).toContain('--keyboard-height');
+    expect(vc).toContain('data-keyboard-open');
+    expect(vc).toContain('data-native-keyboard');
     expect(vc).toContain('preferredFont(forTextStyle: .body)');
     expect(vc).toContain('--ios-root-font-size');
   });

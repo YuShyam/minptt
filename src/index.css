@@ -244,6 +244,9 @@
 @layer base {
   html {
     font-size: 16px;
+    --keyboard-height: 0px;
+    --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-sheet-pb: max(1rem, env(safe-area-inset-bottom, 0px));
     --safe-nav-pb: max(4px, env(safe-area-inset-bottom, 0px));
   }
 
@@ -253,6 +256,14 @@
   html[data-platform="ios"] {
     font-size: var(--ios-root-font-size, 18.5px);
     --safe-nav-pb: max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
+  }
+
+  /* Remove redundant bottom home-indicator inset while the software keyboard is open
+     so composer, reader, and dialog bars sit flush above the keyboard with zero dead gap. */
+  html[data-keyboard-open="true"] {
+    --safe-area-bottom: 0px;
+    --safe-sheet-pb: 0px;
+    --safe-nav-pb: 4px;
   }
 
   @media (min-width: 768px) {
@@ -279,6 +290,10 @@
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
   }
+
+  #root {
+    height: calc(100% - var(--keyboard-height, 0px));
+  }
 }
 
 .font-mono-num {
@@ -287,18 +302,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Safe area utilities for iOS/Android standalone PWA (@utility ensures Tailwind responsive overrides like sm:pb-4 / md:pb-0 always win cleanly) */
+/* Safe area & keyboard inset utilities for iOS/Android standalone PWA (@utility ensures Tailwind responsive overrides like sm:pb-4 / md:pb-0 always win cleanly) */
 @utility pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
 @utility pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));
 }
 @utility pb-safe-nav {
   padding-bottom: var(--safe-nav-pb, max(4px, env(safe-area-inset-bottom, 0px)));
 }
 @utility pb-sheet-safe {
-  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  padding-bottom: var(--safe-sheet-pb, max(1rem, env(safe-area-inset-bottom, 0px)));
+}
+@utility keyboard-inset-overlay {
+  bottom: var(--keyboard-height, 0px);
 }
 
 /* Authentic PTT BBS dark-canvas ANSI palette (immune to Light Theme contrast remaps) */

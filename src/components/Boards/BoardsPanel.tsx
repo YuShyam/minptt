@@ -17,7 +17,6 @@ import {
   X,
 } from 'lucide-react';
 import type { BoardInfo, BoardPageResponse } from '../../../shared/types';
-import { HOT_ARTICLES_BOARD } from '../../../shared/types';
 import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { fetchBoardPage } from '../../api/pttApi';
@@ -1202,19 +1201,12 @@ export function BoardsPanel({
   const headerRefreshSpinning = loadingHot || (tab === 'favorites' && isFavoriteSyncActive);
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-surface)]">
-      {/* Desktop / Tablet Sidebar Brand Header (hidden on mobile to maximize board list space) */}
-      <div className="pt-safe hidden items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 md:flex">
-        <div className="flex items-center gap-2.5">
-          <img
-            src={`${import.meta.env.BASE_URL}favicon.svg`}
-            alt="MinPtt"
-            className="h-7 w-7 shrink-0 rounded-lg shadow-xs"
-          />
-          <span className="text-base font-bold tracking-tight text-[var(--text-primary)]">
-            MinPtt
-          </span>
-        </div>
+    <div className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-surface)]">
+      {/* Desktop / Tablet Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
+      <div className="pt-safe hidden shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5 md:flex">
+        <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+          看板
+        </span>
 
         <button
           type="button"
@@ -1232,34 +1224,6 @@ export function BoardsPanel({
           className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
         >
           <RefreshCw className={`h-4 w-4 ${headerRefreshSpinning ? 'animate-spin' : ''}`} />
-        </button>
-      </div>
-
-      {/* Quick Hot Articles Entry (Desktop / Tablet only; mobile has dedicated bottom nav tab) */}
-      <div className="hidden px-3 pt-3 md:block">
-        <button
-          type="button"
-          onClick={() => onSelectBoard(HOT_ARTICLES_BOARD)}
-          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
-            selectedBoard === HOT_ARTICLES_BOARD
-              ? 'border-rose-500/40 bg-gradient-to-r from-rose-500/18 to-amber-500/12 text-[var(--text-primary)] shadow-xs'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/70 text-[var(--text-primary)] hover:border-rose-500/30 hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span className="flex items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-rose-500 to-amber-500 text-white shadow-xs">
-              <Flame className="h-3.5 w-3.5" />
-            </span>
-            <span>
-              <span className="block text-xs font-bold leading-tight">熱門文章</span>
-              <span className="block text-[0.625rem] text-[var(--text-muted)]">
-                即時聚合全站與最愛高推文
-              </span>
-            </span>
-          </span>
-          <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-rose-400">
-            HOT
-          </span>
         </button>
       </div>
 
@@ -1458,7 +1422,7 @@ export function BoardsPanel({
       {/* List Content */}
       <div
         ref={setListScrollEl}
-        className="flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pb-4"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pb-4"
       >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}

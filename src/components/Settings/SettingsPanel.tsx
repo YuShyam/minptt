@@ -44,9 +44,10 @@ import {
 import {
   getCachedDeviceSignatureLine,
   resolveDeviceSignatureLine,
+  SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.15';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.16';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -264,25 +265,36 @@ export function SettingsPanel({
   };
 
   const content = (
-    <div className="flex h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]">
-      <div className="pt-safe flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
-        <div>
-          <h2 className="text-base font-bold">個人化設定</h2>
-          <p className="text-[0.6875rem] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
+    <div
+      data-testid="settings-panel-root"
+      className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]"
+    >
+      <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-md sm:px-5">
+        <div
+          className={`${!asModal ? 'mx-auto w-full max-w-2xl ' : ''}flex items-center justify-between`}
+        >
+          <div>
+            <h2 className="text-base font-bold">個人化設定</h2>
+            <p className="text-[0.6875rem] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="關閉設定"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4.5 w-4.5" />
+            </button>
+          )}
         </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="關閉設定"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4.5 w-4.5" />
-          </button>
-        )}
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
+      <div
+        data-testid="settings-panel-scroll"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5"
+      >
+        <div className={`${!asModal ? 'mx-auto w-full max-w-2xl ' : ''}space-y-6`}>
         {/* PTT Account Card (integrated cleanly inside Settings) */}
         <section>
           <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -776,40 +788,52 @@ export function SettingsPanel({
             發文設定
           </h3>
 
-          <div
-            onClick={() => updateSettings({ appendPostSignature: !settings.appendPostSignature })}
-            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[0.8125rem] font-semibold leading-snug">
-                發文附上裝置簽名檔
+          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <div
+              onClick={() => updateSettings({ appendPostSignature: !settings.appendPostSignature })}
+              className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[0.8125rem] font-semibold leading-snug">
+                  發文附上裝置簽名檔
+                </div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  發表文章或回文時，於文末自動附上以下簽名
+                </div>
               </div>
-              <div
-                title={deviceSignatureLine}
-                className="font-mono-num mt-0.5 truncate text-[0.6875rem] leading-relaxed text-[var(--text-muted)]"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.appendPostSignature}
+                aria-label="發文附上裝置簽名檔"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateSettings({ appendPostSignature: !settings.appendPostSignature });
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  settings.appendPostSignature ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+                }`}
               >
-                {deviceSignatureLine}
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    settings.appendPostSignature ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/55 px-3.5 py-2.5">
+              <div
+                data-testid="settings-signature-preview"
+                className={`font-mono-num whitespace-pre-wrap break-words text-[0.75rem] leading-relaxed ${
+                  settings.appendPostSignature
+                    ? 'text-[var(--text-secondary)]'
+                    : 'text-[var(--text-muted)] opacity-60'
+                }`}
+              >
+                {`${SIGNATURE_SEPARATOR}\n${deviceSignatureLine}`}
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.appendPostSignature}
-              aria-label="發文附上裝置簽名檔"
-              onClick={(e) => {
-                e.stopPropagation();
-                updateSettings({ appendPostSignature: !settings.appendPostSignature });
-              }}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                settings.appendPostSignature ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                  settings.appendPostSignature ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
           </div>
         </section>
 
@@ -1219,6 +1243,7 @@ export function SettingsPanel({
             })()}
           </div>
         </footer>
+        </div>
       </div>
     </div>
   );
@@ -1235,7 +1260,7 @@ export function SettingsPanel({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
+        className="minptt-sheet-up flex h-[88dvh] max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
       >
         {content}
       </div>

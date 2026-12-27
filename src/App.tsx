@@ -6,7 +6,6 @@ import {
   Mail,
   Settings,
   User,
-  X,
 } from 'lucide-react';
 import type {
   ArticleDetail,
@@ -25,7 +24,7 @@ import {
 } from '../shared/aid';
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
-import { dispatchBackButton, useBackHandler } from './lib/backButton';
+import { dispatchBackButton } from './lib/backButton';
 import { trackHeartbeat } from './lib/analytics';
 import { pttBbsSession } from './bbs/session';
 import {
@@ -88,7 +87,8 @@ function LazyModalFallback() {
   );
 }
 
-type MobileScreen = 'boards' | 'articles' | 'reader' | 'mail' | 'settings';
+type NavSection = 'hot' | 'boards' | 'mail' | 'settings';
+type MobileView = 'list' | 'reader';
 
 interface SelectedArticleRef {
   board: string;
@@ -414,103 +414,6 @@ function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
 }
 
-interface SidebarAccountDockProps {
-  demoMode: boolean;
-  accountState: ReturnType<typeof useBbsSession>['accountState'];
-  effectiveUsername: string | null;
-  unreadMailCount: number;
-  onOpenLogin: () => void;
-  onOpenMail: () => void;
-  onOpenSettings: () => void;
-  onCloseDrawer?: () => void;
-}
-
-function SidebarAccountDock({
-  demoMode,
-  accountState,
-  effectiveUsername,
-  unreadMailCount,
-  onOpenLogin,
-  onOpenMail,
-  onOpenSettings,
-  onCloseDrawer,
-}: SidebarAccountDockProps) {
-  const isDrawer = Boolean(onCloseDrawer);
-  const iconBtnSize = isDrawer ? 'h-10 w-10' : 'h-9 w-9';
-  const dotPos = isDrawer ? 'right-2 top-2' : 'right-1.5 top-1.5';
-
-  return (
-    <div
-      className={`flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 ${
-        isDrawer ? 'gap-2' : 'gap-1.5'
-      }`}
-    >
-      <button
-        type="button"
-        onClick={onOpenLogin}
-        className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-[var(--bg-elevated)] text-left text-xs transition hover:bg-[var(--bg-hover)] ${
-          isDrawer ? 'min-h-[2.5rem] px-3 py-2 font-semibold' : 'px-2.5 py-2'
-        }`}
-      >
-        {!demoMode && accountState === 'reconnecting' ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
-        ) : !demoMode && accountState === 'connected' ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-        ) : !demoMode && accountState === 'offline_ready' ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-        ) : isDrawer ? (
-          <User className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
-        ) : (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-slate-500" />
-        )}
-        <span className="truncate font-semibold text-[var(--text-primary)]">
-          {demoMode
-            ? '試用版 · 下載 App'
-            : accountState === 'connected'
-              ? effectiveUsername || 'PTT 帳號'
-              : accountState === 'reconnecting'
-                ? '自動重連中…'
-                : accountState === 'offline_ready'
-                  ? `${effectiveUsername || 'PTT'} · 待機`
-                  : '登入 PTT 帳號'}
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={onOpenMail}
-        title="PTT 站內信箱"
-        aria-label="PTT 站內信箱"
-        className={`relative flex ${iconBtnSize} shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`}
-      >
-        <Mail className="h-4 w-4" />
-        {unreadMailCount > 0 && (
-          <span className={`absolute ${dotPos} h-2 w-2 rounded-full bg-rose-400`} />
-        )}
-      </button>
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        title="個人化設定"
-        aria-label="個人化設定"
-        className={`flex ${iconBtnSize} shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`}
-      >
-        <Settings className="h-4 w-4" />
-      </button>
-      {onCloseDrawer && (
-        <button
-          type="button"
-          onClick={onCloseDrawer}
-          title="關閉側欄"
-          aria-label="關閉側欄"
-          className={`flex ${iconBtnSize} shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`}
-        >
-          <X className="h-4 w-4" />
-        </button>
-      )}
-    </div>
-  );
-}
-
 function safeDecodeURIComponent(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -640,17 +543,20 @@ function MinPttAppShell() {
   const [articleError, setArticleError] = useState<string | null>(null);
   const [articleRequiresOver18, setArticleRequiresOver18] = useState(false);
 
-  // Responsive navigation & modals
-  const [mobileScreen, setMobileScreen] = useState<MobileScreen>(
-    initialRoute.article ? 'reader' : 'articles',
+  // Unified responsive 4-tab navigation & overlays
+  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+    initialRoute.board === HOT_ARTICLES_BOARD ? 'hot' : 'boards',
   );
-  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<MobileView>(() =>
+    initialRoute.article ? 'reader' : 'list',
+  );
+  const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(
+    () => initialRoute.board !== HOT_ARTICLES_BOARD,
+  );
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
-  const [mailModalOpen, setMailModalOpen] = useState(false);
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
   const [unreadMailCount, setUnreadMailCount] = useState(0);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
   const [globalToast, setGlobalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
@@ -666,6 +572,8 @@ function MinPttAppShell() {
   );
   const isDesktopViewportRef = useRef(isDesktopViewport);
   isDesktopViewportRef.current = isDesktopViewport;
+  const isXlViewportRef = useRef(isXlViewport);
+  isXlViewportRef.current = isXlViewport;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -683,13 +591,6 @@ function MinPttAppShell() {
     };
   }, []);
 
-  // Auto-close tablet slide-over drawer whenever viewport leaves the md..xl range
-  useEffect(() => {
-    if ((!isDesktopViewport || isXlViewport) && tabletDrawerOpen) {
-      setTabletDrawerOpen(false);
-    }
-  }, [isDesktopViewport, isXlViewport, tabletDrawerOpen]);
-
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -698,7 +599,7 @@ function MinPttAppShell() {
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
-  const mobileBoardsContainerRef = useRef<HTMLDivElement | null>(null);
+  const boardsContainerRef = useRef<HTMLElement | null>(null);
 
   const handleFeedScrollTopChange = useCallback((scrollTop: number) => {
     feedScrollTopRef.current = scrollTop;
@@ -777,8 +678,8 @@ function MinPttAppShell() {
   activeQueryRef.current = activeQuery;
   const selectedArticleRef = useRef(selectedArticle);
   selectedArticleRef.current = selectedArticle;
-  const mobileScreenRef = useRef(mobileScreen);
-  mobileScreenRef.current = mobileScreen;
+  const mobileViewRef = useRef(mobileView);
+  mobileViewRef.current = mobileView;
   const articleMetaMapRef = useRef<Map<string, ArticleMetaHint>>(new Map());
   const favoritesKey = useMemo(() => favorites.join(','), [favorites]);
 
@@ -1064,6 +965,13 @@ function MinPttAppShell() {
         resetBoardFeedState(next.board);
         setSelectedBoard(next.board);
         setActiveQuery('');
+        if (next.board === HOT_ARTICLES_BOARD) {
+          setActiveSection('hot');
+          setBoardDrillOpen(false);
+        } else {
+          setActiveSection('boards');
+          setBoardDrillOpen(true);
+        }
       }
       const curArt = selectedArticleRef.current;
       const artChanged =
@@ -1082,11 +990,11 @@ function MinPttAppShell() {
           setArticleError(null);
           setArticleRequiresOver18(false);
           setSelectedArticle(target);
-          setMobileScreen('reader');
+          setMobileView('reader');
         } else {
           clearArticleSelection();
-          if (mobileScreenRef.current === 'reader') {
-            setMobileScreen('articles');
+          if (mobileViewRef.current === 'reader') {
+            setMobileView('list');
           }
         }
       }
@@ -1600,8 +1508,14 @@ function MinPttAppShell() {
       clearArticleSelection();
       setSelectedBoard(board);
       setActiveQuery('');
-      setMobileScreen('articles');
-      setTabletDrawerOpen(false);
+      if (board === HOT_ARTICLES_BOARD) {
+        setActiveSection('hot');
+        setBoardDrillOpen(false);
+      } else {
+        setActiveSection('boards');
+        setBoardDrillOpen(true);
+      }
+      setMobileView('list');
     },
     [resetBoardFeedState, clearArticleSelection],
   );
@@ -1644,7 +1558,7 @@ function MinPttAppShell() {
       setArticleError(null);
       setArticleRequiresOver18(false);
       setSelectedArticle({ board: article.board, id: article.id });
-      setMobileScreen('reader');
+      setMobileView('reader');
     },
     [showGlobalToast, loadBoard, rememberArticleMeta],
   );
@@ -1682,8 +1596,8 @@ function MinPttAppShell() {
         curSelected.id === articleId
       ) {
         clearArticleSelection();
-        if (mobileScreenRef.current === 'reader' || !isDesktopViewportRef.current) {
-          setMobileScreen('articles');
+        if (mobileViewRef.current === 'reader' || !isDesktopViewportRef.current) {
+          setMobileView('list');
         }
       }
 
@@ -1879,8 +1793,14 @@ function MinPttAppShell() {
       setSelectedBoard(board);
       setActiveQuery('');
       setSelectedArticle({ board, id: articleId });
-      setMobileScreen('reader');
-      setTabletDrawerOpen(false);
+      if (board === HOT_ARTICLES_BOARD) {
+        setActiveSection('hot');
+        setBoardDrillOpen(false);
+      } else {
+        setActiveSection('boards');
+        setBoardDrillOpen(true);
+      }
+      setMobileView('reader');
     },
     [resetBoardFeedState],
   );
@@ -1916,9 +1836,16 @@ function MinPttAppShell() {
       if (targetBoard && targetBoard.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
         resetBoardFeedState(targetBoard);
         setSelectedBoard(targetBoard);
+        if (targetBoard === HOT_ARTICLES_BOARD) {
+          setActiveSection('hot');
+          setBoardDrillOpen(false);
+        } else {
+          setActiveSection('boards');
+          setBoardDrillOpen(true);
+        }
       }
       setActiveQuery(query);
-      setMobileScreen('articles');
+      setMobileView('list');
     },
     [resetBoardFeedState],
   );
@@ -1930,11 +1857,7 @@ function MinPttAppShell() {
         return;
       }
       setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
-      if (!isDesktopViewportRef.current) {
-        setMobileScreen('mail');
-      } else {
-        setMailModalOpen(true);
-      }
+      setActiveSection('mail');
     },
     [demoMode, openLoginModal],
   );
@@ -2120,39 +2043,21 @@ function MinPttAppShell() {
     };
   }, [clearPttFavorites]);
 
-  const isTabletDrawerVisible = tabletDrawerOpen && isDesktopViewport && !isXlViewport;
-
-  // Register top-level overlays on the shared LIFO back-button stack so nested
-  // sub-views (e.g. MailPanel reader/compose) always dismiss before their host modal.
-  useBackHandler(isTabletDrawerVisible, () => {
-    setTabletDrawerOpen(false);
-  });
-  useBackHandler(settingsOpen, () => {
-    setSettingsOpen(false);
-  });
-  useBackHandler(mailModalOpen, () => {
-    setMailModalOpen(false);
-  });
-
-  // Dismiss tablet slide-over boards drawer on Escape (yielding to higher modals or nested sheets/drag)
-  useEffect(() => {
-    if (!isTabletDrawerVisible) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (loginOpen || mailModalOpen || settingsOpen || composerTarget) return;
-      if (
-        document.querySelector(
-          '[data-dragging="true"], [aria-label="完成排序"], [role="dialog"][aria-label="看板快捷選單"]',
-        )
-      ) {
-        return;
-      }
-      e.preventDefault();
-      setTabletDrawerOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isTabletDrawerVisible, loginOpen, mailModalOpen, settingsOpen, composerTarget]);
+  // Unified workspace visibility flags across Phone (< md), Tablet (md..xl), and Desktop (xl+)
+  const isBrowsing = activeSection === 'hot' || activeSection === 'boards';
+  const showBoardsPane =
+    isBrowsing &&
+    (isXlViewport ||
+      (activeSection === 'boards' &&
+        !boardDrillOpen &&
+        (isDesktopViewport || mobileView === 'list')));
+  const showArticleList =
+    isBrowsing &&
+    (isXlViewport ||
+      ((activeSection === 'hot' || boardDrillOpen) &&
+        (isDesktopViewport || mobileView === 'list')));
+  const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
+  const showMobileBottomNav = !isDesktopViewport && !(isBrowsing && mobileView === 'reader');
 
   // Android hardware / gesture back button handling in Capacitor native shell.
   // Registered ONCE on mount via a ref so rapid back presses never hit an
@@ -2162,32 +2067,47 @@ function MinPttAppShell() {
     if (dispatchBackButton()) {
       return;
     }
-    if (isDesktopViewportRef.current) {
+    if (activeSection === 'mail' || activeSection === 'settings') {
+      if (selectedBoard === HOT_ARTICLES_BOARD) {
+        setActiveSection('hot');
+        setBoardDrillOpen(false);
+      } else {
+        setActiveSection('boards');
+        setBoardDrillOpen(true);
+      }
       return;
     }
-    if (mobileScreen === 'reader') {
-      clearArticleSelection();
-      setMobileScreen('articles');
-    } else if (mobileScreen === 'articles') {
-      if (activeQuery) {
-        setActiveQuery('');
-      } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
-        setMobileScreen('boards');
-      } else {
-        // Already at root Hot Articles feed: scroll back to top, never exit the app
-        setListScrollTopTick((n) => n + 1);
+    if (isDesktopViewportRef.current) {
+      if (!isXlViewportRef.current && activeSection === 'boards' && boardDrillOpen) {
+        if (activeQuery) {
+          setActiveQuery('');
+        } else {
+          setBoardDrillOpen(false);
+        }
       }
-    } else if (
-      mobileScreen === 'settings' ||
-      mobileScreen === 'boards' ||
-      mobileScreen === 'mail'
-    ) {
-      if (selectedBoard !== HOT_ARTICLES_BOARD) {
+      return;
+    }
+    if (mobileView === 'reader') {
+      clearArticleSelection();
+      setMobileView('list');
+    } else if (activeSection === 'boards') {
+      if (boardDrillOpen) {
+        if (activeQuery) {
+          setActiveQuery('');
+        } else {
+          setBoardDrillOpen(false);
+        }
+      } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
         handleSelectBoard(HOT_ARTICLES_BOARD);
       } else {
         setActiveQuery('');
-        setMobileScreen('articles');
+        setActiveSection('hot');
       }
+    } else if (activeQuery) {
+      setActiveQuery('');
+    } else {
+      // Already at root Hot Articles feed: scroll back to top, never exit the app
+      setListScrollTopTick((n) => n + 1);
     }
   };
 
@@ -2212,16 +2132,14 @@ function MinPttAppShell() {
     };
   }, []);
 
-  // Global desktop keyboard shortcuts
+  // Global desktop keyboard shortcuts (strictly guarded to browsing sections)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.defaultPrevented ||
         loginOpen ||
-        mailModalOpen ||
-        settingsOpen ||
         composerTarget ||
-        isTabletDrawerVisible
+        (activeSection !== 'hot' && activeSection !== 'boards')
       ) {
         return;
       }
@@ -2239,11 +2157,8 @@ function MinPttAppShell() {
       }
       if (document.querySelector('[role="dialog"]')) return;
 
-      const isListVisible = isDesktopViewport || mobileScreen === 'articles';
-      const isReaderVisible = isDesktopViewport || mobileScreen === 'reader';
-
       if (e.key === 'j' || e.key === 'k') {
-        if (!isListVisible && !isReaderVisible) return;
+        if (!showArticleList && !showArticleReader) return;
         const readable = articles.filter((a) => !a.isDeleted);
         if (readable.length === 0) return;
         const curIdx = readable.findIndex(
@@ -2262,13 +2177,13 @@ function MinPttAppShell() {
           handleSelectArticle(next);
         }
       } else if (e.key === 'r') {
-        if (selectedArticle && isReaderVisible) {
+        if (selectedArticle && showArticleReader) {
           void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
-        } else if (isListVisible) {
+        } else if (showArticleList) {
           void loadBoard(selectedBoard, { query: activeQuery, refresh: true });
         }
       } else if (e.key === 'g') {
-        if (isReaderVisible) {
+        if (showArticleReader) {
           document.getElementById('minptt-pushes')?.scrollIntoView({ behavior: 'smooth' });
         }
       }
@@ -2281,12 +2196,10 @@ function MinPttAppShell() {
     selectedArticleKey,
     selectedBoard,
     activeQuery,
-    mobileScreen,
-    isDesktopViewport,
-    isTabletDrawerVisible,
+    activeSection,
+    showArticleList,
+    showArticleReader,
     loginOpen,
-    mailModalOpen,
-    settingsOpen,
     composerTarget,
     handleSelectArticle,
     loadArticle,
@@ -2334,85 +2247,206 @@ function MinPttAppShell() {
     ],
   );
 
+  const handleSelectHotNav = useCallback(() => {
+    if (activeSection === 'hot' && selectedBoard === HOT_ARTICLES_BOARD) {
+      if (!isDesktopViewportRef.current && mobileViewRef.current === 'reader') {
+        setMobileView('list');
+      } else {
+        setListScrollTopTick((n) => n + 1);
+      }
+    } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
+      handleSelectBoard(HOT_ARTICLES_BOARD);
+    } else {
+      setActiveSection('hot');
+      setBoardDrillOpen(false);
+      setMobileView('list');
+    }
+  }, [activeSection, selectedBoard, handleSelectBoard]);
+
+  const handleBrandClick = useCallback(() => {
+    if (selectedBoard !== HOT_ARTICLES_BOARD) {
+      handleSelectBoard(HOT_ARTICLES_BOARD);
+    } else {
+      setActiveSection('hot');
+      setBoardDrillOpen(false);
+      setMobileView('list');
+      setListScrollTopTick((n) => n + 1);
+    }
+  }, [selectedBoard, handleSelectBoard]);
+
+  // ONE shared 4-tab navigation model driving Mobile Bottom Nav & Tablet/Desktop Left Rail
+  const navItems = useMemo(
+    () => [
+      {
+        id: 'hot' as const,
+        label: '熱門',
+        icon: Flame,
+        active: activeSection === 'hot',
+        dotColor: undefined as string | undefined,
+        onClick: handleSelectHotNav,
+      },
+      {
+        id: 'boards' as const,
+        label: '看板',
+        icon: Compass,
+        active: activeSection === 'boards',
+        dotColor: undefined as string | undefined,
+        onClick: () => {
+          if (activeSection === 'boards' && (!boardDrillOpen || isXlViewportRef.current)) {
+            boardsContainerRef.current
+              ?.querySelector('.overflow-y-auto')
+              ?.scrollTo({ top: 0, behavior: 'smooth' });
+          } else {
+            setActiveSection('boards');
+            setBoardDrillOpen(false);
+            setMobileView('list');
+          }
+        },
+      },
+      {
+        id: 'mail' as const,
+        label: '信箱',
+        icon: Mail,
+        active: activeSection === 'mail',
+        dotColor: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
+        onClick: () => setActiveSection('mail'),
+      },
+      {
+        id: 'settings' as const,
+        label: '設定',
+        icon: Settings,
+        active: activeSection === 'settings',
+        dotColor: undefined as string | undefined,
+        onClick: () => setActiveSection('settings'),
+      },
+    ],
+    [activeSection, boardDrillOpen, unreadMailCount, handleSelectHotNav],
+  );
+
+  const accountStatusLabel = demoMode
+    ? '試用版 · 下載 App'
+    : bbs.accountState === 'connected'
+      ? `${bbs.effectiveUsername || 'PTT 帳號'}（已連線）`
+      : bbs.accountState === 'reconnecting'
+        ? 'PTT 自動重連中…'
+        : bbs.accountState === 'offline_ready'
+          ? `${bbs.effectiveUsername || 'PTT'} · 待機`
+          : '登入 PTT 帳號';
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
       <DemoBanner />
       <PwaInstallPrompt />
 
-      {/* Main Responsive Workspace */}
+      {/* Main Unified Responsive Workspace */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Column 1: Desktop Boards Sidebar (>= xl 1280px; mounted only on xl+) */}
-        {isXlViewport && (
-          <aside className="flex w-[275px] shrink-0 flex-col border-r border-[var(--border-subtle)]">
-            <div className="min-h-0 flex-1">
-              <BoardsPanel {...boardsPanelProps} isVisible={true} />
-            </div>
-            <SidebarAccountDock
-              demoMode={demoMode}
-              accountState={bbs.accountState}
-              effectiveUsername={bbs.effectiveUsername}
-              unreadMailCount={unreadMailCount}
-              onOpenLogin={() => openLoginModal('default')}
-              onOpenMail={() => setMailModalOpen(true)}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
-          </aside>
-        )}
-
-        {/* Tablet Slide-Over Boards Drawer (md..xl only) */}
-        {isTabletDrawerVisible && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="看板側欄"
-            className="fixed inset-0 z-40 flex bg-black/60 backdrop-blur-xs"
+        {/* Tablet & Desktop Left Navigation Rail (>= md, 72px) */}
+        {isDesktopViewport && (
+          <nav
+            aria-label="主導覽列"
+            data-testid="desktop-nav-rail"
+            className="pt-safe pb-safe flex w-[4.5rem] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3"
           >
-            <div className="relative flex h-full w-80 flex-col border-r border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-              <div className="min-h-0 flex-1">
-                <BoardsPanel {...boardsPanelProps} isVisible={true} />
-              </div>
-              <SidebarAccountDock
-                demoMode={demoMode}
-                accountState={bbs.accountState}
-                effectiveUsername={bbs.effectiveUsername}
-                unreadMailCount={unreadMailCount}
-                onOpenLogin={() => {
-                  setTabletDrawerOpen(false);
-                  openLoginModal('default');
-                }}
-                onOpenMail={() => {
-                  setTabletDrawerOpen(false);
-                  setMailModalOpen(true);
-                }}
-                onOpenSettings={() => {
-                  setTabletDrawerOpen(false);
-                  setSettingsOpen(true);
-                }}
-                onCloseDrawer={() => setTabletDrawerOpen(false)}
-              />
+            <div className="flex w-full flex-col items-center gap-1.5 px-1.5">
+              <button
+                type="button"
+                onClick={handleBrandClick}
+                title="MinPtt · 熱門文章"
+                aria-label="MinPtt 首頁（熱門文章）"
+                className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)]"
+              >
+                <img
+                  src={`${import.meta.env.BASE_URL}favicon.svg`}
+                  alt="MinPtt"
+                  className="h-7 w-7 rounded-lg shadow-xs"
+                />
+              </button>
+
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={item.active ? 'page' : undefined}
+                  onClick={item.onClick}
+                  title={item.label}
+                  className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[0.6875rem] font-medium transition active:scale-95 ${
+                    item.active
+                      ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <div className="relative flex items-center justify-center">
+                    <item.icon className="h-5 w-5" />
+                    {item.dotColor && (
+                      <span
+                        className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotColor}`}
+                      />
+                    )}
+                  </div>
+                  <span className="max-w-full truncate leading-none">{item.label}</span>
+                </button>
+              ))}
             </div>
-            <button
-              type="button"
-              aria-label="關閉側欄"
-              onClick={() => setTabletDrawerOpen(false)}
-              className="flex-1"
-            />
-          </div>
+
+            <div className="flex w-full flex-col items-center px-1.5">
+              <button
+                type="button"
+                onClick={() => openLoginModal('default')}
+                data-testid="nav-rail-account-btn"
+                title={accountStatusLabel}
+                aria-label={accountStatusLabel}
+                className="relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[0.625rem] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)]">
+                  {!demoMode && bbs.accountState === 'reconnecting' ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                  ) : (
+                    <User
+                      className={`h-4 w-4 ${
+                        !demoMode && bbs.accountState === 'connected'
+                          ? 'text-emerald-400'
+                          : !demoMode && bbs.accountState === 'offline_ready'
+                            ? 'text-amber-400'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                  )}
+                  {!demoMode && bbs.accountState === 'connected' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface)]"
+                    />
+                  )}
+                  {!demoMode && bbs.accountState === 'offline_ready' && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--bg-surface)]"
+                    />
+                  )}
+                </div>
+                <span className="max-w-full truncate px-0.5 leading-none text-[var(--text-muted)]">
+                  {demoMode
+                    ? '試用'
+                    : bbs.accountState === 'connected'
+                      ? bbs.effectiveUsername || '已登入'
+                      : bbs.accountState === 'reconnecting'
+                        ? '重連中'
+                        : bbs.accountState === 'offline_ready'
+                          ? bbs.effectiveUsername || '待機'
+                          : '登入'}
+                </span>
+              </button>
+            </div>
+          </nav>
         )}
 
-        {/* Mobile Fullscreen Boards Screen (< md) */}
-        {!isDesktopViewport && mobileScreen === 'boards' && (
-          <div ref={mobileBoardsContainerRef} className="h-full w-full">
-            <BoardsPanel {...boardsPanelProps} isVisible={true} />
-          </div>
-        )}
-
-        {/* Mobile Fullscreen Mail Screen (< md) */}
-        {!isDesktopViewport && mobileScreen === 'mail' && (
-          <div className="h-full w-full">
-            <ErrorBoundary variant="panel" title="站內信箱載入失敗" resetKey="mobile-mail">
+        {/* Single Inline Mail Workspace (shared across Phone, Tablet & Desktop) */}
+        {activeSection === 'mail' && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <ErrorBoundary variant="panel" title="站內信箱載入失敗" resetKey="mail-panel">
               <Suspense fallback={<LazyPanelFallback />}>
                 <MailPanel
+                  asModal={false}
                   onOpenLogin={() => openLoginModal('default')}
                   onUnreadCountChange={setUnreadMailCount}
                   composePrefill={mailPrefill}
@@ -2423,10 +2457,10 @@ function MinPttAppShell() {
           </div>
         )}
 
-        {/* Mobile Fullscreen Settings Screen (< md) */}
-        {!isDesktopViewport && mobileScreen === 'settings' && (
-          <div className="h-full w-full">
-            <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="mobile-settings">
+        {/* Single Inline Settings Workspace (shared across Phone, Tablet & Desktop) */}
+        {activeSection === 'settings' && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="settings-panel">
               <Suspense fallback={<LazyPanelFallback />}>
                 <SettingsPanel
                   open={true}
@@ -2440,10 +2474,32 @@ function MinPttAppShell() {
           </div>
         )}
 
-        {/* Column 2: Article List (Mobile: when on 'articles', Tablet/Desktop: always visible) */}
+        {/* Single Boards Panel (xl+: persistent 252px sidebar; Tablet: 340px pane when browsing boards; Mobile: fullscreen when browsing boards) */}
+        {showBoardsPane && (
+          <aside
+            ref={boardsContainerRef}
+            data-testid="boards-pane"
+            className={`flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
+              isXlViewport
+                ? 'w-[252px] shrink-0 border-r'
+                : isDesktopViewport
+                  ? 'w-[340px] shrink-0 border-r'
+                  : 'w-full flex-1'
+            }`}
+          >
+            <BoardsPanel {...boardsPanelProps} isVisible={true} />
+          </aside>
+        )}
+
+        {/* Article List Pane (Desktop xl+: 360px; Tablet: 350px; Mobile: full-width) */}
         <section
-          className={`h-full min-w-0 shrink-0 overflow-hidden border-r border-[var(--border-subtle)] md:block md:w-[350px] lg:w-[385px] ${
-            mobileScreen === 'articles' ? 'block w-full' : 'hidden'
+          data-testid="article-list-pane"
+          className={`h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] md:border-r ${
+            showArticleList
+              ? isDesktopViewport
+                ? 'block w-[350px] xl:w-[360px]'
+                : 'block w-full'
+              : 'hidden'
           }`}
         >
           <ArticleList
@@ -2458,25 +2514,24 @@ function MinPttAppShell() {
             requiresOver18={requiresOver18}
             activeQuery={activeQuery}
             hasMore={!isHotFeed && Boolean(prevPage)}
-            showMenuButton={true}
+            showBackButton={!isXlViewport && !isHotFeed}
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
             hotBoards={hotBoards}
             hasPendingHotUpdate={isHotFeed && pendingHotUpdate !== null}
-            isVisible={mobileScreen === 'articles' || isDesktopViewport}
-            canSwipeBackToBoards={!isDesktopViewport && mobileScreen === 'articles'}
+            isVisible={showArticleList}
+            canSwipeBackToBoards={
+              !isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list'
+            }
             scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
             onApplyPendingHotUpdate={handleApplyPendingHotUpdate}
             onScrollTopChange={handleFeedScrollTopChange}
-            onOpenHotFeed={() => handleSelectBoard(HOT_ARTICLES_BOARD)}
             onOpenBoardsDrawer={() => {
-              if (!isDesktopViewport) {
-                setMobileScreen('boards');
-              } else {
-                setTabletDrawerOpen(true);
-              }
+              setActiveSection('boards');
+              setBoardDrillOpen(false);
+              setMobileView('list');
             }}
             onSelectArticle={handleSelectArticle}
             onRefresh={() => loadBoard(selectedBoard, { query: activeQuery, refresh: true })}
@@ -2513,11 +2568,10 @@ function MinPttAppShell() {
           />
         </section>
 
-        {/* Column 3: Article Reader (Mobile: when on 'reader', Tablet/Desktop: always visible) */}
+        {/* Article Reader Pane (Desktop/Tablet: flex-1; Mobile: fullscreen when reader is active) */}
         <main
-          className={`h-full min-w-0 flex-1 md:block ${
-            mobileScreen === 'reader' ? 'block w-full' : 'hidden'
-          }`}
+          data-testid="article-reader-pane"
+          className={`h-full min-w-0 flex-1 ${showArticleReader ? 'block w-full' : 'hidden'}`}
         >
           <ErrorBoundary
             variant="panel"
@@ -2535,10 +2589,10 @@ function MinPttAppShell() {
               error={articleError}
               requiresOver18={articleRequiresOver18}
               onConfirmOver18={handleConfirmOver18}
-              showBackButton={!isDesktopViewport && mobileScreen === 'reader'}
-              isVisible={mobileScreen === 'reader' || isDesktopViewport}
+              showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
+              isVisible={showArticleReader}
               onBack={() => {
-                setMobileScreen('articles');
+                setMobileView('list');
                 if (!isDesktopViewport) {
                   clearArticleSelection();
                 }
@@ -2589,56 +2643,14 @@ function MinPttAppShell() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (< md, 4 fixed top-level tabs) */}
-      {!isDesktopViewport && mobileScreen !== 'reader' && (
-        <nav className="pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
-          {[
-            {
-              id: 'hot',
-              label: '熱門',
-              icon: Flame,
-              active: mobileScreen === 'articles' && isHotFeed,
-              onClick: () => {
-                if (mobileScreen === 'articles' && isHotFeed) {
-                  setListScrollTopTick((n) => n + 1);
-                } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
-                  handleSelectBoard(HOT_ARTICLES_BOARD);
-                } else {
-                  setMobileScreen('articles');
-                }
-              },
-            },
-            {
-              id: 'boards',
-              label: '看板',
-              icon: Compass,
-              active: mobileScreen === 'boards' || (mobileScreen === 'articles' && !isHotFeed),
-              onClick: () => {
-                if (mobileScreen === 'boards') {
-                  mobileBoardsContainerRef.current
-                    ?.querySelector('.overflow-y-auto')
-                    ?.scrollTo({ top: 0, behavior: 'smooth' });
-                } else {
-                  setMobileScreen('boards');
-                }
-              },
-            },
-            {
-              id: 'mail',
-              label: '信箱',
-              icon: Mail,
-              active: mobileScreen === 'mail',
-              dotColor: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
-              onClick: () => setMobileScreen('mail'),
-            },
-            {
-              id: 'settings',
-              label: '設定',
-              icon: Settings,
-              active: mobileScreen === 'settings',
-              onClick: () => setMobileScreen('settings'),
-            },
-          ].map((item) => (
+      {/* Mobile Bottom Navigation Bar (< md, exact same 4 shared navItems) */}
+      {showMobileBottomNav && (
+        <nav
+          aria-label="主導覽列"
+          data-testid="mobile-bottom-nav"
+          className="pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md"
+        >
+          {navItems.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -2667,7 +2679,7 @@ function MinPttAppShell() {
         enabled={appUpdate.enabled}
         update={appUpdate.update}
         dismissed={appUpdate.dismissed}
-        yieldOnMobile={mobileScreen === 'reader' || mobileScreen === 'settings'}
+        yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
         onDismiss={appUpdate.dismissUpdate}
         onOpenDownload={appUpdate.openDownload}
       />
@@ -2687,27 +2699,6 @@ function MinPttAppShell() {
       )}
 
       {/* Modals (code-split via React.lazy & isolated ErrorBoundary + Suspense boundaries) */}
-      {mailModalOpen && (
-        <ErrorBoundary
-          variant="modal"
-          title="站內信箱載入失敗"
-          onClose={() => setMailModalOpen(false)}
-        >
-          <Suspense fallback={<LazyModalFallback />}>
-            <MailPanel
-              asModal={true}
-              onClose={() => setMailModalOpen(false)}
-              onOpenLogin={() => {
-                setMailModalOpen(false);
-                openLoginModal('default');
-              }}
-              onUnreadCountChange={setUnreadMailCount}
-              composePrefill={mailPrefill}
-              onConsumePrefill={handleConsumeMailPrefill}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
       {composerTarget && (
         <ErrorBoundary
           variant="modal"
@@ -2721,24 +2712,6 @@ function MinPttAppShell() {
               onOpenLogin={() => openLoginModal('default')}
               onPublished={handleArticlePublished}
               onEdited={handleArticleEdited}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-      {settingsOpen && (
-        <ErrorBoundary
-          variant="modal"
-          title="設定視窗載入失敗"
-          onClose={() => setSettingsOpen(false)}
-        >
-          <Suspense fallback={<LazyModalFallback />}>
-            <SettingsPanel
-              open={settingsOpen}
-              onClose={() => setSettingsOpen(false)}
-              onOpenLogin={() => openLoginModal('default')}
-              onAddAccount={() => openLoginModal('add_account')}
-              asModal={true}
-              appUpdate={settingsAppUpdate}
             />
           </Suspense>
         </ErrorBoundary>

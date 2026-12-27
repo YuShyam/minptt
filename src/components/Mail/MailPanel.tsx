@@ -521,7 +521,10 @@ export function MailPanel({
   const oldestIndex = mails.length > 0 ? mails[mails.length - 1].index : 1;
 
   const panelBody = (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div
+      data-testid="mail-panel-root"
+      className="relative flex min-h-0 flex-1 h-full w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
+    >
       {/* Toast banner */}
       {toast && (
         <div
@@ -537,7 +540,7 @@ export function MailPanel({
 
       {/* Reader View when a mail is open */}
       {selectedMail ? (
-        <div ref={setReaderEl} className="relative flex h-full flex-col overflow-hidden">
+        <div ref={setReaderEl} className="relative flex min-h-0 flex-1 h-full flex-col overflow-hidden">
           <SwipeBackEdgeBadge
             offsetX={swipeBack.offsetX}
             progress={swipeBack.progress}
@@ -553,11 +556,14 @@ export function MailPanel({
                   }
                 : undefined
             }
-            className="flex h-full flex-col bg-[var(--bg-app)]"
+            className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-app)]"
           >
             {/* Mail Reader Header */}
-            <div className="pt-safe flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
-              <div className="flex min-w-0 items-center gap-1.5">
+            <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
+              <div
+                className={`${!asModal ? 'mx-auto w-full max-w-4xl ' : ''}flex items-center justify-between gap-2`}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
                   disabled={deleting}
@@ -613,10 +619,11 @@ export function MailPanel({
                   )}
                 </button>
               </div>
+              </div>
             </div>
 
             {/* Mail Reader Body */}
-            <div className="flex-1 overflow-y-auto overscroll-y-contain px-4 py-5 sm:px-6">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-5 sm:px-6">
               {loadingDetail ? (
                 <div className="mx-auto max-w-2xl space-y-3">
                   <div
@@ -689,7 +696,10 @@ export function MailPanel({
       ) : (
         /* Inbox List View */
         <>
-          <div className="pt-safe flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
+          <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
+            <div
+              className={`${!asModal ? 'mx-auto w-full max-w-4xl ' : ''}flex items-center justify-between gap-2`}
+            >
             <div className="flex min-w-0 items-center gap-2">
               <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
               <div className="min-w-0">
@@ -747,6 +757,7 @@ export function MailPanel({
                   <X className="h-4.5 w-4.5" />
                 </button>
               )}
+            </div>
             </div>
           </div>
 
@@ -829,13 +840,18 @@ export function MailPanel({
               </div>
             </div>
           ) : (
-            <div ref={setListScrollEl} className="flex-1 overflow-y-auto overscroll-y-contain">
+            <div
+              ref={setListScrollEl}
+              data-testid="mail-panel-scroll"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
+            >
               <PullToRefreshIndicator
                 pullDistance={ptr.pullDistance}
                 state={ptr.state}
                 isDragging={ptr.isDragging}
               />
 
+              <div className={!asModal ? 'mx-auto w-full max-w-4xl' : undefined}>
               {isReconnecting && (
                 <div
                   role="status"
@@ -958,6 +974,7 @@ export function MailPanel({
                   )}
                 </>
               )}
+              </div>
             </div>
           )}
         </>
@@ -1141,7 +1158,7 @@ export function MailPanel({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up h-[82dvh] w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
+        className="minptt-sheet-up flex h-[82dvh] max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] shadow-2xl"
       >
         {panelBody}
       </div>
