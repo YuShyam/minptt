@@ -216,9 +216,10 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
         scanFiles.push(join(root, entry));
       }
     }
+    const demoSnapshotPath = join(root, 'site', 'demo-snapshot.json');
     const offenders = [];
     for (const file of scanFiles) {
-      if (!existsSync(file)) continue;
+      if (!existsSync(file) || file === demoSnapshotPath) continue;
       const content = readFileSync(file, 'utf8');
       if (forbiddenRe.test(content)) {
         offenders.push(file.slice(root.length + 1));

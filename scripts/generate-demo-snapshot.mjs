@@ -3,7 +3,7 @@
 // Zero external proxy servers required — runs directly inside GitHub Actions (or locally).
 //
 // Usage:
-//   node scripts/generate-demo-snapshot.mjs [--out artifacts/demo-snapshot.json]
+//   node scripts/generate-demo-snapshot.mjs [--out artifacts/demo-snapshot.json] [--write-baseline]
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_OUT_PATH = join(root, 'artifacts/demo-snapshot.json');
+const BASELINE_SNAPSHOT_PATH = join(root, 'site/demo-snapshot.json');
+const LIVE_SNAPSHOT_URL = 'https://cmwang.dev/minptt/demo/demo-snapshot.json';
 
 const FEATURED_BOARDS = [
   'Gossiping',
@@ -51,7 +53,12 @@ const PINNED_SHOWCASE_ARTICLES = [
   {
     board: 'NBA',
     articleId: 'M.1798265140.A.C62',
-    fallbackTitle: '[BOX ] NBA Boxscore（80 欄原色 ANSI 看板模式示範）',
+    fallbackTitle: '[BOX ] Nuggets 116:108 Warriors（80 欄原色 ANSI 看板模式示範）',
+  },
+  {
+    board: 'NBA',
+    articleId: 'M.1798338673.A.B35',
+    fallbackTitle: '[BOX ] Raptors vs Magic（80 欄雙寬製表對齊示範）',
   },
   {
     board: 'Soft_Job',
@@ -70,12 +77,62 @@ const FETCH_CONCURRENCY = 5;
 
 function parseArgs(argv) {
   let outPath = DEFAULT_OUT_PATH;
+  let writeBaseline = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out' && argv[i + 1]) {
       outPath = resolve(root, argv[++i]);
+    } else if (argv[i] === '--write-baseline') {
+      writeBaseline = true;
     }
   }
-  return { outPath };
+  return { outPath, writeBaseline };
+}
+
+function isValidSnapshotData(parsed) {
+  return Boolean(
+    parsed &&
+      typeof parsed === 'object' &&
+      Array.isArray(parsed.hotBoards) &&
+      parsed.hotBoards.length > 0 &&
+      parsed.boards &&
+      typeof parsed.boards === 'object' &&
+      Object.keys(parsed.boards).length > 0 &&
+      parsed.articles &&
+      typeof parsed.articles === 'object' &&
+      Object.keys(parsed.articles).length > 0,
+  );
+}
+
+function readValidSnapshotFile(filePath) {
+  if (!existsSync(filePath)) return null;
+  try {
+    const text = readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(text);
+    if (!isValidSnapshotData(parsed)) return null;
+    return { parsed, text, timestamp: Date.parse(parsed.generatedAt || '') || 0 };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchValidLiveSnapshot() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch(LIVE_SNAPSHOT_URL, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    if (!isValidSnapshotData(parsed)) return null;
+    return { parsed, text, timestamp: Date.parse(parsed.generatedAt || '') || 0 };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function ensureServerDistBuilt() {
@@ -214,7 +271,7 @@ function fitSnapshotBudget(snapshot) {
 }
 
 async function main() {
-  const { outPath } = parseArgs(process.argv.slice(2));
+  const { outPath, writeBaseline } = parseArgs(process.argv.slice(2));
   const clientJsPath = ensureServerDistBuilt();
   const pttClient = await import(pathToFileURL(clientJsPath).href);
   const { getHotBoards, getBoardArticles, getArticleDetail, getHotArticles } = pttClient;
@@ -405,19 +462,35 @@ async function main() {
     `  ✓ articles: ${Object.keys(articles).length}/${detailQueue.length} parsed (${pinnedLoaded}/${PINNED_SHOWCASE_ARTICLES.length} showcase articles)`,
   );
 
-  // Bail gracefully if PTT was completely unreachable: preserve existing snapshot if present
+  // Bail gracefully if PTT was completely unreachable (e.g. HTTP 403 on CI datacenter IPs):
+  // fall back to newest valid snapshot among existing output, live published demo, or checked-in baseline.
   if (
     hotBoards.length === 0 &&
     hotArticles.articles.length === 0 &&
     Object.keys(boards).length === 0
   ) {
-    if (existsSync(outPath)) {
+    const candidates = [];
+    const existingOut = readValidSnapshotFile(outPath);
+    if (existingOut) candidates.push({ label: outPath, ...existingOut });
+    const baseline = readValidSnapshotFile(BASELINE_SNAPSHOT_PATH);
+    if (baseline) candidates.push({ label: 'site/demo-snapshot.json', ...baseline });
+    const live = await fetchValidLiveSnapshot();
+    if (live) candidates.push({ label: LIVE_SNAPSHOT_URL, ...live });
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.timestamp - a.timestamp);
+      const chosen = candidates[0];
+      mkdirSync(dirname(outPath), { recursive: true });
+      if (chosen.label !== outPath) {
+        writeFileSync(outPath, chosen.text, 'utf8');
+      }
+      const sizeKb = (Buffer.byteLength(chosen.text, 'utf8') / 1024).toFixed(1);
       console.warn(
-        `Warning: PTT unreachable; preserving existing snapshot at ${outPath}.`,
+        `Warning: PTT unreachable from this runner (e.g. HTTP 403 on datacenter IP); using fallback snapshot from ${chosen.label} (${sizeKb} KB, generatedAt=${chosen.parsed.generatedAt || 'unknown'}).`,
       );
       return;
     }
-    throw new Error('Failed to fetch any PTT data for demo-snapshot.json');
+    throw new Error('Failed to fetch any PTT data for demo-snapshot.json and no fallback snapshot available');
   }
 
   const rawSnapshot = {
@@ -438,6 +511,11 @@ async function main() {
   const { snapshot, json } = fitSnapshotBudget(rawSnapshot);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, json, 'utf8');
+  if (writeBaseline && resolve(outPath) !== resolve(BASELINE_SNAPSHOT_PATH)) {
+    mkdirSync(dirname(BASELINE_SNAPSHOT_PATH), { recursive: true });
+    writeFileSync(BASELINE_SNAPSHOT_PATH, json, 'utf8');
+    console.log(`Updated checked-in baseline snapshot at ${BASELINE_SNAPSHOT_PATH}.`);
+  }
 
   const sizeKb = (Buffer.byteLength(json, 'utf8') / 1024).toFixed(1);
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);

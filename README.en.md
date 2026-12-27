@@ -19,11 +19,11 @@
 
 ---
 
-## Live Web Demo (Daily Real PTT Snapshot · No Install Needed)
+## Live Web Demo (Real PTT Snapshot · No Install Needed)
 
-Powered by a daily GitHub Actions real PTT snapshot — try MinPtt's layout, Hot Feed, swipe tabs, 80-column NBA ANSI Board Mode, in-board search, and all 3 themes right in your browser:
+Powered by a periodically refreshed real PTT snapshot — try MinPtt's layout, Hot Feed, swipe tabs, 80-column NBA ANSI Board Mode, in-board search, and all 3 themes right in your browser:
 
-- 🌐 **[Stable Live Demo](https://cmwang.dev/minptt/demo/)** — Read-only daily PTT snapshot (download the iOS / Android App for live full-site browsing, login, pushes, posting, and mailbox)
+- 🌐 **[Stable Live Demo](https://cmwang.dev/minptt/demo/)** — Read-only real PTT snapshot (download the iOS / Android App for live full-site browsing, login, pushes, posting, and mailbox)
 - 🧪 **[Nightly Live Demo](https://cmwang.dev/minptt/demo/nightly/)** — Continuously deployed from `main` to preview upcoming UI & features
 
 ---
@@ -70,7 +70,7 @@ A reliable alternative when AltStore has issues:
 <details>
 <summary><b>🧪 Nightly Preview Channel</b> — Obtainium &amp; AltStore</summary>
 
-- **Web Demo Nightly** *(daily real PTT snapshot preview of `main`)*: https://cmwang.dev/minptt/demo/nightly/
+- **Web Demo Nightly** *(real PTT snapshot preview continuously deployed from `main`)*: https://cmwang.dev/minptt/demo/nightly/
 - **Android Nightly (Obtainium):** [Add MinPtt Nightly](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D) · JSON: `https://cmwang.dev/minptt/obtainium-nightly.json`
 - **iOS Nightly (AltStore Source):** `https://cmwang.dev/minptt/altstore-nightly-source.json`
 

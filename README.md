@@ -19,11 +19,11 @@
 
 ---
 
-## 線上試用（每日自動更新真實 PTT 靜態快照）
+## 線上試用（內建真實 PTT 定期更新快照）
 
-透過 GitHub Actions 排程每日自動更新真實 PTT 靜態快照，免安裝即可在瀏覽器體驗排版、熱門文章、左右滑動切換、80 欄 NBA 計分板看板模式與三種主題：
+內建定期更新的真實 PTT 靜態快照，免安裝即可在瀏覽器體驗排版、熱門文章、左右滑動切換、80 欄 NBA 計分板看板模式與三種主題：
 
-- 🌐 **[正式版線上試用（Live Demo）](https://cmwang.dev/minptt/demo/)**：純瀏覽每日自動更新的真實 PTT 熱門文章、精選看板與文章內文（登入、推文、發文與站內信請下載 iOS / Android App）
+- 🌐 **[正式版線上試用（Live Demo）](https://cmwang.dev/minptt/demo/)**：純瀏覽定期更新的真實 PTT 熱門文章、精選看板與文章內文（登入、推文、發文與站內信請下載 iOS / Android App）
 - 🧪 **[Nightly 線上試用（Nightly Demo）](https://cmwang.dev/minptt/demo/nightly/)**：每次推送至 `main` 自動部署，搶先體驗與檢驗最新開發中的介面與功能
 
 ---
@@ -95,7 +95,7 @@
 
 Nightly 預覽版在每次推送至 `main` 並通過自動化測試後發佈，與正式版共用相同 Bundle ID（`dev.cmwang.minptt`）與固定簽章金鑰：
 
-- **網頁版 Nightly Demo** *（每日自動更新真實 PTT 靜態快照，免安裝搶先檢驗 `main` 最新介面）*：https://cmwang.dev/minptt/demo/nightly/
+- **網頁版 Nightly Demo** *（內建定期更新真實 PTT 靜態快照，免安裝搶先檢驗 `main` 最新介面）*：https://cmwang.dev/minptt/demo/nightly/
 - **Nightly Pre-release 頁面：** https://github.com/chiehmin/minptt/releases/tag/nightly
 - **Android Nightly（Obtainium 一鍵訂閱）：** [一鍵加入 Obtainium Nightly](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D) · JSON：`https://cmwang.dev/minptt/obtainium-nightly.json`
 - **iOS Nightly（AltStore）：** [官網 Nightly 通道一鍵加入](https://cmwang.dev/minptt/#nightly-channel)

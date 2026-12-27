@@ -73,12 +73,12 @@ export function DemoBanner() {
           </span>
           <span className="truncate text-[0.75rem] text-[var(--text-secondary)]">
             <span className="sm:hidden">
-              {formattedTime ? `更新 ${formattedTime}` : '每日純瀏覽快照'}
+              {formattedTime ? `更新 ${formattedTime}` : '純瀏覽試用快照'}
             </span>
             <span className="hidden sm:inline">
               {formattedTime
-                ? `每日自動更新快照 · 更新於 ${formattedTime}（純瀏覽體驗，登入與推文請下載 App）`
-                : '每日自動更新快照 · 純瀏覽體驗；登入、推文、發文與站內信請下載 App'}
+                ? `真實 PTT 試用快照 · 更新於 ${formattedTime}（純瀏覽體驗，登入與推文請下載 App）`
+                : '真實 PTT 試用快照 · 純瀏覽體驗；登入、推文、發文與站內信請下載 App'}
             </span>
           </span>
         </div>

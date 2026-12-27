@@ -21,7 +21,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, '_site');
 const demoDist = join(root, 'dist-demo');
 const nightlyDemoDist = join(root, 'dist-demo-nightly');
-const snapshotPath = join(root, 'artifacts/demo-snapshot.json');
+const snapshotArtifactPath = join(root, 'artifacts/demo-snapshot.json');
+const snapshotBaselinePath = join(root, 'site/demo-snapshot.json');
+const snapshotPath = existsSync(snapshotArtifactPath) ? snapshotArtifactPath : snapshotBaselinePath;
 const requireDemo = process.env.MINPTT_REQUIRE_DEMO === '1';
 
 function verifyDemoAssets(demoDir, baseUrlPrefix, label, expectSnapshot) {
@@ -93,8 +95,11 @@ if (requireDemo) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-// Copy static landing page (includes site/screenshots/*.webp & site/og-image.png)
-cpSync(join(root, 'site'), out, { recursive: true });
+// Copy static landing page (includes site/screenshots/*.webp & site/og-image.png; skip raw baseline snapshot at site root)
+cpSync(join(root, 'site'), out, {
+  recursive: true,
+  filter: (src) => src !== snapshotBaselinePath,
+});
 
 // Copy icons to root of _site (for AltStore iconURL & favicon)
 cpSync(join(root, 'public/favicon.svg'), join(out, 'favicon.svg'));
