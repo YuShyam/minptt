@@ -23,7 +23,12 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { useAppStore, type AppTheme, type FontSizeScale } from '../../store/useAppStore';
+import {
+  useAppStore,
+  type AppTheme,
+  type FontSizeScale,
+  type HotFeedLayout,
+} from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
@@ -47,7 +52,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.21';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.3.22';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -726,6 +731,45 @@ export function SettingsPanel({
             <Eye className="h-3.5 w-3.5" />
             閱讀與流量偏好
           </h3>
+
+          <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">熱門文章排版</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                預設混搭排序，或依看板分區瀏覽各板熱文
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="熱門文章排版"
+              className="grid shrink-0 grid-cols-2 gap-1 rounded-xl bg-[var(--bg-segment-track)] p-1"
+            >
+              {(
+                [
+                  { id: 'mixed', label: '混搭排序', testId: 'settings-hot-layout-mixed' },
+                  { id: 'by-board', label: '依看板分區', testId: 'settings-hot-layout-by-board' },
+                ] as Array<{ id: HotFeedLayout; label: string; testId: string }>
+              ).map((opt) => {
+                const active = settings.hotFeedLayout === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={opt.testId}
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ hotFeedLayout: opt.id })}
+                    className={`min-h-[2.125rem] rounded-lg px-3 py-1.5 text-xs transition active:scale-[0.98] ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {[
             {

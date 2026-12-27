@@ -37,7 +37,7 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { useAppStore, type FontSizeScale } from '../../store/useAppStore';
+import { useAppStore, type FontSizeScale, type HotFeedLayout } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
@@ -51,6 +51,7 @@ import {
 
 export const LONG_PRESS_DELAY_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
+const HOT_GROUP_INITIAL_LIMIT = 4;
 
 export function resolveDeletableArticleAid(
   article: Pick<ArticleSummary, 'id' | 'aid' | 'author' | 'isDeleted'>,
@@ -407,6 +408,7 @@ interface ArticleListProps {
   onApplyPendingHotUpdate?: () => void;
   onScrollTopChange?: (scrollTop: number) => void;
   onOpenHotFeed?: () => void;
+  onOpenBoard?: (board: string) => void;
   onOpenBoardsDrawer?: () => void;
   onSelectArticle: (article: ArticleSummary) => void;
   onRefresh: () => void;
@@ -560,7 +562,9 @@ interface ArticleRowProps {
   article: ArticleSummary;
   selected: boolean;
   read: boolean;
+  bookmarked?: boolean;
   isHotFeed: boolean;
+  showBoardBadge?: boolean;
   compactList: boolean;
   fontSize: FontSizeScale;
   thumbKey: string;
@@ -575,7 +579,9 @@ const ArticleRow = React.memo(function ArticleRow({
   article: art,
   selected,
   read,
+  bookmarked = false,
   isHotFeed,
+  showBoardBadge = true,
   compactList,
   fontSize,
   thumbKey,
@@ -676,7 +682,7 @@ const ArticleRow = React.memo(function ArticleRow({
         </div>
 
         <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
-          {isHotFeed && (
+          {isHotFeed && showBoardBadge && (
             <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] font-semibold text-[var(--accent-strong)]">
               {art.board}
             </span>
@@ -685,6 +691,12 @@ const ArticleRow = React.memo(function ArticleRow({
           <span className="font-mono-num shrink-0">
             {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
           </span>
+          {bookmarked && (
+            <Bookmark
+              aria-label="已收藏"
+              className="h-3 w-3 shrink-0 fill-current text-amber-400"
+            />
+          )}
           {art.aid && !thumbUrl && (
             <span className="font-mono-num ml-auto hidden text-[var(--text-muted)] group-hover:inline sm:inline">
               {art.aid}
@@ -1155,6 +1167,7 @@ export function ArticleList({
   onApplyPendingHotUpdate,
   onScrollTopChange,
   onOpenHotFeed,
+  onOpenBoard,
   onOpenBoardsDrawer,
   onSelectArticle,
   onRefresh,
@@ -1180,6 +1193,7 @@ export function ArticleList({
     removeBlockedAuthor,
     isBlockedAuthor,
     settings,
+    updateSettings,
   } = useAppStore();
   const [searchOpen, setSearchOpen] = useState(Boolean(activeQuery));
   const [searchInput, setSearchInput] = useState(activeQuery);
@@ -1188,6 +1202,7 @@ export function ArticleList({
   const [selectedHotBoard, setSelectedHotBoard] = useState<string>('__all__');
   const [boardPickerOpen, setBoardPickerOpen] = useState(false);
   const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('24h');
+  const [expandedHotGroups, setExpandedHotGroups] = useState<Record<string, boolean>>({});
   const [showPinned, setShowPinned] = useState(false);
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
@@ -1472,6 +1487,7 @@ export function ArticleList({
     setSelectedHotBoard('__all__');
     setBoardPickerOpen(false);
     setLocalHotFilter('');
+    setExpandedHotGroups({});
     setShowPinned(false);
     setActionSheetArticle(null);
     if (board === HOT_ARTICLES_BOARD || !activeQueryRef.current) {
@@ -1679,16 +1695,88 @@ export function ArticleList({
     localHotFilter,
   ]);
 
+  const isGroupedHotView =
+    isHotFeed && selectedHotBoard === '__all__' && settings.hotFeedLayout === 'by-board';
+
+  const hotBoardGroups = useMemo(() => {
+    if (!isGroupedHotView || visibleArticles.length === 0) return [];
+    const byKey = new Map<
+      string,
+      {
+        key: string;
+        board: string;
+        title?: string;
+        articles: ArticleSummary[];
+        maxHotScore: number;
+      }
+    >();
+    const favoriteOrderMap = new Map<string, number>();
+    favorites.forEach((favBoard, idx) => {
+      const k = favBoard.trim().toLowerCase();
+      if (k && !favoriteOrderMap.has(k)) {
+        favoriteOrderMap.set(k, idx);
+      }
+    });
+
+    for (const art of visibleArticles) {
+      const key = art.board.toLowerCase();
+      const score = (art as HotArticleItem).hotScore ?? art.pushScore;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.articles.push(art);
+        if (score > existing.maxHotScore) existing.maxHotScore = score;
+      } else {
+        byKey.set(key, {
+          key,
+          board: art.board,
+          title: boardTitleLookup.get(key),
+          articles: [art],
+          maxHotScore: score,
+        });
+      }
+    }
+
+    const groups = Array.from(byKey.values());
+    groups.sort((a, b) => {
+      if (effectiveHotMode === 'favorites') {
+        const idxA = favoriteOrderMap.get(a.key);
+        const idxB = favoriteOrderMap.get(b.key);
+        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+        if (idxA !== undefined) return -1;
+        if (idxB !== undefined) return 1;
+      }
+      if (b.maxHotScore !== a.maxHotScore) return b.maxHotScore - a.maxHotScore;
+      return b.articles.length - a.articles.length;
+    });
+
+    return groups;
+  }, [isGroupedHotView, visibleArticles, favorites, boardTitleLookup, effectiveHotMode]);
+
+  const displayedHotArticles = useMemo(() => {
+    if (!isHotFeed) return [] as ArticleSummary[];
+    if (!isGroupedHotView) return visibleArticles;
+    const out: ArticleSummary[] = [];
+    for (const group of hotBoardGroups) {
+      const limit = expandedHotGroups[group.key]
+        ? group.articles.length
+        : HOT_GROUP_INITIAL_LIMIT;
+      for (let i = 0; i < Math.min(limit, group.articles.length); i++) {
+        out.push(group.articles[i]);
+      }
+    }
+    return out;
+  }, [isHotFeed, isGroupedHotView, visibleArticles, hotBoardGroups, expandedHotGroups]);
+
   const topVisibleHotKey = useMemo(() => {
     if (!isHotFeed) return '';
-    return visibleArticles
+    return displayedHotArticles
       .slice(0, 14)
       .map((a) => `${a.board}:${a.id}`)
       .join('|');
-  }, [isHotFeed, visibleArticles]);
+  }, [isHotFeed, displayedHotArticles]);
 
   const topVisibleHotArticlesRef = useRef<ArticleSummary[]>([]);
-  topVisibleHotArticlesRef.current = isHotFeed ? visibleArticles.slice(0, 14) : [];
+  topVisibleHotArticlesRef.current = isHotFeed ? displayedHotArticles.slice(0, 14) : [];
 
   // Politely hydrate right-side image thumbnails for the currently visible top Hot Articles (48KB capped on native)
   useEffect(() => {
@@ -1979,11 +2067,42 @@ export function ArticleList({
               全站
             </button>
 
-            {(totalHotBoardCount > 0 || selectedHotBoard !== '__all__') && (
-              <span
-                aria-hidden="true"
-                className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]"
-              />
+            <span
+              aria-hidden="true"
+              className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]"
+            />
+
+            {selectedHotBoard === '__all__' && (
+              <div
+                role="group"
+                aria-label="熱門文章排版"
+                data-testid="hot-layout-toggle"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-[0.75rem] font-medium"
+              >
+                {(
+                  [
+                    { id: 'mixed', label: '混搭' },
+                    { id: 'by-board', label: '分區' },
+                  ] as Array<{ id: HotFeedLayout; label: string }>
+                ).map((opt) => {
+                  const active = settings.hotFeedLayout === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateSettings({ hotFeedLayout: opt.id })}
+                      className={`min-h-[1.875rem] rounded-full px-2.5 py-1 transition ${
+                        active
+                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             )}
 
             {selectedHotBoard !== '__all__' ? (
@@ -2374,38 +2493,143 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Article Rows */}
+        {/* Article Rows (Mixed Flat List or Grouped-by-Board Sections) */}
         {!requiresOver18 && visibleArticles.length > 0 && (
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {visibleArticles.map((art) => {
-              const rowKey = `${art.board}:${art.id}`;
-              const selected = selectedArticleKey === rowKey;
-              const read = isRead(art.board, art.id);
-              const thumbKey = isHotFeed ? getThumbCacheKey(art.board, art.id) : '';
-              const thumbUrl =
-                isHotFeed && settings.autoLoadImages && !brokenThumbs[thumbKey]
-                  ? hotThumbs[thumbKey]
-                  : undefined;
+          isGroupedHotView ? (
+            <div className="px-2.5 pt-2.5 pb-3">
+              {hotBoardGroups.map((group) => {
+                const isExpanded = Boolean(expandedHotGroups[group.key]);
+                const shownArticles = isExpanded
+                  ? group.articles
+                  : group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT);
+                const remainingCount = group.articles.length - HOT_GROUP_INITIAL_LIMIT;
 
-              return (
-                <ArticleRow
-                  key={rowKey}
-                  article={art}
-                  selected={selected}
-                  read={read}
-                  isHotFeed={isHotFeed}
-                  compactList={settings.compactList}
-                  fontSize={settings.fontSize}
-                  thumbKey={thumbKey}
-                  thumbUrl={thumbUrl}
-                  onSelect={handleSelectRow}
-                  onOpenActions={handleOpenActions}
-                  onLongPressTouchEnd={handleLongPressTouchEnd}
-                  onThumbError={handleThumbError}
-                />
-              );
-            })}
-          </div>
+                return (
+                  <section
+                    key={group.key}
+                    data-testid={`hot-board-section-${group.board}`}
+                    className="mb-3 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 last:mb-0"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 px-3.5 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
+                            {group.board}
+                          </h2>
+                          <span className="font-mono-num shrink-0 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--text-secondary)]">
+                            {group.articles.length} 篇
+                          </span>
+                        </div>
+                        {group.title && (
+                          <p className="mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
+                            {group.title}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenBoard ? onOpenBoard(group.board) : onSearch('', group.board)
+                        }
+                        className="inline-flex min-h-[2rem] shrink-0 items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
+                      >
+                        進入看板 →
+                      </button>
+                    </div>
+
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {shownArticles.map((art) => {
+                        const rowKey = `${art.board}:${art.id}`;
+                        const selected = selectedArticleKey === rowKey;
+                        const read = isRead(art.board, art.id);
+                        const bookmarked = isBookmarked(art.board, art.id);
+                        const thumbKey = getThumbCacheKey(art.board, art.id);
+                        const thumbUrl =
+                          settings.autoLoadImages && !brokenThumbs[thumbKey]
+                            ? hotThumbs[thumbKey]
+                            : undefined;
+
+                        return (
+                          <ArticleRow
+                            key={rowKey}
+                            article={art}
+                            selected={selected}
+                            read={read}
+                            bookmarked={bookmarked}
+                            isHotFeed={true}
+                            showBoardBadge={false}
+                            compactList={settings.compactList}
+                            fontSize={settings.fontSize}
+                            thumbKey={thumbKey}
+                            thumbUrl={thumbUrl}
+                            onSelect={handleSelectRow}
+                            onOpenActions={handleOpenActions}
+                            onLongPressTouchEnd={handleLongPressTouchEnd}
+                            onThumbError={handleThumbError}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    {remainingCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedHotGroups((prev) => ({
+                            ...prev,
+                            [group.key]: !prev[group.key],
+                          }))
+                        }
+                        className="flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <span>
+                          {isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {visibleArticles.map((art) => {
+                const rowKey = `${art.board}:${art.id}`;
+                const selected = selectedArticleKey === rowKey;
+                const read = isRead(art.board, art.id);
+                const bookmarked = isBookmarked(art.board, art.id);
+                const thumbKey = isHotFeed ? getThumbCacheKey(art.board, art.id) : '';
+                const thumbUrl =
+                  isHotFeed && settings.autoLoadImages && !brokenThumbs[thumbKey]
+                    ? hotThumbs[thumbKey]
+                    : undefined;
+
+                return (
+                  <ArticleRow
+                    key={rowKey}
+                    article={art}
+                    selected={selected}
+                    read={read}
+                    bookmarked={bookmarked}
+                    isHotFeed={isHotFeed}
+                    compactList={settings.compactList}
+                    fontSize={settings.fontSize}
+                    thumbKey={thumbKey}
+                    thumbUrl={thumbUrl}
+                    onSelect={handleSelectRow}
+                    onOpenActions={handleOpenActions}
+                    onLongPressTouchEnd={handleLongPressTouchEnd}
+                    onThumbError={handleThumbError}
+                  />
+                );
+              })}
+            </div>
+          )
         )}
 
         {/* Empty Filter Result */}

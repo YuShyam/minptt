@@ -83,6 +83,10 @@ const PUSH_BATCH_STEP = 200;
 const LIVE_REFRESH_INTERVAL_MS = 15_000;
 const BOTTOM_NEAR_THRESHOLD_PX = 48;
 const BOTTOM_FEEDBACK_DURATION_MS = 2500;
+const BBS_SYNC_OFFER_DURATION_MS = 6000;
+const BBS_SYNC_LONG_PRESS_MS = 500;
+const BBS_SYNC_LONG_PRESS_MOVE_PX = 10;
+const BBS_SYNC_ERROR_DURATION_MS = 3500;
 const MAX_LINK_PREVIEWS_PER_ARTICLE = 10;
 
 export function collectArticleLinkPreviews(
@@ -230,6 +234,8 @@ interface ArticleReaderProps {
   isVisible?: boolean;
   onBack?: () => void;
   onRefresh: () => void;
+  /** Optional BBS tail push sync fallback / 2nd-tap / long-press in live-bottom-footer. */
+  onBbsTailSync?: () => Promise<{ addedCount: number; updatedInlineReplies: number }>;
   /** Optional parent-owned real-time PTT long-polling controller (`bbs.js` protocol). */
   onLiveModeChange?: (active: boolean) => void;
   onSearchInBoard: (query: string, board?: string) => void;
@@ -1603,6 +1609,7 @@ export function ArticleReader({
   isVisible = true,
   onBack,
   onRefresh,
+  onBbsTailSync,
   onLiveModeChange,
   onSearchInBoard,
   onSelectBoard,
@@ -1614,6 +1621,16 @@ export function ArticleReader({
   onOpenLogin,
 }: ArticleReaderProps) {
   const bbs = useBbsSession();
+  const isBbsConnected = Boolean(bbs.isAuthenticated || bbs.status === 'logged_in');
+  const readerAccountState = isBbsConnected
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const isReaderSignedIn = readerAccountState !== 'logged_out';
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const [articleContentEl, setArticleContentEl] = useState<HTMLElement | null>(null);
@@ -1660,8 +1677,10 @@ export function ArticleReader({
   const [boardModeZoomed, setBoardModeZoomed] = useState(false);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [bottomRefreshing, setBottomRefreshing] = useState(false);
+  const [bbsTailSyncing, setBbsTailSyncing] = useState(false);
+  const [bbsSyncOfferActive, setBbsSyncOfferActive] = useState(false);
   const [bottomFeedback, setBottomFeedback] = useState<{
-    kind: 'new' | 'latest' | 'demo';
+    kind: 'new' | 'latest' | 'demo' | 'error';
     text: string;
   } | null>(null);
 
@@ -1674,6 +1693,12 @@ export function ArticleReader({
   const mountedRef = useRef(true);
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
+  const onBbsTailSyncRef = useRef(onBbsTailSync);
+  onBbsTailSyncRef.current = onBbsTailSync;
+  const isReaderSignedInRef = useRef(isReaderSignedIn);
+  isReaderSignedInRef.current = isReaderSignedIn;
+  const isBbsConnectedRef = useRef(isBbsConnected);
+  isBbsConnectedRef.current = isBbsConnected;
   const onLiveModeChangeRef = useRef(onLiveModeChange);
   onLiveModeChangeRef.current = onLiveModeChange;
   const hasExternalLivePoller = Boolean(onLiveModeChange);
@@ -1687,6 +1712,18 @@ export function ArticleReader({
   const ratingFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bbsSyncOfferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressClickGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const bbsTailSyncingRef = useRef(false);
+  const bottomRefreshingRef = useRef(false);
+  bottomRefreshingRef.current = bottomRefreshing;
+  const loadingRef = useRef(false);
+  loadingRef.current = loading;
+  const bbsTailSyncSeqRef = useRef(0);
+  const lastBbsSyncSuccessAtRef = useRef(0);
   const bottomRefreshPendingRef = useRef<{
     active: boolean;
     sawLoading: boolean;
@@ -1739,6 +1776,22 @@ export function ArticleReader({
     }
   }, []);
 
+  const clearBbsSyncOffer = useCallback(() => {
+    if (bbsSyncOfferTimerRef.current) {
+      clearTimeout(bbsSyncOfferTimerRef.current);
+      bbsSyncOfferTimerRef.current = null;
+    }
+    setBbsSyncOfferActive(false);
+  }, []);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
   const clearBottomTimers = useCallback(() => {
     if (bottomFeedbackTimerRef.current) {
       clearTimeout(bottomFeedbackTimerRef.current);
@@ -1748,12 +1801,28 @@ export function ArticleReader({
       clearTimeout(bottomRefreshFallbackTimerRef.current);
       bottomRefreshFallbackTimerRef.current = null;
     }
+    if (bbsSyncOfferTimerRef.current) {
+      clearTimeout(bbsSyncOfferTimerRef.current);
+      bbsSyncOfferTimerRef.current = null;
+    }
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (longPressClickGuardTimerRef.current) {
+      clearTimeout(longPressClickGuardTimerRef.current);
+      longPressClickGuardTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+    longPressTriggeredRef.current = false;
   }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      bbsTailSyncSeqRef.current++;
+      bbsTailSyncingRef.current = false;
       clearPostPushTimers();
       clearBottomTimers();
       clearToastTimers();
@@ -1761,7 +1830,11 @@ export function ArticleReader({
   }, [clearPostPushTimers, clearBottomTimers, clearToastTimers]);
 
   const showBottomFeedback = useCallback(
-    (kind: 'new' | 'latest' | 'demo', text: string) => {
+    (
+      kind: 'new' | 'latest' | 'demo' | 'error',
+      text: string,
+      durationMs = BOTTOM_FEEDBACK_DURATION_MS,
+    ) => {
       if (bottomFeedbackTimerRef.current) {
         clearTimeout(bottomFeedbackTimerRef.current);
       }
@@ -1769,7 +1842,7 @@ export function ArticleReader({
       bottomFeedbackTimerRef.current = setTimeout(() => {
         setBottomFeedback(null);
         bottomFeedbackTimerRef.current = null;
-      }, BOTTOM_FEEDBACK_DURATION_MS);
+      }, durationMs);
     },
     [],
   );
@@ -1824,6 +1897,60 @@ export function ArticleReader({
 
   const articleKey = article ? `${article.board.toLowerCase()}:${article.id}` : '';
 
+  const handleBbsTailSync = useCallback(
+    async (opts?: { wasAtBottom?: boolean }) => {
+      const syncFn = onBbsTailSyncRef.current;
+      if (!article || !syncFn || isDemoMode() || !isReaderSignedInRef.current) return;
+      if (bbsTailSyncingRef.current) return;
+
+      const reqKey = `${article.board.toLowerCase()}:${article.id}`;
+      const wasAtBottom = opts?.wasAtBottom ?? isAtBottomRef.current;
+      const seq = ++bbsTailSyncSeqRef.current;
+
+      clearBbsSyncOffer();
+      clearLongPress();
+      bbsTailSyncingRef.current = true;
+      setBbsTailSyncing(true);
+      setBottomFeedback(null);
+
+      try {
+        const { addedCount, updatedInlineReplies } = await syncFn();
+        if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+
+        if (addedCount > 0 && updatedInlineReplies > 0) {
+          lastBbsSyncSuccessAtRef.current = Date.now();
+          showBottomFeedback('new', `已從 BBS 補抓 +${addedCount} 則最新推文與回覆`);
+        } else if (addedCount > 0) {
+          lastBbsSyncSuccessAtRef.current = Date.now();
+          showBottomFeedback('new', `已從 BBS 補抓 +${addedCount} 則最新推文`);
+        } else if (updatedInlineReplies > 0) {
+          lastBbsSyncSuccessAtRef.current = Date.now();
+          showBottomFeedback('new', '已從 BBS 更新最新回覆');
+        } else {
+          showBottomFeedback('latest', '目前已是最新推文');
+        }
+
+        if ((addedCount > 0 || updatedInlineReplies > 0) && wasAtBottom) {
+          setVisiblePushLimit((cur) => Math.max(cur, articlePushCountRef.current + addedCount + 10));
+          scrollToBottomSmooth();
+        }
+      } catch (err) {
+        if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+        const rawMsg = err instanceof Error ? err.message : String(err || '請稍後再試');
+        const cleanMsg = rawMsg.trim() || '請稍後再試';
+        showBottomFeedback('error', `BBS 同步失敗：${cleanMsg}`, BBS_SYNC_ERROR_DURATION_MS);
+      } finally {
+        if (bbsTailSyncSeqRef.current === seq) {
+          bbsTailSyncingRef.current = false;
+          if (mountedRef.current) {
+            setBbsTailSyncing(false);
+          }
+        }
+      }
+    },
+    [article, clearBbsSyncOffer, clearLongPress, showBottomFeedback, scrollToBottomSmooth],
+  );
+
   const finalizeBottomRefresh = useCallback(
     (currentPushCount: number) => {
       const pending = bottomRefreshPendingRef.current;
@@ -1838,16 +1965,42 @@ export function ArticleReader({
 
       const delta = Math.max(0, currentPushCount - pending.prevCount);
       if (delta > 0) {
+        clearBbsSyncOffer();
         showBottomFeedback('new', `+${delta} 則新推文`);
         if (pending.wasAtBottom) {
           setVisiblePushLimit((cur) => Math.max(cur, currentPushCount + 10));
           scrollToBottomSmooth();
         }
-      } else {
-        showBottomFeedback('latest', '已是最新推文');
+        return;
       }
+
+      const canSync = Boolean(
+        onBbsTailSyncRef.current && isReaderSignedInRef.current && !isDemoMode(),
+      );
+      if (canSync && isBbsConnectedRef.current) {
+        void handleBbsTailSync({ wasAtBottom: pending.wasAtBottom });
+        return;
+      }
+      if (canSync) {
+        if (bottomFeedbackTimerRef.current) {
+          clearTimeout(bottomFeedbackTimerRef.current);
+          bottomFeedbackTimerRef.current = null;
+        }
+        setBottomFeedback(null);
+        if (bbsSyncOfferTimerRef.current) {
+          clearTimeout(bbsSyncOfferTimerRef.current);
+        }
+        setBbsSyncOfferActive(true);
+        bbsSyncOfferTimerRef.current = setTimeout(() => {
+          setBbsSyncOfferActive(false);
+          bbsSyncOfferTimerRef.current = null;
+        }, BBS_SYNC_OFFER_DURATION_MS);
+        return;
+      }
+
+      showBottomFeedback('latest', '目前已是最新推文');
     },
-    [showBottomFeedback, scrollToBottomSmooth],
+    [showBottomFeedback, scrollToBottomSmooth, clearBbsSyncOffer, handleBbsTailSync],
   );
 
   const handleBottomRefresh = useCallback(() => {
@@ -1856,8 +2009,18 @@ export function ArticleReader({
       showBottomFeedback('demo', '試用快照為每日定時更新');
       return;
     }
-    if (bottomRefreshing || loading) return;
+    if (bottomRefreshing || bbsTailSyncingRef.current || loading) return;
 
+    if (
+      bbsSyncOfferActive &&
+      onBbsTailSyncRef.current &&
+      isReaderSignedInRef.current
+    ) {
+      void handleBbsTailSync();
+      return;
+    }
+
+    clearBbsSyncOffer();
     const currentKey = `${article.board.toLowerCase()}:${article.id}`;
     bottomRefreshPendingRef.current = {
       active: true,
@@ -1881,7 +2044,98 @@ export function ArticleReader({
         finalizeBottomRefresh(articlePushCountRef.current);
       }
     }, 350);
-  }, [article, bottomRefreshing, loading, onRefresh, showBottomFeedback, finalizeBottomRefresh]);
+  }, [
+    article,
+    bottomRefreshing,
+    loading,
+    bbsSyncOfferActive,
+    onRefresh,
+    showBottomFeedback,
+    finalizeBottomRefresh,
+    handleBbsTailSync,
+    clearBbsSyncOffer,
+  ]);
+
+  const handleFooterPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (
+        !article ||
+        !onBbsTailSyncRef.current ||
+        !isReaderSignedInRef.current ||
+        isDemoMode() ||
+        bottomRefreshing ||
+        bbsTailSyncingRef.current ||
+        loading
+      ) {
+        return;
+      }
+      clearLongPress();
+      if (longPressClickGuardTimerRef.current) {
+        clearTimeout(longPressClickGuardTimerRef.current);
+        longPressClickGuardTimerRef.current = null;
+      }
+      longPressTriggeredRef.current = false;
+      longPressOriginRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        pointerId: e.pointerId,
+      };
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressOriginRef.current = null;
+        if (
+          !mountedRef.current ||
+          bottomRefreshingRef.current ||
+          bbsTailSyncingRef.current ||
+          loadingRef.current
+        ) {
+          return;
+        }
+        longPressTriggeredRef.current = true;
+        void handleBbsTailSync();
+      }, BBS_SYNC_LONG_PRESS_MS);
+    },
+    [article, bottomRefreshing, loading, clearLongPress, handleBbsTailSync],
+  );
+
+  const handleFooterPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      const origin = longPressOriginRef.current;
+      if (!origin || e.pointerId !== origin.pointerId) return;
+      if (
+        Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > BBS_SYNC_LONG_PRESS_MOVE_PX
+      ) {
+        clearLongPress();
+      }
+    },
+    [clearLongPress],
+  );
+
+  const handleFooterPointerEnd = useCallback(() => {
+    clearLongPress();
+    if (longPressTriggeredRef.current) {
+      if (longPressClickGuardTimerRef.current) {
+        clearTimeout(longPressClickGuardTimerRef.current);
+      }
+      longPressClickGuardTimerRef.current = setTimeout(() => {
+        longPressTriggeredRef.current = false;
+        longPressClickGuardTimerRef.current = null;
+      }, 350);
+    }
+  }, [clearLongPress]);
+
+  const handleFooterClick = useCallback(() => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      if (longPressClickGuardTimerRef.current) {
+        clearTimeout(longPressClickGuardTimerRef.current);
+        longPressClickGuardTimerRef.current = null;
+      }
+      return;
+    }
+    handleBottomRefresh();
+  }, [handleBottomRefresh]);
 
   useEffect(() => {
     const pending = bottomRefreshPendingRef.current;
@@ -1960,7 +2214,7 @@ export function ArticleReader({
   const pullUp = usePullUpToRefresh({
     target: scrollEl,
     onRefresh: handleBottomRefresh,
-    refreshing: bottomRefreshing || loading,
+    refreshing: bottomRefreshing || bbsTailSyncing || loading,
     enabled:
       isVisible &&
       Boolean(article) &&
@@ -2069,6 +2323,11 @@ export function ArticleReader({
       setIsAtBottom(false);
       setIsLongArticle(false);
       setBottomRefreshing(false);
+      bbsTailSyncSeqRef.current++;
+      bbsTailSyncingRef.current = false;
+      lastBbsSyncSuccessAtRef.current = 0;
+      setBbsTailSyncing(false);
+      setBbsSyncOfferActive(false);
       setBottomFeedback(null);
       setBoardMode(false);
       setBoardModeZoomed(false);
@@ -2111,6 +2370,11 @@ export function ArticleReader({
       setIsAtBottom(false);
       setIsLongArticle(false);
       setBottomRefreshing(false);
+      bbsTailSyncSeqRef.current++;
+      bbsTailSyncingRef.current = false;
+      lastBbsSyncSuccessAtRef.current = 0;
+      setBbsTailSyncing(false);
+      setBbsSyncOfferActive(false);
       setBottomFeedback(null);
       setBoardMode(Boolean(article.hasAnsiArt));
       setBoardModeZoomed(false);
@@ -2205,15 +2469,23 @@ export function ArticleReader({
     const prev = prevLivePushCountRef.current;
     const count = article.pushes.length;
     if (prev.articleKey === articleKey && count > prev.count) {
-      if (liveMode && isAtBottomRef.current && !bottomRefreshPendingRef.current?.active) {
+      const recentlySyncedFromBbs = Date.now() - lastBbsSyncSuccessAtRef.current < 500;
+      if (
+        liveMode &&
+        isAtBottomRef.current &&
+        !bottomRefreshPendingRef.current?.active &&
+        !bbsTailSyncingRef.current &&
+        !recentlySyncedFromBbs
+      ) {
         const delta = count - prev.count;
+        clearBbsSyncOffer();
         setVisiblePushLimit((cur) => Math.max(cur, count + 10));
         showBottomFeedback('new', `+${delta} 則新推文`);
         scrollToBottomSmooth();
       }
     }
     prevLivePushCountRef.current = { articleKey, count };
-  }, [article, articleKey, liveMode, showBottomFeedback, scrollToBottomSmooth]);
+  }, [article, articleKey, liveMode, showBottomFeedback, scrollToBottomSmooth, clearBbsSyncOffer]);
 
   const { mergedPushes, mergedStats } = useMemo(() => {
     if (!article) {
@@ -2663,14 +2935,6 @@ export function ArticleReader({
   const articleOwnerId = article
     ? (article.authorId || article.author.split(/\s+/)[0] || '').trim()
     : '';
-  const readerAccountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
   const readerEffectiveUser = bbs.effectiveUsername || bbs.username || '';
   const signedInUserLower =
     readerAccountState !== 'logged_out' && readerEffectiveUser
@@ -2696,7 +2960,7 @@ export function ArticleReader({
           score: baseRating?.score ?? (baseRating ? baseRating.upvotes - baseRating.downvotes : 0),
           myVote: baseRating?.myVote ?? (0 as 1 | -1 | 0),
         };
-  const isReaderSignedIn = readerAccountState !== 'logged_out';
+  const canBbsTailSync = Boolean(article && onBbsTailSync && isReaderSignedIn && !isDemoMode());
 
   const handleRateArticle = async (vote: 1 | -1) => {
     if (!article || ratingBusy) return;
@@ -2806,7 +3070,8 @@ export function ArticleReader({
     }
   };
 
-  const isBottomRefreshing = bottomRefreshing || loading || pullUp.state === 'refreshing';
+  const isBottomRefreshing =
+    bottomRefreshing || bbsTailSyncing || loading || pullUp.state === 'refreshing';
   const isPullUpReady = !isBottomRefreshing && pullUp.state === 'ready';
   const isPullUpPulling = !isBottomRefreshing && !isPullUpReady && pullUp.pullDistance > 8;
   const pullUpOffset =
@@ -3517,17 +3782,34 @@ export function ArticleReader({
                       ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-400'
                       : isPullUpPulling
                         ? 'border-emerald-500/30 bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80'
+                        : bbsSyncOfferActive
+                          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]/30'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80'
                   }`}
                 >
                   <button
                     type="button"
-                    onClick={handleBottomRefresh}
+                    onClick={handleFooterClick}
+                    onPointerDown={handleFooterPointerDown}
+                    onPointerMove={handleFooterPointerMove}
+                    onPointerUp={handleFooterPointerEnd}
+                    onPointerCancel={handleFooterPointerEnd}
+                    onPointerLeave={handleFooterPointerEnd}
+                    onContextMenu={(e) => {
+                      if (canBbsTailSync) e.preventDefault();
+                    }}
                     disabled={isBottomRefreshing}
                     aria-label="更新最新推文"
-                    className="flex min-h-[2.125rem] min-w-0 flex-1 items-center gap-2 text-left transition active:scale-[0.99] disabled:opacity-75"
+                    className="flex min-h-[2.125rem] min-w-0 flex-1 select-none items-center gap-2 text-left transition active:scale-[0.99] disabled:opacity-75"
                   >
-                    {isBottomRefreshing ? (
+                    {bbsTailSyncing ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+                        <span className="truncate font-medium text-[var(--text-secondary)]">
+                          從 BBS 同步最新推文中…
+                        </span>
+                      </>
+                    ) : isBottomRefreshing ? (
                       <>
                         <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
                         <span className="truncate font-medium text-[var(--text-secondary)]">
@@ -3566,10 +3848,25 @@ export function ArticleReader({
                           繼續上拉更新推文
                         </span>
                       </>
+                    ) : bbsSyncOfferActive ? (
+                      <>
+                        <RefreshCw
+                          data-testid="bottom-refresh-icon"
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
+                        />
+                        <span
+                          data-testid="bbs-tail-sync-hint"
+                          className="truncate font-medium text-[var(--accent-strong)]"
+                        >
+                          目前無新推文 · 再點或長按從 BBS 即時抓
+                        </span>
+                      </>
                     ) : bottomFeedback ? (
                       <>
                         {bottomFeedback.kind === 'new' ? (
                           <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : bottomFeedback.kind === 'error' ? (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                         ) : (
                           <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                         )}
@@ -3577,7 +3874,9 @@ export function ArticleReader({
                           className={`truncate ${
                             bottomFeedback.kind === 'new'
                               ? 'font-semibold text-emerald-400'
-                              : 'text-[var(--text-muted)]'
+                              : bottomFeedback.kind === 'error'
+                                ? 'font-medium text-rose-400'
+                                : 'text-[var(--text-muted)]'
                           }`}
                         >
                           {bottomFeedback.text}
@@ -3598,7 +3897,11 @@ export function ArticleReader({
 
                   <button
                     type="button"
-                    onClick={handleToggleLiveMode}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleLiveMode();
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
                     aria-pressed={liveMode}
                     aria-label={liveMode ? '關閉 Live 自動更新' : '開啟 Live 自動更新'}
                     title="開啟後即時推播最新推文"

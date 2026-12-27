@@ -20,6 +20,7 @@ import {
   type LongPollPayload,
   type PollDeltaPayload,
 } from '../../shared/polling';
+import { mergeBbsTailPushes } from '../../shared/bbsTailPushes';
 import { isNativeApp, PttNative } from '../native/pttNative';
 import { isDemoMode } from '../lib/demoMode';
 import {
@@ -130,6 +131,50 @@ function cacheSet<T>(key: string, value: T, ttlMs: number): void {
     if (oldest) nativeCache.delete(oldest);
   }
   nativeCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+function countArticleInlineReplies(detail: ArticleDetail): number {
+  let total = 0;
+  for (const p of detail.pushes) {
+    if (p.inlineReplies?.length) {
+      total += p.inlineReplies.length;
+    }
+  }
+  return total;
+}
+
+function isArticleDetailAtLeastAsFresh(
+  candidate: ArticleDetail,
+  cached: ArticleDetail | null | undefined,
+): boolean {
+  if (!cached) return true;
+  if (candidate.pushes.length > cached.pushes.length) return true;
+  if (candidate.pushes.length < cached.pushes.length) return false;
+  return countArticleInlineReplies(candidate) >= countArticleInlineReplies(cached);
+}
+
+/**
+ * Syncs locally merged pushes/inline replies (e.g. from BBS tail sync) into
+ * the 15s native article cache and active polling session snapshot so reopening
+ * within 15s or refreshing stale HTML does not regress newly synced pushes.
+ */
+export function syncCachedArticleDetail(detail: ArticleDetail, over18: boolean): void {
+  const cleanId = detail.id.replace(/\.html$/i, '').trim();
+  if (!isValidBoardName(detail.board) || !isValidArticleId(cleanId)) return;
+
+  const path = `/bbs/${encodeURIComponent(detail.board)}/${encodeURIComponent(cleanId)}.html`;
+  const key = `native:article:${path}:over18=${over18 ? 1 : 0}`;
+  const existingCached = cacheGet<ArticleDetail>(key);
+  if (isArticleDetailAtLeastAsFresh(detail, existingCached)) {
+    cacheSet(key, detail, 15_000);
+  }
+
+  const sessionKey = getNativePollingKey(detail.board, cleanId);
+  const session = nativePollingSessions.get(sessionKey);
+  if (session && isArticleDetailAtLeastAsFresh(detail, session.hydratedDetail)) {
+    session.hydratedDetail = detail;
+    session.updatedAt = Date.now();
+  }
 }
 
 async function nativeFetchHtml(
@@ -712,7 +757,10 @@ export async function pollArticlePushesOnce(params: {
     }
 
     if (prevDetail) {
-      const updatedDetail = appendPushesToArticleDetail(prevDetail, pushes, media);
+      const updatedDetail =
+        prevDetail.pushes.length > 0
+          ? mergeBbsTailPushes(prevDetail, pushes).detail
+          : appendPushesToArticleDetail(prevDetail, pushes, media);
       session.hydratedDetail = updatedDetail;
       const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
       cacheSet(`native:article:${path}:over18=${over18 ? 1 : 0}`, updatedDetail, 15_000);

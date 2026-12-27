@@ -52,6 +52,7 @@ vi.mock('../native/pttNative', async () => {
   };
 });
 
+import { mergeBbsTailPushes } from '../../shared/bbsTailPushes';
 import {
   AUTO_LOGIN_FAILURE_BACKOFF_MS,
   AUTO_LOGIN_GUARD_STORAGE_KEY,
@@ -4266,12 +4267,36 @@ describe('PttBbsSession protocol state machine', () => {
   });
 
   describe('GitHub Issue #2: PTT CONFIG_NEST new comments, independent % rating, and E comment management', () => {
+    /**
+     * Simulates real pttbbs `vans()` -> `vgets(buf, 3, VGET_LOWERCASE)`:
+     * - 2-character max buffer (3 bytes incl. NUL terminator)
+     * - `\x08` / `\x7f` deletes one buffered character
+     * - `\r` commits the lowercased buffer; without `\r`, stays stuck echoing the partial buffer!
+     */
+    function feedVgets3(
+      currentBuf: string,
+      input: string,
+    ): { committed: boolean; value: string; nextBuf: string } {
+      let buf = currentBuf;
+      for (const ch of input) {
+        if (ch === '\x08' || ch === '\x7f') {
+          buf = buf.slice(0, -1);
+        } else if (ch === '\r' || ch === '\n') {
+          return { committed: true, value: buf.toLowerCase(), nextBuf: '' };
+        } else if (ch >= ' ' && buf.length < 2) {
+          buf += ch;
+        }
+      }
+      return { committed: false, value: '', nextBuf: buf };
+    }
+
     it('supports legacy PTT1 push regression (34-byte chunking + 只加→註解) alongside Nest vta_line 1-line & vtextarea multiline comments', async () => {
       let mode: 'legacy' | 'nest_single' | 'nest_multi' | 'nest_legacy_compat' = 'legacy';
       let stage = 'login_user';
       const seenCommands: string[] = [];
       let submittedComment = '';
       let compatVoteKey = '';
+      let vansBuf = '';
 
       const env = installMockWs((text, ws) => {
         seenCommands.push(text);
@@ -4345,6 +4370,7 @@ describe('PttBbsSession protocol state machine', () => {
           ws.emitScreen(BOARD_LIST_SCREEN);
           return;
         }
+        // UF_LEGACY_RECOMMEND uses vkey(): strictly single char without '\r'
         if (stage === 'compat_vote' && (text === '1' || text === '2' || text === '3')) {
           compatVoteKey = text;
           stage = 'nest_single_line';
@@ -4363,11 +4389,12 @@ describe('PttBbsSession protocol state machine', () => {
               ...BOARD_LIST_SCREEN,
               19: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
               20: '',
-              23: ' 留言 1/15  ^X送出  Enter換行  ^C放棄',
+              23: ' 留言 1/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明',
             });
           } else if (text.endsWith('\r')) {
             submittedComment = text.slice(0, -1);
             stage = 'nest_single_confirm';
+            vansBuf = '';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
               22: '確定要送出嗎？[y/N]: ',
@@ -4376,14 +4403,27 @@ describe('PttBbsSession protocol state machine', () => {
           }
           return;
         }
-        if (stage === 'nest_single_confirm' && text === 'y\r') {
-          stage = 'board';
-          ws.emitScreen(BOARD_LIST_SCREEN);
+        if (stage === 'nest_single_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              22: `確定要送出嗎？[y/N]: ${vansBuf}`,
+              23: `demo: ${submittedComment}`,
+            });
+            return;
+          }
+          if (res.value === 'y') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
           return;
         }
         if (stage === 'nest_multiline') {
           if (text === '\x18') {
             stage = 'nest_multi_confirm';
+            vansBuf = '';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
               19: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
@@ -4395,9 +4435,25 @@ describe('PttBbsSession protocol state machine', () => {
           }
           return;
         }
-        if (stage === 'nest_multi_confirm' && text === 'y') {
-          stage = 'board';
-          ws.emitScreen(BOARD_LIST_SCREEN);
+        if (stage === 'nest_multi_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              19: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+              20: submittedComment,
+              23: `確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'y' || res.value === 's') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (res.value === 'q' || res.value === 'a') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
         }
       });
       cleanup = env.restore;
@@ -4432,7 +4488,7 @@ describe('PttBbsSession protocol state machine', () => {
       expect(seenCommands).not.toContain('\t');
       expect(seenCommands).toContain('y\r');
 
-      // 3. Nest vtextarea multiline comment: \t -> paragraphs joined by \r -> ^X -> single-char 'y' (NO \r!)
+      // 3. Nest vtextarea multiline comment: \t -> paragraphs joined by \r -> ^X -> vans() 'y\r'!
       mode = 'nest_multi';
       seenCommands.length = 0;
       const multiSent = await session.pushArticle(
@@ -4445,24 +4501,27 @@ describe('PttBbsSession protocol state machine', () => {
       expect(submittedComment).toBe('第一行\r>>1 第二行\r第三行');
       expect(seenCommands).toContain('\t');
       expect(seenCommands).toContain('\x18');
-      expect(seenCommands).toContain('y');
-      expect(seenCommands).not.toContain('y\r');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
 
-      // 4. Nest long single paragraph (>58 cols) auto-switches to \t multiline mode
+      // 4. Nest long single paragraph (>58 cols) auto-switches to \t multiline mode and confirms with 'y\r'
       seenCommands.length = 0;
       const longText = '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二';
       const longSent = await session.pushArticle('Test', '#1Kd-77xF', 'arrow', longText);
       expect(longSent).toBe(2);
       expect(seenCommands).toContain('\t');
       expect(seenCommands).toContain('\x18');
-      expect(seenCommands).toContain('y');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
 
-      // 5. UF_LEGACY_RECOMMEND (3.只留言): sends '3' for arrow, then completes vta_line
+      // 5. UF_LEGACY_RECOMMEND (3.只留言): sends single-char '3' (NO \r), then completes vta_line
       mode = 'nest_legacy_compat';
       seenCommands.length = 0;
       compatVoteKey = '';
       await session.pushArticle('Test', '#1Kd-77xF', 'arrow', '只留言測試');
       expect(compatVoteKey).toBe('3');
+      expect(seenCommands).toContain('3');
+      expect(seenCommands).not.toContain('3\r');
       expect(submittedComment).toBe('只留言測試');
 
       session.disconnect(false);
@@ -4696,9 +4755,10 @@ describe('PttBbsSession protocol state machine', () => {
     it('handles E author-with-comments disambiguation ([1] editArticleBody vs [2] list/edit/delete my comments) and fetchArticleRatingDetails', async () => {
       let stage = 'login_user';
       let voteMode: 'has_votes' | 'no_votes' = 'has_votes';
+      let commentEditMode: 'multiline' | 'single_line' = 'multiline';
       let myComments = [
-        { floor: 2, userId: 'demo', preview: '第一則留言' },
-        { floor: 5, userId: 'demo', preview: '舊的多行留言' },
+        { floor: 1, userId: 'demo', preview: '第一則留言' },
+        { floor: 2, userId: 'demo', preview: '舊的多行留言' },
       ];
       let myCommentCursor = 0;
       let editorLines = [
@@ -4712,17 +4772,19 @@ describe('PttBbsSession protocol state machine', () => {
       ];
       let veditRow = 0;
       let editCommentBuf: string[] = ['舊行一', '舊行二'];
+      let vansBuf = '';
       const seenCommands: string[] = [];
 
       const renderMyComments = (): Record<number, string> => {
+        // Exact live pttbbs psb_comment_editor layout (psb.c: .header_lines=2, .footer_lines=2 -> rows 2..21)
         const s: Record<number, string> = {
-          0: '【我的留言】                                           看板《Test》',
-          2: '  樓 層 | 作  者     | 內  容',
-          23: ' 修改留言  (e)編輯 (d)刪除 (q)離開',
+          0: ' 我的留言  修改留言',
+          1: '  樓 層 | 作  者     | 內  容',
+          23: ' 我的留言  (Enter)修改 (d)刪除 (PgUp)上頁 (PgDn)下頁          (←)離開 (h)說明',
         };
         myComments.forEach((c, idx) => {
           const cur = idx === myCommentCursor ? '>' : ' ';
-          s[3 + idx] = `${cur}  ${String(c.floor).padStart(3, ' ')}  ${c.userId.padEnd(12, ' ')} ${c.preview}`;
+          s[2 + idx] = `${cur}  ${String(c.floor).padStart(5, ' ')} ${c.userId.padEnd(12, ' ')} ${c.preview}`;
         });
         return s;
       };
@@ -4767,6 +4829,7 @@ describe('PttBbsSession protocol state machine', () => {
             setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 10);
           } else if (text === 'E') {
             stage = 'edit_choice';
+            vansBuf = '';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
               23: '編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ',
@@ -4775,9 +4838,9 @@ describe('PttBbsSession protocol state machine', () => {
             stage = 'q_dialog';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
-              14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
-              16: '│ 價值:0 Ptt幣  留言:10  推:4  噓:1                                    │',
-              23: '請按任意鍵繼續 (V)推噓明細',
+              16: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt2.cc] [測試] Hello               │',
+              17: '│ 價值:0 Ptt幣  留言:10  推:4  噓:1  轉錄:0                            │',
+              23: ' 文章資訊  (Q)價格列表 (C)留言數列表 (V)推噓明細              (←)離開 (h)說明',
             });
           } else if (text.includes('\x1b[D')) {
             stage = 'main';
@@ -4816,16 +4879,29 @@ describe('PttBbsSession protocol state machine', () => {
           ws.emitScreen(BOARD_LIST_SCREEN);
           return;
         }
+        // edit_post() disambiguation uses vans() -> vgets(buf, 3): strictly requires '\r'!
         if (stage === 'edit_choice') {
-          if (text === '1') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              23: `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === '1') {
             stage = 'vedit';
             veditRow = 0;
             ws.emitScreen(renderVedit());
             ws.emitPatch({ 0: '\x1b[1;1H' + editorLines[0] });
-          } else if (text === '2') {
+          } else if (res.value === '2') {
             stage = 'my_comments';
             myCommentCursor = 0;
             ws.emitScreen(renderMyComments());
+          } else if (res.value === 'q') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
           }
           return;
         }
@@ -4861,16 +4937,27 @@ describe('PttBbsSession protocol state machine', () => {
             myCommentCursor = Math.max(0, myCommentCursor - 1);
             ws.emitScreen(renderMyComments());
           } else if (text === 'e') {
-            stage = 'edit_my_comment_multi';
-            editCommentBuf = ['舊行一', '舊行二'];
-            ws.emitScreen({
-              18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
-              19: editCommentBuf[0],
-              20: editCommentBuf[1],
-              23: ' 留言 2/15  ^X送出  Enter換行  ^C放棄',
-            });
+            if (commentEditMode === 'single_line') {
+              stage = 'edit_my_comment_single';
+              editCommentBuf = [myComments[myCommentCursor]?.preview ?? ''];
+              ws.emitScreen({
+                ...renderMyComments(),
+                22: '請編輯留言內容 (Tab/Ctrl-I 改為多行)',
+                23: `demo: ${editCommentBuf[0]}`,
+              });
+            } else {
+              stage = 'edit_my_comment_multi';
+              editCommentBuf = ['舊行一', '舊行二'];
+              ws.emitScreen({
+                18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+                19: editCommentBuf[0],
+                20: editCommentBuf[1],
+                23: ' 留言 2/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明',
+              });
+            }
           } else if (text === 'd') {
             stage = 'del_my_comment_confirm';
+            vansBuf = '';
             ws.emitScreen({
               ...renderMyComments(),
               23: '確定要刪除此留言嗎？[y/N] ',
@@ -4878,6 +4965,55 @@ describe('PttBbsSession protocol state machine', () => {
           } else if (text === 'q') {
             stage = 'board';
             ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'edit_my_comment_single') {
+          if (text === '\x19') {
+            editCommentBuf = [''];
+            ws.emitScreen({
+              ...renderMyComments(),
+              22: '請編輯留言內容 (Tab/Ctrl-I 改為多行)',
+              23: 'demo: ',
+            });
+          } else if (text === '\t') {
+            stage = 'edit_my_comment_multi';
+            editCommentBuf = [''];
+            ws.emitScreen({
+              18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+              19: '',
+              23: ' 留言 1/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明',
+            });
+          } else if (text.endsWith('\r')) {
+            editCommentBuf = [text.slice(0, -1)];
+            stage = 'edit_my_comment_single_confirm';
+            vansBuf = '';
+            ws.emitScreen({
+              ...renderMyComments(),
+              22: '確定要送出嗎？[y/N]: ',
+              23: `demo: ${editCommentBuf[0]}`,
+            });
+          }
+          return;
+        }
+        if (stage === 'edit_my_comment_single_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...renderMyComments(),
+              22: `確定要送出嗎？[y/N]: ${vansBuf}`,
+              23: `demo: ${editCommentBuf[0]}`,
+            });
+            return;
+          }
+          if (res.value === 'y') {
+            myComments[myCommentCursor] = {
+              ...myComments[myCommentCursor],
+              preview: editCommentBuf[0],
+            };
+            stage = 'my_comment_vmsg';
+            ws.emitScreen({ ...renderMyComments(), 23: '留言已修改。' });
           }
           return;
         }
@@ -4889,11 +5025,12 @@ describe('PttBbsSession protocol state machine', () => {
                 18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
                 19: editCommentBuf[0] ?? '',
                 20: editCommentBuf[1] ?? '',
-                23: ` 留言 ${editCommentBuf.length}/15  ^X送出  Enter換行  ^C放棄`,
+                23: ` 留言 ${editCommentBuf.length}/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明`,
               });
             }
           } else if (text === '\x18') {
             stage = 'edit_my_comment_confirm';
+            vansBuf = '';
             ws.emitScreen({
               18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
               19: editCommentBuf.join(' '),
@@ -4904,19 +5041,50 @@ describe('PttBbsSession protocol state machine', () => {
           }
           return;
         }
-        if (stage === 'edit_my_comment_confirm' && text === 'y') {
-          myComments[myCommentCursor] = {
-            ...myComments[myCommentCursor],
-            preview: editCommentBuf.join(' / '),
-          };
-          stage = 'my_comment_vmsg';
-          ws.emitScreen({ ...renderMyComments(), 23: '留言已修改。' });
+        // vtextarea Ctrl-X confirm uses vans() -> vgets(buf, 3): strictly requires '\r'!
+        if (stage === 'edit_my_comment_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+              19: editCommentBuf.join(' '),
+              23: `確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'y' || res.value === 's') {
+            myComments[myCommentCursor] = {
+              ...myComments[myCommentCursor],
+              preview: editCommentBuf.join(' / '),
+            };
+            stage = 'my_comment_vmsg';
+            ws.emitScreen({ ...renderMyComments(), 23: '留言已修改。' });
+          } else if (res.value === 'q' || res.value === 'a') {
+            stage = 'my_comments';
+            ws.emitScreen(renderMyComments());
+          }
           return;
         }
-        if (stage === 'del_my_comment_confirm' && text === 'y') {
-          myComments.splice(myCommentCursor, 1);
-          stage = 'my_comment_vmsg';
-          ws.emitScreen({ ...renderMyComments(), 23: '留言已刪除。' });
+        // psb_comment_editor delete confirm uses vans() -> vgets(buf, 3): strictly requires '\r'!
+        if (stage === 'del_my_comment_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...renderMyComments(),
+              23: `確定要刪除此留言嗎？[y/N] ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'y') {
+            myComments.splice(myCommentCursor, 1);
+            stage = 'my_comment_vmsg';
+            ws.emitScreen({ ...renderMyComments(), 23: '留言已刪除。' });
+          } else {
+            stage = 'my_comments';
+            ws.emitScreen(renderMyComments());
+          }
           return;
         }
         if (stage === 'my_comment_vmsg' && text === ' ') {
@@ -4932,13 +5100,14 @@ describe('PttBbsSession protocol state machine', () => {
       env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
       await loginPromise;
 
-      // 1. E -> [1] 文章內文 -> edits body preserving origin footer
+      // 1. E -> [1] 文章內文 (vans requires '1\r') -> edits body preserving origin footer
       await session.editArticleBody({ board: 'Test', aid: '#1Kd-77xF', body: 'Updated body' });
-      expect(seenCommands).toContain('1');
+      expect(seenCommands).toContain('1\r');
+      expect(seenCommands).not.toContain('1');
       expect(editorLines).toContain('Updated body');
       expect(editorLines).toContain('※ 發信站: 批踢踢實業坊(ptt.cc)');
 
-      // 2. fetchArticleRatingDetails with votes & with zero votes
+      // 2. fetchArticleRatingDetails with votes & with zero votes (including live PTT2 Q footer)
       voteMode = 'has_votes';
       const details = await session.fetchArticleRatingDetails('Test', '#1Kd-77xF');
       expect(details.summary).toEqual({
@@ -4962,20 +5131,201 @@ describe('PttBbsSession protocol state machine', () => {
       });
       expect(emptyDetails.items).toEqual([]);
 
-      // 3. listMyComments via E -> [2]
+      // 3. listMyComments via E -> [2] (vans requires '2\r'); row 02 holds floor 1, row 03 holds floor 2
+      seenCommands.length = 0;
       const listed = await session.listMyComments('Test', '#1Kd-77xF');
+      expect(seenCommands).toContain('2\r');
+      expect(seenCommands).not.toContain('2');
       expect(listed).toEqual([
-        { floor: 2, userId: 'demo', preview: '第一則留言' },
-        { floor: 5, userId: 'demo', preview: '舊的多行留言' },
+        { floor: 1, userId: 'demo', preview: '第一則留言' },
+        { floor: 2, userId: 'demo', preview: '舊的多行留言' },
       ]);
 
-      // 4. editMyComment navigates to floor 5 -> clears with ^Y -> writes multiline -> ^X -> y -> verifies 留言已修改
-      await session.editMyComment('Test', '#1Kd-77xF', 5, '修改後第一行\n修改後第二行');
-      expect(myComments.find((c) => c.floor === 5)?.preview).toBe('修改後第一行 / 修改後第二行');
+      // 4a. editMyComment moves cursor from row 02 (floor 1) down 1 row via 'j' to row 03 (floor 2) -> clears with ^Y -> writes multiline -> ^X -> 'y\r'
+      commentEditMode = 'multiline';
+      seenCommands.length = 0;
+      await session.editMyComment('Test', '#1Kd-77xF', 2, '修改後第一行\n修改後第二行');
+      expect(seenCommands).toContain('j');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
+      expect(myComments.find((c) => c.floor === 2)?.preview).toBe('修改後第一行 / 修改後第二行');
 
-      // 5. deleteMyComment navigates to floor 5 -> d -> y -> verifies 留言已刪除
-      await session.deleteMyComment('Test', '#1Kd-77xF', 5);
-      expect(myComments.map((c) => c.floor)).toEqual([2]);
+      // 4b. editMyComment on row 02 (floor 1, cursor already on target) single-line -> single-line confirm ('y\r')
+      commentEditMode = 'single_line';
+      seenCommands.length = 0;
+      await session.editMyComment('Test', '#1Kd-77xF', 1, '更新單行留言');
+      expect(seenCommands).not.toContain('j');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
+      expect(myComments.find((c) => c.floor === 1)?.preview).toBe('更新單行留言');
+
+      // 4c. editMyComment on row 02 (floor 1) single-line -> \t -> multiline confirm ('y\r')
+      seenCommands.length = 0;
+      await session.editMyComment('Test', '#1Kd-77xF', 1, '升級多行一\n升級多行二');
+      expect(seenCommands).toContain('\t');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
+      expect(myComments.find((c) => c.floor === 1)?.preview).toBe('升級多行一 / 升級多行二');
+
+      // 5. deleteMyComment moves cursor from row 02 (floor 1) to row 03 (floor 2) via 'j' -> d -> 'y\r' -> verifies 留言已刪除
+      seenCommands.length = 0;
+      await session.deleteMyComment('Test', '#1Kd-77xF', 2);
+      expect(seenCommands).toContain('j');
+      expect(seenCommands).toContain('d');
+      expect(seenCommands).toContain('y\r');
+      expect(seenCommands).not.toContain('y');
+      expect(myComments.map((c) => c.floor)).toEqual([1]);
+
+      session.disconnect(false);
+    });
+
+    it('escapes partially-filled vans() prompts (e.g. `: y` on vtextarea confirm, editChoice, deleteMyComment) in ensureMainMenu using backspaces + Enter', async () => {
+      let stage:
+        | 'login_user'
+        | 'login_pass'
+        | 'main'
+        | 'stuck_vtextarea_confirm'
+        | 'stuck_edit_choice'
+        | 'stuck_del_comment'
+        | 'my_comments'
+        | 'board' = 'login_user';
+      let vansBuf = '';
+      const seenCommands: string[] = [];
+
+      const renderMyComments = (): Record<number, string> => ({
+        0: ' 我的留言  修改留言',
+        1: '  樓 層 | 作  者     | 內  容',
+        2: '>      1 demo         測試留言',
+        23: ' 我的留言  (Enter)修改 (d)刪除 (PgUp)上頁 (PgDn)下頁          (←)離開 (h)說明',
+      });
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'stuck_vtextarea_confirm') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            // Reproduces live PTT2 deadlock if '\r' is omitted (`: yq`)
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+              23: `確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'q') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else {
+            // Invalid input (like 'yq') loops back to the prompt just like pttbbs!
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+              23: '確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: ',
+            });
+          }
+          return;
+        }
+        if (stage === 'stuck_edit_choice') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              23: `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'q') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'stuck_del_comment') {
+          const res = feedVgets3(vansBuf, text);
+          vansBuf = res.nextBuf;
+          if (!res.committed) {
+            ws.emitScreen({
+              ...renderMyComments(),
+              23: `確定要刪除此留言嗎？[y/N] ${vansBuf}`,
+            });
+            return;
+          }
+          if (res.value === 'n') {
+            stage = 'my_comments';
+            ws.emitScreen(renderMyComments());
+          }
+          return;
+        }
+        if (stage === 'my_comments' && text === 'q') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board' && text.includes('\x1b[D')) {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const ensureMainMenu = (session as unknown as { ensureMainMenu(): Promise<void> })
+        .ensureMainMenu.bind(session);
+
+      // Case 1: Partially-filled vtextarea submit confirm (`: y`) — exact PTT2 live bug from #381!
+      stage = 'stuck_vtextarea_confirm';
+      vansBuf = 'y';
+      seenCommands.length = 0;
+      env.getWs().emitScreen({
+        ...BOARD_LIST_SCREEN,
+        20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+        23: '確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: y',
+      });
+      await ensureMainMenu();
+      expect(stage).toBe('main');
+      expect(seenCommands).toContain('\x08\x08\x08q\r');
+
+      // Case 2: Partially-filled edit_post() disambiguation (`: 1`)
+      stage = 'stuck_edit_choice';
+      vansBuf = '1';
+      seenCommands.length = 0;
+      env.getWs().emitScreen({
+        ...BOARD_LIST_SCREEN,
+        23: '編輯: [1] 文章內文 [2] 我的留言 [q] 取消: 1',
+      });
+      await ensureMainMenu();
+      expect(stage).toBe('main');
+      expect(seenCommands).toContain('\x08\x08\x08q\r');
+
+      // Case 3: Partially-filled deleteMyComment confirm (`[y/N] y`)
+      stage = 'stuck_del_comment';
+      vansBuf = 'y';
+      seenCommands.length = 0;
+      env.getWs().emitScreen({
+        ...renderMyComments(),
+        23: '確定要刪除此留言嗎？[y/N] y',
+      });
+      await ensureMainMenu();
+      expect(stage).toBe('main');
+      expect(seenCommands).toContain('\x08\x08\x08n\r');
+      expect(seenCommands).toContain('q');
 
       session.disconnect(false);
     });
@@ -5000,6 +5350,337 @@ describe('PttBbsSession protocol state machine', () => {
         wsUrl: 'wss://ws.ptt.cc/bbs',
         origin: 'https://term.ptt.cc',
       });
+    });
+
+    it('fetchArticleTailPushes captures a 1-page article with OP inline reply and unwinds cleanly via KEY_LEFT', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'reader' =
+        'login_user';
+      const seenCommands: string[] = [];
+
+      const formatBbsPushRow = (
+        tag: '推' | '噓' | '→',
+        userId: string,
+        content: string,
+        ipDt: string,
+      ): string => {
+        const left = `${tag} ${userId.padEnd(12, ' ')}: ${content}`;
+        const cols = (s: string) =>
+          Array.from(s).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) <= 0x7e ? 1 : 2), 0);
+        const pad = Math.max(1, 80 - cols(left) - cols(ipDt));
+        return `${left}${' '.repeat(pad)}${ipDt}`;
+      };
+
+      const singlePageArticle: Record<number, string> = {
+        0: '作者: OPAuthor (Demo) 看板: Test',
+        1: '標題: [測試] Single Page Tail Sync',
+        2: '時間: Sun Dec 27 22:30:00 2026',
+        3: '',
+        4: '短文章內文',
+        5: '--',
+        6: '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.34.238.12 (臺灣)',
+        7: '※ 文章網址: https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+        8: formatBbsPushRow('推', 'alice', '一樓好讚', '12/27 22:35'),
+        9: '  原PO插行回覆 >>1 謝謝支持',
+        10: formatBbsPushRow('噓', 'bob', '二樓補血 https://i.imgur.com/onepage.png', '12/27 22:36'),
+        11: '※ 編輯: OPAuthor (114.34.238.12 臺灣), 12/27/2026 22:37:00',
+        23: '  瀏覽 第 1/1 頁 (100%)  目前顯示: 第 01~12 行  (y)回應(X%)推文(h)說明(←)離開',
+      };
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1hB--asE' });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+          } else if (text === '\r') {
+            stage = 'reader';
+            ws.emitScreen(singlePageArticle);
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'reader' && text === '\x1b[D') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const result = await session.fetchArticleTailPushes('Test', '#1hB--asE', 'OPAuthor');
+
+      expect(result.pushes).toHaveLength(2);
+      expect(result.pushes[0]).toMatchObject({
+        tag: '推',
+        userId: 'alice',
+        content: '一樓好讚',
+        ipDatetime: '12/27 22:35',
+        isOp: false,
+      });
+      expect(result.pushes[0].inlineReplies).toHaveLength(1);
+      expect(result.pushes[0].inlineReplies?.[0].segments).toContainEqual({
+        type: 'floorRef',
+        floor: 1,
+        raw: '>>1',
+      });
+      expect(result.pushes[1]).toMatchObject({
+        tag: '噓',
+        userId: 'bob',
+        ipDatetime: '12/27 22:36',
+      });
+      expect(result.pushes[1].media).toHaveLength(1);
+      // 1-page article never sends 'b' and cleanly returns to board list via KEY_LEFT
+      expect(seenCommands).not.toContain('b');
+      expect(seenCommands).toContain('\x1b[D');
+      expect(stage).toBe('board');
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      session.disconnect(false);
+    });
+
+    it('fetchArticleTailPushes jumps directly via G -> b -> KEY_LEFT on multi-page threads, deduplicates overlapping lines, and merges with zero duplication', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'reader' =
+        'login_user';
+      const seenCommands: string[] = [];
+
+      // Simulate a 4-page thread (lines 1..92):
+      // - Initial viewport (page 1/4): lines 1..23
+      // - 'G' bottom viewport (page 4/4): lines 70..92
+      // - 'b' previous viewport (page 3/4): lines 49..71 (lines 70 & 71 overlap with bottomPage!)
+      const page1: Record<number, string> = {
+        0: '作者: OPAuthor (Demo) 看板: Test',
+        1: '標題: [討論] Very Long Thread',
+        2: '時間: Sun Dec 27 21:00:00 2026',
+        4: '長文章開頭...',
+        23: '  瀏覽 第 1/4 頁 ( 25%)  目前顯示: 第 01~23 行  (y)回應(X%)推文(h)說明(←)離開',
+      };
+
+      // Build lines 49..92 as 80-col pushes (with overlap at lines 70..71 and an OP inline reply at line 91)
+      const colsOf = (s: string) =>
+        Array.from(s).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) <= 0x7e ? 1 : 2), 0);
+      const allTailLines: string[] = [];
+      for (let lineNo = 49; lineNo <= 90; lineNo++) {
+        const pushNum = lineNo - 48; // 1..42
+        const hh = 21 + Math.floor(pushNum / 60);
+        const mm = String(pushNum % 60).padStart(2, '0');
+        const left = `推 user${String(pushNum).padStart(2, '0')}      : 推文第 ${pushNum} 則`;
+        const dt = `12/27 ${hh}:${mm}`;
+        const pad = Math.max(1, 80 - colsOf(left) - colsOf(dt));
+        allTailLines.push(`${left}${' '.repeat(pad)}${dt}`);
+      }
+      allTailLines.push('  原PO最後補充回覆：感謝大家討論');
+      allTailLines.push('※ 編輯: OPAuthor (114.34.238.12 臺灣), 12/27/2026 22:00:00');
+
+      const makePageScreen = (
+        startLine: number,
+        footer: string,
+      ): Record<number, string> => {
+        const s: Record<number, string> = { 23: footer };
+        for (let r = 0; r < 23; r++) {
+          s[r] = allTailLines[startLine - 49 + r] ?? '';
+        }
+        return s;
+      };
+
+      const pageBottom = makePageScreen(
+        70,
+        '  瀏覽 第 4/4 頁 (100%)  目前顯示: 第 70~92 行  (y)回應(X%)推文(h)說明(←)離開',
+      );
+      const pagePrev = makePageScreen(
+        49,
+        '  瀏覽 第 3/4 頁 ( 78%)  目前顯示: 第 49~71 行  (y)回應(X%)推文(h)說明(←)離開',
+      );
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1hB--asE' });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+          } else if (text === '\r') {
+            stage = 'reader';
+            ws.emitScreen(page1);
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'reader') {
+          if (text === 'G') {
+            ws.emitScreen(pageBottom);
+          } else if (text === 'b') {
+            ws.emitScreen(pagePrev);
+          } else if (text === '\x1b[D') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const result = await session.fetchArticleTailPushes('Test', '#1hB--asE', 'OPAuthor');
+
+      // Exact G -> b -> KEY_LEFT sequence (never pages through the thread with Space)
+      expect(seenCommands).toContain('G');
+      expect(seenCommands).toContain('b');
+      expect(seenCommands).toContain('\x1b[D');
+      expect(seenCommands).not.toContain(' ');
+      expect(stage).toBe('board');
+
+      // Lines 49..92 = 44 unique raw lines (lines 70 & 71 deduplicated!), 42 pushes + OP inline reply on #42
+      expect(result.rawLines).toHaveLength(44);
+      expect(result.pushes).toHaveLength(42);
+      expect(result.pushes[21].userId).toBe('user22'); // line 70 (first overlap line) appears once
+      expect(result.pushes[22].userId).toBe('user23'); // line 71 (second overlap line) appears once
+      expect(result.pushes[41].userId).toBe('user42');
+      expect(result.pushes[41].inlineReplies).toHaveLength(1);
+
+      // Merge onto a stale ArticleDetail that only had pushes 1..38 (missing 39..42)
+      const staleDetail = {
+        id: 'M.1798359171.A.BD5',
+        board: 'Test',
+        aid: '#1hB--asE',
+        author: 'OPAuthor (Demo)',
+        authorId: 'OPAuthor',
+        title: '[討論] Very Long Thread',
+        category: '討論',
+        cleanTitle: 'Very Long Thread',
+        date: 'Sun Dec 27 21:00:00 2026',
+        url: 'https://www.ptt.cc/bbs/Test/M.1798359171.A.BD5.html',
+        lines: [],
+        pushes: result.pushes.slice(0, 38).map((p, idx) => ({ ...p, floor: idx + 1 })),
+        media: [],
+        stats: { total: 38, push: 38, boo: 0, arrow: 0, score: 38 },
+      };
+
+      const merged = mergeBbsTailPushes(staleDetail, result.pushes);
+      expect(merged.addedCount).toBe(4);
+      expect(merged.detail.pushes).toHaveLength(42);
+      expect(merged.detail.pushes[41].floor).toBe(42);
+      expect(merged.detail.pushes[41].inlineReplies).toHaveLength(1);
+      // Second merge is an exact no-op (0 duplicates)
+      const mergedAgain = mergeBbsTailPushes(merged.detail, result.pushes);
+      expect(mergedAgain.addedCount).toBe(0);
+      expect(mergedAgain.updatedInlineReplies).toBe(0);
+
+      session.disconnect(false);
+    });
+
+    it('fetchArticleTailPushes throws clean error and recovers to main menu when article is deleted/restricted', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'deleted_banner' =
+        'login_user';
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          return;
+        }
+        if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+          return;
+        }
+        if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1hB--asE' });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+          } else if (text === '\r') {
+            stage = 'deleted_banner';
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              23: ' ◆ 本文已被刪除，無法讀取                                      [按任意鍵繼續]',
+            });
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'deleted_banner' && text === ' ') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      await expect(session.fetchArticleTailPushes('Test', '#1hB--asE')).rejects.toThrow(
+        '文章已不存在或已被刪除',
+      );
+      expect(stage).toBe('main');
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      session.disconnect(false);
     });
   });
 });

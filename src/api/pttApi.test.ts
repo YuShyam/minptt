@@ -38,6 +38,7 @@ import {
   fetchHotBoards,
   pollArticlePushesOnce,
   splicePollingContentHtml,
+  syncCachedArticleDetail,
 } from './pttApi';
 import {
   DEMO_SNAPSHOT_MISSING_NOTICE,
@@ -897,5 +898,100 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     const pending = fetchBoardPage({ board: 'Test', signal: nativeCtrl.signal });
     nativeCtrl.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('syncCachedArticleDetail updates 15s nativeCache and polling session hydratedDetail without regressing fresher entries', async () => {
+    mockNativeState.isNative = true;
+    const htmlCalls: string[] = [];
+
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        htmlCalls.push(opts.url);
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 512, sig: 'sig512', cacheKey: '2117-1' }),
+          url: opts.url,
+          lastModified: 'Sun, 27 Dec 2026 12:58:00 GMT',
+        };
+      }
+      if (opts.url.includes('size=512')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/Test/M.1798303652.A.D8E.html?cacheKey=2117-1&offset=512&offset-sig=sig512',
+            contentHtml: [
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">bbsUser</span><span class="push-content">: 同步推文 1</span><span class="push-ipdatetime"> 12/27 12:57</span></div>',
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">liveUser</span><span class="push-content">: 全新 Live 推文</span><span class="push-ipdatetime"> 12/27 12:58</span></div>',
+            ].join(''),
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    const initial = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(initial.pushes).toHaveLength(0);
+    expect(htmlCalls).toHaveLength(1);
+
+    const bbsSynced = appendPushesToArticleDetail(initial, [
+      {
+        floor: 1,
+        tag: '推',
+        userId: 'bbsUser',
+        content: '同步推文 1',
+        segments: [{ type: 'text', text: '同步推文 1' }],
+        ipDatetime: '12/27 12:57',
+        isOp: false,
+        media: [],
+      },
+    ]);
+    syncCachedArticleDetail(bbsSynced, true);
+
+    // Re-opening within 15s returns the BBS-synced pushes straight from nativeCache without refetching HTML
+    const reopened = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(htmlCalls).toHaveLength(1);
+    expect(reopened.pushes).toHaveLength(1);
+    expect(reopened.pushes[0].content).toBe('同步推文 1');
+
+    // Attempt to sync a stale detail with fewer pushes must NOT regress nativeCache
+    syncCachedArticleDetail(initial, true);
+    const stillSynced = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(stillSynced.pushes).toHaveLength(1);
+
+    // Subsequent Live poll containing both the already-synced push and a brand-new push deduplicates cleanly
+    const pollRes = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+    });
+    expect(pollRes.status).toBe('updated');
+    const afterPoll = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      refresh: false,
+    });
+    expect(afterPoll.pushes.map((p) => p.content)).toEqual(['同步推文 1', '全新 Live 推文']);
   });
 });

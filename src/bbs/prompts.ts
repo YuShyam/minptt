@@ -185,6 +185,7 @@ function hasBoardListChrome(lines: string[]): boolean {
  */
 export function isBoardListScreen(lines: string[]): boolean {
   if (isMainMenuScreen(lines)) return false;
+  if (isArticleReaderScreen(lines)) return false;
   if (isEditTitlePrompt(lines) || isEditTitleConfirmPrompt(lines)) return false;
   const line0 = lines[0] ?? '';
   const line1 = lines[1] ?? '';
@@ -222,6 +223,7 @@ export function isBoardListScreen(lines: string[]): boolean {
 
   // Exclude row-23 prompts / vmsg / echoed push-or-comment input lines that may contain board-footer keywords
   if (
+    footer.includes('文章資訊') ||
     footer.includes('您覺得這篇') ||
     footer.includes('取消評分') ||
     footer.includes('評分明細') ||
@@ -252,6 +254,80 @@ export function isBoardListScreen(lines: string[]): boolean {
     footer.includes('找作者') ||
     footer.includes('發表');
   return hasHeader && hasFooter;
+}
+
+export interface ArticleViewerPageInfo {
+  currentPage: number;
+  totalPages: number;
+  percent: number;
+  startLine?: number;
+  endLine?: number;
+}
+
+const ARTICLE_VIEWER_PAGE_RE = /瀏覽\s+第\s+(\d+)(?:~(\d+))?\s*\/\s*(\d+)\s*頁/;
+const ARTICLE_VIEWER_LINES_RE = /目前顯示\s*[:：]\s*第\s*(\d+)\s*~\s*(\d+)\s*行/;
+const ARTICLE_VIEWER_PCT_RE = /\(\s*(\d+)\s*%\s*\)/;
+
+/**
+ * Matches PTT `more.c` article viewer status bar strictly on row 23
+ * (e.g. `瀏覽 第 3/3 頁 (100%) 目前顯示: 第 33~55 行 (y)回應(X%)推文(h)說明(←)離開`).
+ * Inspects only row 23 so article titles on rows 3..22 can never false-match.
+ */
+export function isArticleReaderScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  const row23 = lines[23] ?? '';
+  if (ARTICLE_VIEWER_PAGE_RE.test(row23)) return true;
+  if (
+    ARTICLE_VIEWER_LINES_RE.test(row23) &&
+    (row23.includes('(←)離開') || row23.includes('離開') || row23.includes('瀏覽'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parses page/percent/line-range info from row 23 of PTT's `more.c` article viewer
+ * (e.g. `瀏覽 第 3/3 頁 (100%) 目前顯示: 第 33~55 行`).
+ */
+export function parseArticleViewerPageInfo(lines: string[]): ArticleViewerPageInfo | null {
+  if (isMainMenuScreen(lines)) return null;
+  const row23 = lines[23] ?? '';
+  const pageMatch = ARTICLE_VIEWER_PAGE_RE.exec(row23);
+  const linesMatch = ARTICLE_VIEWER_LINES_RE.exec(row23);
+  if (!pageMatch && !linesMatch) return null;
+
+  const pctMatch = ARTICLE_VIEWER_PCT_RE.exec(row23);
+  const startLine = linesMatch ? parseInt(linesMatch[1], 10) : undefined;
+  const endLine = linesMatch ? parseInt(linesMatch[2], 10) : undefined;
+
+  let currentPage: number;
+  let totalPages: number;
+  if (pageMatch) {
+    currentPage = parseInt(pageMatch[2] ?? pageMatch[1], 10);
+    totalPages = parseInt(pageMatch[3], 10);
+  } else {
+    currentPage = endLine !== undefined && startLine !== undefined && startLine > 1
+      ? Math.max(2, Math.ceil(endLine / 23))
+      : 1;
+    totalPages = currentPage;
+  }
+
+  if (!Number.isFinite(currentPage) || !Number.isFinite(totalPages) || totalPages <= 0) {
+    return null;
+  }
+
+  const percent = pctMatch
+    ? parseInt(pctMatch[1], 10)
+    : Math.min(100, Math.round((currentPage / totalPages) * 100));
+
+  return {
+    currentPage,
+    totalPages,
+    percent: Number.isFinite(percent) ? percent : 0,
+    ...(startLine !== undefined && Number.isFinite(startLine) ? { startLine } : {}),
+    ...(endLine !== undefined && Number.isFinite(endLine) ? { endLine } : {}),
+  };
 }
 
 /** Matches multi-page pttbbs `more_doc()` pagers (board welcome screens & post notices). */
@@ -300,6 +376,7 @@ export function isEditorScreen(lines: string[]): boolean {
   // Never false-match Nest comment vtextarea (`^X送出`), edit-choice, my-comments, or vote-details screens
   if (
     lines.some((l) => NEW_COMMENT_MULTILINE_RE.test(l)) ||
+    /(?:^|\s)留言\s+\d+\/\d+\b/.test(lines[23] ?? '') ||
     lines.slice(16, 24).some((l) => NEW_COMMENT_SINGLE_LINE_RE.test(l)) ||
     NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[23] ?? '') ||
     NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[22] ?? '') ||
@@ -677,6 +754,7 @@ export function choosePushOptionKey(pushType: PushType, promptLine: string): str
  */
 export function isDeleteConfirmPrompt(lines: string[]): boolean {
   if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (isDeleteMyCommentConfirmPrompt(lines)) return false;
   if (hasBoardListChrome(lines)) {
     // Board articles occupy rows 3..22; classic `getdata(b_lines, ...)` writes strictly to row 23.
     const row23 = lines[23] ?? '';
@@ -1144,11 +1222,12 @@ const DELETED_PREVIEW_RE = /^(?:\(已刪除\)|（已刪除）|\[已刪除\]|此�
 const REMOVED_PREVIEW_RE = /^(?:\(已移除\)|（已移除）|\[已移除\]|此留言已被(?:板主)?移除)/;
 
 /**
- * Parses visible rows (3..22) of pttbbs `psb_comment_editor` (`我的留言`) with terminal row + cursor metadata.
+ * Parses visible rows (2..21) of pttbbs `psb_comment_editor` (`我的留言`, `.header_lines = 2, .footer_lines = 2`)
+ * with terminal row + cursor metadata.
  */
 export function parseMyCommentsScreenRows(lines: string[]): MyCommentScreenRow[] {
   const rows: MyCommentScreenRow[] = [];
-  for (let r = 3; r <= 22; r++) {
+  for (let r = 2; r <= 21; r++) {
     const line = lines[r] ?? '';
     if (!line.trim()) continue;
     const m = MY_COMMENT_ROW_RE.exec(line);

@@ -36,9 +36,11 @@ import {
   getStaleHotArticles,
   getStaleHotBoards,
   pollArticlePushesOnce,
+  syncCachedArticleDetail,
   type PollArticlePushesResult,
 } from './api/pttApi';
 import { appendPushesToArticleDetail } from '../shared/polling';
+import { mergeBbsTailPushes } from '../shared/bbsTailPushes';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
@@ -412,6 +414,70 @@ export function applyRecentlyEditedSummaries(
     };
   });
   return changed ? next : list;
+}
+
+/**
+ * Preserves newer classic pushes / OP inline replies already present in `prev`
+ * (e.g. obtained via BBS tail sync) when an HTTP refresh returns stale cached HTML.
+ */
+export function preserveSyncedPushesOnRefresh(
+  prev: ArticleDetail | null | undefined,
+  fetched: ArticleDetail,
+): { detail: ArticleDetail; preserved: boolean } {
+  if (
+    !prev ||
+    prev.board.toLowerCase() !== fetched.board.toLowerCase() ||
+    prev.id !== fetched.id ||
+    fetched.commentMode === 'nest'
+  ) {
+    return { detail: fetched, preserved: false };
+  }
+  const prevHasNewerTail = prev.pushes.length > fetched.pushes.length;
+  const prevHasInlineRepliesNearTail =
+    fetched.pushes.length - prev.pushes.length <= 30 &&
+    prev.pushes.some((p) => Boolean(p.inlineReplies?.length));
+  if (!prevHasNewerTail && !prevHasInlineRepliesNearTail) {
+    return { detail: fetched, preserved: false };
+  }
+  const merged = mergeBbsTailPushes(fetched, prev.pushes);
+  if (merged.addedCount > 0 || merged.updatedInlineReplies > 0) {
+    return { detail: merged.detail, preserved: true };
+  }
+  return { detail: fetched, preserved: false };
+}
+
+/**
+ * Merges a polled Live push delta onto `cur`. When `cur.pushes.length > baseCount`
+ * (e.g. BBS tail sync ran ahead of nchan's `basePushCount`), falls back to
+ * `mergeBbsTailPushes` so brand-new Live pushes are appended with zero duplicates
+ * instead of being silently dropped.
+ */
+export function mergePolledPushDelta(
+  cur: ArticleDetail,
+  result: PollArticlePushesResult,
+): ArticleDetail {
+  if (result.status !== 'updated' || !result.pushes || result.pushes.length === 0) {
+    return cur;
+  }
+  const baseCount = result.basePushCount ?? 0;
+  const incomingPushes = result.pushes;
+  const incomingMedia = result.media ?? [];
+
+  if (cur.pushes.length > baseCount) {
+    const merged = mergeBbsTailPushes(cur, incomingPushes);
+    return merged.addedCount > 0 || merged.updatedInlineReplies > 0 ? merged.detail : cur;
+  }
+
+  const totalExpected = baseCount + incomingPushes.length;
+  if (cur.pushes.length >= totalExpected) {
+    return cur;
+  }
+  const overlap = Math.max(0, cur.pushes.length - baseCount);
+  const deltaSlice = overlap > 0 ? incomingPushes.slice(overlap) : incomingPushes;
+  if (deltaSlice.length === 0) {
+    return cur;
+  }
+  return appendPushesToArticleDetail(cur, deltaSlice, incomingMedia);
 }
 
 function isAbortError(err: unknown): boolean {
@@ -1319,27 +1385,80 @@ function MinPttAppShell() {
         return;
       }
       const boardLower = board.toLowerCase();
-      const baseCount = result.basePushCount ?? 0;
-      const incomingPushes = result.pushes;
-      const incomingMedia = result.media ?? [];
       setArticleDetail((cur) => {
         if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
           return cur;
         }
-        const totalExpected = baseCount + incomingPushes.length;
-        if (cur.pushes.length >= totalExpected) {
-          return cur;
+        const next = mergePolledPushDelta(cur, result);
+        if (next !== cur) {
+          syncCachedArticleDetail(next, settings.over18Confirmed);
         }
-        const overlap = Math.max(0, cur.pushes.length - baseCount);
-        const deltaSlice = overlap > 0 ? incomingPushes.slice(overlap) : incomingPushes;
-        if (deltaSlice.length === 0) {
-          return cur;
-        }
-        return appendPushesToArticleDetail(cur, deltaSlice, incomingMedia);
+        return next;
       });
     },
-    [],
+    [settings.over18Confirmed],
   );
+
+  const handleBbsTailSync = useCallback(
+    async (
+      board: string,
+      articleId: string,
+    ): Promise<{ addedCount: number; updatedInlineReplies: number }> => {
+      if (isDemoMode()) {
+        return { addedCount: 0, updatedInlineReplies: 0 };
+      }
+      const boardLower = board.toLowerCase();
+      const currentDetail =
+        articleDetailRef.current &&
+        articleDetailRef.current.board.toLowerCase() === boardLower &&
+        articleDetailRef.current.id === articleId
+          ? articleDetailRef.current
+          : null;
+      const aid = currentDetail?.aid?.trim() || articleIdToAid(articleId);
+      if (!aid) {
+        throw new Error('無法取得文章代碼');
+      }
+
+      const { pushes } = await pttBbsSession.fetchArticleTailPushes(
+        board,
+        aid,
+        currentDetail?.authorId || undefined,
+      );
+
+      const latest = articleDetailRef.current;
+      if (!latest || latest.board.toLowerCase() !== boardLower || latest.id !== articleId) {
+        return { addedCount: 0, updatedInlineReplies: 0 };
+      }
+
+      const preview = mergeBbsTailPushes(latest, pushes);
+      if (preview.addedCount > 0 || preview.updatedInlineReplies > 0) {
+        syncCachedArticleDetail(preview.detail, settings.over18Confirmed);
+        setArticleDetail((cur) => {
+          if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
+            return cur;
+          }
+          const merged = mergeBbsTailPushes(cur, pushes);
+          if (merged.addedCount === 0 && merged.updatedInlineReplies === 0) {
+            return cur;
+          }
+          syncCachedArticleDetail(merged.detail, settings.over18Confirmed);
+          return merged.detail;
+        });
+      }
+
+      return {
+        addedCount: preview.addedCount,
+        updatedInlineReplies: preview.updatedInlineReplies,
+      };
+    },
+    [settings.over18Confirmed],
+  );
+
+  const handleCurrentArticleBbsTailSync = useMemo(() => {
+    if (demoMode || !selectedArticle) return undefined;
+    const { board, id } = selectedArticle;
+    return () => handleBbsTailSync(board, id);
+  }, [demoMode, selectedArticle, handleBbsTailSync]);
 
   const loadArticle = useCallback(
     async (
@@ -1411,7 +1530,17 @@ function MinPttAppShell() {
           mergeArticleMetadata(detail),
           getFreshRecentlyEdited(detail.board, detail.id),
         );
-        setArticleDetail(merged);
+        const preservedSnapshot = preserveSyncedPushesOnRefresh(articleDetailRef.current, merged);
+        if (preservedSnapshot.preserved) {
+          syncCachedArticleDetail(preservedSnapshot.detail, effectiveOver18);
+        }
+        setArticleDetail((prev) => {
+          const preserved = preserveSyncedPushesOnRefresh(prev, merged);
+          if (preserved.preserved) {
+            syncCachedArticleDetail(preserved.detail, effectiveOver18);
+          }
+          return preserved.detail;
+        });
         recordArticleVisit({
           id: merged.id,
           board: merged.board,
@@ -2841,6 +2970,7 @@ function MinPttAppShell() {
               setBoardDrillOpen(false);
               setMobileView('list');
             }}
+            onOpenBoard={handleSelectBoard}
             onSelectArticle={handleSelectArticle}
             onRefresh={() => loadBoard(selectedBoard, { query: activeQuery, refresh: true })}
             onLoadMore={loadMoreArticles}
@@ -2910,6 +3040,7 @@ function MinPttAppShell() {
                   void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
                 }
               }}
+              onBbsTailSync={handleCurrentArticleBbsTailSync}
               onLiveModeChange={setLiveModeActive}
               onSearchInBoard={handleSearchInBoard}
               onSelectBoard={handleSelectBoard}

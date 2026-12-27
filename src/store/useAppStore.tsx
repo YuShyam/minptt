@@ -11,6 +11,7 @@ import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
+export type HotFeedLayout = 'mixed' | 'by-board';
 
 function detectPlatformAttr(): 'ios' | 'android' | 'web' {
   try {
@@ -62,6 +63,7 @@ export interface AppSettings {
   over18Confirmed: boolean;
   pwaBannerDismissed: boolean;
   appendPostSignature: boolean;
+  hotFeedLayout: HotFeedLayout;
 }
 
 interface PersistedState {
@@ -236,6 +238,7 @@ const DEFAULT_STATE: PersistedState = {
     over18Confirmed: false,
     pwaBannerDismissed: false,
     appendPostSignature: true,
+    hotFeedLayout: 'mixed',
   },
 };
 
@@ -261,6 +264,7 @@ function makeArticleKey(board: string, id: string): string {
 
 const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
 const VALID_FONT_SIZES = new Set<FontSizeScale>(['sm', 'md', 'lg', 'xl']);
+const VALID_HOT_FEED_LAYOUTS = new Set<HotFeedLayout>(['mixed', 'by-board']);
 
 function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
   if (!Array.isArray(raw)) return [];
@@ -433,6 +437,9 @@ function loadState(): PersistedState {
           typeof rawSettings.appendPostSignature === 'boolean'
             ? rawSettings.appendPostSignature
             : DEFAULT_STATE.settings.appendPostSignature,
+        hotFeedLayout: VALID_HOT_FEED_LAYOUTS.has(rawSettings.hotFeedLayout as HotFeedLayout)
+          ? (rawSettings.hotFeedLayout as HotFeedLayout)
+          : DEFAULT_STATE.settings.hotFeedLayout,
       },
     };
   } catch {

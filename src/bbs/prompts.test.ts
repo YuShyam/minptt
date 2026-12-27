@@ -8,6 +8,7 @@ import {
   detectVeditBodyStartRow,
   findLatestRegularBoardArticle,
   isAddFavoritePrompt,
+  isArticleReaderScreen,
   isBoardListScreen,
   isDeleteConfirmPrompt,
   isDeleteMyCommentConfirmPrompt,
@@ -44,6 +45,7 @@ import {
   isVoteDetailsScreen,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
+  parseArticleViewerPageInfo,
   parseFavoritesScreen,
   parseMyCommentsScreen,
   parseMyCommentsScreenRows,
@@ -812,12 +814,13 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(isEditChoicePrompt(editChoice)).toBe(true);
     expect(isEditorScreen(editChoice)).toBe(false);
 
-    // My Comments PSB screen & Vote Details PSB screen
+    // My Comments PSB screen & Vote Details PSB screen (psb.c: .header_lines=2, .footer_lines=2 -> rows 2..21)
     const myCommentsScreen = makeScreen({
-      0: '【我的留言】                                           看板《Test》',
-      2: '  樓 層 | 作  者     | 內  容',
-      3: '>    1  demo         第一則留言',
-      23: ' 修改留言  (e)編輯 (d)刪除 (q)離開',
+      0: ' 我的留言  修改留言',
+      1: '  樓 層 | 作  者     | 內  容',
+      2: '>      1 demo         第一則留言',
+      3: '       2 demo         第二則留言',
+      23: ' 我的留言  (Enter)修改 (d)刪除 (PgUp)上頁 (PgDn)下頁          (←)離開 (h)說明',
     });
     expect(isMyCommentsListScreen(myCommentsScreen)).toBe(true);
     expect(isEditorScreen(myCommentsScreen)).toBe(false);
@@ -995,22 +998,150 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     });
 
     const myComments = makeScreen({
-      0: '【我的留言】                                           看板《Test》',
-      2: '  樓 層 | 作  者     | 內  容',
-      3: '>    2  demo         第一則留言內容',
-      4: '    ~7  demo         已編輯的留言',
-      5: '    12  demo         (已刪除)',
-      6: '   !15  demo         [已移除] 違反板規',
-      23: ' 修改留言  (e)編輯 (d)刪除 (q)離開',
+      0: ' 我的留言  修改留言',
+      1: '  樓 層 | 作  者     | 內  容',
+      2: '>      1 gorilla1234  MinPtt 單行留言測試 發表評分關鍵字',
+      3: '       2 gorilla1234  第一行多行測試 / 第二行 >>1 引用測試',
+      4: '     ~ 7 demo         已編輯的留言',
+      5: '      12 demo         (已刪除)',
+      6: '     !15 demo         [已移除] 違反板規',
+      23: ' 我的留言  (Enter)修改 (d)刪除 (PgUp)上頁 (PgDn)下頁          (←)離開 (h)說明',
     });
     expect(parseMyCommentsScreen(myComments)).toEqual([
-      { floor: 2, userId: 'demo', preview: '第一則留言內容' },
+      { floor: 1, userId: 'gorilla1234', preview: 'MinPtt 單行留言測試 發表評分關鍵字' },
+      { floor: 2, userId: 'gorilla1234', preview: '第一行多行測試 / 第二行 >>1 引用測試' },
       { floor: 7, userId: 'demo', preview: '已編輯的留言' },
       { floor: 12, userId: 'demo', preview: '(已刪除)', isDeleted: true },
       { floor: 15, userId: 'demo', preview: '[已移除] 違反板規', isRemoved: true },
     ]);
     const rows = parseMyCommentsScreenRows(myComments);
-    expect(rows[0]).toMatchObject({ row: 3, isCursor: true, floor: 2 });
-    expect(rows[1]).toMatchObject({ row: 4, isCursor: false, floor: 7 });
+    expect(rows[0]).toMatchObject({ row: 2, isCursor: true, floor: 1 });
+    expect(rows[1]).toMatchObject({ row: 3, isCursor: false, floor: 2 });
+    expect(rows[2]).toMatchObject({ row: 4, isCursor: false, floor: 7 });
+  });
+
+  it('matches live PTT2 CONFIG_NEST rows (文章列表, 文章資訊, 留言 1/15, partial vans buffer)', () => {
+    const ptt2Board = makeScreen({
+      0: '【板主:holishing】          [測試] 測試網 Test web                 看板《Test》',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)留言 (%)評分 (d)刪除 (→)閱讀  (←)離開 (h)說明',
+    });
+    expect(isBoardListScreen(ptt2Board)).toBe(true);
+    expect(isEditorScreen(ptt2Board)).toBe(false);
+
+    const ptt2PostInfo = makeScreen({
+      0: '【板主:holishing】          [測試] 測試網 Test web                 看板《Test》',
+      16: '│ 文章代碼(AID): #1hCIH56s (Test) [ptt2.cc] [測試] MinPtt v0.3.21 PTT2 新? │',
+      17: '│ 價值:0 Ptt幣  留言:0  推:0  噓:0  轉錄:0                                 │',
+      23: ' 文章資訊  (Q)價格列表 (C)留言數列表 (V)推噓明細              (←)離開 (h)說明',
+    });
+    expect(isBoardListScreen(ptt2PostInfo)).toBe(false);
+    expect(parseArticleInfoFromScreen(ptt2PostInfo)).toEqual({
+      aid: '#1hCIH56s',
+      articleId: 'M.1798382661.A.1B6',
+    });
+    expect(parsePostInfoRating(ptt2PostInfo)).toEqual({
+      upvotes: 0,
+      downvotes: 0,
+      score: 0,
+      commentCount: 0,
+    });
+
+    const ptt2Vtextarea = makeScreen({
+      20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      23: ' 留言 1/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明',
+    });
+    expect(isNewCommentMultilinePrompt(ptt2Vtextarea)).toBe(true);
+    expect(isEditorScreen(ptt2Vtextarea)).toBe(false);
+    expect(isBoardListScreen(ptt2Vtextarea)).toBe(false);
+
+    // Even if row 20 header scrolls away, row 23 `留言 1/15 (^X)送出` must not match vedit
+    const ptt2VtextareaRow23Only = makeScreen({
+      23: ' 留言 1/15  (^X)送出 (Enter)換行 (^K)刪至行尾 (^Y)刪段       (^C)放棄 (^Z)說明',
+    });
+    expect(isEditorScreen(ptt2VtextareaRow23Only)).toBe(false);
+
+    // Partially-filled vans() confirm prompt (`: y`) is still recognized for ensureMainMenu recovery
+    const ptt2PartialConfirm = makeScreen({
+      0: '【板主:holishing】          [測試] 測試網 Test web                 看板《Test》',
+      20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      23: '確定要送出嗎? (Y/S)送出 [N/E]繼續編輯 (Q/A)放棄: y',
+    });
+    expect(isNewCommentMultilineSubmitConfirmPrompt(ptt2PartialConfirm)).toBe(true);
+    expect(isBoardListScreen(ptt2PartialConfirm)).toBe(false);
+    expect(isEditorScreen(ptt2PartialConfirm)).toBe(false);
+
+    // deleteMyComment confirm must not be conflated with article delete confirm
+    const ptt2DelMyComment = makeScreen({
+      0: '【我的留言】                                           看板《Test》',
+      2: '  樓 層 | 作  者     | 內  容',
+      23: '確定要刪除此留言嗎？[y/N] y',
+    });
+    expect(isDeleteMyCommentConfirmPrompt(ptt2DelMyComment)).toBe(true);
+    expect(isDeleteConfirmPrompt(ptt2DelMyComment)).toBe(false);
+  });
+
+  it('detects PTT article viewer screen, parses page/line info, and excludes it from isBoardListScreen', () => {
+    const viewerBottom = makeScreen({
+      0: '推 alice       : 好文推                                                  12/27 22:35',
+      23: '  瀏覽 第 3/3 頁 (100%)  目前顯示: 第 33~55 行  (y)回應(X%)推文(h)說明(←)離開',
+    });
+    expect(isArticleReaderScreen(viewerBottom)).toBe(true);
+    expect(isBoardListScreen(viewerBottom)).toBe(false);
+    expect(parseArticleViewerPageInfo(viewerBottom)).toEqual({
+      currentPage: 3,
+      totalPages: 3,
+      percent: 100,
+      startLine: 33,
+      endLine: 55,
+    });
+
+    // Straddled pages (第 1~2/3 頁) and 2026 PTT2 footer containing `(%)評分`
+    // even when article body quotes board-list chrome on rows 0..2
+    const viewerQuotingBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      23: '  瀏覽 第 1~2/3 頁 ( 65%)  目前顯示: 第 12~34 行  (y)回應(X)留言(%)評分(←)離開',
+    });
+    expect(isArticleReaderScreen(viewerQuotingBoard)).toBe(true);
+    expect(isBoardListScreen(viewerQuotingBoard)).toBe(false);
+    expect(parseArticleViewerPageInfo(viewerQuotingBoard)).toEqual({
+      currentPage: 2,
+      totalPages: 3,
+      percent: 65,
+      startLine: 12,
+      endLine: 34,
+    });
+
+    // Line-range + (←)離開 compact viewer bar
+    const compactViewer = makeScreen({
+      23: '  目前顯示: 第 01~20 行 (100%)  (←)離開',
+    });
+    expect(isArticleReaderScreen(compactViewer)).toBe(true);
+    expect(parseArticleViewerPageInfo(compactViewer)).toEqual({
+      currentPage: 1,
+      totalPages: 1,
+      percent: 100,
+      startLine: 1,
+      endLine: 20,
+    });
+
+    // Board list whose row 22 article title mentions viewer status bar MUST NOT false-match
+    const trickyBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      22: '   710   12/27 troll        □ 瀏覽 第 3/3 頁 (100%) 目前顯示: 第 33~55 行',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(isArticleReaderScreen(trickyBoard)).toBe(false);
+    expect(parseArticleViewerPageInfo(trickyBoard)).toBeNull();
+    expect(isBoardListScreen(trickyBoard)).toBe(true);
+
+    // Favorites help overlay `[第 1/2 頁]` and Main Menu must NOT trigger article viewer
+    const helpOverlay = makeScreen({
+      0: '【我的最愛】                    操作說明 (Help)',
+      23: ' 操作說明  [第 1/2 頁] (PgUp)上頁 (PgDn)下頁 (Enter)執行 (h)小天使  (q/←)離開',
+    });
+    expect(isArticleReaderScreen(helpOverlay)).toBe(false);
+    expect(parseArticleViewerPageInfo(helpOverlay)).toBeNull();
   });
 });

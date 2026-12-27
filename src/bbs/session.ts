@@ -5,10 +5,12 @@ import type {
   MailDetail,
   MailSummary,
   MyCommentEntry,
+  PushItem,
   PushType,
   VoteDetailItem,
 } from '../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../shared/aid';
+import { parseBbsTailLines } from '../../shared/bbsTailPushes';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../shared/nestComments';
 import {
   base64ToBytes,
@@ -33,6 +35,7 @@ import {
   formatScreenDebugSnippet,
   getBottomPromptText,
   isAddFavoritePrompt,
+  isArticleReaderScreen,
   isBoardListScreen,
   isDeleteConfirmPrompt,
   isDeleteMyCommentConfirmPrompt,
@@ -69,6 +72,7 @@ import {
   isVoteDetailsScreen,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
+  parseArticleViewerPageInfo,
   parseFavoritesScreen,
   parseMyCommentsScreen,
   parseMyCommentsScreenRows,
@@ -76,6 +80,7 @@ import {
   parseVeditStatusPosition,
   parseVoteDetailsScreen,
   stripVeditAnsiEscapes,
+  type ArticleViewerPageInfo,
   type FavoriteScreenEntry,
   type ParsedFavoritesScreen,
   type PttLoginBlockInfo,
@@ -2620,6 +2625,9 @@ export class PttBbsSession {
         // Backspaces + blank Enter cancels `請輸入新次序:` into `輸入範圍有誤! [按任意鍵繼續]`,
         // which the next iteration dismisses cleanly via Space.
         this.sendRaw(`${'\x08'.repeat(12)}\r`);
+      } else if (isDeleteMyCommentConfirmPrompt(lines)) {
+        // pttbbs psb_comment_editor delete uses vans() -> vgets(buf, 3): clear buffer + n\r
+        this.sendRaw('\x08\x08\x08n\r');
       } else if (
         isFavoriteDeleteConfirmPrompt(lines) ||
         isDeleteConfirmPrompt(lines) ||
@@ -2631,12 +2639,12 @@ export class PttBbsSession {
       } else if (isModRemovalFormScreen(lines)) {
         this.sendRaw(KEY_CTRL_C);
       } else if (isNewCommentMultilineSubmitConfirmPrompt(lines)) {
-        // 'q' abandons vtextarea Ctrl-X submit confirmation cleanly
-        this.sendRaw('q');
+        // vtextarea Ctrl-X uses vans() -> vgets(buf, 3): clear any partial input then submit 'q\r'
+        this.sendRaw('\x08\x08\x08q\r');
       } else if (isNewCommentSingleLineSubmitConfirmPrompt(lines)) {
-        this.sendRaw('n\r');
+        this.sendRaw('\x08\x08\x08n\r');
       } else if (isNewCommentDiscardConfirmPrompt(lines)) {
-        this.sendRaw('y\r');
+        this.sendRaw('\x08\x08\x08y\r');
       } else if (
         isNewCommentMultilinePrompt(lines) ||
         isNewCommentSingleLinePrompt(lines) ||
@@ -2646,9 +2654,8 @@ export class PttBbsSession {
         // Ctrl-C aborts Nest comment/rating prompts cleanly without submitting
         this.sendRaw(KEY_CTRL_C);
       } else if (isEditChoicePrompt(lines)) {
-        this.sendRaw('q');
-      } else if (isDeleteMyCommentConfirmPrompt(lines)) {
-        this.sendRaw('n');
+        // edit_post() disambiguation uses vans() -> vgets(buf, 3): clear partial input + 'q\r'
+        this.sendRaw('\x08\x08\x08q\r');
       } else if (isMyCommentsListScreen(lines) || isVoteDetailsScreen(lines)) {
         this.sendRaw('q');
       } else if (isPushConfirmPrompt(lines)) {
@@ -2670,7 +2677,7 @@ export class PttBbsSession {
         } else {
           this.sendRaw('\r');
         }
-      } else if (isPagerScreen(lines)) {
+      } else if (isArticleReaderScreen(lines) || isPagerScreen(lines)) {
         this.sendRaw('q');
       } else if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
         this.sendRaw(' ');
@@ -4343,7 +4350,7 @@ export class PttBbsSession {
         ).catch(() => this.getScreenLines());
 
         if (isEditChoicePrompt(afterE)) {
-          this.sendRaw('1');
+          this.sendRaw('1\r');
           afterE = await this.waitForLines(
             (l) =>
               isEditorScreen(l) ||
@@ -4382,7 +4389,7 @@ export class PttBbsSession {
             1_200,
           ).catch(() => this.getScreenLines());
           if (isEditChoicePrompt(settled)) {
-            this.sendRaw('1');
+            this.sendRaw('1\r');
             settled = await this.waitForLines(
               (l) =>
                 isEditorScreen(l) ||
@@ -4883,8 +4890,8 @@ export class PttBbsSession {
                 }
 
                 const beforeCommit = this.screen.getPlainText();
-                // pttbbs vtextarea Ctrl-X uses vans(): single-char 'y' with NO '\r'
-                this.sendRaw('y');
+                // pttbbs vtextarea Ctrl-X uses vans(), which calls vgets(buf, 3) and requires '\r'
+                this.sendRaw('y\r');
                 const afterCommit = await this.waitForLines(
                   (l) =>
                     isBoardListScreen(l) ||
@@ -5346,7 +5353,7 @@ export class PttBbsSession {
     }
 
     if (isEditChoicePrompt(afterE)) {
-      this.sendRaw('2');
+      this.sendRaw('2\r');
       afterE = await this.waitForLines(
         (l) =>
           isMyCommentsListScreen(l) ||
@@ -5600,7 +5607,7 @@ export class PttBbsSession {
               this.sendRaw(' ');
               throw new Error(confirmRestriction);
             }
-            this.sendRaw('y');
+            this.sendRaw('y\r');
           }
         } else {
           // Started directly in vtextarea multiline mode: clear existing rows with bounded ^Y loop
@@ -5630,7 +5637,7 @@ export class PttBbsSession {
             this.sendRaw(' ');
             throw new Error(confirmRestriction);
           }
-          this.sendRaw('y');
+          this.sendRaw('y\r');
         }
 
         const afterSubmit = await this.waitForLines(
@@ -5710,8 +5717,8 @@ export class PttBbsSession {
           throw new Error(openRestriction);
         }
 
-        // pttbbs psb_comment_editor delete uses vans("確定要刪除此留言嗎？[y/N] "): single-char 'y'
-        this.sendRaw('y');
+        // pttbbs psb_comment_editor delete uses vans("確定要刪除此留言嗎？[y/N] "), which calls vgets(buf, 3) and requires '\r'
+        this.sendRaw('y\r');
         const afterDelete = await this.waitForLines(
           (l) => {
             const row23 = l[23] ?? '';
@@ -6136,6 +6143,210 @@ export class PttBbsSession {
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('mail_delete', 'error', classifyBbsError(err));
         throw err;
+      }
+    });
+  }
+
+  /**
+   * Deduplicates overlapping rows between `prevPage` (earlier lines captured via `'b'`)
+   * and `bottomPage` (final page captured via `'G'`) using `more.c` `startLine`/`endLine`
+   * when available, falling back to exact suffix/prefix line overlap.
+   */
+  private mergeTailViewerPages(
+    prevPage: string[],
+    bottomPage: string[],
+    prevInfo: ArticleViewerPageInfo | null,
+    bottomInfo: ArticleViewerPageInfo | null,
+  ): string[] {
+    if (
+      prevInfo?.startLine !== undefined &&
+      bottomInfo?.startLine !== undefined &&
+      prevInfo.startLine > 0 &&
+      bottomInfo.startLine > 0
+    ) {
+      const uniqueCount = bottomInfo.startLine - prevInfo.startLine;
+      if (uniqueCount <= 0) {
+        return [...bottomPage];
+      }
+      if (uniqueCount >= prevPage.length) {
+        return [...prevPage, ...bottomPage];
+      }
+      return [...prevPage.slice(0, uniqueCount), ...bottomPage];
+    }
+
+    const maxOverlap = Math.min(prevPage.length, bottomPage.length);
+    for (let k = maxOverlap; k > 0; k--) {
+      let matches = true;
+      for (let i = 0; i < k; i++) {
+        if (prevPage[prevPage.length - k + i].trimEnd() !== bottomPage[i].trimEnd()) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        return [...prevPage.slice(0, prevPage.length - k), ...bottomPage];
+      }
+    }
+
+    return [...prevPage, ...bottomPage];
+  }
+
+  /**
+   * Ultra-lightweight BBS tail push sync: opens an article directly at its bottom via
+   * `G` (and at most 1 `'b'` PageUp when multi-page) to capture the last 1–2 BBS pages
+   * without paging the full thread, bypassing `www.ptt.cc`'s static HTML cache window.
+   */
+  async fetchArticleTailPushes(
+    board: string,
+    aid: string,
+    authorId?: string,
+  ): Promise<{ pushes: PushItem[]; rawLines: string[] }> {
+    const cleanBoard = board.trim();
+    const cleanAid = aid.trim();
+    if (!cleanBoard || !cleanAid) {
+      throw new Error('缺少看板或文章代碼，無法同步推文');
+    }
+
+    return this.runQueuedOp(`正在從 BBS 同步 ${cleanBoard} 板最新推文...`, async () => {
+      let inArticleViewer = false;
+      let caughtError = false;
+      try {
+        await this.enterBoard(cleanBoard);
+        await this.jumpToAid(cleanBoard, cleanAid);
+
+        const beforeOpen = this.screen.getPlainText();
+        const beforeOpenRev = this.screenRevision;
+        this.sendRaw('\r');
+        const openedLines = await this.waitForLines(
+          (l) => {
+            if (isArticleReaderScreen(l)) return true;
+            if (detectBbsRestriction(l)) return true;
+            const bottom = getBottomPromptText(l);
+            if (
+              bottom.includes('文章已被刪除') ||
+              bottom.includes('文章已不存在') ||
+              bottom.includes('本文已被刪除') ||
+              bottom.includes('無法讀取') ||
+              bottom.includes('沒有權限')
+            ) {
+              return true;
+            }
+            if (
+              (this.screenRevision !== beforeOpenRev || this.screen.getPlainText() !== beforeOpen) &&
+              !isBoardListScreen(l) &&
+              bottom.includes('任意鍵')
+            ) {
+              return true;
+            }
+            return false;
+          },
+          5_000,
+          '開啟文章',
+        );
+
+        const openRestriction = detectBbsRestriction(openedLines);
+        if (openRestriction) {
+          this.sendRaw(' ');
+          throw new Error(
+            openRestriction === 'RATE_LIMIT' ? '操作過於頻繁，請稍後再試' : openRestriction,
+          );
+        }
+        if (!isArticleReaderScreen(openedLines)) {
+          const bottom = getBottomPromptText(openedLines);
+          this.sendRaw(' ');
+          if (bottom.includes('刪除') || bottom.includes('不存在')) {
+            throw new Error('文章已不存在或已被刪除');
+          }
+          throw new Error(`無法開啟文章（${formatScreenDebugSnippet(openedLines)}）`);
+        }
+
+        inArticleViewer = true;
+        const openedInfo = parseArticleViewerPageInfo(openedLines);
+
+        // Jump straight to 100% bottom when article has more below the initial viewport
+        if (!openedInfo || openedInfo.percent < 100) {
+          const beforeJump = this.screen.getPlainText();
+          const beforeJumpRev = this.screenRevision;
+          this.sendRaw('G');
+          await this.waitForLines(
+            (l) => {
+              if (!isArticleReaderScreen(l)) return false;
+              const info = parseArticleViewerPageInfo(l);
+              return info !== null && info.percent === 100;
+            },
+            2_500,
+            '跳至文章底部',
+          ).catch(() => this.waitForScreenUpdate(beforeJump, 500, beforeJumpRev));
+          await this.delay(40);
+        }
+
+        const bottomScreen = this.getScreenLines();
+        const bottomPage = bottomScreen.slice(0, 23);
+        const bottomInfo = parseArticleViewerPageInfo(bottomScreen);
+
+        let rawLines = bottomPage;
+        const hasPrevPage =
+          bottomInfo !== null &&
+          (bottomInfo.currentPage > 1 ||
+            (bottomInfo.startLine !== undefined && bottomInfo.startLine > 1));
+
+        if (hasPrevPage && bottomInfo) {
+          const beforePrev = this.screen.getPlainText();
+          const beforePrevRev = this.screenRevision;
+          this.sendRaw('b');
+          await this.waitForLines(
+            (l) => {
+              if (!isArticleReaderScreen(l)) return false;
+              const info = parseArticleViewerPageInfo(l);
+              if (!info) return false;
+              if (
+                bottomInfo.startLine !== undefined &&
+                info.startLine !== undefined &&
+                info.startLine < bottomInfo.startLine
+              ) {
+                return true;
+              }
+              if (info.currentPage < bottomInfo.currentPage) {
+                return true;
+              }
+              if (info.percent < bottomInfo.percent) {
+                return true;
+              }
+              return false;
+            },
+            2_000,
+          ).catch(() => this.waitForScreenUpdate(beforePrev, 400, beforePrevRev));
+          await this.delay(35);
+
+          const prevScreen = this.getScreenLines();
+          const prevInfo = parseArticleViewerPageInfo(prevScreen);
+          const prevPage = prevScreen.slice(0, 23);
+          rawLines = this.mergeTailViewerPages(prevPage, bottomPage, prevInfo, bottomInfo);
+        }
+
+        const pushes = parseBbsTailLines(rawLines, authorId);
+        return { pushes, rawLines };
+      } catch (err) {
+        caughtError = true;
+        throw err;
+      } finally {
+        if (
+          (inArticleViewer || isArticleReaderScreen(this.getScreenLines())) &&
+          this.isTransportOpen()
+        ) {
+          const beforeLeave = this.screen.getPlainText();
+          this.sendRaw(KEY_LEFT);
+          await this.waitForLines(
+            (l) => isBoardListScreen(l) || isMainMenuScreen(l),
+            1_500,
+          ).catch(() => this.waitForScreenUpdate(beforeLeave, 350));
+        }
+        if (
+          caughtError ||
+          (!isBoardListScreen(this.getScreenLines()) && !isMainMenuScreen(this.getScreenLines()))
+        ) {
+          await this.ensureMainMenu().catch(() => {});
+        }
       }
     });
   }
