@@ -294,18 +294,21 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
     document.body.innerHTML = '';
   });
 
-  it('renders NO quick-push-shorten-pill on normal push typing or short URLs', () => {
+  it('renders NO quick-push-shorten-pill on normal push typing or short URLs and keeps idle collapsed bar clutter-free', () => {
     const view = renderArticle(createLegacyArticle());
     try {
       const input = getLegacyPushInput(view.container);
       expect(view.container.querySelector('[data-testid="quick-push-shorten-pill"]')).toBeNull();
-      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
 
       act(() => {
         setNativeControlValue(input, '這是一則普通推文 https://iili.io/abc1234.jpg');
       });
 
       expect(view.container.querySelector('[data-testid="quick-push-shorten-pill"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).not.toBeNull();
     } finally {
       view.unmount();
     }
@@ -388,18 +391,28 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
     }
   });
 
-  it('uploads selected image via quick-push-image-input, inserts 28-char URL cleanly, refocuses input, and shows feedback', async () => {
+  it('uploads selected image via quick-push-image-input after expanding composer, inserts 28-char URL cleanly, refocuses input, and shows feedback', async () => {
     const view = renderArticle(createLegacyArticle());
     try {
       const input = getLegacyPushInput(view.container);
       const fileInput = view.container.querySelector<HTMLInputElement>(
         '[data-testid="quick-push-image-input"]',
       );
+      expect(fileInput).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
+
+      act(() => {
+        input.focus();
+      });
       const uploadBtn = view.container.querySelector<HTMLButtonElement>(
         '[data-testid="quick-push-upload-btn"]',
       );
-      expect(fileInput).not.toBeNull();
+      const shortenBtn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="quick-push-shorten-btn"]',
+      );
       expect(uploadBtn).not.toBeNull();
+      expect(shortenBtn).not.toBeNull();
       expect(uploadBtn?.getAttribute('aria-label')).toBe('上傳圖片');
 
       act(() => {
@@ -535,12 +548,16 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
       const textarea = getLegacyPushInput(view.container);
       expect(form?.getAttribute('data-expanded')).toBe('false');
       expect(view.container.querySelector('[data-testid="quick-push-counter"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
 
-      // Focusing expands to full-width 2-row composer
+      // Focusing expands to full-width 2-row composer and reveals media tools
       act(() => {
         textarea.focus();
       });
       expect(form?.getAttribute('data-expanded')).toBe('true');
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).not.toBeNull();
       expect(textarea.parentElement?.className).toContain('w-full');
       expect(view.container.querySelector('[data-testid="quick-push-counter"]')?.textContent).toBe(
         '0/34B',
@@ -579,6 +596,8 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
         textarea.blur();
       });
       expect(form?.getAttribute('data-expanded')).toBe('false');
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
     } finally {
       view.unmount();
     }
@@ -728,7 +747,8 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
     const view = renderArticle(createLegacyArticle());
     try {
       const textarea = getLegacyPushInput(view.container);
-      // Collapsed idle bar hides quick-push-shorten-btn to keep 1-row bar compact
+      // Collapsed idle bar hides both quick-push-upload-btn and quick-push-shorten-btn to keep 1-row bar clutter-free
+      expect(view.container.querySelector('[data-testid="quick-push-upload-btn"]')).toBeNull();
       expect(view.container.querySelector('[data-testid="quick-push-shorten-btn"]')).toBeNull();
 
       // Focusing expands the 2-row toolbar and reveals quick-push-shorten-btn right next to quick-push-upload-btn

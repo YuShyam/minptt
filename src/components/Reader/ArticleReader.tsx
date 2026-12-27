@@ -1868,7 +1868,7 @@ const QuickPushBar = React.memo(
                   : 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5'
               }
             >
-              {/* Toolbar Left: [推|噓|→] (legacy) + Upload Image */}
+              {/* Toolbar Left: [推|噓|→] (legacy) + expanded media tools (Upload Image & Shorten URL) */}
               <div
                 className={
                   expanded
@@ -1905,58 +1905,60 @@ const QuickPushBar = React.memo(
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  data-testid="quick-push-upload-btn"
-                  aria-label="上傳圖片"
-                  title="上傳圖片"
-                  disabled={pushing || uploadingImage || demoMode}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (pushInputRef.current) {
-                      captureSelection(pushInputRef.current);
-                    }
-                    imageInputRef.current?.click();
-                  }}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
-                >
-                  {uploadingImage ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
-                  ) : (
-                    <ImagePlus className="h-4 w-4" />
-                  )}
-                </button>
-
                 {expanded && (
-                  <button
-                    type="button"
-                    data-testid="quick-push-shorten-btn"
-                    aria-label="縮網址"
-                    title="縮短輸入框中的長網址"
-                    disabled={pushing || shorteningUrls || demoMode}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void handleShortenPushUrls()}
-                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border bg-[var(--bg-app)] transition active:scale-95 disabled:opacity-45 ${
-                      shortenableUrls.length > 0
-                        ? 'border-emerald-500/50 text-emerald-400 hover:border-emerald-400'
-                        : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {shorteningUrls ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
-                    ) : (
-                      <Link2 className="h-4 w-4" />
-                    )}
-                    {!shorteningUrls && shortenableUrls.length > 0 && (
-                      <span
-                        data-testid="quick-push-shorten-badge"
-                        aria-hidden="true"
-                        className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-emerald-500 px-1 font-mono-num text-[0.625rem] font-bold leading-none text-slate-950"
-                      >
-                        {shortenableUrls.length}
-                      </span>
-                    )}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      data-testid="quick-push-upload-btn"
+                      aria-label="上傳圖片"
+                      title="上傳圖片"
+                      disabled={pushing || uploadingImage || demoMode}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (pushInputRef.current) {
+                          captureSelection(pushInputRef.current);
+                        }
+                        imageInputRef.current?.click();
+                      }}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                    >
+                      {uploadingImage ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                      ) : (
+                        <ImagePlus className="h-4 w-4" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="quick-push-shorten-btn"
+                      aria-label="縮網址"
+                      title="縮短輸入框中的長網址"
+                      disabled={pushing || shorteningUrls || demoMode}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleShortenPushUrls()}
+                      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border bg-[var(--bg-app)] transition active:scale-95 disabled:opacity-45 ${
+                        shortenableUrls.length > 0
+                          ? 'border-emerald-500/50 text-emerald-400 hover:border-emerald-400'
+                          : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {shorteningUrls ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+                      ) : (
+                        <Link2 className="h-4 w-4" />
+                      )}
+                      {!shorteningUrls && shortenableUrls.length > 0 && (
+                        <span
+                          data-testid="quick-push-shorten-badge"
+                          aria-hidden="true"
+                          className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-emerald-500 px-1 font-mono-num text-[0.625rem] font-bold leading-none text-slate-950"
+                        >
+                          {shortenableUrls.length}
+                        </span>
+                      )}
+                    </button>
+                  </>
                 )}
               </div>
 
