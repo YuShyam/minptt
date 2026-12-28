@@ -361,6 +361,7 @@ const ArticleRow = React.memo(function ArticleRow({
       type="button"
       disabled={art.isDeleted}
       data-density={listDensity}
+      data-read={read ? 'true' : 'false'}
       {...pressHandlers}
       style={{
         ...(disableContentVisibility
@@ -417,7 +418,7 @@ const ArticleRow = React.memo(function ArticleRow({
               : 'text-[length:calc(0.90625rem*var(--list-font-scale,1))]'
           } ${
             read && !selected
-              ? 'font-normal text-[var(--text-secondary)]'
+              ? 'font-normal text-[var(--text-read)]'
               : 'font-medium text-[var(--text-primary)]'
           }`}
         >
@@ -686,6 +687,7 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
 const PinnedArticleRow = React.memo(function PinnedArticleRow({
   article: art,
   selected,
+  read,
   listDensity,
   fontSize,
   onSelect,
@@ -694,6 +696,7 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
 }: {
   article: ArticleSummary;
   selected: boolean;
+  read: boolean;
   listDensity: ListDensity;
   fontSize: FontSizeScale;
   onSelect: (article: ArticleSummary) => void;
@@ -709,6 +712,7 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
       type="button"
       disabled={art.isDeleted}
       data-density={listDensity}
+      data-read={read ? 'true' : 'false'}
       {...pressHandlers}
       style={{
         WebkitTouchCallout: 'none',
@@ -726,7 +730,13 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
       >
         置底
       </span>
-      <span className={`truncate font-medium text-[var(--text-primary)] ${fontScale.pinnedTitle}`}>
+      <span
+        className={`truncate ${
+          read && !selected
+            ? 'font-normal text-[var(--text-read)]'
+            : 'font-medium text-[var(--text-primary)]'
+        } ${fontScale.pinnedTitle}`}
+      >
         {art.title}
       </span>
       <span className={`ml-auto shrink-0 text-[var(--text-muted)] ${fontScale.pinnedMeta}`}>
@@ -2724,6 +2734,7 @@ export function ArticleList({
                     key={`${art.board}:${art.id}`}
                     article={art}
                     selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    read={isRead(art.board, art.id)}
                     listDensity={settings.listDensity}
                     fontSize={settings.fontSize}
                     onSelect={handleSelectRow}
@@ -2918,6 +2929,7 @@ export function ArticleList({
                     key={`${art.board}:${art.id}`}
                     article={art}
                     selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    read={isRead(art.board, art.id)}
                     listDensity={settings.listDensity}
                     fontSize={settings.fontSize}
                     onSelect={handleSelectRow}

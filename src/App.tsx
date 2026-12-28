@@ -48,7 +48,13 @@ import {
   findMatchingRealPushIndex,
   mergeBbsTailPushes,
 } from '../shared/bbsTailPushes';
-import { AppStoreProvider, useAppStore } from './store/useAppStore';
+import {
+  AppStoreProvider,
+  readLastVisitedBoard,
+  useAppStore,
+  writeLastVisitedBoard,
+  type StartupPage,
+} from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
@@ -1020,6 +1026,92 @@ export function parseHashRoute(
   };
 }
 
+export function hasExplicitHashRoute(hashInput?: string): boolean {
+  const rawHash =
+    hashInput !== undefined
+      ? hashInput
+      : typeof window !== 'undefined'
+        ? window.location.hash
+        : '';
+  return rawHash.replace(/^#\/?/, '').trim().length > 0;
+}
+
+export interface InitialLaunchState {
+  board: string;
+  activeSection: NavSection;
+  boardDrillOpen: boolean;
+  boardTab: BoardTab;
+  skipInitialBoardFetch: boolean;
+  hasExplicitHash: boolean;
+}
+
+export function resolveInitialLaunch(params: {
+  initialRoute: { board: string; article: SelectedArticleRef | null };
+  hasExplicitHash: boolean;
+  startupPage: StartupPage;
+  lastVisitedBoard: string | null;
+  favorites: readonly string[];
+  isXlViewport: boolean;
+}): InitialLaunchState {
+  const { initialRoute, hasExplicitHash, startupPage, lastVisitedBoard, favorites, isXlViewport } =
+    params;
+  if (hasExplicitHash || startupPage === 'hot') {
+    const isHot = initialRoute.board === HOT_ARTICLES_BOARD;
+    return {
+      board: initialRoute.board,
+      activeSection: isHot ? 'hot' : 'boards',
+      boardDrillOpen: !isHot,
+      boardTab: 'favorites',
+      skipInitialBoardFetch: false,
+      hasExplicitHash,
+    };
+  }
+
+  const cleanLast =
+    lastVisitedBoard &&
+    lastVisitedBoard !== HOT_ARTICLES_BOARD &&
+    isValidBoardName(lastVisitedBoard)
+      ? lastVisitedBoard
+      : null;
+  const firstFav = favorites.find((b) => b !== HOT_ARTICLES_BOARD && isValidBoardName(b)) ?? null;
+
+  if (startupPage === 'last_board' && cleanLast) {
+    return {
+      board: cleanLast,
+      activeSection: 'boards',
+      boardDrillOpen: true,
+      boardTab: 'favorites',
+      skipInitialBoardFetch: false,
+      hasExplicitHash: false,
+    };
+  }
+
+  const boardTab: BoardTab = startupPage === 'hot_boards' ? 'hot' : 'favorites';
+  if (isXlViewport) {
+    const xlBoard =
+      boardTab === 'hot'
+        ? cleanLast || HOT_ARTICLES_BOARD
+        : cleanLast || firstFav || HOT_ARTICLES_BOARD;
+    return {
+      board: xlBoard,
+      activeSection: 'boards',
+      boardDrillOpen: xlBoard !== HOT_ARTICLES_BOARD,
+      boardTab,
+      skipInitialBoardFetch: false,
+      hasExplicitHash: false,
+    };
+  }
+
+  return {
+    board: HOT_ARTICLES_BOARD,
+    activeSection: 'boards',
+    boardDrillOpen: false,
+    boardTab,
+    skipInitialBoardFetch: true,
+    hasExplicitHash: false,
+  };
+}
+
 function MinPttAppShell() {
   const initialRoute = useMemo(() => parseHashRoute(), []);
   const {
@@ -1034,6 +1126,24 @@ function MinPttAppShell() {
     clearPttFavorites,
     setFavoriteSyncDelegate,
   } = useAppStore();
+  const initialLaunch = useMemo(
+    () =>
+      resolveInitialLaunch({
+        initialRoute,
+        hasExplicitHash: hasExplicitHashRoute(),
+        startupPage: settings.startupPage,
+        lastVisitedBoard: readLastVisitedBoard(),
+        favorites,
+        isXlViewport:
+          typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia('(min-width: 1280px)').matches
+            : false,
+      }),
+    // Evaluate startup destination once on initial mount so changing settings doesn't jump away.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const deferInitialHotFetchRef = useRef<boolean>(initialLaunch.skipInitialBoardFetch);
   const bbs = useBbsSession();
   const appUpdate = useAppUpdate();
   const demoMode = isDemoMode();
@@ -1061,18 +1171,18 @@ function MinPttAppShell() {
   const [loadingHot, setLoadingHot] = useState(false);
   const [hotError, setHotError] = useState<string | null>(null);
   const [syncingFavorites, setSyncingFavorites] = useState(false);
-  const [boardTab, setBoardTab] = useState<BoardTab>('favorites');
+  const [boardTab, setBoardTab] = useState<BoardTab>(initialLaunch.boardTab);
 
   // Active board & articles (SWR instant hydrate when launching into Hot Articles)
   const initialStaleHot = useMemo(
     () =>
-      initialRoute.board === HOT_ARTICLES_BOARD
+      !initialLaunch.skipInitialBoardFetch && initialLaunch.board === HOT_ARTICLES_BOARD
         ? getStaleHotArticles('all', settings.over18Confirmed)
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  const [selectedBoard, setSelectedBoard] = useState<string>(initialRoute.board);
+  const [selectedBoard, setSelectedBoard] = useState<string>(initialLaunch.board);
   const [hotMode, setHotMode] = useState<HotArticlesMode>(() =>
     favorites.length > 0 ? 'favorites' : 'all',
   );
@@ -1114,15 +1224,11 @@ function MinPttAppShell() {
   const [liveModeActive, setLiveModeActive] = useState(false);
 
   // Unified responsive 4-tab navigation & overlays
-  const [activeSection, setActiveSection] = useState<NavSection>(() =>
-    initialRoute.board === HOT_ARTICLES_BOARD ? 'hot' : 'boards',
-  );
+  const [activeSection, setActiveSection] = useState<NavSection>(initialLaunch.activeSection);
   const [mobileView, setMobileView] = useState<MobileView>(() =>
     initialRoute.article ? 'reader' : 'list',
   );
-  const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(
-    () => initialRoute.board !== HOT_ARTICLES_BOARD,
-  );
+  const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(initialLaunch.boardDrillOpen);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
@@ -1460,8 +1566,21 @@ function MinPttAppShell() {
     [rememberArticleMeta],
   );
 
-  // Sync URL hash
+  // Sync URL hash (keep hash clean while launching straight into Boards without forcing #/_hot)
   useEffect(() => {
+    if (selectedBoard !== HOT_ARTICLES_BOARD) {
+      writeLastVisitedBoard(selectedBoard);
+    }
+    if (
+      deferInitialHotFetchRef.current &&
+      selectedBoard === HOT_ARTICLES_BOARD &&
+      activeSection === 'boards' &&
+      !boardDrillOpen &&
+      !selectedArticle &&
+      !isXlViewport
+    ) {
+      return;
+    }
     let nextHash: string;
     if (selectedBoard === HOT_ARTICLES_BOARD) {
       nextHash = selectedArticle
@@ -1475,7 +1594,7 @@ function MinPttAppShell() {
     if (window.location.hash !== nextHash) {
       window.history.replaceState(null, '', nextHash);
     }
-  }, [selectedBoard, selectedArticle]);
+  }, [selectedBoard, selectedArticle, activeSection, boardDrillOpen, isXlViewport]);
 
   const hotBoardsReqSeqRef = useRef(0);
   const hotBoardsAbortRef = useRef<AbortController | null>(null);
@@ -1630,8 +1749,10 @@ function MinPttAppShell() {
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHashRoute();
+      const explicit = hasExplicitHashRoute();
       const boardChanged = next.board.toLowerCase() !== selectedBoardRef.current.toLowerCase();
       if (boardChanged) {
+        deferInitialHotFetchRef.current = false;
         resetBoardFeedState(next.board);
         setSelectedBoard(next.board);
         setActiveQuery('');
@@ -1642,6 +1763,12 @@ function MinPttAppShell() {
           setActiveSection('boards');
           setBoardDrillOpen(true);
         }
+      } else if (explicit && next.board === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current) {
+        deferInitialHotFetchRef.current = false;
+        resetBoardFeedState(HOT_ARTICLES_BOARD);
+        setActiveSection('hot');
+        setBoardDrillOpen(false);
+        void loadBoard(HOT_ARTICLES_BOARD, { query: '', refresh: false });
       }
       const curArt = selectedArticleRef.current;
       const artChanged =
@@ -1827,6 +1954,10 @@ function MinPttAppShell() {
       skipNextBoardEffectRef.current = false;
       return;
     }
+    if (deferInitialHotFetchRef.current && selectedBoard === HOT_ARTICLES_BOARD && !activeQuery) {
+      return;
+    }
+    deferInitialHotFetchRef.current = false;
     const refresh = pendingOver18BoardRefreshRef.current;
     pendingOver18BoardRefreshRef.current = false;
     const controller = new AbortController();
@@ -1839,6 +1970,25 @@ function MinPttAppShell() {
       controller.abort();
     };
   }, [selectedBoard, activeQuery, loadBoard]);
+
+  // If the user started on Boards in a narrow viewport (deferring Hot Articles) and later resizes
+  // into xl+ where ArticleList is persistently visible, populate the middle pane immediately.
+  useEffect(() => {
+    if (!isXlViewport || !deferInitialHotFetchRef.current) return;
+    deferInitialHotFetchRef.current = false;
+    const fallbackBoard =
+      readLastVisitedBoard() ||
+      (boardTab === 'favorites' ? favoritesRef.current[0] : null) ||
+      HOT_ARTICLES_BOARD;
+    if (fallbackBoard !== HOT_ARTICLES_BOARD && fallbackBoard !== selectedBoardRef.current) {
+      resetBoardFeedState(fallbackBoard);
+      setSelectedBoard(fallbackBoard);
+      setBoardDrillOpen(true);
+    } else {
+      resetBoardFeedState(HOT_ARTICLES_BOARD);
+      void loadBoard(HOT_ARTICLES_BOARD, { query: activeQueryRef.current, refresh: false });
+    }
+  }, [isXlViewport, boardTab, loadBoard, resetBoardFeedState]);
 
   // Fall back to 全站 cleanly if the user's favorites list becomes empty
   useEffect(() => {
@@ -2488,6 +2638,7 @@ function MinPttAppShell() {
 
   const handleSelectBoard = useCallback(
     (board: string) => {
+      deferInitialHotFetchRef.current = false;
       if (board.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
         resetBoardFeedState(board);
       }
@@ -3474,10 +3625,16 @@ function MinPttAppShell() {
     if (dispatchBackButton()) {
       return;
     }
+    const isBoardsRoot = settings.startupPage !== 'hot';
     if (activeSection === 'mail' || activeSection === 'settings') {
       if (selectedBoard === HOT_ARTICLES_BOARD) {
-        setActiveSection('hot');
-        setBoardDrillOpen(false);
+        if (isBoardsRoot && deferInitialHotFetchRef.current) {
+          setActiveSection('boards');
+          setBoardDrillOpen(false);
+        } else {
+          setActiveSection('hot');
+          setBoardDrillOpen(false);
+        }
       } else {
         setActiveSection('boards');
         setBoardDrillOpen(true);
@@ -3504,6 +3661,10 @@ function MinPttAppShell() {
         } else {
           setBoardDrillOpen(false);
         }
+      } else if (isBoardsRoot) {
+        boardsContainerRef.current
+          ?.querySelector('.overflow-y-auto')
+          ?.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
         handleSelectBoard(HOT_ARTICLES_BOARD);
       } else {
@@ -3655,10 +3816,17 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
+    const needsDeferredLoad =
+      selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current;
+    if (needsDeferredLoad) {
+      deferInitialHotFetchRef.current = false;
+      resetBoardFeedState(HOT_ARTICLES_BOARD);
+      void loadBoard(HOT_ARTICLES_BOARD, { query: activeQueryRef.current, refresh: false });
+    }
     if (activeSection === 'hot' && selectedBoard === HOT_ARTICLES_BOARD) {
       if (!isDesktopViewportRef.current && mobileViewRef.current === 'reader') {
         setMobileView('list');
-      } else {
+      } else if (!needsDeferredLoad) {
         setListScrollTopTick((n) => n + 1);
       }
     } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
@@ -3668,9 +3836,14 @@ function MinPttAppShell() {
       setBoardDrillOpen(false);
       setMobileView('list');
     }
-  }, [activeSection, selectedBoard, handleSelectBoard]);
+  }, [activeSection, selectedBoard, handleSelectBoard, resetBoardFeedState, loadBoard]);
 
   const handleBrandClick = useCallback(() => {
+    if (selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current) {
+      deferInitialHotFetchRef.current = false;
+      resetBoardFeedState(HOT_ARTICLES_BOARD);
+      void loadBoard(HOT_ARTICLES_BOARD, { query: activeQueryRef.current, refresh: false });
+    }
     if (selectedBoard !== HOT_ARTICLES_BOARD) {
       handleSelectBoard(HOT_ARTICLES_BOARD);
     } else {
@@ -3679,7 +3852,7 @@ function MinPttAppShell() {
       setMobileView('list');
       setListScrollTopTick((n) => n + 1);
     }
-  }, [selectedBoard, handleSelectBoard]);
+  }, [selectedBoard, handleSelectBoard, resetBoardFeedState, loadBoard]);
 
   const hasSettingsUpdateBadge =
     !demoMode && appUpdate.enabled && Boolean(appUpdate.hasUpdate ?? appUpdate.update);

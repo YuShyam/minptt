@@ -10,16 +10,20 @@ import React, {
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import {
   flattenFavoriteBoards,
+  HOT_ARTICLES_BOARD,
   type FavoriteBoardItem,
   type FavoriteTreeNode,
 } from '../../shared/types';
+import { isValidBoardName } from '../../shared/aid';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
 export type PushColorStyle = 'modern' | 'classic';
+export type ReadTitleStyle = 'distinct' | 'subtle';
 export type ListDensity = 'comfortable' | 'compact' | 'ultra';
 export type HotFeedLayout = 'mixed' | 'by-board';
 export type HotGroupSort = 'hot' | 'favorites' | 'popularity';
+export type StartupPage = 'hot' | 'favorites' | 'hot_boards' | 'last_board';
 
 export const FONT_SCALE_MIN = 75;
 export const FONT_SCALE_MAX = 150;
@@ -104,6 +108,7 @@ export interface AppSettings {
   fontScale: number;
   articleFontScale: number | null;
   pushColorStyle: PushColorStyle;
+  readTitleStyle: ReadTitleStyle;
   listDensity: ListDensity;
   hideHotThumbnailsInUltra: boolean;
   autoLoadImages: boolean;
@@ -114,6 +119,7 @@ export interface AppSettings {
   appendPostSignature: boolean;
   hotFeedLayout: HotFeedLayout;
   hotGroupSort: HotGroupSort;
+  startupPage: StartupPage;
 }
 
 interface PersistedState {
@@ -543,6 +549,47 @@ function applyBoardMove(list: readonly string[], board: string, toIndex: number)
 }
 
 const STORAGE_KEY = 'minptt_state_v1';
+const LAST_VISITED_BOARD_STORAGE_KEY = 'minptt_last_board_v1';
+
+export function readLastVisitedBoard(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_VISITED_BOARD_STORAGE_KEY)?.trim() ?? '';
+    if (
+      !raw ||
+      raw === '.' ||
+      raw === '..' ||
+      raw === '_hot' ||
+      raw === HOT_ARTICLES_BOARD ||
+      !isValidBoardName(raw)
+    ) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastVisitedBoard(board: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = board?.trim() ?? '';
+    if (
+      !clean ||
+      clean === '.' ||
+      clean === '..' ||
+      clean === '_hot' ||
+      clean === HOT_ARTICLES_BOARD ||
+      !isValidBoardName(clean)
+    ) {
+      return;
+    }
+    window.localStorage.setItem(LAST_VISITED_BOARD_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
 
 export const DEFAULT_FAVORITES = [
   'Gossiping',
@@ -575,6 +622,7 @@ const DEFAULT_STATE: PersistedState = {
     fontScale: DEFAULT_FONT_SCALE,
     articleFontScale: null,
     pushColorStyle: 'modern',
+    readTitleStyle: 'distinct',
     listDensity: 'comfortable',
     hideHotThumbnailsInUltra: true,
     autoLoadImages: true,
@@ -585,6 +633,7 @@ const DEFAULT_STATE: PersistedState = {
     appendPostSignature: true,
     hotFeedLayout: 'by-board',
     hotGroupSort: 'hot',
+    startupPage: 'hot',
   },
 };
 
@@ -611,9 +660,11 @@ function makeArticleKey(board: string, id: string): string {
 const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
 const VALID_FONT_SIZES = new Set<FontSizeScale>(['sm', 'md', 'lg', 'xl']);
 const VALID_PUSH_COLOR_STYLES = new Set<PushColorStyle>(['modern', 'classic']);
+const VALID_READ_TITLE_STYLES = new Set<ReadTitleStyle>(['distinct', 'subtle']);
 const VALID_LIST_DENSITIES = new Set<ListDensity>(['comfortable', 'compact', 'ultra']);
 const VALID_HOT_FEED_LAYOUTS = new Set<HotFeedLayout>(['mixed', 'by-board']);
 const VALID_HOT_GROUP_SORTS = new Set<HotGroupSort>(['hot', 'favorites', 'popularity']);
+const VALID_STARTUP_PAGES = new Set<StartupPage>(['hot', 'favorites', 'hot_boards', 'last_board']);
 
 function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
   if (!Array.isArray(raw)) return [];
@@ -820,6 +871,9 @@ function loadState(): PersistedState {
         fontScale: resolvedFontScale,
         articleFontScale: resolvedArticleFontScale,
         pushColorStyle: resolvedPushColorStyle,
+        readTitleStyle: VALID_READ_TITLE_STYLES.has(rawSettings.readTitleStyle as ReadTitleStyle)
+          ? (rawSettings.readTitleStyle as ReadTitleStyle)
+          : DEFAULT_STATE.settings.readTitleStyle,
         listDensity: resolvedListDensity,
         hideHotThumbnailsInUltra: resolvedHideHotThumbnailsInUltra,
         autoLoadImages:
@@ -849,6 +903,9 @@ function loadState(): PersistedState {
         hotGroupSort: VALID_HOT_GROUP_SORTS.has(rawSettings.hotGroupSort as HotGroupSort)
           ? (rawSettings.hotGroupSort as HotGroupSort)
           : DEFAULT_STATE.settings.hotGroupSort,
+        startupPage: VALID_STARTUP_PAGES.has(rawSettings.startupPage as StartupPage)
+          ? (rawSettings.startupPage as StartupPage)
+          : DEFAULT_STATE.settings.startupPage,
       },
     };
   } catch {
@@ -1237,6 +1294,10 @@ export function AppStoreProvider({
       }
     }
   }, [state.settings.theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-read-style', state.settings.readTitleStyle);
+  }, [state.settings.readTitleStyle]);
 
   useEffect(() => {
     const rootStyle = document.documentElement.style;
@@ -2116,6 +2177,16 @@ export function AppStoreProvider({
         next.pushColorStyle = VALID_PUSH_COLOR_STYLES.has(patch.pushColorStyle)
           ? patch.pushColorStyle
           : prev.settings.pushColorStyle;
+      }
+      if (patch.readTitleStyle !== undefined) {
+        next.readTitleStyle = VALID_READ_TITLE_STYLES.has(patch.readTitleStyle)
+          ? patch.readTitleStyle
+          : prev.settings.readTitleStyle;
+      }
+      if (patch.startupPage !== undefined) {
+        next.startupPage = VALID_STARTUP_PAGES.has(patch.startupPage)
+          ? patch.startupPage
+          : prev.settings.startupPage;
       }
       if (patch.listDensity !== undefined) {
         const validDensity = VALID_LIST_DENSITIES.has(patch.listDensity)

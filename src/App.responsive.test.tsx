@@ -196,7 +196,7 @@ vi.mock('./lib/update', () => ({
   }),
 }));
 
-import App from './App';
+import App, { hasExplicitHashRoute, resolveInitialLaunch } from './App';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -654,6 +654,86 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     await rerender();
     expect(container.querySelector('[data-testid="mail-nav-dot"]')).toBeNull();
 
+    unmount();
+  });
+
+  it('resolves startupPage cleanly across viewports and defers Hot Articles fetch on mobile Favorites launch (#50)', async () => {
+    expect(hasExplicitHashRoute('')).toBe(false);
+    expect(hasExplicitHashRoute('#/')).toBe(false);
+    expect(hasExplicitHashRoute('#/MobileComm')).toBe(true);
+    expect(hasExplicitHashRoute('#/_hot')).toBe(true);
+
+    // Explicit hash always wins over startupPage
+    expect(
+      resolveInitialLaunch({
+        initialRoute: { board: 'NBA', article: null },
+        hasExplicitHash: true,
+        startupPage: 'favorites',
+        lastVisitedBoard: 'MobileComm',
+        favorites: ['Gossiping'],
+        isXlViewport: false,
+      }),
+    ).toMatchObject({ board: 'NBA', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
+
+    // Mobile favorites skips initial hot fetch
+    expect(
+      resolveInitialLaunch({
+        initialRoute: { board: '__HOT__', article: null },
+        hasExplicitHash: false,
+        startupPage: 'favorites',
+        lastVisitedBoard: null,
+        favorites: ['Gossiping'],
+        isXlViewport: false,
+      }),
+    ).toMatchObject({ activeSection: 'boards', boardDrillOpen: false, boardTab: 'favorites', skipInitialBoardFetch: true });
+
+    // Desktop xl+ favorites populates middle pane with last board or first favorite
+    expect(
+      resolveInitialLaunch({
+        initialRoute: { board: '__HOT__', article: null },
+        hasExplicitHash: false,
+        startupPage: 'favorites',
+        lastVisitedBoard: null,
+        favorites: ['Gossiping'],
+        isXlViewport: true,
+      }),
+    ).toMatchObject({ board: 'Gossiping', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
+
+    // Mobile last_board opens directly into lastVisitedBoard
+    expect(
+      resolveInitialLaunch({
+        initialRoute: { board: '__HOT__', article: null },
+        hasExplicitHash: false,
+        startupPage: 'last_board',
+        lastVisitedBoard: 'MobileComm',
+        favorites: ['Gossiping'],
+        isXlViewport: false,
+      }),
+    ).toMatchObject({ board: 'MobileComm', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
+
+    // End-to-end mobile boot with startupPage: 'favorites' skips fetchHotArticles & preserves empty hash
+    mockViewport(390);
+    window.history.replaceState(null, '', window.location.pathname);
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { startupPage: 'favorites' } }),
+    );
+    appMocks.fetchHotArticles.mockClear();
+    const { container, unmount } = await renderApp();
+    expect(appMocks.fetchHotArticles).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
+
+    // Clicking the Hot nav tab hydrates Hot Articles on demand
+    const hotBtn = Array.from(container.querySelectorAll('nav button')).find((b) =>
+      b.textContent?.includes('熱門'),
+    ) as HTMLButtonElement | undefined;
+    expect(hotBtn).toBeDefined();
+    await act(async () => {
+      hotBtn!.click();
+      await Promise.resolve();
+    });
+    expect(appMocks.fetchHotArticles).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe('#/_hot');
     unmount();
   });
 });

@@ -557,4 +557,63 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
     expect(ultraPinnedRow.className.split(/\s+/)).toContain('py-1');
     ultraView.unmount();
   });
+
+  it('applies --text-read and data-read to read ArticleRow and PinnedArticleRow in both normal and reversed modes (#51)', () => {
+    const props = makeDefaultProps();
+    const firstArt = props.articles[0];
+    const firstPinned = props.pinnedArticles[0];
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        readIds: {
+          [`${firstArt.board.toLowerCase()}:${firstArt.id}`]: Date.now(),
+          [`${firstPinned.board.toLowerCase()}:${firstPinned.id}`]: Date.now(),
+        },
+      }),
+    );
+
+    const view = renderWithStore(<ArticleList {...props} />);
+    const rows = view.container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="article-list-items"] button',
+    );
+    expect(rows[0].getAttribute('data-read')).toBe('true');
+    expect(rows[0].innerHTML).toContain('text-[var(--text-read)]');
+    if (rows[1]) {
+      expect(rows[1].getAttribute('data-read')).toBe('false');
+      expect(rows[1].innerHTML).toContain('text-[var(--text-primary)]');
+    }
+
+    const pinnedToggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="pinned-articles-section"] button',
+    )!;
+    act(() => pinnedToggle.click());
+    const pinnedRow = view.container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pinned-articles-section"] button',
+    )[1];
+    expect(pinnedRow.getAttribute('data-read')).toBe('true');
+    expect(pinnedRow.innerHTML).toContain('text-[var(--text-read)]');
+    view.unmount();
+
+    // Reversed mode renders PinnedArticleRow at the bottom with the same read state
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        settings: { reverseArticleList: true },
+        readIds: {
+          [`${firstPinned.board.toLowerCase()}:${firstPinned.id}`]: Date.now(),
+        },
+      }),
+    );
+    const revView = renderWithStore(<ArticleList {...props} />);
+    const revPinnedToggle = revView.container.querySelector<HTMLButtonElement>(
+      '[data-testid="pinned-articles-section"] button',
+    )!;
+    act(() => revPinnedToggle.click());
+    const revPinnedRow = revView.container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pinned-articles-section"] button',
+    )[1];
+    expect(revPinnedRow.getAttribute('data-read')).toBe('true');
+    expect(revPinnedRow.innerHTML).toContain('text-[var(--text-read)]');
+    revView.unmount();
+  });
 });

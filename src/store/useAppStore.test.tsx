@@ -52,9 +52,11 @@ import {
   FONT_SCALE_MIN,
   FONT_SCALE_STEP,
   legacyFontSizeToScale,
+  readLastVisitedBoard,
   scaleToLegacyFontSize,
   useAppStore,
   useFavoriteSyncState,
+  writeLastVisitedBoard,
   type FavoriteSyncDelegate,
   type FavoriteSyncState,
 } from './useAppStore';
@@ -3470,6 +3472,51 @@ describe('useAppStore', () => {
           mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
         ).toEqual(['Beta', 'Alpha', '我的目錄']);
       } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('persists startupPage and readTitleStyle, syncs data-read-style without touching SystemBars, and validates lastVisitedBoard (#50, #51)', () => {
+      window.localStorage.setItem(
+        'minptt_state_v1',
+        JSON.stringify({ settings: { startupPage: 'invalid', readTitleStyle: 'bogus' } }),
+      );
+      mockState.isNative = true;
+      mockState.setStyle.mockClear();
+      const mounted = mountStore();
+      try {
+        expect(mounted.store.settings.startupPage).toBe('hot');
+        expect(mounted.store.settings.readTitleStyle).toBe('distinct');
+        expect(document.documentElement.getAttribute('data-read-style')).toBe('distinct');
+        const callsAfterMount = mockState.setStyle.mock.calls.length;
+
+        act(() => {
+          mounted.store.updateSettings({ readTitleStyle: 'subtle', startupPage: 'last_board' });
+        });
+        expect(mounted.store.settings.readTitleStyle).toBe('subtle');
+        expect(mounted.store.settings.startupPage).toBe('last_board');
+        expect(document.documentElement.getAttribute('data-read-style')).toBe('subtle');
+        expect(mockState.setStyle.mock.calls.length).toBe(callsAfterMount);
+
+        // Invalid values in updateSettings are ignored
+        act(() => {
+          mounted.store.updateSettings({
+            readTitleStyle: 'nope' as unknown as 'distinct',
+            startupPage: 'nope' as unknown as 'hot',
+          });
+        });
+        expect(mounted.store.settings.readTitleStyle).toBe('subtle');
+        expect(mounted.store.settings.startupPage).toBe('last_board');
+
+        // lastVisitedBoard validation
+        writeLastVisitedBoard('_hot');
+        writeLastVisitedBoard('..');
+        writeLastVisitedBoard('__HOT__');
+        expect(readLastVisitedBoard()).toBeNull();
+        writeLastVisitedBoard('MobileComm');
+        expect(readLastVisitedBoard()).toBe('MobileComm');
+      } finally {
+        mockState.isNative = false;
         mounted.unmount();
       }
     });

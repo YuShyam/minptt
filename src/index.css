@@ -20,6 +20,7 @@
   --text-primary: #eef2f7;
   --text-secondary: #9aa7bc;
   --text-muted: #8494aa;
+  --text-read: #73839b;
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.15);
@@ -66,6 +67,7 @@
   --text-primary: #f5f7fa;
   --text-secondary: #9ca3af;
   --text-muted: #8b95a5;
+  --text-read: #727b8a;
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.16);
@@ -112,6 +114,7 @@
   --text-primary: #0f172a;
   --text-secondary: #334155;
   --text-muted: #526075;
+  --text-read: #5e6d82;
   --accent: #047857;
   --accent-strong: #065f46;
   --accent-soft: rgba(4, 120, 87, 0.12);
@@ -143,6 +146,20 @@
   --ansi-b6: #0e7490;
   --ansi-b7: #cbd5e1;
   color-scheme: light;
+}
+
+/* Optional gentler read-title contrast when the user chooses「柔和」in Settings */
+:root[data-read-style="subtle"],
+[data-theme="dark"][data-read-style="subtle"] {
+  --text-read: #9aa7bc;
+}
+
+[data-theme="oled"][data-read-style="subtle"] {
+  --text-read: #9ca3af;
+}
+
+[data-theme="light"][data-read-style="subtle"] {
+  --text-read: #475569;
 }
 
 /* High-contrast WCAG AA/AAA semantic palette remap for Light Mode.
