@@ -992,6 +992,113 @@
         .roam-foot { padding: 9px 10px; font-size: 11px; }
       }
 
+      /* iPhone Duo Real Simulator Showcase */
+      .duo-toolbar {
+        margin-top: 24px;
+        display: flex;
+        justify-content: center;
+      }
+      .duo-toggle {
+        display: inline-flex;
+        padding: 4px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        gap: 4px;
+      }
+      .duo-toggle button {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        padding: 7px 16px;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.16s ease, color 0.16s ease;
+      }
+      .duo-toggle button.is-active {
+        background: linear-gradient(135deg, #34d399, #22d3ee);
+        color: #052e2b;
+      }
+      .duo-stage {
+        margin-top: 34px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2.068fr);
+        gap: 28px;
+        align-items: start;
+        max-width: 1040px;
+        margin-inline: auto;
+      }
+      .duo-stage figure { margin: 0; }
+      .duo-frame {
+        position: relative;
+        padding: 7px;
+        background: linear-gradient(155deg, #2d3039, #16181f);
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        box-shadow: var(--shadow);
+      }
+      [data-theme='light'] .duo-frame {
+        border-color: rgba(15, 23, 42, 0.16);
+      }
+      .duo-frame-outer {
+        border-radius: 12px 32px 32px 12px;
+      }
+      .duo-frame-inner {
+        border-radius: 28px;
+      }
+      .duo-screen {
+        position: relative;
+        overflow: hidden;
+        background: #0b0f17;
+      }
+      .duo-frame-outer .duo-screen {
+        aspect-ratio: 466 / 678;
+        border-radius: 7px 26px 26px 7px;
+      }
+      .duo-frame-inner .duo-screen {
+        aspect-ratio: 951 / 669;
+        border-radius: 22px;
+      }
+      .duo-stage[data-duo-theme='light'] .duo-screen { background: #f4f6fa; }
+      .duo-screen picture {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .duo-screen img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .duo-stage[data-duo-theme='dark'] .duo-shot-light { display: none; }
+      .duo-stage[data-duo-theme='light'] .duo-shot-dark { display: none; }
+      .duo-stage figcaption {
+        margin-top: 14px;
+        text-align: center;
+        font-size: 13.5px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      .duo-stage figcaption strong {
+        display: block;
+        color: var(--text);
+        font-size: 14.5px;
+        margin-bottom: 2px;
+      }
+      @media (max-width: 820px) {
+        .duo-stage {
+          grid-template-columns: 1fr;
+          gap: 26px;
+          align-items: start;
+        }
+        .duo-stage .duo-outer-figure {
+          max-width: 280px;
+          margin-inline: auto;
+        }
+      }
+
       /* 4-Phone Gallery */
       .gallery {
         margin-top: 44px;
@@ -1517,8 +1624,8 @@
 
           <div class="feat" style="--c:var(--indigo)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg></div>
-            <h3><span lang="zh-TW">手機、摺疊機、平板與大螢幕自適應</span><span lang="en">Fluid Phone, Foldable, Tablet &amp; Desktop</span></h3>
-            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：iPhone / Android 單手俐落瀏覽；摺疊機（如 iPhone Duo 展開）、iPad / 平板與桌面大螢幕統一切換為左側導覽列＋彈性雙欄閱讀。桌面瀏覽器可透過選配自架 Web PWA 體驗（詳見 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">架構與自架部署指南</a>）。</span><span lang="en">One responsive interface adapts naturally to every display: one-handed flow on iPhone &amp; Android, and a unified left-rail 2-pane workspace with a fluid master column across unfolded foldables (e.g. iPhone Duo), iPad &amp; tablets, and desktop screens via the optional self-hosted Web PWA (see the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>).</span></p>
+            <h3><span lang="zh-TW">手機、iPhone Duo、平板與大螢幕自適應</span><span lang="en">Phone, iPhone Duo, Tablet &amp; Desktop Ready</span></h3>
+            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：原生串接 iOS 27.1+ <code>UIVerticalBarEdge</code>，在 <a href="#iphone-duo">iPhone Duo</a> 合蓋外螢幕自動將導覽列收至右側共享垂直列、展開立即切換雙欄並列閱讀；iPad 與桌面瀏覽器亦透過選配自架 Web PWA 享受完整雙欄體驗（詳見 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">架構與自架部署指南</a>）。</span><span lang="en">One adaptive interface across every screen: bridges native iOS 27.1+ <code>UIVerticalBarEdge</code> so <a href="#iphone-duo">iPhone Duo</a> docks navigation into the right-edge shared vertical bar when closed and expands smoothly into a 2-pane split when unfolded — alongside iPad, tablets, and the optional self-hosted desktop Web PWA (see the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>).</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
@@ -1795,6 +1902,78 @@
               </a>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- iPhone Duo Foldable Showcase (Real iOS 27.3 Simulator Captures) -->
+    <section id="iphone-duo">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">iPhone Duo 原生摺疊適配</span><span lang="en">Native iPhone Duo Support</span></div>
+          <h2><span lang="zh-TW">合蓋右側垂直選單，展開雙欄無縫閱讀</span><span lang="en">Right-Edge Vertical Bar Closed, 2-Pane Split Unfolded</span></h2>
+          <p class="sub">
+            <span lang="zh-TW">原生橋接 iOS 27.1+ <code>UIVerticalBarEdge</code>、<code>UIView.ReservedRegion</code> 與 <code>horizontalSizeClass</code>：合蓋外螢幕直接整合進系統右側 84pt 共享垂直列（避開垂直狀態列與鏡頭遮蔽區），完整釋放垂直閱讀高度；展開大螢幕瞬間切換為雙欄並列清單與文章閱讀，依真實 1:1 比例於 iOS 27.3 iPhone Duo Simulator 實機擷取。</span>
+            <span lang="en">Bridges native iOS 27.1+ <code>UIVerticalBarEdge</code>, <code>UIView.ReservedRegion</code>, and <code>horizontalSizeClass</code>: when closed, navigation integrates cleanly inside the right-edge 84pt shared vertical bar below the system status cluster to preserve full vertical reading height; when unfolded, MinPtt transitions seamlessly into a 2-pane master-detail reader. Captured live from the iOS 27.3 iPhone Duo Simulator at 1:1 physical scale.</span>
+          </p>
+          <div class="chips" style="justify-content:center;">
+            <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">右側共享垂直導覽列</span><span lang="en">Shared Vertical Bar</span></span>
+            <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">開合動態切換雙欄</span><span lang="en">Live Fold / Unfold 2-Pane</span></span>
+            <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">避開狀態列與圓角遮蔽</span><span lang="en">Occlusion &amp; Bezel Aware</span></span>
+            <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">iOS 27.3 實機驗證</span><span lang="en">Verified on iOS 27.3</span></span>
+          </div>
+          <div class="duo-toolbar">
+            <div class="duo-toggle" role="group" aria-label="iPhone Duo 截圖主題切換">
+              <button type="button" class="is-active" data-duo-theme-btn="dark" aria-pressed="true">
+                <span lang="zh-TW">深色主題</span><span lang="en">Dark Mode</span>
+              </button>
+              <button type="button" data-duo-theme-btn="light" aria-pressed="false">
+                <span lang="zh-TW">高對比淺色</span><span lang="en">Light Mode</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="duo-stage" id="duoStage" data-duo-theme="dark">
+          <figure class="duo-outer-figure">
+            <div class="duo-frame duo-frame-outer">
+              <div class="duo-screen">
+                <picture class="duo-shot-dark">
+                  <source srcset="./screenshots/duo-outer-dark.webp" type="image/webp" />
+                  <img src="./screenshots/duo-outer-dark.png" alt="MinPtt iPhone Duo 合蓋外螢幕實機截圖 — 右側共享垂直導覽列與深色熱門文章" loading="lazy" />
+                </picture>
+                <picture class="duo-shot-light">
+                  <source srcset="./screenshots/duo-outer-light.webp" type="image/webp" />
+                  <img src="./screenshots/duo-outer-light.png" alt="MinPtt iPhone Duo 合蓋外螢幕淺色實機截圖 — 右側垂直導覽列與看板清單" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption>
+              <strong><span lang="zh-TW">合蓋外螢幕 · 466×678 pt</span><span lang="en">Closed Outer Display · 466×678 pt</span></strong>
+              <span lang="zh-TW">導覽列收至右側垂直列，釋放完整縱向閱讀空間</span>
+              <span lang="en">Right-edge vertical rail preserves full vertical height</span>
+            </figcaption>
+          </figure>
+
+          <figure>
+            <div class="duo-frame duo-frame-inner">
+              <div class="duo-screen">
+                <picture class="duo-shot-dark">
+                  <source srcset="./screenshots/duo-inner-dark.webp" type="image/webp" />
+                  <img src="./screenshots/duo-inner-dark.png" alt="MinPtt iPhone Duo 展開內螢幕深色實機截圖 — 雙欄並列文章閱讀與右側垂直導覽列" loading="lazy" />
+                </picture>
+                <picture class="duo-shot-light">
+                  <source srcset="./screenshots/duo-inner-light.webp" type="image/webp" />
+                  <img src="./screenshots/duo-inner-light.png" alt="MinPtt iPhone Duo 展開內螢幕淺色實機截圖 — 高對比雙欄閱讀與右側垂直導覽列" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption>
+              <strong><span lang="zh-TW">展開大螢幕 · 951×669 pt</span><span lang="en">Unfolded Inner Display · 951×669 pt</span></strong>
+              <span lang="zh-TW">文章列表與內文雙欄並列，右側共享垂直列一手切換分頁</span>
+              <span lang="en">Side-by-side article list &amp; reader paired with the trailing vertical bar</span>
+            </figcaption>
+          </figure>
         </div>
       </div>
     </section>
@@ -2178,10 +2357,32 @@
         var themeBtn = document.getElementById('themeBtn');
         var langBtn = document.getElementById('langBtn');
 
+        var duoStage = document.getElementById('duoStage');
+        var duoThemeBtns = Array.prototype.slice.call(document.querySelectorAll('[data-duo-theme-btn]'));
+        var duoThemeUserSet = false;
+        function setDuoTheme(mode) {
+          if (!duoStage) return;
+          var nextMode = mode === 'light' ? 'light' : 'dark';
+          duoStage.setAttribute('data-duo-theme', nextMode);
+          duoThemeBtns.forEach(function (btn) {
+            var active = btn.getAttribute('data-duo-theme-btn') === nextMode;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+        }
+        setDuoTheme(root.dataset.theme === 'light' ? 'light' : 'dark');
+        duoThemeBtns.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            duoThemeUserSet = true;
+            setDuoTheme(btn.getAttribute('data-duo-theme-btn'));
+          });
+        });
+
         if (themeBtn) {
           themeBtn.addEventListener('click', function () {
             var next = root.dataset.theme === 'light' ? 'dark' : 'light';
             root.dataset.theme = next;
+            if (!duoThemeUserSet) setDuoTheme(next);
             try { localStorage.setItem('minptt-site-theme', next); } catch (_) {}
             var tc = document.querySelector('meta[name="theme-color"]');
             if (tc) tc.setAttribute('content', next === 'light' ? '#f6f6f7' : '#09090b');

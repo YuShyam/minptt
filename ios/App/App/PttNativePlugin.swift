@@ -1462,6 +1462,10 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static let appleDeviceMarketingNames: [String: String] = [
+        // iPhone 18 / Duo series (2026–2027)
+        "iPhone19,2": "iPhone 18 Pro",
+        "iPhone19,3": "iPhone 18 Pro Max",
+        "iPhone19,4": "iPhone Duo",
         // iPhone 17 series (2025–2026)
         "iPhone18,1": "iPhone 17 Pro",
         "iPhone18,2": "iPhone 17 Pro Max",

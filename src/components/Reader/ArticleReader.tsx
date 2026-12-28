@@ -2564,7 +2564,7 @@ const QuickPushBar = React.memo(
     };
 
     return (
-      <div className="pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
+      <div className="@container pb-safe-nav border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 pt-2 backdrop-blur-md">
         <input
           ref={imageInputRef}
           type="file"
@@ -2681,8 +2681,8 @@ const QuickPushBar = React.memo(
                 : 'items-center'
           }`}
         >
-          {/* Desktop Quick Jump Utilities */}
-          <div className="hidden shrink-0 items-center gap-1 sm:flex">
+          {/* Desktop Quick Jump Utilities (yield on narrow 2-pane Reader containers like iPhone Duo upright 669×951 so push input stays spacious) */}
+          <div className="hidden shrink-0 items-center gap-1 sm:flex @max-[27rem]:hidden">
             <button
               type="button"
               onClick={onScrollTop}
@@ -5642,7 +5642,7 @@ export function ArticleReader({
     <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
       <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
         {/* Sticky Top Reader Bar */}
-        <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 pt-[calc(env(safe-area-inset-top,0px)+0.375rem)] pb-1.5 backdrop-blur-md sm:px-3 sm:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:pb-2">
+        <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.375rem)] pb-1.5 backdrop-blur-md sm:px-3 sm:pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.5rem)] sm:pb-2">
           {/* Zero-shift hairline indeterminate progress bar during initial load & in-place refresh */}
           {!requiresOver18 && loading && <LoadingProgressBar label="載入文章中" />}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">

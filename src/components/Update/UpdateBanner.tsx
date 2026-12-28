@@ -1,5 +1,6 @@
 import { Download, X } from 'lucide-react';
 import { openUpdateUrl, type UpdateInfo } from '../../lib/update';
+import type { NavPlacement } from '../../lib/iosLayoutTraits';
 
 export interface UpdateBannerProps {
   enabled: boolean;
@@ -9,6 +10,8 @@ export interface UpdateBannerProps {
   onOpenDownload?: (target?: 'download' | 'release') => void | Promise<void>;
   /** Hide on mobile viewports (< md) while reading or viewing Settings */
   yieldOnMobile?: boolean;
+  /** Primary navigation rail placement so the banner avoids overlapping trailing iPhone Duo rails */
+  navPlacement?: NavPlacement;
 }
 
 function getFirstSummaryLine(text: string): string {
@@ -26,6 +29,7 @@ export function UpdateBanner({
   onDismiss,
   onOpenDownload,
   yieldOnMobile = false,
+  navPlacement = 'bottom',
 }: UpdateBannerProps) {
   if (!enabled || !update || dismissed) return null;
 
@@ -44,9 +48,14 @@ export function UpdateBanner({
     void openUpdateUrl(update.downloadUrl);
   };
 
+  const positionClass =
+    navPlacement === 'trailing'
+      ? 'left-3 right-[calc(4.25rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] justify-start md:left-4 md:right-auto md:bottom-4 md:w-[21rem] lg:w-[23rem]'
+      : 'inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] justify-center md:inset-x-auto md:bottom-4 md:left-[5.25rem] md:right-auto md:w-[21rem] lg:w-[23rem]';
+
   return (
     <div
-      className={`pointer-events-none fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 justify-center md:inset-x-auto md:bottom-4 md:left-[5.25rem] md:right-auto md:w-[21rem] lg:w-[23rem] ${
+      className={`pointer-events-none fixed z-30 ${positionClass} ${
         yieldOnMobile ? 'hidden md:flex' : 'flex'
       }`}
     >

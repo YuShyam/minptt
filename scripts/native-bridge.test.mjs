@@ -79,6 +79,15 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(vc).toContain('data-native-keyboard');
     expect(vc).toContain('preferredFont(forTextStyle: .body)');
     expect(vc).toContain('--ios-root-font-size');
+    // iPhone Duo / iOS 27.1+ layout trait bridging (guarded for Xcode 26 CI compatibility)
+    expect(vc).toContain('#if compiler(>=6.4)');
+    expect(vc).toContain('#available(iOS 27.1, *)');
+    expect(vc).toContain('traitCollection.verticalBarEdge');
+    expect(vc).toContain('systemTraitsAffectingVerticalBarEdge');
+    expect(vc).toContain('reservedRegions(kind: .division)');
+    expect(vc).toContain('data-ios-vertical-bar-edge');
+    expect(vc).toContain('data-ios-h-size-class');
+    expect(vc).toContain('minptt:ios-traits-change');
   });
 
   it('index.css defines iOS comfortable root typography scale without altering Android default', () => {
@@ -128,6 +137,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('"iPhone18,1": "iPhone 17 Pro"');
     expect(plugin).toContain('"iPhone18,3": "iPhone 17"');
     expect(plugin).toContain('"iPhone18,4": "iPhone Air"');
+    expect(plugin).toContain('"iPhone19,4": "iPhone Duo"');
     expect(plugin).toContain('cfg.timeoutIntervalForResource = 65');
     expect(plugin).toContain('result["lastModified"] = lastModified');
     expect(plugin).toContain('result["etag"] = etag');

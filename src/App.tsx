@@ -88,6 +88,7 @@ import { PwaInstallPrompt } from './components/Layout/PwaInstallPrompt';
 import { DemoBanner } from './components/Layout/DemoBanner';
 import { ErrorBoundary } from './components/Layout/ErrorBoundary';
 import { isDemoMode } from './lib/demoMode';
+import { resolveShellLayout, useIosLayoutTraits } from './lib/iosLayoutTraits';
 import { useAppUpdate } from './lib/update';
 import { UpdateBanner } from './components/Update/UpdateBanner';
 
@@ -1099,6 +1100,7 @@ export function hasExplicitHashRoute(hashInput?: string): boolean {
 }
 
 const DESKTOP_MASTER_PANE_WIDTH_CLASS = 'w-[clamp(18.5rem,35vw,25rem)]';
+const COMPACT_TWO_PANE_MASTER_WIDTH_CLASS = 'w-[clamp(16.75rem,40.5vw,19.5rem)]';
 
 export interface InitialLaunchState {
   board: string;
@@ -1300,19 +1302,25 @@ function MinPttAppShell() {
     text: string;
   } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
-  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+  const [isMdViewport, setIsMdViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 768px)').matches
       : false,
   );
+  const iosLayoutTraits = useIosLayoutTraits();
+  const shellLayout = useMemo(
+    () => resolveShellLayout({ isMdViewport, iosTraits: iosLayoutTraits }),
+    [isMdViewport, iosLayoutTraits],
+  );
+  const isDesktopViewport = shellLayout.isTwoPane;
   const isDesktopViewportRef = useRef(isDesktopViewport);
   isDesktopViewportRef.current = isDesktopViewport;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mdMq = window.matchMedia('(min-width: 768px)');
-    const onMdChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
-    setIsDesktopViewport(mdMq.matches);
+    const onMdChange = (e: MediaQueryListEvent) => setIsMdViewport(e.matches);
+    setIsMdViewport(mdMq.matches);
     mdMq.addEventListener('change', onMdChange);
     return () => {
       mdMq.removeEventListener('change', onMdChange);
@@ -3729,7 +3737,8 @@ function MinPttAppShell() {
     showBoardsPane ||
     (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list');
   const showMobileBottomNav =
-    !isDesktopViewport && (!(isBrowsing && mobileView === 'reader') || isPeekingArticleList);
+    shellLayout.navPlacement === 'bottom' &&
+    (!(isBrowsing && mobileView === 'reader') || isPeekingArticleList);
   const isSelectedArticleLoaded = Boolean(
     selectedArticle &&
       articleDetail &&
@@ -4305,6 +4314,170 @@ function MinPttAppShell() {
           ? `${bbs.effectiveUsername || 'PTT'} · 待機`
           : '登入 PTT 帳號';
 
+  const isTrailingRail = shellLayout.navPlacement === 'trailing';
+  const isLeftRail = shellLayout.navPlacement === 'left';
+  const isNativeVerticalBar =
+    iosLayoutTraits.verticalBarEdge === 'trailing' ||
+    iosLayoutTraits.verticalBarEdge === 'leading';
+  const masterPaneWidthClass = shellLayout.isCompactTwoPane
+    ? COMPACT_TWO_PANE_MASTER_WIDTH_CLASS
+    : DESKTOP_MASTER_PANE_WIDTH_CLASS;
+  const sideRailBaseWidthRem = shellLayout.isSlimSideRail ? '3.5rem' : '4.5rem';
+  const sideRailStyle: React.CSSProperties | undefined = isNativeVerticalBar
+    ? undefined
+    : {
+        width: isTrailingRail
+          ? `calc(${sideRailBaseWidthRem} + env(safe-area-inset-right, 0px))`
+          : `calc(${sideRailBaseWidthRem} + env(safe-area-inset-left, 0px))`,
+      };
+  const useCompactRailChrome = shellLayout.isSlimSideRail && !isNativeVerticalBar;
+  const sideRailNode = shellLayout.hasSideRail ? (
+    <nav
+      aria-label="主導覽列"
+      data-testid="desktop-nav-rail"
+      data-nav-edge={shellLayout.navPlacement}
+      data-native-vertical-bar={isNativeVerticalBar ? 'true' : undefined}
+      style={sideRailStyle}
+      className={`${isNativeVerticalBar ? '' : 'pt-safe '}pb-safe flex ${
+        shellLayout.isSlimSideRail ? 'w-[3.5rem]' : 'w-[4.5rem]'
+      } shrink-0 flex-col bg-[var(--bg-surface)] ${
+        isTrailingRail
+          ? `${isNativeVerticalBar ? '' : 'pr-safe '}border-l border-[var(--border-subtle)]`
+          : `${isNativeVerticalBar ? '' : 'pl-safe '}border-r border-[var(--border-subtle)]`
+      }`}
+    >
+      <div
+        className={`no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center justify-between overflow-y-auto ${
+          isNativeVerticalBar ? 'pt-1 pb-2' : useCompactRailChrome ? 'py-2.5' : 'py-3'
+        }`}
+      >
+        <div
+          className={`flex w-full flex-col items-center ${
+            isNativeVerticalBar
+              ? 'gap-1.5 px-2'
+              : useCompactRailChrome
+                ? 'gap-1 px-1'
+                : 'gap-1.5 px-1.5'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={handleBrandClick}
+            title="MinPtt · 熱門文章"
+            aria-label="MinPtt 首頁（熱門文章）"
+            className={`flex items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
+              isNativeVerticalBar
+                ? 'mb-1 h-9 w-9'
+                : useCompactRailChrome
+                  ? 'mb-1 h-9 w-9'
+                  : 'mb-2 h-10 w-10'
+            }`}
+          >
+            <img
+              src={`${import.meta.env.BASE_URL}favicon.svg`}
+              alt="MinPtt"
+              className={
+                useCompactRailChrome
+                  ? 'h-6 w-6 rounded-lg shadow-xs'
+                  : 'h-7 w-7 rounded-lg shadow-xs'
+              }
+            />
+          </button>
+
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={item.active ? 'page' : undefined}
+              aria-label={item.dotLabel ? `${item.label}（${item.dotLabel}）` : undefined}
+              onClick={item.onClick}
+              title={item.dotLabel ? `${item.label}（${item.dotLabel}）` : item.label}
+              className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl font-medium transition active:scale-95 ${
+                useCompactRailChrome ? 'py-1.5 text-[0.625rem]' : 'py-2 text-[0.6875rem]'
+              } ${
+                item.active
+                  ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <div className="relative flex items-center justify-center">
+                <item.icon className="h-5 w-5" />
+                {item.dotClassName && (
+                  <span
+                    data-testid={`${item.id}-nav-dot`}
+                    aria-hidden="true"
+                    className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotClassName}`}
+                  />
+                )}
+              </div>
+              <span className="max-w-full truncate leading-none">{item.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div
+          className={`flex w-full flex-col items-center ${
+            isNativeVerticalBar ? 'px-2' : useCompactRailChrome ? 'px-1' : 'px-1.5'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => openLoginModal('default')}
+            data-testid="nav-rail-account-btn"
+            title={accountStatusLabel}
+            aria-label={accountStatusLabel}
+            className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl text-[0.625rem] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+              useCompactRailChrome ? 'py-1.5' : 'py-2'
+            }`}
+          >
+            <div
+              className={`relative flex items-center justify-center rounded-xl bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)] ${
+                useCompactRailChrome ? 'h-8 w-8' : 'h-9 w-9'
+              }`}
+            >
+              {!demoMode && bbs.accountState === 'reconnecting' ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
+              ) : (
+                <User
+                  className={`h-4 w-4 ${
+                    !demoMode && bbs.accountState === 'connected'
+                      ? 'text-emerald-400'
+                      : !demoMode && bbs.accountState === 'offline_ready'
+                        ? 'text-amber-400'
+                        : 'text-[var(--text-muted)]'
+                  }`}
+                />
+              )}
+              {!demoMode && bbs.accountState === 'connected' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface)]"
+                />
+              )}
+              {!demoMode && bbs.accountState === 'offline_ready' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--bg-surface)]"
+                />
+              )}
+            </div>
+            <span className="max-w-full truncate px-0.5 leading-none text-[var(--text-muted)]">
+              {demoMode
+                ? '試用'
+                : bbs.accountState === 'connected'
+                  ? bbs.effectiveUsername || '已登入'
+                  : bbs.accountState === 'reconnecting'
+                    ? '重連中'
+                    : bbs.accountState === 'offline_ready'
+                      ? bbs.effectiveUsername || '待機'
+                      : '登入'}
+            </span>
+          </button>
+        </div>
+      </div>
+    </nav>
+  ) : null;
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
       <DemoBanner />
@@ -4313,118 +4486,24 @@ function MinPttAppShell() {
       {/* Unified Shell (workspace + mobile bottom nav) so interactive reader swipe-back spans both */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Main Unified Responsive Workspace */}
-      <div
-        className={`${isPeekingArticleList ? 'overflow-visible' : 'relative overflow-hidden'} flex min-h-0 flex-1`}
-      >
-        {/* Foldable / Tablet / Desktop Left Navigation Rail (>= md, 72px + left safe inset) */}
-        {isDesktopViewport && (
-          <nav
-            aria-label="主導覽列"
-            data-testid="desktop-nav-rail"
-            style={{ width: 'calc(4.5rem + env(safe-area-inset-left, 0px))' }}
-            className="pt-safe pb-safe pl-safe flex w-[4.5rem] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-          >
-            <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-between py-3">
-              <div className="flex w-full flex-col items-center gap-1.5 px-1.5">
-              <button
-                type="button"
-                onClick={handleBrandClick}
-                title="MinPtt · 熱門文章"
-                aria-label="MinPtt 首頁（熱門文章）"
-                className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)]"
-              >
-                <img
-                  src={`${import.meta.env.BASE_URL}favicon.svg`}
-                  alt="MinPtt"
-                  className="h-7 w-7 rounded-lg shadow-xs"
-                />
-              </button>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Navigation Rail (Tablet / Desktop / Leading Split View) */}
+        {isLeftRail && sideRailNode}
 
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={item.active ? 'page' : undefined}
-                  aria-label={item.dotLabel ? `${item.label}（${item.dotLabel}）` : undefined}
-                  onClick={item.onClick}
-                  title={item.dotLabel ? `${item.label}（${item.dotLabel}）` : item.label}
-                  className={`relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[0.6875rem] font-medium transition active:scale-95 ${
-                    item.active
-                      ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <div className="relative flex items-center justify-center">
-                    <item.icon className="h-5 w-5" />
-                    {item.dotClassName && (
-                      <span
-                        data-testid={`${item.id}-nav-dot`}
-                        aria-hidden="true"
-                        className={`absolute -right-1 -top-0.5 h-2 w-2 rounded-full ${item.dotClassName}`}
-                      />
-                    )}
-                  </div>
-                  <span className="max-w-full truncate leading-none">{item.label}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex w-full flex-col items-center px-1.5">
-              <button
-                type="button"
-                onClick={() => openLoginModal('default')}
-                data-testid="nav-rail-account-btn"
-                title={accountStatusLabel}
-                aria-label={accountStatusLabel}
-                className="relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[0.625rem] font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] ring-1 ring-[var(--border-subtle)]">
-                  {!demoMode && bbs.accountState === 'reconnecting' ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-strong)]" />
-                  ) : (
-                    <User
-                      className={`h-4 w-4 ${
-                        !demoMode && bbs.accountState === 'connected'
-                          ? 'text-emerald-400'
-                          : !demoMode && bbs.accountState === 'offline_ready'
-                            ? 'text-amber-400'
-                            : 'text-[var(--text-muted)]'
-                      }`}
-                    />
-                  )}
-                  {!demoMode && bbs.accountState === 'connected' && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface)]"
-                    />
-                  )}
-                  {!demoMode && bbs.accountState === 'offline_ready' && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--bg-surface)]"
-                    />
-                  )}
-                </div>
-                <span className="max-w-full truncate px-0.5 leading-none text-[var(--text-muted)]">
-                  {demoMode
-                    ? '試用'
-                    : bbs.accountState === 'connected'
-                      ? bbs.effectiveUsername || '已登入'
-                      : bbs.accountState === 'reconnecting'
-                        ? '重連中'
-                        : bbs.accountState === 'offline_ready'
-                          ? bbs.effectiveUsername || '待機'
-                          : '登入'}
-                </span>
-              </button>
-            </div>
-            </div>
-          </nav>
-        )}
+        {/* Panes Stage (isolated relative stacking context so swipe-back never overlaps side rails) */}
+        <div
+          className={`${
+            isPeekingArticleList && !shellLayout.hasSideRail
+              ? 'overflow-visible'
+              : 'relative overflow-hidden'
+          } flex min-h-0 min-w-0 flex-1`}
+        >
 
         {/* Single Inline Mail Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'mail' && (
-          <div className="pr-safe flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className={`${isTrailingRail ? 'pl-safe' : 'pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+          >
             <ErrorBoundary
               variant="panel"
               title="站內信箱載入失敗"
@@ -4445,7 +4524,9 @@ function MinPttAppShell() {
 
         {/* Single Inline Settings Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'settings' && (
-          <div className="pr-safe flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className={`${isTrailingRail ? 'pl-safe' : 'pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+          >
             <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="settings-panel">
               <Suspense fallback={<LazyPanelFallback />}>
                 <SettingsPanel
@@ -4459,7 +4540,7 @@ function MinPttAppShell() {
           </div>
         )}
 
-        {/* Single Boards Panel (>= md: shared fluid master pane when browsing boards; Mobile: fullscreen) */}
+        {/* Single Boards Panel (2-Pane: shared fluid master pane when browsing boards; Mobile: fullscreen) */}
         {mountBoardsPane && (
           <aside
             ref={boardsContainerRef}
@@ -4467,13 +4548,13 @@ function MinPttAppShell() {
             aria-hidden={!showBoardsPane ? true : undefined}
             className={
               showBoardsPane
-                ? `flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
+                ? `${isTrailingRail ? 'pl-safe ' : ''}flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
                     isDesktopViewport
-                      ? `${DESKTOP_MASTER_PANE_WIDTH_CLASS} shrink-0 border-r`
+                      ? `${masterPaneWidthClass} shrink-0 border-r`
                       : 'w-full flex-1'
                   }`
                 : isPeekingBoards
-                  ? 'pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]'
+                  ? `${isTrailingRail ? 'pl-safe ' : ''}pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]`
                   : 'hidden'
             }
           >
@@ -4487,6 +4568,7 @@ function MinPttAppShell() {
                 {...boardsPanelProps}
                 isVisible={showBoardsPane}
                 isPeeking={isPeekingBoards}
+                isTwoPane={isDesktopViewport}
               />
             </ErrorBoundary>
           </aside>
@@ -4501,15 +4583,17 @@ function MinPttAppShell() {
           />
         )}
 
-        {/* Article List Pane (>= md: shared fluid master pane matching BoardsPanel; Mobile: full-width) */}
+        {/* Article List Pane (2-Pane: shared fluid master pane matching BoardsPanel; Mobile: full-width) */}
         <section
           ref={articleListPaneRef}
           data-testid="article-list-pane"
           aria-hidden={!showArticleList ? true : undefined}
-          className={`h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] md:border-r ${
+          className={`${isTrailingRail ? 'pl-safe ' : ''}h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] ${
+            isDesktopViewport ? 'border-r' : ''
+          } ${
             showArticleList
               ? isDesktopViewport
-                ? `block ${DESKTOP_MASTER_PANE_WIDTH_CLASS}`
+                ? `block ${masterPaneWidthClass}`
                 : isPeekingBoards
                   ? 'swipe-back-surface-active absolute inset-0 z-20 block w-full bg-[var(--bg-app)]'
                   : 'block w-full'
@@ -4602,8 +4686,8 @@ function MinPttAppShell() {
           className={
             showArticleReader
               ? isPeekingArticleList
-                ? 'swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]'
-                : 'pr-safe block h-full w-full min-w-0 flex-1'
+                ? `${isTrailingRail ? 'pl-safe ' : ''}swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
+                : `${isTrailingRail ? (!isDesktopViewport ? 'pl-safe ' : '') : 'pr-safe '}block h-full w-full min-w-0 flex-1`
               : 'hidden h-full min-w-0 flex-1'
           }
         >
@@ -4713,9 +4797,22 @@ function MinPttAppShell() {
             )}
           </ErrorBoundary>
         </main>
+        {isPeekingArticleList && shellLayout.hasSideRail && (
+          <div
+            ref={readerScrimRef}
+            data-testid="reader-swipe-scrim"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-20 bg-black"
+            style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+          />
+        )}
+        </div>
+
+        {/* Trailing Right Navigation Rail (iPhone Duo vertical bar on right edge) */}
+        {isTrailingRail && sideRailNode}
       </div>
 
-      {isPeekingArticleList && (
+      {isPeekingArticleList && !shellLayout.hasSideRail && (
         <div
           ref={readerScrimRef}
           data-testid="reader-swipe-scrim"
@@ -4770,6 +4867,7 @@ function MinPttAppShell() {
           update={appUpdate.update}
           dismissed={appUpdate.dismissed}
           yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
+          navPlacement={shellLayout.navPlacement}
           onDismiss={appUpdate.dismissUpdate}
           onOpenDownload={appUpdate.openDownload}
         />
@@ -4781,7 +4879,11 @@ function MinPttAppShell() {
           role="status"
           aria-live="polite"
           data-testid="global-toast"
-          className={`minptt-fade-in pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in pointer-events-none fixed ${
+            shellLayout.hasSideRail
+              ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]'
+              : 'bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)]'
+          } left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
             globalToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
               : globalToast.kind === 'info'

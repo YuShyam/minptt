@@ -340,6 +340,8 @@ interface BoardsPanelProps {
   isVisible?: boolean;
   /** True while revealed underneath a sliding board pane during interactive swipe-back. */
   isPeeking?: boolean;
+  /** True when rendered in side-by-side 2-pane mode (incl. iPhone Duo Regular-width upright 669×951). */
+  isTwoPane?: boolean;
   activeTab?: BoardTab;
   onTabChange?: (tab: BoardTab) => void;
   onSelectBoard: (board: string) => void;
@@ -375,6 +377,7 @@ export function BoardsPanel({
   selectedBoard,
   isVisible = true,
   isPeeking = false,
+  isTwoPane,
   activeTab: controlledTab,
   onTabChange,
   onSelectBoard,
@@ -1356,10 +1359,17 @@ export function BoardsPanel({
     favoriteSyncState.phase === 'saving';
   const headerRefreshSpinning = loadingHot || (tab === 'favorites' && isFavoriteSyncActive);
 
+  const desktopHeaderVisibilityClass =
+    isTwoPane === true ? 'flex' : isTwoPane === false ? 'hidden' : 'hidden md:flex';
+  const mobileTopSpacerVisibilityClass =
+    isTwoPane === true ? 'hidden' : isTwoPane === false ? 'block' : 'md:hidden';
+
   return (
     <div className="@container flex h-full min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
-      {/* Desktop / Tablet Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
-      <div className="hidden shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5 md:flex">
+      {/* Desktop / Tablet / Foldable 2-Pane Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
+      <div
+        className={`${desktopHeaderVisibilityClass} shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.625rem)] pb-2.5`}
+      >
         <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
           看板
         </span>
@@ -1386,7 +1396,7 @@ export function BoardsPanel({
       {/* Top Navigation Chrome + Zero-Shift Background Sync Bar */}
       <div className="relative">
         {/* Mobile safe-area spacer above segmented tabs */}
-        <div className="pt-safe md:hidden" />
+        <div className={`pt-safe ${mobileTopSpacerVisibilityClass}`} />
 
         {/* Segmented Tabs */}
         <div className="px-3 pt-2.5">

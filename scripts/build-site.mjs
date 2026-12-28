@@ -68,6 +68,10 @@ const IMAGE_ALTS_BY_LOCALE = {
     'mobile-list.png': 'MinPtt 熱門文章與 6 小時／24 小時即時篩選列表',
     'mobile-boards.png': 'MinPtt 我的最愛看板自動同步與最近瀏覽紀錄',
     'mobile-reader-light.png': 'MinPtt 日間高對比淺色主題手機文章閱讀與推文討論',
+    'duo-outer-dark.png': 'MinPtt iPhone Duo 合蓋外螢幕實機截圖 — 右側共享垂直導覽列與深色熱門文章',
+    'duo-outer-light.png': 'MinPtt iPhone Duo 合蓋外螢幕淺色實機截圖 — 右側垂直導覽列與看板清單',
+    'duo-inner-dark.png': 'MinPtt iPhone Duo 展開內螢幕深色實機截圖 — 雙欄並列文章閱讀與右側垂直導覽列',
+    'duo-inner-light.png': 'MinPtt iPhone Duo 展開內螢幕淺色實機截圖 — 高對比雙欄閱讀與右側垂直導覽列',
   },
   en: {
     'icon-192.png': 'MinPtt app icon',
@@ -78,6 +82,10 @@ const IMAGE_ALTS_BY_LOCALE = {
     'mobile-list.png': 'MinPtt Hot Feed with 6h and 24h article filtering',
     'mobile-boards.png': 'MinPtt auto-synced PTT Favorites and recent boards list',
     'mobile-reader-light.png': 'MinPtt high-contrast light theme mobile article reader',
+    'duo-outer-dark.png': 'MinPtt on iPhone Duo closed outer display in dark mode with right-edge vertical navigation bar',
+    'duo-outer-light.png': 'MinPtt on iPhone Duo closed outer display in light mode with right-edge vertical navigation bar and boards',
+    'duo-inner-dark.png': 'MinPtt on iPhone Duo unfolded inner display in dark mode with 2-pane reader and right-edge vertical bar',
+    'duo-inner-light.png': 'MinPtt on iPhone Duo unfolded inner display in light mode with 2-pane reader and right-edge vertical bar',
   },
 };
 
@@ -263,6 +271,8 @@ export function buildJsonLdObject({ lang = 'zh-TW', version, pageUrl, faqItems =
       screenshot: [
         `${SITE_BASE_URL}/og-image.png`,
         `${SITE_BASE_URL}/screenshots/desktop.png`,
+        `${SITE_BASE_URL}/screenshots/duo-inner-dark.png`,
+        `${SITE_BASE_URL}/screenshots/duo-outer-dark.png`,
         `${SITE_BASE_URL}/screenshots/mobile-board-mode.png`,
         `${SITE_BASE_URL}/screenshots/mobile-reader-dark.png`,
       ],
@@ -624,6 +634,10 @@ export async function buildSite() {
       'mobile-reader-dark.png',
       'mobile-reader-light.png',
       'mobile-board-mode.png',
+      'duo-outer-dark.png',
+      'duo-outer-light.png',
+      'duo-inner-dark.png',
+      'duo-inner-light.png',
     ]) {
       const src = join(shotsDir, shot);
       if (existsSync(src)) cpSync(src, join(out, 'screenshots', shot));

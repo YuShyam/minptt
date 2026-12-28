@@ -3,12 +3,14 @@ import WebKit
 import Capacitor
 
 /// Custom Capacitor bridge controller registering MinPtt's native PttNativePlugin
-/// for zero-server direct PTT HTTP and WebSocket connections on iOS & iPadOS.
+/// for zero-server direct PTT HTTP and WebSocket connections on iOS, iPadOS & iPhone Duo.
 @objc(AppBridgeViewController)
 class AppBridgeViewController: CAPBridgeViewController {
     private var dynamicTypeUserScript: WKUserScript?
     private var scrollOffsetObservation: NSKeyValueObservation?
     private var keyboardObserversRegistered = false
+    private var traitRegistrationStorage: AnyObject?
+    private var lastSyncedLayoutSignature: String?
 
     deinit {
         scrollOffsetObservation?.invalidate()
@@ -24,15 +26,144 @@ class AppBridgeViewController: CAPBridgeViewController {
         return min(max(bodyPt + 1.5, 16.5), 21.0)
     }
 
-    private func dynamicTypeScriptSource() -> String {
+    private func sizeClassName(_ sizeClass: UIUserInterfaceSizeClass) -> String {
+        switch sizeClass {
+        case .compact:
+            return "compact"
+        case .regular:
+            return "regular"
+        case .unspecified:
+            return "unspecified"
+        @unknown default:
+            return "unspecified"
+        }
+    }
+
+    private func verticalBarEdgeName() -> String {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *) {
+            switch traitCollection.verticalBarEdge {
+            case .leading:
+                return "leading"
+            case .trailing:
+                return "trailing"
+            case .unspecified:
+                return "none"
+            @unknown default:
+                return "none"
+            }
+        }
+        #endif
+        return "none"
+    }
+
+    private func foldDivisionMetrics() -> (axis: String, start: CGFloat, size: CGFloat) {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *), isViewLoaded {
+            let divisions = view.reservedRegions(kind: .division)
+            if let region = divisions.first(where: { $0.isActive && ($0.frame.width > 0 || $0.frame.height > 0) }) {
+                if region.frame.height >= region.frame.width {
+                    return ("vertical", region.frame.minX, region.frame.width)
+                }
+                return ("horizontal", region.frame.minY, region.frame.height)
+            }
+        }
+        #endif
+        return ("none", 0, 0)
+    }
+
+    private func verticalBarOcclusionBottom(edge: String) -> CGFloat {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *), isViewLoaded, edge != "none" {
+            let bounds = view.bounds
+            let occlusions = view.reservedRegions(kind: .occlusion)
+            var maxBottom: CGFloat = 0
+            for region in occlusions where region.isActive {
+                let f = region.frame
+                // Only count occlusions anchored near the active vertical bar edge in the upper half
+                let onTrailing = edge == "trailing" && f.maxX >= bounds.width * 0.5
+                let onLeading = edge == "leading" && f.minX <= bounds.width * 0.5
+                if (onTrailing || onLeading) && f.minY < bounds.height * 0.5 {
+                    maxBottom = max(maxBottom, f.maxY)
+                }
+            }
+            return maxBottom
+        }
+        #endif
+        return 0
+    }
+
+    private struct LayoutTraitSnapshot {
+        let rootFontPx: String
+        let horizontalSizeClass: String
+        let verticalSizeClass: String
+        let verticalBarEdge: String
+        let foldAxis: String
+        let foldStartPx: String
+        let foldSizePx: String
+        let vBarInsetPx: String
+        let vBarOccBottomPx: String
+        let boundsSummary: String
+
+        var signature: String {
+            "\(rootFontPx)|\(horizontalSizeClass)|\(verticalSizeClass)|\(verticalBarEdge)|\(foldAxis)|\(foldStartPx)|\(foldSizePx)|\(vBarInsetPx)|\(vBarOccBottomPx)|\(boundsSummary)"
+        }
+    }
+
+    private func currentLayoutTraitSnapshot() -> LayoutTraitSnapshot {
         let px = String(format: "%.2f", preferredRootFontPx())
+        let hClass = sizeClassName(traitCollection.horizontalSizeClass)
+        let vClass = sizeClassName(traitCollection.verticalSizeClass)
+        let vBarEdge = verticalBarEdgeName()
+        let fold = foldDivisionMetrics()
+        let sa = isViewLoaded ? view.safeAreaInsets : .zero
+        let b = isViewLoaded ? view.bounds : .zero
+        let vBarInset: CGFloat = vBarEdge == "trailing" ? sa.right : (vBarEdge == "leading" ? sa.left : 0)
+        let vBarOccBottom = verticalBarOcclusionBottom(edge: vBarEdge)
+        return LayoutTraitSnapshot(
+            rootFontPx: px,
+            horizontalSizeClass: hClass,
+            verticalSizeClass: vClass,
+            verticalBarEdge: vBarEdge,
+            foldAxis: fold.axis,
+            foldStartPx: String(format: "%.1f", fold.start),
+            foldSizePx: String(format: "%.1f", fold.size),
+            vBarInsetPx: String(format: "%.1f", vBarInset),
+            vBarOccBottomPx: String(format: "%.1f", vBarOccBottom),
+            boundsSummary: String(format: "%.0fx%.0f|%.0f,%.0f,%.0f,%.0f", b.width, b.height, sa.top, sa.right, sa.bottom, sa.left)
+        )
+    }
+
+    private func layoutTraitsScriptSource(for snapshot: LayoutTraitSnapshot) -> String {
         return """
         (function() {
+          var detail = {
+            horizontalSizeClass: '\(snapshot.horizontalSizeClass)',
+            verticalSizeClass: '\(snapshot.verticalSizeClass)',
+            verticalBarEdge: '\(snapshot.verticalBarEdge)',
+            foldAxis: '\(snapshot.foldAxis)',
+            foldStart: \(snapshot.foldStartPx),
+            foldSize: \(snapshot.foldSizePx),
+            vBarInset: \(snapshot.vBarInsetPx),
+            vBarOccBottom: \(snapshot.vBarOccBottomPx)
+          };
           var apply = function() {
-            if (!document.documentElement) return false;
-            document.documentElement.setAttribute('data-platform', 'ios');
-            document.documentElement.setAttribute('data-native-keyboard', 'ios');
-            document.documentElement.style.setProperty('--ios-root-font-size', '\(px)px');
+            var root = document.documentElement;
+            if (!root) return false;
+            root.setAttribute('data-platform', 'ios');
+            root.setAttribute('data-native-keyboard', 'ios');
+            root.style.setProperty('--ios-root-font-size', '\(snapshot.rootFontPx)px');
+            root.setAttribute('data-ios-h-size-class', detail.horizontalSizeClass);
+            root.setAttribute('data-ios-v-size-class', detail.verticalSizeClass);
+            root.setAttribute('data-ios-vertical-bar-edge', detail.verticalBarEdge);
+            root.setAttribute('data-ios-fold-axis', detail.foldAxis);
+            root.style.setProperty('--ios-fold-start', '\(snapshot.foldStartPx)px');
+            root.style.setProperty('--ios-fold-size', '\(snapshot.foldSizePx)px');
+            root.style.setProperty('--ios-vbar-inset', '\(snapshot.vBarInsetPx)px');
+            root.style.setProperty('--ios-vbar-occ-bottom', '\(snapshot.vBarOccBottomPx)px');
+            try {
+              window.dispatchEvent(new CustomEvent('minptt:ios-traits-change', { detail: detail }));
+            } catch (e) {}
             return true;
           };
           if (!apply()) {
@@ -43,9 +174,13 @@ class AppBridgeViewController: CAPBridgeViewController {
     }
 
     private func installDynamicTypeUserScript() {
+        installLayoutTraitsUserScript(for: currentLayoutTraitSnapshot())
+    }
+
+    private func installLayoutTraitsUserScript(for snapshot: LayoutTraitSnapshot) {
         guard let ucc = webView?.configuration.userContentController else { return }
         let newScript = WKUserScript(
-            source: dynamicTypeScriptSource(),
+            source: layoutTraitsScriptSource(for: snapshot),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -60,8 +195,64 @@ class AppBridgeViewController: CAPBridgeViewController {
         dynamicTypeUserScript = newScript
     }
 
-    private func applyDynamicTypeToWebView() {
-        webView?.evaluateJavaScript(dynamicTypeScriptSource(), completionHandler: nil)
+    private func syncLayoutTraitsToWebView(force: Bool) {
+        let snapshot = currentLayoutTraitSnapshot()
+        if !force && snapshot.signature == lastSyncedLayoutSignature {
+            return
+        }
+        lastSyncedLayoutSignature = snapshot.signature
+        installLayoutTraitsUserScript(for: snapshot)
+        webView?.evaluateJavaScript(layoutTraitsScriptSource(for: snapshot), completionHandler: nil)
+
+        #if DEBUG
+        if isViewLoaded {
+            let b = view.bounds
+            let sa = view.safeAreaInsets
+            var occlusionDesc = "none"
+            #if compiler(>=6.4)
+            if #available(iOS 27.1, *) {
+                let occ = view.reservedRegions(kind: .occlusion)
+                if !occ.isEmpty {
+                    occlusionDesc = occ.map {
+                        let f = $0.frame
+                        return String(format: "(%.1f,%.1f,%.1fx%.1f active=%@)", f.minX, f.minY, f.width, f.height, $0.isActive ? "1" : "0")
+                    }.joined(separator: ",")
+                }
+            }
+            #endif
+            NSLog(
+                "[MinPtt][iOSLayout] bounds=%.1fx%.1f safe=(t:%.1f,r:%.1f,b:%.1f,l:%.1f) h=%@ v=%@ vBar=%@ fold=%@(%.1f,%.1f) occ=%@",
+                b.width, b.height,
+                sa.top, sa.right, sa.bottom, sa.left,
+                snapshot.horizontalSizeClass,
+                snapshot.verticalSizeClass,
+                snapshot.verticalBarEdge,
+                snapshot.foldAxis,
+                Double(snapshot.foldStartPx) ?? 0,
+                Double(snapshot.foldSizePx) ?? 0,
+                occlusionDesc
+            )
+        }
+        #endif
+    }
+
+    private func registerLayoutTraitChangesIfSupported() {
+        guard traitRegistrationStorage == nil else { return }
+        if #available(iOS 17.0, *) {
+            var traits: [UITrait] = [
+                UITraitHorizontalSizeClass.self,
+                UITraitVerticalSizeClass.self,
+                UITraitPreferredContentSizeCategory.self,
+            ]
+            #if compiler(>=6.4)
+            if #available(iOS 27.1, *) {
+                traits.append(contentsOf: UITraitCollection.systemTraitsAffectingVerticalBarEdge)
+            }
+            #endif
+            traitRegistrationStorage = registerForTraitChanges(traits) { (controller: AppBridgeViewController, _) in
+                controller.syncLayoutTraitsToWebView(force: false)
+            }
+        }
     }
 
     private func registerKeyboardObservers() {
@@ -119,9 +310,10 @@ class AppBridgeViewController: CAPBridgeViewController {
         super.capacitorDidLoad()
         bridge?.registerPluginInstance(PttNativePlugin())
 
-        // Inject iOS Dynamic Type root scale & native keyboard marker at document start (zero FOUC)
+        // Inject iOS Dynamic Type scale, native keyboard marker & iPhone Duo layout traits at document start (zero FOUC)
         installDynamicTypeUserScript()
-        applyDynamicTypeToWebView()
+        syncLayoutTraitsToWebView(force: true)
+        registerLayoutTraitChangesIfSupported()
         #if DEBUG
         installSimulatorBootstrapUserScriptIfNeeded()
         #endif
@@ -147,8 +339,32 @@ class AppBridgeViewController: CAPBridgeViewController {
         registerKeyboardObservers()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        syncLayoutTraitsToWebView(force: false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        syncLayoutTraitsToWebView(force: false)
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        syncLayoutTraitsToWebView(force: false)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.syncLayoutTraitsToWebView(force: false)
+        }, completion: { _ in
+            self.syncLayoutTraitsToWebView(force: false)
+        })
+    }
+
     #if DEBUG
-    /// Debug-only helper allowing `scripts/capture-appstore-screenshots.mjs` to launch
+    /// Debug-only helper allowing Simulator screenshot scripts to launch
     /// specific routes/themes in iOS Simulator without altering Release builds.
     private func installSimulatorBootstrapUserScriptIfNeeded() {
         let env = ProcessInfo.processInfo.environment
@@ -266,9 +482,11 @@ class AppBridgeViewController: CAPBridgeViewController {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            installDynamicTypeUserScript()
-            applyDynamicTypeToWebView()
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+            || previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+        {
+            syncLayoutTraitsToWebView(force: false)
         }
     }
 }

@@ -1098,4 +1098,68 @@ describe('Unified responsive 4-tab App navigation shell', () => {
       vi.useRealTimers();
     }
   });
+
+  it('iPhone Duo adaptive layout: outer 466px puts nav rail on right edge (1-pane), unfolding to 669px Regular upgrades live to 2-pane, and sideways 951px keeps full 2-pane + right rail', async () => {
+    try {
+      // 1. Folded Outer Display (466×678): compact width + trailing vertical bar -> 1-pane + right rail (no bottom bar)
+      mockViewport(466);
+      document.documentElement.setAttribute('data-platform', 'ios');
+      document.documentElement.setAttribute('data-ios-h-size-class', 'compact');
+      document.documentElement.setAttribute('data-ios-vertical-bar-edge', 'trailing');
+
+      const { container, unmount } = await renderApp();
+      let rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement | null;
+      expect(rail).not.toBeNull();
+      expect(rail!.getAttribute('data-nav-edge')).toBe('trailing');
+      expect(rail!.getAttribute('data-native-vertical-bar')).toBe('true');
+      expect(rail!.className).toContain('border-l');
+      expect(rail!.className).not.toContain('pr-safe');
+      expect(rail!.className).not.toContain('pt-safe');
+      expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).toBeNull();
+
+      // Verify right rail sits AFTER panes stage in DOM flex order (trailing right edge)
+      const workspaceFlex = rail!.parentElement as HTMLElement;
+      expect(workspaceFlex.lastElementChild).toBe(rail);
+
+      // 1-pane: article list visible, reader hidden until user picks an article
+      const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+      const readerPane = container.querySelector('[data-testid="article-reader-pane"]') as HTMLElement;
+      expect(listPane.classList.contains('hidden')).toBe(false);
+      expect(readerPane.classList.contains('hidden')).toBe(true);
+
+      // 2. Unfold live to Inner Display Upright (669×951): still < 768px, but Regular width -> 2-pane Master + Reader!
+      await act(async () => {
+        mockViewport(669);
+        document.documentElement.setAttribute('data-ios-h-size-class', 'regular');
+        document.documentElement.setAttribute('data-ios-vertical-bar-edge', 'trailing');
+        window.dispatchEvent(new CustomEvent('minptt:ios-traits-change'));
+        await Promise.resolve();
+      });
+
+      rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement | null;
+      expect(rail).not.toBeNull();
+      expect(rail!.getAttribute('data-nav-edge')).toBe('trailing');
+      expect(listPane.classList.contains('hidden')).toBe(false);
+      expect(readerPane.classList.contains('hidden')).toBe(false);
+      expect(listPane.className).toContain('border-r');
+
+      // 3. Fold back to standard candy-bar iPhone (390px, compact, verticalBarEdge=none) -> restores bottom nav
+      await act(async () => {
+        mockViewport(390);
+        document.documentElement.setAttribute('data-ios-h-size-class', 'compact');
+        document.documentElement.setAttribute('data-ios-vertical-bar-edge', 'none');
+        window.dispatchEvent(new CustomEvent('minptt:ios-traits-change'));
+        await Promise.resolve();
+      });
+
+      expect(container.querySelector('[data-testid="desktop-nav-rail"]')).toBeNull();
+      expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).not.toBeNull();
+
+      unmount();
+    } finally {
+      document.documentElement.removeAttribute('data-platform');
+      document.documentElement.removeAttribute('data-ios-h-size-class');
+      document.documentElement.removeAttribute('data-ios-vertical-bar-edge');
+    }
+  });
 });
