@@ -137,5 +137,5 @@ Before tagging a release (`vX.Y.Z`):
    - Before tagging, review whether the release changed user-facing features, installation/sideload steps, or core architecture/protocol flows.
    - Update `docs/wiki/*.md` (and publish via `npm run wiki:push`), `README*.md`, or `site/index.html` **only when substantive behavior changed** — **skip when no docs need updating** (do NOT force-edit docs on pure bugfix/patch releases).
    - **Never hardcode `vX.Y.Z` version stamps inside `docs/wiki/*.md` prose** (link to GitHub Releases instead) so wiki pages never drift out of sync across patch releases.
-4. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes.
+4. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes, and complete the Tier 0/1 device checks in `docs/manual-qa.md` against the latest Nightly build (keeping total live PTT logins minimal).
 5. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.
