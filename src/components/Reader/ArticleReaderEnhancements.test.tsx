@@ -655,16 +655,27 @@ describe('Issue #40: Classic PTT push colors', () => {
     makePush(3, { userId: 'carol', tag: '→', content: '路過' }),
   ];
 
-  it('keeps modern push colors unchanged by default', () => {
+  it('uses distinct author ID color in modern mode while keeping push body in primary text', () => {
     mocks.pushColorStyle = 'modern';
-    const view = renderReader({ article: makeArticle(pushes) });
+    const modernPushes = [
+      ...pushes,
+      makePush(4, { userId: 'opuser', tag: '→', content: '感謝補充', isOp: true }),
+      makePush(5, { userId: 'gone', tag: '→', content: '', isDeleted: true }),
+    ];
+    const view = renderReader({ article: makeArticle(modernPushes) });
 
     expect(view.container.querySelector('[data-testid="push-tag-1"]')?.className).toContain('text-emerald-400');
     expect(view.container.querySelector('[data-testid="push-tag-2"]')?.className).toContain('text-rose-400');
     expect(view.container.querySelector('[data-testid="push-tag-3"]')?.className).toContain('text-[var(--text-secondary)]');
-    expect(findButtonByText(view.container.querySelector('#minptt-floor-1')!, 'alice')?.className).toContain(
-      'text-[var(--text-primary)]',
-    );
+    const row1 = view.container.querySelector('#minptt-floor-1')!;
+    expect(findButtonByText(row1, 'alice')?.className).toContain('text-[var(--text-push-author)]');
+    expect(row1.innerHTML).toContain('text-[var(--text-primary)]');
+    expect(
+      findButtonByText(view.container.querySelector('#minptt-floor-4')!, 'opuser')?.className,
+    ).toContain('text-[var(--accent-strong)]');
+    expect(
+      findButtonByText(view.container.querySelector('#minptt-floor-5')!, 'gone')?.className,
+    ).toContain('text-[var(--text-muted)]');
     const selector = view.container.querySelector('[data-testid="legacy-push-type-selector"]')!;
     expect(findButtonByText(selector, '推')?.className).toContain('bg-emerald-500');
   });

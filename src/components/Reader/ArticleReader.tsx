@@ -942,10 +942,13 @@ const PushRow = React.memo(function PushRow({
           ? 'text-rose-400 bg-rose-500/12'
           : 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
 
-  const userIdColorClass =
-    isClassicPush && !isTombstone
+  const userIdColorClass = isTombstone
+    ? 'text-[var(--text-muted)]'
+    : isClassicPush
       ? 'text-[var(--ansi-f3-hl)] hover:underline'
-      : 'text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline';
+      : p.isOp
+        ? 'text-[var(--accent-strong)] hover:underline'
+        : 'text-[var(--text-push-author)] hover:text-[var(--accent-strong)] hover:underline';
 
   const pushContentColorClass = isClassicPush
     ? 'text-[var(--ansi-f3)]'

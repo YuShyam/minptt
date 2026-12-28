@@ -21,6 +21,7 @@
   --text-secondary: #9aa7bc;
   --text-muted: #8494aa;
   --text-read: #73839b;
+  --text-push-author: #cbb07a;
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.15);
@@ -68,6 +69,7 @@
   --text-secondary: #9ca3af;
   --text-muted: #8b95a5;
   --text-read: #727b8a;
+  --text-push-author: #c8ad76;
   --accent: #10b981;
   --accent-strong: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.16);
@@ -115,6 +117,7 @@
   --text-secondary: #334155;
   --text-muted: #526075;
   --text-read: #5e6d82;
+  --text-push-author: #7c5518;
   --accent: #047857;
   --accent-strong: #065f46;
   --accent-soft: rgba(4, 120, 87, 0.12);
