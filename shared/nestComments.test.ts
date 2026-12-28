@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FLOOR_REF_REGEX,
+  getUtf8ByteLength,
   NEST_COMMENT_LINE_COLS,
   NEST_COMMENT_MAX_BYTES,
   NEST_COMMENT_MAX_ROWS,
@@ -336,5 +337,16 @@ describe('polling Nest compatibility', () => {
     expect(shouldReloadArticleOnPollDelta({ success: true }, 2048, 1800)).toBe(true);
     expect(shouldReloadArticleOnPollDelta({ success: true }, 2048, 2200)).toBe(false);
     expect(shouldReloadArticleOnPollDelta(null, 1000, 1000)).toBe(false);
+  });
+});
+
+describe('getUtf8ByteLength', () => {
+  it('computes normalized UTF-8 byte length for empty, ASCII, CRLF, CJK, and emoji', () => {
+    expect(getUtf8ByteLength('')).toBe(0);
+    expect(getUtf8ByteLength('hello')).toBe(5);
+    expect(getUtf8ByteLength('a\r\nb\rc')).toBe(5);
+    expect(getUtf8ByteLength('中'.repeat(333))).toBe(999);
+    expect(getUtf8ByteLength('中'.repeat(334))).toBe(1002);
+    expect(getUtf8ByteLength('😀')).toBe(4);
   });
 });

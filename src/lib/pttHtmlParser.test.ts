@@ -6,7 +6,7 @@ import {
   parseHotBoardsDom,
   parsePushDeltaDom,
 } from './pttHtmlParser';
-import { parseArticle, parsePushDelta } from '../../server/pttParser';
+import { parseArticle, parseBoardPage, parsePushDelta } from '../../server/pttParser';
 
 const NBA_BOXSCORE_FIXTURE = `
 <!DOCTYPE html>
@@ -445,5 +445,56 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     const serverDelta = parsePushDelta(deltaHtml, 'DemoAuthor', 3);
     expect(domDelta).toEqual(serverDelta);
     expect(domDelta.pushes.map((p) => p.isOp)).toEqual([true, true]);
+  });
+
+  it('matches server parser parity for search page inference, unique deleted IDs, .comment-line colons, over18 text, and duplicate elements', () => {
+    const searchHtml = `
+      <div class="btn-group btn-group-paging">
+        <a href="/bbs/Boy-Girl/search?page=2&amp;q=hi">上頁</a>
+      </div>
+      <div class="r-list-container">
+        <div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/27</div></div></div>
+      </div>
+    `;
+    const domSearch = parseBoardPageDom(searchHtml, 'Boy-Girl', 'hi');
+    const srvSearch = parseBoardPage(searchHtml, 'Boy-Girl', 'hi');
+    expect(domSearch).toEqual(srvSearch);
+    expect(domSearch.page).toBe(1);
+
+    const searchHtml2 = `
+      <div class="btn-group btn-group-paging">
+        <a href="/bbs/Boy-Girl/search?page=3&amp;q=hi">上頁</a>
+        <a href="/bbs/Boy-Girl/search?page=1&amp;q=hi">下頁</a>
+      </div>
+      <div class="r-list-container">
+        <div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/26</div></div></div>
+      </div>
+    `;
+    expect(parseBoardPageDom(searchHtml2, 'Boy-Girl', 'hi').articles[0].id).not.toBe(
+      domSearch.articles[0].id,
+    );
+
+    const articleHtml = `
+      <head><title>[討論] 測試 - 看板 Boy-Girl - 批踢踢實業坊</title></head>
+      <div id="main-content">
+        討論 /ask/over18 機制 https://en.wikipedia.org/wiki/Foo_(bar)
+        <div class="comment" data-comment-floor="1" data-comment-userid="alice">
+          <div class="comment-line">: line 1</div>
+          <div class="comment-line">:) line 2</div>
+        </div>
+        <div class="push">
+          <span class="push-tag">推</span><span class="push-tag">噓</span>
+          <span class="push-userid">bob</span><span class="push-userid">eve</span>
+          <span class="push-content">: ok</span><span class="push-content">: dup</span>
+        </div>
+      </div>
+    `;
+    const domArt = parseArticleDom(articleHtml, 'Boy-Girl', 'M.1798372886.A.FE7', false);
+    const srvArt = parseArticle(articleHtml, 'Boy-Girl', 'M.1798372886.A.FE7', false);
+    expect(domArt).toEqual(srvArt);
+    expect(domArt.requiresOver18).toBeUndefined();
+    expect(domArt.title).toBe('[討論] 測試');
+    expect(domArt.pushes[0].content).toBe('line 1\n:) line 2');
+    expect(domArt.pushes[1]).toMatchObject({ userId: 'bob', content: 'ok' });
   });
 });

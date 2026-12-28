@@ -851,4 +851,77 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
 
     unmount();
   });
+
+  it('reconstructs data-char box-drawing glyphs on copy in Board Mode without dropping borders', () => {
+    const { container, unmount } = renderNode(
+      <AppStoreProvider>
+        <ArticleReader
+          article={makeArticle({
+            lines: [
+              { segments: [{ type: 'text', text: '┌──┐' }] },
+              { segments: [{ type: 'text', text: '│AB│' }] },
+              { segments: [{ type: 'text', text: '└──┘' }] },
+              { segments: [{ type: 'text', text: 'plain only' }] },
+            ],
+          })}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+
+    const board = container.querySelector('.ptt-board-mode') as HTMLElement;
+    const lines = board.querySelectorAll('.ptt-board-mode-line');
+    expect(lines.length).toBe(4);
+
+    // 1. Multi-line selection containing SVG box-drawing borders
+    const range = document.createRange();
+    range.setStart(lines[0], 0);
+    range.setEnd(lines[2], lines[2].childNodes.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    let copiedText: string | null = null;
+    const copyEvent = new Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(copyEvent, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => {
+          if (type === 'text/plain') copiedText = val;
+        },
+      },
+    });
+    act(() => {
+      board.dispatchEvent(copyEvent);
+    });
+    expect(copyEvent.defaultPrevented).toBe(true);
+    expect(copiedText).toBe('┌──┐\n│AB│\n└──┘');
+
+    // 2. Single-line plain ASCII selection (no SVG cells) lets default copy proceed untouched
+    const asciiRange = document.createRange();
+    asciiRange.setStart(lines[3], 0);
+    asciiRange.setEnd(lines[3], lines[3].childNodes.length);
+    sel.removeAllRanges();
+    sel.addRange(asciiRange);
+    copiedText = null;
+    const asciiCopyEvent = new Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(asciiCopyEvent, 'clipboardData', {
+      value: {
+        setData: (type: string, val: string) => {
+          if (type === 'text/plain') copiedText = val;
+        },
+      },
+    });
+    act(() => {
+      board.dispatchEvent(asciiCopyEvent);
+    });
+    expect(asciiCopyEvent.defaultPrevented).toBe(false);
+    expect(copiedText).toBeNull();
+
+    sel.removeAllRanges();
+    unmount();
+  });
 });

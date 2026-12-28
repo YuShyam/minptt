@@ -1572,4 +1572,57 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
     expect(autoHook.current.error).toBeNull();
     autoHook.unmount();
   });
+
+  it('rejects cached update entries with non-string downloadHint/releaseNotes or invalid optional metadata types', () => {
+    const baseUpdate = {
+      currentVersion: '0.3.5',
+      latestVersion: '0.4.0',
+      releaseUrl: 'https://github.com/chiehmin/minptt/releases/tag/v0.4.0',
+      downloadUrl:
+        'https://github.com/chiehmin/minptt/releases/download/v0.4.0/minptt-0.4.0-android.apk',
+      downloadLabel: '下載新版 APK',
+      downloadHint: '升級提示',
+      assetSizeBytes: 1234,
+      assetSizeLabel: '1.2 KB',
+      releaseNotes: '- 修正錯誤',
+      publishedAt: '2026-12-27T00:00:00Z',
+      channel: 'sideload',
+      providerId: 'github-release',
+    };
+
+    const invalidPatches: Array<Record<string, unknown>> = [
+      { downloadHint: 123 },
+      { downloadHint: null },
+      { releaseNotes: ['not-a-string'] },
+      { releaseNotes: { text: 'obj' } },
+      { assetSizeLabel: 42 },
+      { assetSizeBytes: '1234' },
+      { assetSizeBytes: true },
+      { publishedAt: 1700000000 },
+    ];
+
+    for (const patch of invalidPatches) {
+      window.localStorage.setItem(
+        UPDATE_CACHE_KEY,
+        JSON.stringify({
+          checkedAt: Date.now(),
+          platform: 'android',
+          channel: 'sideload',
+          update: { ...baseUpdate, ...patch },
+        }),
+      );
+      expect(readCachedUpdate('0.3.5', 'android', 'sideload'), JSON.stringify(patch)).toBeNull();
+    }
+
+    window.localStorage.setItem(
+      UPDATE_CACHE_KEY,
+      JSON.stringify({
+        checkedAt: Date.now(),
+        platform: 'android',
+        channel: 'sideload',
+        update: baseUpdate,
+      }),
+    );
+    expect(readCachedUpdate('0.3.5', 'android', 'sideload')?.update?.latestVersion).toBe('0.4.0');
+  });
 });

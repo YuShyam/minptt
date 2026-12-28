@@ -152,6 +152,8 @@ const RECENTLY_DELETED_MAX_ENTRIES = 50;
 export const RECENTLY_DELETED_TTL_MS = 15 * 60_000;
 export const RECENTLY_EDITED_TTL_MS = 900_000;
 export const RECENTLY_PUSHED_TTL_MS = 15 * 60_000;
+const RECENTLY_RATED_TTL_MS = 30 * 60_000;
+const RECENTLY_RATED_MAX_ENTRIES = 200;
 const BBS_AUTO_TAIL_SYNC_COOLDOWN_MS = 10_000;
 export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
 export const EXIT_BACK_CONFIRM_WINDOW_MS = 2000;
@@ -170,6 +172,11 @@ export interface RecentlyEditedArticleEntry {
 
 export interface RecentlyPushedRecord {
   entries: OptimisticPushEntry[];
+  updatedAt: number;
+}
+
+interface RecentlyRatedRecord {
+  myVote: 1 | -1 | 0;
   updatedAt: number;
 }
 
@@ -1256,6 +1263,7 @@ function MinPttAppShell() {
   const [prevPage, setPrevPage] = useState<number | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
   const [requiresOver18, setRequiresOver18] = useState(false);
   const [pendingHotUpdate, setPendingHotUpdate] = useState<{
@@ -1384,6 +1392,7 @@ function MinPttAppShell() {
   const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(initialRecentlyDeleted);
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const recentlyPushedRef = useRef<Map<string, RecentlyPushedRecord>>(new Map());
+  const recentlyRatedRef = useRef<Map<string, RecentlyRatedRecord>>(new Map());
   const bbsAutoTailSyncAtRef = useRef<Map<string, number>>(new Map());
   const loadArticleRef = useRef<
     | ((
@@ -1812,6 +1821,7 @@ function MinPttAppShell() {
       loadMoreAbortRef.current = null;
       loadingMoreRef.current = false;
       setLoadingMore(false);
+      setLoadMoreError(null);
       setPendingHotUpdate(null);
       feedScrollTopRef.current = 0;
       if (nextBoard === HOT_ARTICLES_BOARD) {
@@ -1925,6 +1935,7 @@ function MinPttAppShell() {
       if (!opts.silent) {
         setLoadingBoard(true);
         setLoadingMore(false);
+        setLoadMoreError(null);
         setBoardError(null);
         setRequiresOver18(false);
       }
@@ -2022,6 +2033,7 @@ function MinPttAppShell() {
         }
         setPinnedArticles(nextPinned);
         setPrevPage(res.prevPage);
+        setLoadMoreError(null);
       } catch (err) {
         if (seq !== boardReqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
           return;
@@ -2183,6 +2195,7 @@ function MinPttAppShell() {
     const seq = boardReqSeqRef.current;
     loadingMoreRef.current = true;
     setLoadingMore(true);
+    setLoadMoreError(null);
     loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
@@ -2206,7 +2219,13 @@ function MinPttAppShell() {
       setPrevPage(res.prevPage);
     } catch (err) {
       if (isAbortError(err)) return;
-      // keep existing articles
+      if (seq === boardReqSeqRef.current) {
+        setLoadMoreError(
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : '載入更舊文章失敗，請重試',
+        );
+      }
     } finally {
       if (loadMoreAbortRef.current === controller) {
         loadMoreAbortRef.current = null;
@@ -2300,6 +2319,27 @@ function MinPttAppShell() {
       });
     },
     [commitRemainingRecentlyPushed, getFreshRecentlyPushed],
+  );
+
+  const handleArticleRatingChanged = useCallback(
+    (board: string, articleId: string, myVote: 1 | -1 | 0) => {
+      const snap = pttBbsSession.getSnapshot();
+      const userLower = (snap.effectiveUsername || snap.username || '').trim().toLowerCase();
+      if (!userLower) return;
+      const key = `${userLower}:${board.toLowerCase()}:${articleId}`;
+      const map = recentlyRatedRef.current;
+      const now = Date.now();
+      map.delete(key);
+      map.set(key, { myVote, updatedAt: now });
+      for (const [k, entry] of map.entries()) {
+        if (now - entry.updatedAt > RECENTLY_RATED_TTL_MS || map.size > RECENTLY_RATED_MAX_ENTRIES) {
+          map.delete(k);
+        } else {
+          break;
+        }
+      }
+    },
+    [],
   );
 
   const applyPolledPushDelta = useCallback(
@@ -4427,11 +4467,18 @@ function MinPttAppShell() {
                   : 'hidden'
             }
           >
-            <BoardsPanel
-              {...boardsPanelProps}
-              isVisible={showBoardsPane}
-              isPeeking={isPeekingBoards}
-            />
+            <ErrorBoundary
+              variant="panel"
+              title="看板列表載入失敗"
+              resetKey={`boards-panel-${selectedBoard}`}
+              onReset={() => void boardsPanelProps.onRefreshHot()}
+            >
+              <BoardsPanel
+                {...boardsPanelProps}
+                isVisible={showBoardsPane}
+                isPeeking={isPeekingBoards}
+              />
+            </ErrorBoundary>
           </aside>
         )}
         {isPeekingBoards && (
@@ -4461,6 +4508,12 @@ function MinPttAppShell() {
                 : 'hidden'
           }`}
         >
+          <ErrorBoundary
+            variant="panel"
+            title="文章列表載入失敗"
+            resetKey={`article-list-${selectedBoard}:${activeQuery}`}
+            onReset={() => void loadBoard(selectedBoard, { query: activeQuery, refresh: true })}
+          >
           <ArticleList
             board={selectedBoard}
             boardTitle={activeBoardInfo?.title}
@@ -4469,6 +4522,7 @@ function MinPttAppShell() {
             selectedArticleKey={selectedArticleKey}
             loading={loadingBoard}
             loadingMore={loadingMore}
+            loadMoreError={loadMoreError}
             error={boardError}
             requiresOver18={requiresOver18}
             activeQuery={activeQuery}
@@ -4528,6 +4582,7 @@ function MinPttAppShell() {
             onArticleDeleted={handleArticleDeleted}
             onNotify={handleNotify}
           />
+          </ErrorBoundary>
         </section>
 
         {/* Article Reader Pane (Desktop/Tablet: flex-1; Mobile: fullscreen when reader is active) */}
@@ -4546,7 +4601,17 @@ function MinPttAppShell() {
             variant="panel"
             title="文章內容顯示失敗"
             resetKey={selectedArticleKey ?? 'empty'}
+            onBack={
+              !isDesktopViewport && isBrowsing && mobileView === 'reader'
+                ? () => {
+                    setMobileView('list');
+                    clearArticleSelection();
+                  }
+                : undefined
+            }
             onReset={() => {
+              setArticleDetail(null);
+              setArticleError(null);
               if (selectedArticle) {
                 void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
               }
@@ -4577,6 +4642,25 @@ function MinPttAppShell() {
                   onBbsTailSync={handleCurrentArticleBbsTailSync}
                   onLiveModeChange={setLiveModeActive}
                   onPushCommitted={handleArticlePushCommitted}
+                  rememberedMyVote={(() => {
+                    if (!articleDetail) return undefined;
+                    const userLower = (bbs.effectiveUsername || bbs.username || '')
+                      .trim()
+                      .toLowerCase();
+                    if (!userLower) return undefined;
+                    const entry = recentlyRatedRef.current.get(
+                      `${userLower}:${articleDetail.board.toLowerCase()}:${articleDetail.id}`,
+                    );
+                    if (!entry) return undefined;
+                    if (Date.now() - entry.updatedAt > RECENTLY_RATED_TTL_MS) {
+                      recentlyRatedRef.current.delete(
+                        `${userLower}:${articleDetail.board.toLowerCase()}:${articleDetail.id}`,
+                      );
+                      return undefined;
+                    }
+                    return entry.myVote;
+                  })()}
+                  onRatingChanged={handleArticleRatingChanged}
                   onSearchInBoard={handleSearchInBoard}
                   onSelectBoard={handleSelectBoard}
                   onComposeReply={(art) => {
@@ -4669,14 +4753,16 @@ function MinPttAppShell() {
       </div>
 
       {/* Dismissible Self-Update Notification Banner (auto-disabled on Play Store / App Store) */}
-      <UpdateBanner
-        enabled={appUpdate.enabled}
-        update={appUpdate.update}
-        dismissed={appUpdate.dismissed}
-        yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
-        onDismiss={appUpdate.dismissUpdate}
-        onOpenDownload={appUpdate.openDownload}
-      />
+      <ErrorBoundary fallback={null} resetKey={appUpdate.update?.latestVersion ?? 'none'}>
+        <UpdateBanner
+          enabled={appUpdate.enabled}
+          update={appUpdate.update}
+          dismissed={appUpdate.dismissed}
+          yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
+          onDismiss={appUpdate.dismissUpdate}
+          onOpenDownload={appUpdate.openDownload}
+        />
+      </ErrorBoundary>
 
       {/* Global Toast */}
       {globalToast && (

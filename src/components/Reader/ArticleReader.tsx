@@ -61,7 +61,13 @@ import { findMatchingRealPushIndex } from '../../../shared/bbsTailPushes';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
 import { getImageFallbackCandidates } from '../../../shared/pttParserCore';
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
-import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
+import {
+  getUtf8ByteLength,
+  NEST_COMMENT_LINE_COLS,
+  NEST_COMMENT_MAX_BYTES,
+  NEST_COMMENT_MAX_ROWS,
+  wrapCommentForNest,
+} from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { useAppStore, type ReaderDockSide } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
@@ -93,7 +99,7 @@ import {
 } from './MediaWidgets';
 import { ReportContentModal } from '../Moderation/ReportContentModal';
 import type { ReportContentTarget } from '../../lib/legalLinks';
-import { renderBoardModeText } from './boardModeCells';
+import { handleBoardModeCopy, renderBoardModeText } from './boardModeCells';
 import {
   PUSH_LONG_PRESS_GHOST_CLICK_MS,
   usePushRowLongPress,
@@ -126,6 +132,64 @@ const BBS_SYNC_LONG_PRESS_MOVE_PX = 10;
 const BBS_SYNC_ERROR_DURATION_MS = 3500;
 const MAX_LINK_PREVIEWS_PER_ARTICLE = 10;
 const CLASSIC_PUSH_MAX_LINES = 10;
+const PUSH_DRAFT_STORAGE_KEY = 'minptt_push_drafts_v1';
+const MAX_PUSH_DRAFTS = 30;
+const READER_TOAST_DURATION_MS = 3000;
+
+function readPushDraft(articleKey: string): string {
+  if (!articleKey) return '';
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return '';
+    const raw = storage.getItem(PUSH_DRAFT_STORAGE_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+    const val = (parsed as Record<string, unknown>)[articleKey];
+    return typeof val === 'string' ? val : '';
+  } catch {
+    return '';
+  }
+}
+
+function writePushDraft(articleKey: string, text: string): void {
+  if (!articleKey) return;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    let map: Record<string, string> = {};
+    const raw = storage.getItem(PUSH_DRAFT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) {
+            map[k] = v;
+          }
+        }
+      }
+    }
+    delete map[articleKey];
+    if (text && text.trim()) {
+      map[articleKey] = text;
+    }
+    const keys = Object.keys(map);
+    if (keys.length === 0) {
+      storage.removeItem(PUSH_DRAFT_STORAGE_KEY);
+      return;
+    }
+    if (keys.length > MAX_PUSH_DRAFTS) {
+      const trimmed: Record<string, string> = {};
+      for (let i = keys.length - MAX_PUSH_DRAFTS; i < keys.length; i++) {
+        trimmed[keys[i]] = map[keys[i]];
+      }
+      map = trimmed;
+    }
+    storage.setItem(PUSH_DRAFT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore restricted/quota storage errors
+  }
+}
 
 const READER_URL_TOKEN_RE =
   /https?:\/\/[^\s<>"'\u3000\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]+/gi;
@@ -282,10 +346,12 @@ export interface OptimisticPushEntry {
 }
 
 export function formatOptimisticPushTime(now = new Date()): string {
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const hh = String(now.getHours()).padStart(2, '0');
-  const min = String(now.getMinutes()).padStart(2, '0');
+  // PTT operates in Asia/Taipei (fixed UTC+8, no DST)
+  const taipei = new Date(now.getTime() + 8 * 3600 * 1000);
+  const mm = String(taipei.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(taipei.getUTCDate()).padStart(2, '0');
+  const hh = String(taipei.getUTCHours()).padStart(2, '0');
+  const min = String(taipei.getUTCMinutes()).padStart(2, '0');
   return `${mm}/${dd} ${hh}:${min}`;
 }
 
@@ -418,6 +484,10 @@ interface ArticleReaderProps {
   onLiveModeChange?: (active: boolean) => void;
   /** Notifies parent when the user commits optimistic push(es) so leaving/re-opening preserves them during stale HTML windows. */
   onPushCommitted?: (board: string, articleId: string, entries: OptimisticPushEntry[]) => void;
+  /** Recently recorded vote for this article/user (used when HTML omits `rating.myVote`). */
+  rememberedMyVote?: 1 | -1 | 0;
+  /** Notifies parent when the user's vote on this article changes or is backfilled from rating details. */
+  onRatingChanged?: (board: string, articleId: string, myVote: 1 | -1 | 0) => void;
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
   onComposeReply?: (article: ArticleDetail) => void;
@@ -908,7 +978,7 @@ const ArticleBody = React.memo(function ArticleBody({
             </div>
           </div>
 
-          <div className="ptt-board-mode px-1.5 py-2.5 sm:px-3 sm:py-3">
+          <div className="ptt-board-mode px-1.5 py-2.5 sm:px-3 sm:py-3" onCopy={handleBoardModeCopy}>
             <div
               className={`ptt-board-mode-content${boardModeZoomed ? ' ptt-board-mode-zoomed' : ''}`}
             >
@@ -1053,6 +1123,13 @@ const PushRow = React.memo(function PushRow({
     () => (editing ? wrapCommentForNest(editText) : null),
     [editing, editText],
   );
+  const editRawBytes = useMemo(
+    () => (editing ? getUtf8ByteLength(editText) : 0),
+    [editing, editText],
+  );
+  const isEditOverLimit = Boolean(
+    editWrap?.truncated || editRawBytes > NEST_COMMENT_MAX_BYTES,
+  );
 
   const isTombstone = Boolean(p.isDeleted || p.isRemoved);
   const isNestComment = p.mode === 'nest' || commentMode === 'nest';
@@ -1105,6 +1182,10 @@ const PushRow = React.memo(function PushRow({
     const trimmed = editText.trim();
     if (!trimmed) {
       setEditError('留言內容不可為空');
+      return;
+    }
+    if (isEditOverLimit) {
+      setEditError(`留言超出上限（最多 ${NEST_COMMENT_MAX_ROWS} 行 / ${NEST_COMMENT_MAX_BYTES} 位元組）`);
       return;
     }
     setSavingEdit(true);
@@ -1335,9 +1416,12 @@ const PushRow = React.memo(function PushRow({
                     value={editText}
                     onChange={(e) => setEditText(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                         e.preventDefault();
-                        void handleSaveEdit();
+                        if (!isEditOverLimit) {
+                          void handleSaveEdit();
+                        }
                       } else if (e.key === 'Escape') {
                         e.preventDefault();
                         if (!savingEdit) setEditing(false);
@@ -1374,13 +1458,15 @@ const PushRow = React.memo(function PushRow({
                   <span
                     data-testid={`edit-comment-counter-${p.floor}`}
                     className={`font-mono-num text-xs ${
-                      editWrap?.truncated
+                      isEditOverLimit
                         ? 'font-semibold text-rose-400'
-                        : 'text-[var(--text-muted)]'
+                        : editRawBytes >= NEST_COMMENT_MAX_BYTES - 100
+                          ? 'font-semibold text-amber-400'
+                          : 'text-[var(--text-muted)]'
                     }`}
                   >
-                    {editWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
-                    {editWrap?.truncated ? '（超出上限將截斷）' : ''}
+                    {editWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行 · {editRawBytes}/
+                    {NEST_COMMENT_MAX_BYTES} B{isEditOverLimit ? '（超出上限）' : ''}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -1398,7 +1484,7 @@ const PushRow = React.memo(function PushRow({
                     <button
                       type="button"
                       data-testid={`save-comment-btn-${p.floor}`}
-                      disabled={savingEdit || !editText.trim()}
+                      disabled={savingEdit || !editText.trim() || isEditOverLimit}
                       onClick={() => void handleSaveEdit()}
                       className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-bold text-[var(--accent-fg)] transition hover:brightness-110 disabled:opacity-45"
                     >
@@ -1571,6 +1657,7 @@ interface QuickPushBarHandle {
 
 interface QuickPushBarProps {
   board: string;
+  articleId: string;
   aid: string | null;
   articleKey: string;
   authorId: string;
@@ -1590,8 +1677,11 @@ interface QuickPushBarProps {
   } | null;
   onMobileRefresh?: () => void;
   onMobileToggleMore?: () => void;
+  onPushingChange?: (pushing: boolean) => void;
   onPushCommitted: (payload: {
     articleKey: string;
+    board: string;
+    articleId: string;
     chunks: string[];
     primaryTag: PushTag;
     userId: string;
@@ -1599,10 +1689,25 @@ interface QuickPushBarProps {
   }) => void;
 }
 
+interface PendingPushContext {
+  articleKey: string;
+  board: string;
+  articleId: string;
+  content: string;
+  chunks: string[];
+  isNest: boolean;
+  sentCount: number;
+  committedCount: number;
+  primaryTag: PushTag;
+  resolvedUser: string;
+  settled: boolean;
+}
+
 const QuickPushBar = React.memo(
   React.forwardRef<QuickPushBarHandle, QuickPushBarProps>(function QuickPushBar(
     {
       board,
+      articleId,
       aid,
       articleKey,
       authorId,
@@ -1619,16 +1724,23 @@ const QuickPushBar = React.memo(
       mobileJump = null,
       onMobileRefresh,
       onMobileToggleMore,
+      onPushingChange,
       onPushCommitted,
     },
     ref,
   ) {
     const bbs = useBbsSession();
     const [pushType, setPushType] = useState<PushType>('push');
-    const [pushText, setPushText] = useState('');
+    const [pushText, setPushText] = useState(() => readPushDraft(articleKey));
     const [isComposerFocused, setIsComposerFocused] = useState(false);
     const [pushing, setPushing] = useState(false);
     const pushingRef = useRef(false);
+    const pendingPushRef = useRef<PendingPushContext | null>(null);
+    const onPushingChangeRef = useRef(onPushingChange);
+    onPushingChangeRef.current = onPushingChange;
+    const onPushCommittedRef = useRef(onPushCommitted);
+    onPushCommittedRef.current = onPushCommitted;
+    const prevArticleKeyRef = useRef(articleKey);
     const [pushProgress, setPushProgress] = useState<QuickPushProgressState | null>(null);
     const [pushFeedback, setPushFeedback] = useState<{
       kind: 'ok' | 'info' | 'err';
@@ -1741,11 +1853,67 @@ const QuickPushBar = React.memo(
       [syncTextareaHeight, updatePushText],
     );
 
+    const flushPendingOrDraft = useCallback((targetKey: string) => {
+      const ctx = pendingPushRef.current;
+      if (pushingRef.current && ctx && !ctx.settled && ctx.articleKey === targetKey) {
+        if (!ctx.isNest && ctx.sentCount > ctx.committedCount) {
+          const deltaChunks = ctx.chunks.slice(ctx.committedCount, ctx.sentCount);
+          const isFirstChunk = ctx.committedCount === 0;
+          ctx.committedCount = ctx.sentCount;
+          if (deltaChunks.length > 0) {
+            onPushCommittedRef.current({
+              articleKey: ctx.articleKey,
+              board: ctx.board,
+              articleId: ctx.articleId,
+              chunks: deltaChunks,
+              primaryTag: isFirstChunk ? ctx.primaryTag : '→',
+              userId: ctx.resolvedUser,
+              isNest: false,
+            });
+          }
+        }
+        const remaining =
+          !ctx.isNest && ctx.sentCount > 0
+            ? ctx.chunks.slice(ctx.sentCount).join('\n')
+            : ctx.content;
+        writePushDraft(ctx.articleKey, remaining);
+      } else if (!pushingRef.current) {
+        writePushDraft(targetKey, pushTextRef.current);
+      }
+    }, []);
+
+    useEffect(() => {
+      onPushingChangeRef.current?.(pushing);
+      return () => {
+        if (pushing) {
+          onPushingChangeRef.current?.(false);
+        }
+      };
+    }, [pushing]);
+
+    useEffect(() => {
+      if (pushingRef.current) return;
+      const key = articleKey;
+      const text = pushText;
+      if (!text.trim()) {
+        writePushDraft(key, '');
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (!pushingRef.current && activeArticleKeyRef.current === key) {
+          writePushDraft(key, text);
+        }
+      }, 250);
+      return () => clearTimeout(timer);
+    }, [articleKey, pushText]);
+
     useEffect(() => {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        flushPendingOrDraft(activeArticleKeyRef.current);
         pushingRef.current = false;
+        onPushingChangeRef.current?.(false);
         pushAbortRef.current?.abort();
         pushAbortRef.current = null;
         mediaAbortRef.current?.abort();
@@ -1754,10 +1922,14 @@ const QuickPushBar = React.memo(
         shortenAbortRef.current = null;
         clearFeedbackTimer();
       };
-    }, [clearFeedbackTimer]);
+    }, [clearFeedbackTimer, flushPendingOrDraft]);
 
     useEffect(() => {
+      if (prevArticleKeyRef.current === articleKey) return;
+      flushPendingOrDraft(prevArticleKeyRef.current);
+      prevArticleKeyRef.current = articleKey;
       pushingRef.current = false;
+      onPushingChangeRef.current?.(false);
       pushAbortRef.current?.abort();
       pushAbortRef.current = null;
       mediaAbortRef.current?.abort();
@@ -1765,7 +1937,8 @@ const QuickPushBar = React.memo(
       shortenAbortRef.current?.abort();
       shortenAbortRef.current = null;
       clearFeedbackTimer();
-      updatePushText('');
+      const restoredDraft = readPushDraft(articleKey);
+      updatePushText(restoredDraft);
       lastSelectionRef.current = null;
       pendingCaretRef.current = null;
       setIsComposerFocused(false);
@@ -1775,7 +1948,7 @@ const QuickPushBar = React.memo(
       setUploadingImage(false);
       setShorteningUrls(false);
       pushInputRef.current?.blur();
-    }, [articleKey, clearFeedbackTimer, updatePushText]);
+    }, [articleKey, clearFeedbackTimer, flushPendingOrDraft, updatePushText]);
 
     useEffect(() => {
       if (!isVisible) {
@@ -1829,8 +2002,15 @@ const QuickPushBar = React.memo(
       return getBig5ByteLength(pushText);
     }, [isNestMode, pushText, splitLines]);
     const nestWrap = useMemo(
-      () => (isNestMode ? wrapCommentForNest(pushText) : null),
+      () => (isNestMode ? wrapCommentForNest(pushText, NEST_COMMENT_LINE_COLS) : null),
       [isNestMode, pushText],
+    );
+    const nestRawBytes = useMemo(
+      () => (isNestMode ? getUtf8ByteLength(pushText) : 0),
+      [isNestMode, pushText],
+    );
+    const isNestOverLimit = Boolean(
+      isNestMode && (nestWrap?.truncated || nestRawBytes > NEST_COMMENT_MAX_BYTES),
     );
     const shortenableUrls = useMemo(
       () => extractShortenableUrls(pushText, 28),
@@ -2082,10 +2262,25 @@ const QuickPushBar = React.memo(
       }
       const content = pushTextRef.current.trim();
       if (!content) return;
+      if (isNestMode) {
+        const checkWrap = wrapCommentForNest(pushTextRef.current, NEST_COMMENT_LINE_COLS);
+        const checkBytes = getUtf8ByteLength(pushTextRef.current);
+        if (checkWrap.truncated || checkBytes > NEST_COMMENT_MAX_BYTES) {
+          showPushFeedback(
+            'err',
+            `留言超出上限（最多 ${NEST_COMMENT_MAX_ROWS} 行 / ${NEST_COMMENT_MAX_BYTES} 位元組）`,
+            5000,
+          );
+          return;
+        }
+      }
 
       pushingRef.current = true;
+      onPushingChangeRef.current?.(true);
       const classicChunks = isNestMode ? [content] : splitPushText(content, byteLimit);
       const submitArticleKey = articleKey;
+      const submitBoard = board;
+      const submitArticleId = articleId;
       const chosenType: PushType = isNestMode ? 'arrow' : pushType;
       const controller = new AbortController();
       pushAbortRef.current?.abort();
@@ -2110,6 +2305,22 @@ const QuickPushBar = React.memo(
         return { resolvedUser, primaryTag };
       };
 
+      const initialMeta = resolveCommitMeta();
+      const submitCtx: PendingPushContext = {
+        articleKey: submitArticleKey,
+        board: submitBoard,
+        articleId: submitArticleId,
+        content,
+        chunks: classicChunks,
+        isNest: isNestMode,
+        sentCount: 0,
+        committedCount: 0,
+        primaryTag: initialMeta.primaryTag,
+        resolvedUser: initialMeta.resolvedUser,
+        settled: false,
+      };
+      pendingPushRef.current = submitCtx;
+
       setPushing(true);
       setPushFeedback(null);
       setPushProgress(
@@ -2119,6 +2330,15 @@ const QuickPushBar = React.memo(
       );
       try {
         const onProgress = (curOrSent: number, total: number, info?: PushProgressInfo) => {
+          if (!isNestMode) {
+            const observedSent =
+              info?.phase === 'cooldown'
+                ? info.sent
+                : info?.sent ?? Math.max(0, curOrSent - 1);
+            if (observedSent > submitCtx.sentCount) {
+              submitCtx.sentCount = observedSent;
+            }
+          }
           if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
           if (isNestMode) return;
           if (info?.phase === 'cooldown') {
@@ -2138,57 +2358,117 @@ const QuickPushBar = React.memo(
             });
           }
         };
-        const sentLines = isNestMode
-          ? await pttBbsSession.pushArticle(board, aid, chosenType, content, onProgress)
-          : await pttBbsSession.pushArticle(board, aid, chosenType, content, onProgress, {
-              signal: controller.signal,
-            });
+        const rawRes = (await pttBbsSession.pushArticle(
+          submitBoard,
+          aid,
+          chosenType,
+          content,
+          onProgress,
+          { signal: controller.signal },
+        )) as
+          | number
+          | { mode?: 'legacy' | 'nest'; sentLines?: string[]; truncated?: boolean }
+          | void;
+
+        submitCtx.settled = true;
+        writePushDraft(submitArticleKey, '');
+
+        const structured = rawRes && typeof rawRes === 'object' ? rawRes : null;
+        const resolvedMode: 'legacy' | 'nest' =
+          structured?.mode === 'nest' || structured?.mode === 'legacy'
+            ? structured.mode
+            : isNestMode
+              ? 'nest'
+              : 'legacy';
+        const resolvedIsNest = resolvedMode === 'nest';
+        const sentCountNum =
+          structured && Array.isArray(structured.sentLines)
+            ? structured.sentLines.length
+            : typeof rawRes === 'number'
+              ? rawRes
+              : resolvedIsNest
+                ? 1
+                : classicChunks.length;
+        const actualChunks =
+          structured && Array.isArray(structured.sentLines) && structured.sentLines.length > 0
+            ? structured.sentLines
+            : resolvedIsNest
+              ? [content]
+              : sentCountNum === classicChunks.length
+                ? classicChunks
+                : wrapCommentForNest(content, NEST_COMMENT_LINE_COLS).rows.slice(
+                    0,
+                    Math.max(1, sentCountNum),
+                  );
+        const wasTruncated = Boolean(structured?.truncated);
+        const { resolvedUser, primaryTag } = resolveCommitMeta();
+
+        const finalChunks = actualChunks.length > 0 ? actualChunks : [content];
+        if (resolvedIsNest || submitCtx.committedCount === 0) {
+          onPushCommittedRef.current({
+            articleKey: submitArticleKey,
+            board: submitBoard,
+            articleId: submitArticleId,
+            chunks: finalChunks,
+            primaryTag: resolvedIsNest ? '→' : primaryTag,
+            userId: resolvedUser,
+            isNest: resolvedIsNest,
+          });
+        } else if (finalChunks.length > submitCtx.committedCount) {
+          onPushCommittedRef.current({
+            articleKey: submitArticleKey,
+            board: submitBoard,
+            articleId: submitArticleId,
+            chunks: finalChunks.slice(submitCtx.committedCount),
+            primaryTag: '→',
+            userId: resolvedUser,
+            isNest: false,
+          });
+        }
+        submitCtx.committedCount = finalChunks.length;
+
         if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
         updatePushText('');
         lastSelectionRef.current = null;
         pendingCaretRef.current = null;
         setIsComposerFocused(false);
         pushInputRef.current?.blur();
-        const { resolvedUser, primaryTag } = resolveCommitMeta();
-        const actualChunks = isNestMode
-          ? [content]
-          : sentLines === classicChunks.length
-            ? classicChunks
-            : splitPushText(content, 62).slice(0, Math.max(1, sentLines));
-
-        onPushCommitted({
-          articleKey: submitArticleKey,
-          chunks: actualChunks.length > 0 ? actualChunks : [content],
-          primaryTag,
-          userId: resolvedUser,
-          isNest: isNestMode,
-        });
 
         showPushFeedback(
           'ok',
-          isNestMode
-            ? '留言已送出'
-            : sentLines > 1
-              ? `已自動拆成 ${sentLines} 行送出`
+          resolvedIsNest
+            ? wasTruncated
+              ? '留言已送出（超出上限部分已截斷）'
+              : '留言已送出'
+            : sentCountNum > 1
+              ? wasTruncated
+                ? `已送出 ${sentCountNum} 行（超出上限部分已截斷）`
+                : `已自動拆成 ${sentCountNum} 行送出`
               : '推文已送出',
-          3000,
+          wasTruncated ? 5000 : 3000,
         );
       } catch (err) {
-        if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
+        submitCtx.settled = true;
         if (isPushPartialError(err)) {
-          if (err.sentCount > 0) {
+          if (err.sentCount > submitCtx.committedCount) {
             const { resolvedUser, primaryTag } = resolveCommitMeta();
-            const sentChunks = classicChunks.slice(0, err.sentCount);
+            const isFirstChunk = submitCtx.committedCount === 0;
+            const sentChunks = classicChunks.slice(submitCtx.committedCount, err.sentCount);
+            submitCtx.committedCount = err.sentCount;
             if (sentChunks.length > 0) {
-              onPushCommitted({
+              onPushCommittedRef.current({
                 articleKey: submitArticleKey,
+                board: submitBoard,
+                articleId: submitArticleId,
                 chunks: sentChunks,
-                primaryTag,
+                primaryTag: isFirstChunk ? primaryTag : '→',
                 userId: resolvedUser,
                 isNest: false,
               });
             }
           }
+          writePushDraft(submitArticleKey, err.remainingText);
+          if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
           updatePushText(err.remainingText);
           const nextCaret = err.remainingText.length;
           pendingCaretRef.current = nextCaret;
@@ -2196,6 +2476,34 @@ const QuickPushBar = React.memo(
           setIsComposerFocused(true);
           showPushFeedback(err.cancelled ? 'ok' : 'err', err.message, 8000);
         } else {
+          if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) {
+            if (!isNestMode && submitCtx.sentCount > submitCtx.committedCount) {
+              const { resolvedUser, primaryTag } = resolveCommitMeta();
+              const isFirstChunk = submitCtx.committedCount === 0;
+              const sentChunks = classicChunks.slice(
+                submitCtx.committedCount,
+                submitCtx.sentCount,
+              );
+              submitCtx.committedCount = submitCtx.sentCount;
+              if (sentChunks.length > 0) {
+                onPushCommittedRef.current({
+                  articleKey: submitArticleKey,
+                  board: submitBoard,
+                  articleId: submitArticleId,
+                  chunks: sentChunks,
+                  primaryTag: isFirstChunk ? primaryTag : '→',
+                  userId: resolvedUser,
+                  isNest: false,
+                });
+              }
+            }
+            const remaining =
+              !isNestMode && submitCtx.sentCount > 0
+                ? classicChunks.slice(submitCtx.sentCount).join('\n')
+                : content;
+            writePushDraft(submitArticleKey, remaining);
+            return;
+          }
           showPushFeedback(
             'err',
             err instanceof Error
@@ -2207,9 +2515,13 @@ const QuickPushBar = React.memo(
           );
         }
       } finally {
+        if (pendingPushRef.current === submitCtx) {
+          pendingPushRef.current = null;
+        }
         if (pushAbortRef.current === controller) {
           pushAbortRef.current = null;
           pushingRef.current = false;
+          onPushingChangeRef.current?.(false);
           if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
             setPushing(false);
             setPushProgress(null);
@@ -2257,17 +2569,25 @@ const QuickPushBar = React.memo(
                       ? `正在送出第 ${pushProgress.current}/${pushProgress.total} 則推文…`
                       : '送出推文中…'}
             </span>
-            {bbs.isAuthenticated && !isNestMode && pushProgress?.phase === 'cooldown' && (
-              <button
-                type="button"
-                data-testid="quick-push-cancel-remaining-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleCancelRemainingPush}
-                className="ml-auto inline-flex min-h-[1.75rem] shrink-0 items-center rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 active:scale-95"
-              >
-                取消剩餘
-              </button>
-            )}
+            {bbs.isAuthenticated &&
+              !isNestMode &&
+              pushProgress &&
+              (pushProgress.phase === 'cooldown' ||
+                (pushProgress.phase === 'sending' && pushProgress.total > 1)) && (
+                <button
+                  type="button"
+                  data-testid="quick-push-cancel-remaining-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleCancelRemainingPush}
+                  className={`ml-auto inline-flex min-h-[1.75rem] shrink-0 items-center rounded-md border px-2 py-0.5 text-xs font-semibold transition active:scale-95 ${
+                    pushProgress.phase === 'cooldown'
+                      ? 'border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                      : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  取消剩餘
+                </button>
+              )}
           </div>
         )}
 
@@ -2564,7 +2884,7 @@ const QuickPushBar = React.memo(
                     if (isNestMode) {
                       if (e.metaKey || e.ctrlKey) {
                         e.preventDefault();
-                        if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                        if (!pushing && !isNestOverLimit && (!isSignedIn || pushTextRef.current.trim())) {
                           void submitComment();
                         }
                       }
@@ -2630,6 +2950,7 @@ const QuickPushBar = React.memo(
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       updatePushText('');
+                      writePushDraft(articleKey, '');
                       lastSelectionRef.current = null;
                       pendingCaretRef.current = 0;
                       pushInputRef.current?.focus();
@@ -2652,17 +2973,42 @@ const QuickPushBar = React.memo(
                 }
               >
                 {isNestMode ? (
-                  <span
-                    data-testid="nest-row-counter"
-                    className={`font-mono-num text-[0.6875rem] ${
-                      nestWrap?.truncated
-                        ? 'font-bold text-rose-400'
-                        : (nestWrap?.rowCount ?? 0) >= NEST_COMMENT_MAX_ROWS - 2
-                          ? 'font-semibold text-amber-400'
-                          : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {nestWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span
+                      data-testid="nest-row-counter"
+                      className={`font-mono-num text-[0.6875rem] ${
+                        nestWrap?.truncated && nestRawBytes <= NEST_COMMENT_MAX_BYTES
+                          ? 'font-bold text-rose-400'
+                          : isNestOverLimit
+                            ? 'font-bold text-rose-400'
+                            : (nestWrap?.rowCount ?? 0) >= NEST_COMMENT_MAX_ROWS - 2
+                              ? 'font-semibold text-amber-400'
+                              : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {nestWrap?.rowCount ?? 0}/{NEST_COMMENT_MAX_ROWS} 行
+                    </span>
+                    <span
+                      data-testid="nest-byte-counter"
+                      className={`font-mono-num text-[0.6875rem] ${
+                        nestRawBytes > NEST_COMMENT_MAX_BYTES
+                          ? 'font-bold text-rose-400'
+                          : nestRawBytes >= NEST_COMMENT_MAX_BYTES - 100
+                            ? 'font-semibold text-amber-400'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {nestRawBytes}/{NEST_COMMENT_MAX_BYTES} B
+                    </span>
+                    {isNestOverLimit && (
+                      <span
+                        data-testid="nest-limit-warning"
+                        role="alert"
+                        className="text-[0.6875rem] font-bold text-rose-400"
+                      >
+                        超出上限
+                      </span>
+                    )}
                   </span>
                 ) : expanded ? (
                   <span
@@ -2706,7 +3052,7 @@ const QuickPushBar = React.memo(
                   type="submit"
                   data-testid={isNestMode ? 'nest-comment-submit' : 'quick-push-submit'}
                   aria-label={isNestMode ? '送出留言' : '送出推文'}
-                  disabled={pushing || (isSignedIn && !pushText.trim())}
+                  disabled={pushing || isNestOverLimit || (isSignedIn && !pushText.trim())}
                   className="flex h-8 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
                 >
                   {pushing ? (
@@ -2809,6 +3155,8 @@ export function ArticleReader({
   onBbsTailSync,
   onLiveModeChange,
   onPushCommitted,
+  rememberedMyVote,
+  onRatingChanged,
   onSearchInBoard,
   onSelectBoard,
   onComposeReply,
@@ -2855,6 +3203,8 @@ export function ArticleReader({
   const [copiedAid, setCopiedAid] = useState(false);
   const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
   const [sharedToast, setSharedToast] = useState(false);
+  const [readerToast, setReaderToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [isPushing, setIsPushing] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
@@ -2929,6 +3279,15 @@ export function ArticleReader({
   onLiveModeChangeRef.current = onLiveModeChange;
   const onPushCommittedRef = useRef(onPushCommitted);
   onPushCommittedRef.current = onPushCommitted;
+  const onRatingChangedRef = useRef(onRatingChanged);
+  onRatingChangedRef.current = onRatingChanged;
+  const rememberedMyVoteRef = useRef(rememberedMyVote);
+  rememberedMyVoteRef.current = rememberedMyVote;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const ratingDetailsSeqRef = useRef(0);
+  const ratingDetailsInFlightKeyRef = useRef<string | null>(null);
+  const readerToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasExternalLivePoller = Boolean(onLiveModeChange);
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const scrollToBottomTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -2956,6 +3315,7 @@ export function ArticleReader({
     active: boolean;
     sawLoading: boolean;
     prevCount: number;
+    prevError: string | null;
     wasAtBottom: boolean;
     articleKey: string;
   } | null>(null);
@@ -2965,6 +3325,15 @@ export function ArticleReader({
   });
   const articlePushCountRef = useRef(0);
   articlePushCountRef.current = article?.pushes.length ?? 0;
+  const articlePushCountByKeyRef = useRef<Map<string, number>>(new Map());
+  if (article) {
+    const k = `${article.board.toLowerCase()}:${article.id}`;
+    articlePushCountByKeyRef.current.set(k, article.pushes.length);
+    if (articlePushCountByKeyRef.current.size > 50) {
+      const oldest = articlePushCountByKeyRef.current.keys().next().value;
+      if (oldest) articlePushCountByKeyRef.current.delete(oldest);
+    }
+  }
 
   const clearScrollToBottomTimers = useCallback(() => {
     for (const rafId of scrollRafIdsRef.current) {
@@ -3207,6 +3576,10 @@ export function ArticleReader({
       clearTimeout(ratingFeedbackTimerRef.current);
       ratingFeedbackTimerRef.current = null;
     }
+    if (readerToastTimerRef.current) {
+      clearTimeout(readerToastTimerRef.current);
+      readerToastTimerRef.current = null;
+    }
     cancelActiveScrollAnchor();
   }, [cancelActiveScrollAnchor]);
 
@@ -3257,6 +3630,8 @@ export function ArticleReader({
       mountedRef.current = false;
       bbsTailSyncSeqRef.current++;
       bbsTailSyncingRef.current = false;
+      ratingDetailsSeqRef.current++;
+      ratingDetailsInFlightKeyRef.current = null;
       clearPostPushTimers();
       clearBottomTimers();
       clearToastTimers();
@@ -3371,6 +3746,7 @@ export function ArticleReader({
     async (opts?: { wasAtBottom?: boolean }) => {
       const syncFn = onBbsTailSyncRef.current;
       if (!article || !syncFn || isDemoMode() || !isReaderSignedInRef.current) return;
+      if (article.commentMode === 'nest') return;
       if (bbsTailSyncingRef.current) return;
 
       const reqKey = `${article.board.toLowerCase()}:${article.id}`;
@@ -3433,6 +3809,17 @@ export function ArticleReader({
       setBottomRefreshing(false);
       if (pending.articleKey !== trackedArticleKeyRef.current) return;
 
+      if (errorRef.current) {
+        clearBbsSyncOffer();
+        const cleanErr = errorRef.current.trim();
+        showBottomFeedback(
+          'error',
+          cleanErr ? `更新失敗：${cleanErr}` : '更新失敗，請稍後重試',
+          BBS_SYNC_ERROR_DURATION_MS,
+        );
+        return;
+      }
+
       const delta = Math.max(0, currentPushCount - pending.prevCount);
       if (delta > 0) {
         clearBbsSyncOffer();
@@ -3445,7 +3832,10 @@ export function ArticleReader({
       }
 
       const canSync = Boolean(
-        onBbsTailSyncRef.current && isReaderSignedInRef.current && !isDemoMode(),
+        onBbsTailSyncRef.current &&
+          isReaderSignedInRef.current &&
+          !isDemoMode() &&
+          articleRef.current?.commentMode !== 'nest',
       );
       if (canSync && isBbsConnectedRef.current) {
         void handleBbsTailSync({ wasAtBottom: pending.wasAtBottom });
@@ -3486,7 +3876,8 @@ export function ArticleReader({
     if (
       bbsSyncOfferActive &&
       onBbsTailSyncRef.current &&
-      isReaderSignedInRef.current
+      isReaderSignedInRef.current &&
+      article.commentMode !== 'nest'
     ) {
       void handleBbsTailSync();
       return;
@@ -3498,6 +3889,7 @@ export function ArticleReader({
       active: true,
       sawLoading: false,
       prevCount: article.pushes.length,
+      prevError: errorRef.current,
       wasAtBottom: isAtBottomRef.current,
       articleKey: currentKey,
     };
@@ -3534,6 +3926,7 @@ export function ArticleReader({
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (
         !article ||
+        article.commentMode === 'nest' ||
         !onBbsTailSyncRef.current ||
         !isReaderSignedInRef.current ||
         isDemoMode() ||
@@ -3631,10 +4024,14 @@ export function ArticleReader({
       }
       return;
     }
-    if (pending.sawLoading || article.pushes.length > pending.prevCount) {
+    if (
+      pending.sawLoading ||
+      article.pushes.length > pending.prevCount ||
+      Boolean(error && error !== pending.prevError)
+    ) {
       finalizeBottomRefresh(article.pushes.length);
     }
-  }, [loading, article, articleKey, finalizeBottomRefresh]);
+  }, [loading, error, article, articleKey, finalizeBottomRefresh]);
 
   const closePushUserSheet = useCallback(() => {
     setPushUserSheet(null);
@@ -3717,6 +4114,7 @@ export function ArticleReader({
     enabled:
       isVisible &&
       Boolean(showBackButton && onBack) &&
+      !isPushing &&
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
@@ -3805,6 +4203,7 @@ export function ArticleReader({
       setLightboxIdx(null);
       setCopiedAid(false);
       setSharedToast(false);
+      setReaderToast(null);
       setBaselineFloor(0);
       setOptimisticPushes([]);
       setPushFilter('all');
@@ -3833,6 +4232,8 @@ export function ArticleReader({
       setBottomRefreshing(false);
       bbsTailSyncSeqRef.current++;
       bbsTailSyncingRef.current = false;
+      ratingDetailsSeqRef.current++;
+      ratingDetailsInFlightKeyRef.current = null;
       lastBbsSyncSuccessAtRef.current = 0;
       setBbsTailSyncing(false);
       setBbsSyncOfferActive(false);
@@ -3859,6 +4260,7 @@ export function ArticleReader({
       setLightboxIdx(null);
       setCopiedAid(false);
       setSharedToast(false);
+      setReaderToast(null);
       setBaselineFloor(prevSeen);
       setOptimisticPushes([]);
       setPushFilter('all');
@@ -3887,6 +4289,8 @@ export function ArticleReader({
       setBottomRefreshing(false);
       bbsTailSyncSeqRef.current++;
       bbsTailSyncingRef.current = false;
+      ratingDetailsSeqRef.current++;
+      ratingDetailsInFlightKeyRef.current = null;
       lastBbsSyncSuccessAtRef.current = 0;
       setBbsTailSyncing(false);
       setBbsSyncOfferActive(false);
@@ -4048,8 +4452,12 @@ export function ArticleReader({
     () => new Set(blockedAuthors.map((a) => a.toLowerCase())),
     [blockedAuthors],
   );
+  const blockedSetRef = useRef(blockedSet);
+  blockedSetRef.current = blockedSet;
 
   const hiddenPushKeySet = useMemo(() => new Set(hiddenPushKeys), [hiddenPushKeys]);
+  const hiddenPushKeySetRef = useRef(hiddenPushKeySet);
+  hiddenPushKeySetRef.current = hiddenPushKeySet;
   const isCurrentArticleHidden = Boolean(article && isHiddenArticle(article.board, article.id));
 
   const { filteredPushes, hiddenBlockedPushCount } = useMemo(() => {
@@ -4368,25 +4776,53 @@ export function ArticleReader({
     quickPushRef.current?.insertFloorQuote(floor);
   }, []);
 
+  const notifyReader = useCallback((kind: 'ok' | 'err', text: string) => {
+    if (onNotifyRef.current) {
+      onNotifyRef.current(kind, text);
+      return;
+    }
+    if (readerToastTimerRef.current) {
+      clearTimeout(readerToastTimerRef.current);
+    }
+    setReaderToast({ kind, text });
+    readerToastTimerRef.current = setTimeout(() => {
+      readerToastTimerRef.current = null;
+      if (mountedRef.current) {
+        setReaderToast((cur) => (cur?.text === text ? null : cur));
+      }
+    }, READER_TOAST_DURATION_MS);
+  }, []);
+
   const handleJumpToFloor = useCallback(
     (floor: number) => {
       if (!articleRef.current) return;
       const key = articleKeyRef.current;
+      const pushes = mergedPushesRef.current;
+      const targetIndex = pushes.findIndex((p) => p.floor === floor);
+      if (targetIndex < 0) {
+        notifyReader('err', `找不到 ${floor}F 留言`);
+        return;
+      }
+      const targetPush = pushes[targetIndex];
+      if (
+        blockedSetRef.current.has(targetPush.userId.toLowerCase()) ||
+        hiddenPushKeySetRef.current.has(`${key}:${targetPush.floor}`)
+      ) {
+        notifyReader('err', `${floor}F 來自已封鎖或隱藏的使用者`);
+        return;
+      }
       if (liveModeRef.current) {
         liveFollowPinnedRef.current = false;
         programmaticLiveScrollUntilRef.current = 0;
         clearScrollToBottomTimers();
       }
-      const pushes = mergedPushesRef.current;
-      const hasFloor = pushes.some((p) => p.floor === floor);
       const needsFilterReset =
-        hasFloor && (pushFilterRef.current !== 'all' || filterUserIdRef.current !== null);
+        pushFilterRef.current !== 'all' || filterUserIdRef.current !== null;
       if (needsFilterReset) {
         setPushFilter('all');
         setFilterUserId(null);
       }
-      const targetIndex = pushes.findIndex((p) => p.floor === floor);
-      const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
+      const neededLimit = targetIndex + 20;
       const needsLimitExpansion = neededLimit > visiblePushLimitRef.current;
       if (needsLimitExpansion) {
         setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
@@ -4408,7 +4844,7 @@ export function ArticleReader({
         fallbackScrollIntoView: { behavior: 'smooth', block: 'center' },
       });
     },
-    [clearScrollToBottomTimers, scrollToAnchoredElement],
+    [clearScrollToBottomTimers, notifyReader, scrollToAnchoredElement],
   );
 
   const showRatingFeedbackMessage = useCallback(
@@ -4852,14 +5288,18 @@ export function ArticleReader({
   const handlePushCommitted = useCallback(
     (payload: {
       articleKey: string;
+      board: string;
+      articleId: string;
       chunks: string[];
       primaryTag: PushTag;
       userId: string;
       isNest?: boolean;
     }) => {
-      if (trackedArticleKeyRef.current !== payload.articleKey) return;
+      const isCurrentArticle = trackedArticleKeyRef.current === payload.articleKey;
       const nowStr = formatOptimisticPushTime();
-      const baseCount = articlePushCountRef.current;
+      const baseCount = isCurrentArticle
+        ? articlePushCountRef.current
+        : (articlePushCountByKeyRef.current.get(payload.articleKey) ?? 0);
       const stamp = Date.now();
       const entries: OptimisticPushEntry[] = payload.isNest
         ? [
@@ -4888,14 +5328,15 @@ export function ArticleReader({
             baseCount,
           }));
 
+      // Always propagate committed pushes to parent even if the user switched away or closed the reader
+      onPushCommittedRef.current?.(payload.board, payload.articleId, entries);
+
+      if (!mountedRef.current || !isCurrentArticle) return;
+
       setPushFilter('all');
       setFilterUserId(null);
       setOptimisticPushes((prev) => [...prev, ...entries]);
       setVisiblePushLimit((cur) => Math.max(cur, baseCount + entries.length + 40));
-      const curArticle = articleRef.current;
-      if (curArticle && `${curArticle.board.toLowerCase()}:${curArticle.id}` === payload.articleKey) {
-        onPushCommittedRef.current?.(curArticle.board, curArticle.id, entries);
-      }
 
       // Reconcile with real PTT pushes (now live-hydrated via /v1/longpoll + /poll)
       clearPostPushTimers();
@@ -4968,9 +5409,11 @@ export function ArticleReader({
           upvotes: baseRating?.upvotes ?? 0,
           downvotes: baseRating?.downvotes ?? 0,
           score: baseRating?.score ?? (baseRating ? baseRating.upvotes - baseRating.downvotes : 0),
-          myVote: baseRating?.myVote ?? (0 as 1 | -1 | 0),
+          myVote: baseRating?.myVote ?? rememberedMyVote ?? (0 as 1 | -1 | 0),
         };
-  const canBbsTailSync = Boolean(article && onBbsTailSync && isReaderSignedIn && !isDemoMode());
+  const canBbsTailSync = Boolean(
+    article && onBbsTailSync && isReaderSignedIn && !isDemoMode() && !isNestMode,
+  );
 
   const handleRateArticle = async (vote: 1 | -1) => {
     if (!article || ratingBusy) return;
@@ -5006,6 +5449,9 @@ export function ArticleReader({
         if (res.vote === 1) nextUpvotes += 1;
         if (res.vote === -1) nextDownvotes += 1;
       }
+      ratingDetailsSeqRef.current++;
+      ratingDetailsInFlightKeyRef.current = null;
+      onRatingChangedRef.current?.(article.board, article.id, res.vote);
       setRatingOverride({
         articleKey: reqKey,
         upvotes: nextUpvotes,
@@ -5053,29 +5499,74 @@ export function ArticleReader({
       return;
     }
     const reqKey = articleKey;
+    if (ratingDetailsInFlightKeyRef.current === reqKey) {
+      return;
+    }
+    const reqBoard = article.board;
+    const reqArticleId = article.id;
+    const reqUserLower = signedInUserLower;
+    const seq = ++ratingDetailsSeqRef.current;
+    ratingDetailsInFlightKeyRef.current = reqKey;
     setRatingDetailsLoading(true);
     setRatingDetailsError(null);
     try {
-      const details = await pttBbsSession.fetchArticleRatingDetails(article.board, article.aid);
-      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      const details = await pttBbsSession.fetchArticleRatingDetails(reqBoard, article.aid);
+      if (
+        !mountedRef.current ||
+        trackedArticleKeyRef.current !== reqKey ||
+        ratingDetailsSeqRef.current !== seq
+      ) {
+        return;
+      }
       setRatingDetailsData(details);
-      if (details.summary) {
-        setRatingOverride({
-          articleKey: reqKey,
-          upvotes: details.summary.upvotes,
-          downvotes: details.summary.downvotes,
-          score: details.summary.score,
-          myVote: details.summary.myVote ?? activeRating.myVote,
+      let matchedVote: 1 | -1 | 0 | undefined;
+      if (reqUserLower) {
+        for (let i = details.items.length - 1; i >= 0; i--) {
+          if (details.items[i].userId.trim().toLowerCase() === reqUserLower) {
+            matchedVote = details.items[i].score;
+            break;
+          }
+        }
+      }
+      const explicitVote = details.summary?.myVote ?? matchedVote;
+      if (explicitVote !== undefined) {
+        onRatingChangedRef.current?.(reqBoard, reqArticleId, explicitVote);
+      }
+      if (details.summary || explicitVote !== undefined) {
+        setRatingOverride((prev) => {
+          const fallbackRating = articleRef.current?.rating;
+          const prevSame = prev && prev.articleKey === reqKey ? prev : null;
+          const baseUp = prevSame?.upvotes ?? fallbackRating?.upvotes ?? 0;
+          const baseDown = prevSame?.downvotes ?? fallbackRating?.downvotes ?? 0;
+          const baseScore = prevSame?.score ?? fallbackRating?.score ?? baseUp - baseDown;
+          const baseVote =
+            prevSame?.myVote ?? fallbackRating?.myVote ?? rememberedMyVoteRef.current ?? 0;
+          return {
+            articleKey: reqKey,
+            upvotes: details.summary ? details.summary.upvotes : baseUp,
+            downvotes: details.summary ? details.summary.downvotes : baseDown,
+            score: details.summary ? details.summary.score : baseScore,
+            myVote: explicitVote ?? baseVote,
+          };
         });
       }
     } catch (err) {
-      if (!mountedRef.current || trackedArticleKeyRef.current !== reqKey) return;
+      if (
+        !mountedRef.current ||
+        trackedArticleKeyRef.current !== reqKey ||
+        ratingDetailsSeqRef.current !== seq
+      ) {
+        return;
+      }
       setRatingDetailsError(
         err instanceof Error ? err.message : '無法載入評分明細，請稍後重試',
       );
     } finally {
-      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
-        setRatingDetailsLoading(false);
+      if (ratingDetailsSeqRef.current === seq) {
+        ratingDetailsInFlightKeyRef.current = null;
+        if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+          setRatingDetailsLoading(false);
+        }
       }
     }
   };
@@ -5832,6 +6323,7 @@ export function ArticleReader({
                         const canManageOwnComment = Boolean(
                           isNestMode &&
                             !isDemoMode() &&
+                            !p.isOptimistic &&
                             signedInUserLower &&
                             p.userId.toLowerCase() === signedInUserLower &&
                             !p.isDeleted &&
@@ -6090,6 +6582,7 @@ export function ArticleReader({
             ref={quickPushRef}
             key={articleKey}
             board={article.board}
+            articleId={article.id}
             aid={article.aid}
             articleKey={articleKey}
             authorId={article.authorId}
@@ -6113,6 +6606,7 @@ export function ArticleReader({
             mobileJump={mobileJump}
             onMobileRefresh={handleMobileRefresh}
             onMobileToggleMore={handleToggleMoreMenu}
+            onPushingChange={setIsPushing}
             onPushCommitted={handlePushCommitted}
           />
         )}
@@ -6996,6 +7490,21 @@ export function ArticleReader({
         }}
         onClose={() => setReportTarget(null)}
       />
+
+      {/* Standalone Toast Feedback Banner (used when parent does not provide onNotify) */}
+      {readerToast && (
+        <div
+          role={readerToast.kind === 'err' ? 'alert' : 'status'}
+          data-testid="reader-toast"
+          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+            readerToast.kind === 'err'
+              ? 'border-rose-500/30 text-rose-300'
+              : 'border-emerald-500/35 text-emerald-300'
+          }`}
+        >
+          {readerToast.text}
+        </div>
+      )}
 
       {/* Manual-copy fallback dialog for non-HTTPS / clipboard-restricted browsers */}
       {copyFallbackText !== null && (

@@ -76,7 +76,10 @@ interface RawCommentDraft {
   removalReason?: string;
 }
 
-function extractElementCommentLinesDom(container: HTMLElement): ArticleLine[] {
+function extractElementCommentLinesDom(
+  container: HTMLElement,
+  stripLeadingColon = true,
+): ArticleLine[] {
   const outLines: ArticleLine[] = [{ segments: [] }];
 
   const appendText = (text: string, colorClass?: string) => {
@@ -135,7 +138,7 @@ function extractElementCommentLinesDom(container: HTMLElement): ArticleLine[] {
   while (outLines.length > 1 && isLineBlank(outLines[0])) outLines.shift();
   while (outLines.length > 1 && isLineBlank(outLines[outLines.length - 1])) outLines.pop();
 
-  if (outLines.length > 0 && outLines[0].segments.length > 0) {
+  if (stripLeadingColon && outLines.length > 0 && outLines[0].segments.length > 0) {
     const first = outLines[0].segments[0];
     if (first.type === 'text' && /^:\s?/.test(first.text)) {
       const stripped = first.text.replace(/^:\s?/, '');
@@ -212,8 +215,8 @@ function extractHtmlNestCommentDom(el: HTMLElement): RawCommentDraft | null {
   if (!isDeleted && !isRemoved) {
     const lineEls = el.querySelectorAll('.comment-line');
     if (lineEls.length > 0) {
-      commentLines = Array.from(lineEls).flatMap((lineEl) =>
-        extractElementCommentLinesDom(lineEl as HTMLElement),
+      commentLines = Array.from(lineEls).flatMap((lineEl, idx) =>
+        extractElementCommentLinesDom(lineEl as HTMLElement, idx === 0),
       );
     } else {
       const contentEl = el.querySelector('.comment-content, .push-content') as HTMLElement | null;
@@ -338,6 +341,20 @@ export function parseBoardPageDom(
     }
   });
 
+  const resolvedPage =
+    currentPage ??
+    (isSearch
+      ? nextPage !== null
+        ? nextPage + 1
+        : prevPage !== null
+          ? Math.max(1, prevPage - 1)
+          : null
+      : prevPage !== null
+        ? prevPage + 1
+        : null);
+  const deletedPageTag =
+    resolvedPage !== null ? `p${resolvedPage}` : prevPage !== null ? `prev${prevPage}` : 'latest';
+
   const articles: ArticleSummary[] = [];
   const pinnedArticles: ArticleSummary[] = [];
   let inPinnedSection = false;
@@ -359,7 +376,9 @@ export function parseBoardPageDom(
       const date = child.querySelector('.meta .date')?.textContent?.trim() || '';
 
       const idMatch = /\/bbs\/[^/]+\/([^/]+)\.html/.exec(href);
-      const id = idMatch ? idMatch[1] : `deleted-${articles.length}-${pinnedArticles.length}`;
+      const id = idMatch
+        ? idMatch[1]
+        : `deleted-${deletedPageTag}-${articles.length}-${pinnedArticles.length}`;
       const isDeleted = !idMatch || author === '-';
       const aid = isDeleted ? null : articleIdToAid(id);
       const { category, cleanTitle, isReply } = extractTitleParts(titleText);
@@ -395,7 +414,7 @@ export function parseBoardPageDom(
 
   return {
     board,
-    page: currentPage ?? (prevPage !== null ? prevPage + 1 : null),
+    page: resolvedPage,
     prevPage,
     nextPage,
     query,

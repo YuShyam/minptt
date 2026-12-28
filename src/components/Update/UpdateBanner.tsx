@@ -30,10 +30,11 @@ export function UpdateBanner({
   if (!enabled || !update || dismissed) return null;
 
   const subtitle =
-    update.downloadHint.trim() ||
-    getFirstSummaryLine(update.releaseNotes) ||
+    (typeof update.downloadHint === 'string' ? update.downloadHint.trim() : '') ||
+    getFirstSummaryLine(typeof update.releaseNotes === 'string' ? update.releaseNotes : '') ||
     'GitHub Releases 已發布最新版本';
-  const actionLabel = update.downloadLabel.trim() || '前往下載';
+  const actionLabel =
+    (typeof update.downloadLabel === 'string' ? update.downloadLabel.trim() : '') || '前往下載';
 
   const handleOpenDownload = () => {
     if (onOpenDownload) {
@@ -45,7 +46,7 @@ export function UpdateBanner({
 
   return (
     <div
-      className={`pointer-events-none fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 justify-center md:inset-x-auto md:right-4 md:bottom-4 md:w-[24rem] ${
+      className={`pointer-events-none fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 justify-center md:inset-x-auto md:bottom-4 md:left-[5.25rem] md:right-auto md:w-[21rem] lg:w-[23rem] ${
         yieldOnMobile ? 'hidden md:flex' : 'flex'
       }`}
     >

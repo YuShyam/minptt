@@ -1,0 +1,311 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BoardPageResponse } from '../../../shared/types';
+import { clearAllBackHandlers, dispatchBackButton } from '../../lib/backButton';
+
+const mocks = vi.hoisted(() => ({
+  bbsSnapshot: {
+    status: 'logged_in' as const,
+    statusText: '已登入',
+    username: 'tester' as string | null,
+    effectiveUsername: 'tester' as string | null,
+    accountState: 'connected' as const,
+    savedAccounts: ['tester'],
+    isAuthenticated: true,
+    hasSavedCredentials: true,
+    lastError: null as string | null,
+  },
+  fetchBoardPage: vi.fn<(params: { board: string; over18?: boolean; signal?: AbortSignal }) => Promise<BoardPageResponse>>(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => false, getPlatform: () => 'web' },
+  registerPlugin: () => ({}),
+  SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
+  SystemBars: { setStyle: vi.fn(async () => {}) },
+}));
+
+vi.mock('@capacitor/app', () => ({
+  App: { addListener: vi.fn(async () => ({ remove: async () => {} })) },
+}));
+
+vi.mock('../../hooks/useBbsSession', () => ({
+  useBbsSession: () => mocks.bbsSnapshot,
+}));
+
+vi.mock('../../api/pttApi', async () => {
+  const actual = await vi.importActual<typeof import('../../api/pttApi')>('../../api/pttApi');
+  return {
+    ...actual,
+    fetchBoardPage: (params: { board: string; over18?: boolean; signal?: AbortSignal }) =>
+      mocks.fetchBoardPage(params),
+  };
+});
+
+import { AppStoreProvider, useAppStore } from '../../store/useAppStore';
+import { BoardsPanel } from './BoardsPanel';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (key: string) => map.delete(key),
+    setItem: (key: string, val: string) => map.set(key, String(val)),
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function mount(ui: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  act(() => {
+    root.render(ui);
+  });
+  return {
+    container,
+    unmount() {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+describe('BoardsPanel live probe, Enter guard, and actionSheetBoard cleanup (#26)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearAllBackHandlers();
+    Object.defineProperty(window, 'localStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+    mocks.fetchBoardPage.mockReset();
+  });
+
+  afterEach(() => {
+    clearAllBackHandlers();
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+  });
+
+  it('passes settings.over18Confirmed and AbortSignal in live probe, aborts on change/unmount, and keys cache by over18', async () => {
+    let setOver18: ((v: boolean) => void) | null = null;
+    function Harness() {
+      const { updateSettings } = useAppStore();
+      setOver18 = (v: boolean) => updateSettings({ over18Confirmed: v });
+      return (
+        <BoardsPanel
+          hotBoards={[]}
+          loadingHot={false}
+          hotError={null}
+          selectedBoard="Stock"
+          onSelectBoard={vi.fn()}
+          onSelectBookmark={vi.fn()}
+          onRefreshHot={vi.fn()}
+        />
+      );
+    }
+
+    const signals: AbortSignal[] = [];
+    mocks.fetchBoardPage.mockImplementation(async ({ board, over18, signal }) => {
+      if (signal) signals.push(signal);
+      if (!over18) {
+        return {
+          board,
+          page: null,
+          prevPage: null,
+          nextPage: null,
+          query: null,
+          articles: [],
+          pinnedArticles: [],
+          requiresOver18: true,
+        };
+      }
+      return {
+        board,
+        page: 1,
+        prevPage: null,
+        nextPage: null,
+        query: null,
+        articles: [
+          {
+            id: 'M.1.A.001',
+            board,
+            title: '[心得] 確認後才可見標題',
+            category: '心得',
+            cleanTitle: '確認後才可見標題',
+            isReply: false,
+            author: 'u1',
+            date: '12/27',
+            pushRaw: '5',
+            pushScore: 5,
+            url: `https://www.ptt.cc/bbs/${board}/M.1.A.001.html`,
+            aid: '#1abc',
+            isPinned: false,
+            isDeleted: false,
+          },
+        ],
+        pinnedArticles: [],
+      };
+    });
+
+    const view = mount(
+      <AppStoreProvider>
+        <Harness />
+      </AppStoreProvider>,
+    );
+
+    const input = view.container.querySelector<HTMLInputElement>('input[type="text"], input[type="search"], input')!;
+    act(() => {
+      setInputValue(input, 'UnlistedNsfw');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    expect(mocks.fetchBoardPage).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchBoardPage.mock.calls[0][0]).toMatchObject({
+      board: 'UnlistedNsfw',
+      over18: false,
+      signal: expect.any(AbortSignal),
+    });
+    expect(view.container.textContent).toContain('18+ 分級看板');
+    expect(view.container.textContent).not.toContain('確認後才可見標題');
+
+    // Enabling over18Confirmed re-probes instead of serving the cached over18=false entry
+    act(() => {
+      setOver18?.(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(mocks.fetchBoardPage).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchBoardPage.mock.calls[1][0].over18).toBe(true);
+    expect(view.container.textContent).toContain('確認後才可見標題');
+
+    // Start a pending probe, then change input -> previous AbortSignal is aborted
+    mocks.fetchBoardPage.mockImplementationOnce(({ signal }) => {
+      if (signal) signals.push(signal);
+      return new Promise(() => {});
+    });
+    act(() => {
+      setInputValue(input, 'SlowBoardA');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    const slowSignal = signals[signals.length - 1];
+    expect(slowSignal.aborted).toBe(false);
+
+    act(() => {
+      setInputValue(input, 'SlowBoardB');
+    });
+    expect(slowSignal.aborted).toBe(true);
+
+    // Unmount aborts any new pending probe
+    mocks.fetchBoardPage.mockImplementationOnce(({ signal }) => {
+      if (signal) signals.push(signal);
+      return new Promise(() => {});
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    const unmountSignal = signals[signals.length - 1];
+    expect(unmountSignal.aborted).toBe(false);
+    view.unmount();
+    expect(unmountSignal.aborted).toBe(true);
+  });
+
+  it('does not navigate to a nonexistent board on Enter when filtering bookmarks or history tabs', () => {
+    const onSelectBoard = vi.fn();
+    for (const activeTab of ['bookmarks', 'history'] as const) {
+      const view = mount(
+        <AppStoreProvider>
+          <BoardsPanel
+            hotBoards={[]}
+            loadingHot={false}
+            hotError={null}
+            selectedBoard="Stock"
+            activeTab={activeTab}
+            onSelectBoard={onSelectBoard}
+            onSelectBookmark={vi.fn()}
+            onRefreshHot={vi.fn()}
+          />
+        </AppStoreProvider>,
+      );
+      const input = view.container.querySelector<HTMLInputElement>('input')!;
+      act(() => {
+        setInputValue(input, 'ReactBoardName');
+      });
+      act(() => {
+        input.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      expect(onSelectBoard).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it('clears actionSheetBoard when background sync removes the target favorite while other favorites remain', () => {
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ favorites: ['Stock', 'C_Chat', 'NBA'] }),
+    );
+    let removeBoard: ((b: string) => void) | null = null;
+    function Harness() {
+      const { toggleFavorite } = useAppStore();
+      removeBoard = toggleFavorite;
+      return (
+        <BoardsPanel
+          hotBoards={[]}
+          loadingHot={false}
+          hotError={null}
+          selectedBoard="Stock"
+          onSelectBoard={vi.fn()}
+          onSelectBookmark={vi.fn()}
+          onRefreshHot={vi.fn()}
+        />
+      );
+    }
+
+    const view = mount(
+      <AppStoreProvider>
+        <Harness />
+      </AppStoreProvider>,
+    );
+
+    const stockBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Stock'),
+    )!;
+    act(() => {
+      stockBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(view.container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')).not.toBeNull();
+
+    // Remove Stock while C_Chat & NBA remain
+    act(() => {
+      removeBoard?.('Stock');
+    });
+    expect(view.container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')).toBeNull();
+    // Back handler must no longer be held by the removed actionSheetBoard
+    expect(dispatchBackButton()).toBe(false);
+
+    view.unmount();
+  });
+});

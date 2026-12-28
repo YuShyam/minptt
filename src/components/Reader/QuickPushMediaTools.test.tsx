@@ -1005,13 +1005,13 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
         submitBtn.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
 
-      // Normal multi-line sending status strip
+      // Normal multi-line sending status strip (also exposes 取消剩餘 during sending/pacing)
       expect(
         view.container.querySelector('[data-testid="quick-push-progress"]')?.textContent,
       ).toContain('正在送出第 1/3 則推文…');
       expect(
         view.container.querySelector('[data-testid="quick-push-cancel-remaining-btn"]'),
-      ).toBeNull();
+      ).not.toBeNull();
 
       // Transition into cooldown wait on line 2
       act(() => {

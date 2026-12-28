@@ -35,6 +35,20 @@ function getUtf8CodePointBytes(cp: number): number {
   return 4;
 }
 
+/**
+ * Computes the UTF-8 byte length of a string after normalizing `\r\n` / `\r` to `\n`,
+ * matching the byte accounting used by `wrapCommentForNest`.
+ */
+export function getUtf8ByteLength(text: string): number {
+  if (!text) return 0;
+  const normalized = text.replace(/\r\n?/g, '\n');
+  let bytes = 0;
+  for (const ch of normalized) {
+    bytes += getUtf8CodePointBytes(ch.codePointAt(0) ?? 0);
+  }
+  return bytes;
+}
+
 export function isNestRsLine(line: string): boolean {
   return line.startsWith(NEST_RS_CHAR);
 }

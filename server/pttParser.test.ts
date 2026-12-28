@@ -695,4 +695,116 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
       commentCount: 0,
     });
   });
+
+  it('infers search page numbers accurately (page 1 instead of 3) and generates unique cross-page deleted IDs', () => {
+    const searchPage1 = `
+      <div class="btn-group btn-group-paging">
+        <a class="btn wide" href="/bbs/Gossiping/search?page=2&amp;q=test">&lsaquo; 上頁</a>
+        <a class="btn wide disabled">下頁 &rsaquo;</a>
+      </div>
+      <div class="r-list-container">
+        <div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/27</div></div></div>
+      </div>
+    `;
+    const searchPage2 = `
+      <div class="btn-group btn-group-paging">
+        <a class="btn wide" href="/bbs/Gossiping/search?page=3&amp;q=test">&lsaquo; 上頁</a>
+        <a class="btn wide" href="/bbs/Gossiping/search?page=1&amp;q=test">下頁 &rsaquo;</a>
+      </div>
+      <div class="r-list-container">
+        <div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/26</div></div></div>
+      </div>
+    `;
+    const searchPage3 = `
+      <div class="btn-group btn-group-paging">
+        <a class="btn wide disabled">&lsaquo; 上頁</a>
+        <a class="btn wide" href="/bbs/Gossiping/search?page=2&amp;q=test">下頁 &rsaquo;</a>
+      </div>
+      <div class="r-list-container"></div>
+    `;
+
+    const r1 = parseBoardPage(searchPage1, 'Gossiping', 'test');
+    const r2 = parseBoardPage(searchPage2, 'Gossiping', 'test');
+    const r3 = parseBoardPage(searchPage3, 'Gossiping', 'test');
+    expect(r1.page).toBe(1);
+    expect(r2.page).toBe(2);
+    expect(r3.page).toBe(3);
+    expect(r1.articles[0].id).not.toBe(r2.articles[0].id);
+
+    const boardP100 = parseBoardPage(
+      `<div class="btn-group btn-group-paging"><a href="/bbs/Gossiping/index99.html">上頁</a></div><div class="r-list-container"><div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/27</div></div></div></div>`,
+      'Gossiping',
+    );
+    const boardP99 = parseBoardPage(
+      `<div class="btn-group btn-group-paging"><a href="/bbs/Gossiping/index98.html">上頁</a></div><div class="r-list-container"><div class="r-ent"><div class="title">(本文已被刪除)</div><div class="meta"><div class="author">-</div><div class="date">12/26</div></div></div></div>`,
+      'Gossiping',
+      null,
+      99,
+    );
+    expect(boardP100.page).toBe(100);
+    expect(boardP100.articles[0].id).not.toBe(boardP99.articles[0].id);
+  });
+
+  it('strips leading colon only on the first .comment-line and ignores raw /ask/over18 text when unconfirmed', () => {
+    const html = `
+      <div id="main-content">
+        這裡只是提到 https://www.ptt.cc/ask/over18 的網址
+        <div class="comment" data-comment-floor="1" data-comment-userid="alice">
+          <div class="comment-line">: 第一行前導冒號應移除</div>
+          <div class="comment-line">:) 第二行表情符號保留</div>
+          <div class="comment-line">: 第三行冒號保留</div>
+        </div>
+      </div>
+    `;
+    const art = parseArticle(html, 'Test', 'M.1798372886.A.FE7', false);
+    expect(art.requiresOver18).toBeUndefined();
+    expect(art.pushes[0].content).toBe('第一行前導冒號應移除\n:) 第二行表情符號保留\n: 第三行冒號保留');
+  });
+
+  it('uses .first() on Cheerio selectors to avoid concatenating duplicate elements', () => {
+    const hotHtml = `
+      <div class="b-ent">
+        <div class="board-name">Stock</div><div class="board-name">DUP</div>
+        <div class="board-nuser">123</div><div class="board-nuser">999</div>
+        <div class="board-class">學術</div><div class="board-class">DUP</div>
+        <div class="board-title">股板</div><div class="board-title">DUP</div>
+      </div>
+    `;
+    expect(parseHotBoards(hotHtml)[0]).toEqual({
+      name: 'Stock',
+      nuser: 123,
+      nuserRaw: '123',
+      className: '學術',
+      title: '股板',
+    });
+
+    const dupPushHtml = `
+      <div id="main-content">
+        <div class="push">
+          <span class="push-tag">推</span><span class="push-tag">噓</span>
+          <span class="push-userid">alice</span><span class="push-userid">bob</span>
+          <span class="push-content">: first</span><span class="push-content">: second</span>
+          <span class="push-ipdatetime">12/27 10:00</span><span class="push-ipdatetime">12/27 11:00</span>
+        </div>
+      </div>
+    `;
+    const art = parseArticle(dupPushHtml, 'Test', 'M.1798372886.A.FE7', true);
+    expect(art.pushes[0]).toMatchObject({
+      tag: '推',
+      userId: 'alice',
+      content: 'first',
+      ipDatetime: '12/27 10:00',
+    });
+    const delta = parsePushDelta(
+      `<div class="push"><span class="push-tag">推</span><span class="push-tag">噓</span><span class="push-userid">carol</span><span class="push-userid">dave</span><span class="push-content">: d1</span><span class="push-content">: d2</span><span class="push-ipdatetime">12/27 12:00</span><span class="push-ipdatetime">12/27 13:00</span></div>`,
+      'op',
+      1,
+    );
+    expect(delta.pushes[0]).toMatchObject({
+      tag: '推',
+      userId: 'carol',
+      content: 'd1',
+      ipDatetime: '12/27 12:00',
+    });
+  });
 });

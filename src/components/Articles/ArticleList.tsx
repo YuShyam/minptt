@@ -83,6 +83,73 @@ export interface HotFeedMeta {
   updatedAt: number;
 }
 
+const MAX_THUMB_CACHE_ENTRIES = 80;
+const PULL_UP_OVERLAY_HEIGHT_PX = 44;
+
+interface ReversedArticleAnchor {
+  key: string;
+  offsetTop: number;
+}
+
+function mergeBoundedRecord<V>(
+  prev: Record<string, V>,
+  updates: Record<string, V>,
+  maxEntries = MAX_THUMB_CACHE_ENTRIES,
+): Record<string, V> {
+  let changed = false;
+  for (const [key, value] of Object.entries(updates)) {
+    if (prev[key] !== value) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return prev;
+  const next: Record<string, V> = { ...prev, ...updates };
+  const keys = Object.keys(next);
+  if (keys.length <= maxEntries) return next;
+  const trimmed: Record<string, V> = {};
+  const startIdx = keys.length - maxEntries;
+  for (let i = startIdx; i < keys.length; i++) {
+    const k = keys[i];
+    trimmed[k] = next[k];
+  }
+  return trimmed;
+}
+
+function captureTopVisibleArticleAnchor(scrollEl: HTMLElement): ReversedArticleAnchor | null {
+  const rows = scrollEl.querySelectorAll<HTMLElement>('[data-article-key]');
+  if (rows.length === 0) return null;
+  const scrollRect = scrollEl.getBoundingClientRect();
+  let hasMeasurableLayout = scrollRect.height > 0 || scrollRect.top !== 0;
+  let fallback: ReversedArticleAnchor | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const key = row.getAttribute('data-article-key');
+    if (!key) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.height > 0 || rect.top !== 0) {
+      hasMeasurableLayout = true;
+    }
+    if (!fallback) {
+      fallback = { key, offsetTop: rect.top - scrollRect.top };
+    }
+    if (hasMeasurableLayout && rect.bottom > scrollRect.top) {
+      return { key, offsetTop: rect.top - scrollRect.top };
+    }
+  }
+  return hasMeasurableLayout ? fallback : null;
+}
+
+function findArticleRowByKey(scrollEl: HTMLElement, key: string): HTMLElement | null {
+  const rows = scrollEl.querySelectorAll<HTMLElement>('[data-article-key]');
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute('data-article-key') === key) {
+      return rows[i];
+    }
+  }
+  return null;
+}
+
 interface ArticleListProps {
   board: string;
   boardTitle?: string;
@@ -91,6 +158,7 @@ interface ArticleListProps {
   selectedArticleKey: string | null;
   loading: boolean;
   loadingMore: boolean;
+  loadMoreError?: string | null;
   error: string | null;
   requiresOver18: boolean;
   activeQuery: string;
@@ -366,6 +434,7 @@ const ArticleRow = React.memo(function ArticleRow({
     <button
       type="button"
       disabled={art.isDeleted}
+      data-article-key={`${art.board}:${art.id}`}
       data-density={listDensity}
       data-read={read ? 'true' : 'false'}
       {...pressHandlers}
@@ -1152,6 +1221,7 @@ export function ArticleList({
   selectedArticleKey,
   loading,
   loadingMore,
+  loadMoreError = null,
   error,
   requiresOver18,
   activeQuery,
@@ -1227,6 +1297,9 @@ export function ArticleList({
   feedScrollElRef.current = feedScrollEl;
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const topLoadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const pinnedBottomSectionRef = useRef<HTMLDivElement | null>(null);
+  const prevShowPinnedRef = useRef(false);
+  const reversedAnchorRef = useRef<ReversedArticleAnchor | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1339,7 +1412,9 @@ export function ArticleList({
   }, []);
 
   const handleThumbError = useCallback((thumbKey: string) => {
-    setBrokenThumbs((prev) => (prev[thumbKey] ? prev : { ...prev, [thumbKey]: true }));
+    setBrokenThumbs((prev) =>
+      mergeBoundedRecord(prev, { [thumbKey]: true }, MAX_THUMB_CACHE_ENTRIES),
+    );
   }, []);
 
   const handlePtrRefresh = useCallback(() => {
@@ -1366,22 +1441,29 @@ export function ArticleList({
       !isReversedBoardList,
   });
 
+  const handleBoardRefresh = useCallback(() => {
+    if (isReversedBoardList) {
+      pendingPrependScrollHeightRef.current = null;
+      reversedAnchorRef.current = null;
+      pendingAutoFillAnchorRef.current = null;
+      autoFillCountRef.current = {
+        scrollKey: scrollKeyRef.current,
+        count: 0,
+        lastAttemptVisibleCount: -1,
+      };
+      pendingPullUpAnchorRef.current = {
+        scrollKey: scrollKeyRef.current,
+        seenLoading: false,
+      };
+    }
+    onRefresh();
+  }, [isReversedBoardList, onRefresh]);
+
   const handlePullUpRefresh = useCallback(() => {
     if (loading) return;
-    pendingPrependScrollHeightRef.current = null;
-    pendingAutoFillAnchorRef.current = null;
-    autoFillCountRef.current = {
-      scrollKey: scrollKeyRef.current,
-      count: 0,
-      lastAttemptVisibleCount: -1,
-    };
-    pendingPullUpAnchorRef.current = {
-      scrollKey: scrollKeyRef.current,
-      seenLoading: false,
-    };
     setPullUpRefreshing(true);
-    onRefresh();
-  }, [loading, onRefresh]);
+    handleBoardRefresh();
+  }, [loading, handleBoardRefresh]);
 
   useEffect(() => {
     if (!pullUpRefreshing) return;
@@ -1423,12 +1505,15 @@ export function ArticleList({
     isReversedBoardList &&
     (isPullUpRefreshing || isPullUpReady || isPullUpPulling || pullUp.pullDistance > 2);
   const pullUpIndicatorHeight = isPullUpIndicatorVisible
-    ? Math.max(pullUp.pullDistance, isPullUpRefreshing ? 44 : 0)
+    ? Math.max(pullUp.pullDistance, isPullUpRefreshing ? PULL_UP_OVERLAY_HEIGHT_PX : 0)
     : 0;
-  const pullUpOffset =
-    isReversedBoardList && !isPullUpRefreshing && pullUp.pullDistance > 0
-      ? Math.min(24, Math.round(pullUp.pullDistance * 0.32))
-      : 0;
+  const pullUpOffset = isReversedBoardList
+    ? isPullUpRefreshing
+      ? PULL_UP_OVERLAY_HEIGHT_PX
+      : pullUp.pullDistance > 0
+        ? Math.min(PULL_UP_OVERLAY_HEIGHT_PX, Math.round(pullUp.pullDistance * 0.6))
+        : 0
+    : 0;
 
   // Tab order: [0] 我的最愛 | [1] 全站
   const hotModeIndex = effectiveHotMode === 'favorites' ? 0 : 1;
@@ -1508,6 +1593,7 @@ export function ArticleList({
     if (loadingMore) return;
     if (isReversedBoardList && feedScrollElRef.current) {
       pendingPrependScrollHeightRef.current = feedScrollElRef.current.scrollHeight;
+      reversedAnchorRef.current = captureTopVisibleArticleAnchor(feedScrollElRef.current);
     }
     onLoadMore();
   }, [isReversedBoardList, loadingMore, onLoadMore]);
@@ -1530,7 +1616,17 @@ export function ArticleList({
   useEffect(() => {
     if (isReversedBoardList) return;
     const sentinel = loadMoreSentinelRef.current;
-    if (!sentinel || !feedScrollEl || !hasMore || loadingMore || loading || requiresOver18) return;
+    if (
+      !sentinel ||
+      !feedScrollEl ||
+      !hasMore ||
+      loadingMore ||
+      loading ||
+      requiresOver18 ||
+      Boolean(loadMoreError)
+    ) {
+      return;
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -1547,6 +1643,7 @@ export function ArticleList({
     loadingMore,
     loading,
     requiresOver18,
+    loadMoreError,
     onLoadMore,
     articles.length,
     feedScrollEl,
@@ -1600,6 +1697,7 @@ export function ArticleList({
   }, [hotBoards]);
 
   // Extract top categories present in loaded articles for instant category pills
+  // Always keep an actively selected category chip visible even if it falls outside the top 6.
   const topCategories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const a of articles) {
@@ -1607,11 +1705,20 @@ export function ArticleList({
         counts.set(a.category, (counts.get(a.category) || 0) + 1);
       }
     }
-    return Array.from(counts.entries())
+    const top = Array.from(counts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([cat]) => cat);
-  }, [articles]);
+    if (
+      selectedCategory !== '__all__' &&
+      selectedCategory !== '__boom__' &&
+      selectedCategory !== '__hot30__' &&
+      !top.includes(selectedCategory)
+    ) {
+      return [...top, selectedCategory];
+    }
+    return top;
+  }, [articles, selectedCategory]);
 
   // Filter hot articles by selected time window (6h / 24h / 72h) instantaneously with 0 extra fetches
   const timeFilteredArticles = useMemo(() => {
@@ -1697,12 +1804,12 @@ export function ArticleList({
     [isReversedBoardList, visibleArticles],
   );
 
-  // Reset top auto-load guard once loadingMore finishes or article count / board changes
+  // Reset top auto-load guard once loadingMore finishes or article count / board / error changes
   useEffect(() => {
     if (!loadingMore) {
       reversedAutoLoadTokenRef.current = null;
     }
-  }, [loadingMore, scrollKey, visibleArticles.length]);
+  }, [loadingMore, loadMoreError, scrollKey, visibleArticles.length]);
 
   // Auto-fill short initial pages in reversed mode (e.g. newly rolled-over index page with 2 articles)
   useEffect(() => {
@@ -1729,6 +1836,7 @@ export function ArticleList({
       !feedScrollEl ||
       !hasMore ||
       loadingMore ||
+      Boolean(loadMoreError) ||
       visibleArticles.length === 0 ||
       reversedInitialSettledKeyRef.current !== scrollKey
     ) {
@@ -1762,6 +1870,7 @@ export function ArticleList({
     hasMore,
     loading,
     loadingMore,
+    loadMoreError,
     scrollKey,
     visibleArticles.length,
     handleTriggerLoadMore,
@@ -1776,6 +1885,7 @@ export function ArticleList({
       loadingMore ||
       loading ||
       requiresOver18 ||
+      Boolean(loadMoreError) ||
       visibleArticles.length === 0 ||
       !feedScrollEl ||
       reversedInitialSettledKeyRef.current !== scrollKey
@@ -1830,6 +1940,7 @@ export function ArticleList({
     loadingMore,
     loading,
     requiresOver18,
+    loadMoreError,
     scrollKey,
     articles.length,
     visibleArticles.length,
@@ -1864,6 +1975,7 @@ export function ArticleList({
     if (!isReversedBoardList) {
       reversedInitialSettledKeyRef.current = null;
       reversedLayoutSnapshotRef.current = null;
+      reversedAnchorRef.current = null;
       pendingPrependScrollHeightRef.current = null;
       pendingAutoFillAnchorRef.current = null;
       pendingPullUpAnchorRef.current = null;
@@ -1948,19 +2060,33 @@ export function ArticleList({
         scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
         pendingAutoFillAnchorRef.current = null;
       } else {
-        const baseScrollHeight = pendingPrependScrollHeightRef.current ?? prev.scrollHeight;
-        const delta = feedScrollEl.scrollHeight - baseScrollHeight;
-        const baseScrollTop = !prev.wasVisible
-          ? (scrollPosMapRef.current.get(scrollKey) ?? feedScrollEl.scrollTop)
-          : feedScrollEl.scrollTop;
-        const nextScrollTop = delta > 0 ? baseScrollTop + delta : baseScrollTop;
-        if (delta > 0 || !prev.wasVisible) {
-          feedScrollEl.scrollTop = nextScrollTop;
-          scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+        const anchor = reversedAnchorRef.current;
+        const anchorEl = anchor ? findArticleRowByKey(feedScrollEl, anchor.key) : null;
+        if (anchor && anchorEl) {
+          const scrollRect = feedScrollEl.getBoundingClientRect();
+          const nextRect = anchorEl.getBoundingClientRect();
+          const delta = nextRect.top - scrollRect.top - anchor.offsetTop;
+          const nextScrollTop = Math.max(0, Math.round(feedScrollEl.scrollTop + delta));
+          if (delta !== 0 || !prev.wasVisible) {
+            feedScrollEl.scrollTop = nextScrollTop;
+            scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+          }
+        } else {
+          const baseScrollHeight = pendingPrependScrollHeightRef.current ?? prev.scrollHeight;
+          const delta = feedScrollEl.scrollHeight - baseScrollHeight;
+          const baseScrollTop = !prev.wasVisible
+            ? (scrollPosMapRef.current.get(scrollKey) ?? feedScrollEl.scrollTop)
+            : feedScrollEl.scrollTop;
+          const nextScrollTop = delta > 0 ? baseScrollTop + delta : baseScrollTop;
+          if (delta > 0 || !prev.wasVisible) {
+            feedScrollEl.scrollTop = nextScrollTop;
+            scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
+          }
         }
       }
       pendingPrependScrollHeightRef.current = null;
       reversedInitialSettledKeyRef.current = scrollKey;
+      reversedAnchorRef.current = captureTopVisibleArticleAnchor(feedScrollEl);
       reversedLayoutSnapshotRef.current = {
         scrollKey,
         selectedCategory,
@@ -1995,6 +2121,7 @@ export function ArticleList({
         pendingAutoFillAnchorRef.current = null;
       }
     }
+    reversedAnchorRef.current = captureTopVisibleArticleAnchor(feedScrollEl);
     reversedLayoutSnapshotRef.current = {
       scrollKey,
       selectedCategory,
@@ -2015,6 +2142,18 @@ export function ArticleList({
     loading,
     loadingMore,
   ]);
+
+  // Scroll newly expanded bottom pinned announcements into view in reversed mode
+  useEffect(() => {
+    const wasShown = prevShowPinnedRef.current;
+    prevShowPinnedRef.current = showPinned;
+    if (isReversedBoardList && showPinned && !wasShown) {
+      const el = pinnedBottomSectionRef.current;
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [isReversedBoardList, showPinned]);
 
   const isGroupedHotView = isHotFeed && settings.hotFeedLayout === 'by-board';
 
@@ -2126,16 +2265,7 @@ export function ArticleList({
       maxArticles: 14,
       concurrency: 3,
       onBatch: (updates) => {
-        setHotThumbs((prev) => {
-          let changed = false;
-          for (const [key, url] of Object.entries(updates)) {
-            if (prev[key] !== url) {
-              changed = true;
-              break;
-            }
-          }
-          return changed ? { ...prev, ...updates } : prev;
-        });
+        setHotThumbs((prev) => mergeBoundedRecord(prev, updates, MAX_THUMB_CACHE_ENTRIES));
       },
     });
   }, [isHotFeed, topVisibleHotKey, showHotThumbnails, settings.over18Confirmed]);
@@ -2338,7 +2468,7 @@ export function ArticleList({
             </button>
             <button
               type="button"
-              onClick={onRefresh}
+              onClick={handleBoardRefresh}
               title="重新整理文章列表 (r)"
               aria-label="重新整理文章列表"
               className={`${
@@ -2608,6 +2738,12 @@ export function ArticleList({
               (!isReversedBoardList || reversedInitialSettledKeyRef.current === scrollKey)
             ) {
               scrollPosMapRef.current.set(scrollKey, st);
+              if (isReversedBoardList) {
+                reversedAnchorRef.current = captureTopVisibleArticleAnchor(el);
+                if (pendingPrependScrollHeightRef.current !== null) {
+                  pendingPrependScrollHeightRef.current = el.scrollHeight;
+                }
+              }
             }
             if (
               (pendingPullUpAnchorRef.current || pendingAutoFillAnchorRef.current) &&
@@ -2625,13 +2761,39 @@ export function ArticleList({
               !loadingMore &&
               !loading &&
               !requiresOver18 &&
+              !loadMoreError &&
               visibleArticles.length > 0 &&
               reversedInitialSettledKeyRef.current === scrollKey &&
               st <= 240
             ) {
+              const isUnfilledViewport =
+                (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 160) ||
+                (el.clientHeight === 0 && visibleArticles.length < 12);
+              if (
+                isUnfilledViewport &&
+                autoFillCountRef.current.scrollKey === scrollKey &&
+                autoFillCountRef.current.count >= 3
+              ) {
+                return;
+              }
               const token = `${scrollKey}:${visibleArticles.length}`;
               if (reversedAutoLoadTokenRef.current !== token) {
                 reversedAutoLoadTokenRef.current = token;
+                if (isUnfilledViewport) {
+                  const prevCount =
+                    autoFillCountRef.current.scrollKey === scrollKey
+                      ? autoFillCountRef.current.count
+                      : 0;
+                  autoFillCountRef.current = {
+                    scrollKey,
+                    count: prevCount + 1,
+                    lastAttemptVisibleCount: visibleArticles.length,
+                  };
+                  pendingAutoFillAnchorRef.current = {
+                    scrollKey,
+                    seenLoadingMore: false,
+                  };
+                }
                 handleTriggerLoadMore();
               }
             }
@@ -2693,13 +2855,16 @@ export function ArticleList({
             }
             className={isHotFeed && hotTabSlide.className ? hotTabSlide.className : undefined}
           >
-        {/* Error Box */}
-        {error && (
-          <div className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300">
+        {/* Error Box (TOP in normal mode) */}
+        {!isReversedBoardList && error && (
+          <div
+            data-testid="article-list-error"
+            className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300"
+          >
             <p>{error}</p>
             <button
               type="button"
-              onClick={onRefresh}
+              onClick={handleBoardRefresh}
               className="mt-2 min-h-[2.25rem] rounded-lg bg-rose-500/20 px-3.5 py-1.5 font-medium text-rose-200 hover:bg-rose-500/30"
             >
               重試
@@ -2722,24 +2887,32 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Top Infinite-Scroll Sentinel & Lightweight Loading Status (TOP in reversed mode) */}
+        {/* Top Infinite-Scroll Sentinel & Lightweight Loading/Error Status (TOP in reversed mode, reserved height to prevent jump) */}
         {isReversedBoardList && hasMore && articles.length > 0 && (
           <div
             ref={topLoadMoreSentinelRef}
             data-testid="article-list-load-more"
             aria-live="polite"
-            className={
-              loadingMore
-                ? 'flex items-center justify-center gap-1.5 py-2.5 text-[0.71875rem] font-medium text-[var(--text-muted)]'
-                : 'h-px w-full'
-            }
+            className="flex min-h-[2.25rem] w-full items-center justify-center gap-2 px-3 py-1.5 text-[0.71875rem] font-medium text-[var(--text-muted)]"
           >
-            {loadingMore && (
+            {loadingMore ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-strong)]" />
                 <span>載入更舊文章中…</span>
               </>
-            )}
+            ) : loadMoreError ? (
+              <>
+                <span className="min-w-0 truncate text-rose-300">{loadMoreError}</span>
+                <button
+                  type="button"
+                  data-testid="article-list-load-more-retry"
+                  onClick={handleTriggerLoadMore}
+                  className="shrink-0 rounded-lg bg-rose-500/20 px-2.5 py-1 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 active:scale-95"
+                >
+                  重試
+                </button>
+              </>
+            ) : null}
           </div>
         )}
 
@@ -2941,6 +3114,7 @@ export function ArticleList({
         {/* Collapsible Pinned Announcements (BOTTOM in reversed mode — classic PTT 置底公告) */}
         {isReversedBoardList && !requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
           <div
+            ref={pinnedBottomSectionRef}
             data-testid="pinned-articles-section"
             className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
           >
@@ -2979,6 +3153,23 @@ export function ArticleList({
           </div>
         )}
 
+        {/* Error Box (BOTTOM in reversed mode so it stays visible near newest articles) */}
+        {isReversedBoardList && error && (
+          <div
+            data-testid="article-list-error"
+            className="m-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-center text-xs text-rose-300"
+          >
+            <p>{error}</p>
+            <button
+              type="button"
+              onClick={handleBoardRefresh}
+              className="mt-2 min-h-[2.25rem] rounded-lg bg-rose-500/20 px-3.5 py-1.5 font-medium text-rose-200 hover:bg-rose-500/30"
+            >
+              重試
+            </button>
+          </div>
+        )}
+
         {/* Load Older Pagination Button + Infinite Scroll Sentinel (BOTTOM in normal mode) */}
         {!isReversedBoardList && hasMore && articles.length > 0 && (
           <div
@@ -2986,31 +3177,51 @@ export function ArticleList({
             data-testid="article-list-load-more"
             className="p-4 text-center"
           >
-            <button
-              type="button"
-              onClick={handleTriggerLoadMore}
-              disabled={loadingMore}
-              className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
-            >
-              {loadingMore ? '正在載入更舊文章…' : '載入更舊文章'}
-            </button>
+            {loadMoreError && !loadingMore ? (
+              <div className="mx-auto flex max-w-xs flex-col items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+                <p>{loadMoreError}</p>
+                <button
+                  type="button"
+                  data-testid="article-list-load-more-retry"
+                  onClick={handleTriggerLoadMore}
+                  className="min-h-[2.25rem] rounded-lg bg-rose-500/20 px-3.5 py-1.5 font-semibold text-rose-200 transition hover:bg-rose-500/30 active:scale-95"
+                >
+                  重試
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleTriggerLoadMore}
+                disabled={loadingMore}
+                className="w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
+              >
+                {loadingMore ? '正在載入更舊文章…' : '載入更舊文章'}
+              </button>
+            )}
           </div>
         )}
           </div>
         </div>
         )}
         </div>
-        {/* Bottom Pull-Up Indicator (symmetric with top PullToRefreshIndicator: 0px when idle) */}
+        {/* Bottom Pull-Up Indicator overlay (uses transform so scrollport never shrinks or clips newest row) */}
         {isReversedBoardList && !requiresOver18 && (
           <div
+            data-testid="reversed-pullup-overlay"
             aria-hidden={!isPullUpIndicatorVisible}
             style={{
-              height: `${pullUpIndicatorHeight}px`,
+              height: `${PULL_UP_OVERLAY_HEIGHT_PX}px`,
+              transform: `translate3d(0, ${
+                isPullUpIndicatorVisible
+                  ? Math.max(0, PULL_UP_OVERLAY_HEIGHT_PX - pullUpIndicatorHeight)
+                  : PULL_UP_OVERLAY_HEIGHT_PX
+              }px, 0)`,
               transition: pullUp.isDragging
                 ? 'none'
-                : 'height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
-            className="flex shrink-0 items-center justify-center overflow-hidden bg-[var(--bg-app)]"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-center justify-center overflow-hidden bg-[var(--bg-app)]/95 backdrop-blur-xs"
           >
             {isPullUpIndicatorVisible && (
               <div

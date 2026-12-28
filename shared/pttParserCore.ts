@@ -1,7 +1,7 @@
 import type { ArticleLine, RichSegment } from './types.js';
 import { tokenizeFloorRefs } from './nestComments.js';
 
-export const URL_REGEX = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
+export const URL_REGEX = /(https?:\/\/(?:[^\s<>"'()[\]{}]|\([^\s<>"'()[\]{}]*\))+)/gi;
 export const DIRECT_IMAGE_REGEX =
   /(?:\.(?:jpe?g|png|gif|webp)(?:\?.*)?$|^https?:\/\/pbs\.twimg\.com\/media\/[A-Za-z0-9_-]+(?:\?.*)?$)/i;
 export const IMGUR_SINGLE_REGEX =
@@ -19,7 +19,7 @@ export const MEEE_PAGE_REGEX =
 export const DUK_PAGE_REGEX =
   /^https?:\/\/(?:www\.)?duk\.tw\/([A-Za-z0-9]{4,12})(?:\/)?(?:\?.*)?$/i;
 export const YOUTUBE_REGEX =
-  /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
+  /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 
 export const KNOWN_HTTPS_IMAGE_HOSTS = new Set([
   'i.imgur.com',
@@ -153,8 +153,8 @@ function escapeRegExp(s: string): string {
 export function cleanFallbackTitle(raw: string | undefined | null, board: string): string {
   if (!raw) return '';
   let cleaned = raw.trim();
-  // Strip trailing PTT site & board suffixes
-  cleaned = cleaned.replace(/\s*-\s*看板\s+[^\s-]+\s*-\s*批踢踢實業坊\s*$/i, '').trim();
+  // Strip trailing PTT site & board suffixes (allowing hyphens/dots in board names like Boy-Girl)
+  cleaned = cleaned.replace(/\s*-\s*看板\s+[A-Za-z0-9_.-]+?\s*-\s*批踢踢實業坊\s*$/i, '').trim();
   cleaned = cleaned.replace(/\s*-\s*批踢踢實業坊\s*$/i, '').trim();
   // Strip leading PTT site / board prefixes (never stripping article categories like [BOX ] or [問卦])
   cleaned = cleaned.replace(/^批踢踢實業坊\s*[-–—:|]\s*/i, '').trim();
@@ -342,11 +342,45 @@ export function parsePushScore(raw: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+const OVER18_FORM_REGEX = /<form\b[^>]*\baction\s*=\s*["'][^"']*\/ask\/over18/i;
+const OVER18_META_REFRESH_REGEX =
+  /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?refresh["']?[^>]*\/ask\/over18/i;
+
+function hasOver18ScriptGate(html: string): boolean {
+  const lower = html.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const start = lower.indexOf('<script', pos);
+    if (start < 0) return false;
+    const nextCh = lower[start + 7];
+    if (nextCh && nextCh !== '>' && !/\s/.test(nextCh)) {
+      pos = start + 7;
+      continue;
+    }
+    const tagEnd = lower.indexOf('>', start + 7);
+    if (tagEnd < 0) return false;
+    const close = lower.indexOf('</script', tagEnd + 1);
+    if (close < 0) return false;
+    const body = lower.slice(tagEnd + 1, close);
+    if (body.includes('/ask/over18') && (body.includes('location') || body.includes('over18='))) {
+      return true;
+    }
+    pos = close + 8;
+  }
+  return false;
+}
+
 export function isOver18Html(html: string): boolean {
+  if (html.includes('class="over18-notice"') || html.includes('name="yes" value="yes"')) {
+    return true;
+  }
+  if (!html.includes('/ask/over18') && !/\/ask\/over18/i.test(html)) {
+    return false;
+  }
   return (
-    html.includes('class="over18-notice"') ||
-    html.includes('name="yes" value="yes"') ||
-    html.includes('/ask/over18')
+    OVER18_FORM_REGEX.test(html) ||
+    OVER18_META_REFRESH_REGEX.test(html) ||
+    hasOver18ScriptGate(html)
   );
 }
 
@@ -471,8 +505,40 @@ export function getImageFallbackCandidates(url: string, originalUrl?: string): s
   return candidates;
 }
 
+function trimTrailingUrlPunctuation(rawUrl: string): string {
+  let url = rawUrl;
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (
+      last === '.' ||
+      last === ',' ||
+      last === ';' ||
+      last === ':' ||
+      last === '!' ||
+      last === '?'
+    ) {
+      url = url.slice(0, -1);
+    } else if (last === ')') {
+      let open = 0;
+      let close = 0;
+      for (let i = 0; i < url.length; i++) {
+        if (url[i] === '(') open++;
+        else if (url[i] === ')') close++;
+      }
+      if (close > open) {
+        url = url.slice(0, -1);
+      } else {
+        break;
+      }
+    } else {
+      break;
+    }
+  }
+  return url;
+}
+
 export function classifyUrl(rawUrl: string): RichSegment {
-  const url = rawUrl.replace(/[.,;:!?)]+$/, '');
+  const url = trimTrailingUrlPunctuation(rawUrl);
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -575,7 +641,7 @@ export function tokenizeTextWithUrls(text: string, colorClass?: string): RichSeg
       });
     }
     const rawUrl = match[1];
-    const cleanUrl = rawUrl.replace(/[.,;:!?)]+$/, '');
+    const cleanUrl = trimTrailingUrlPunctuation(rawUrl);
     const trailing = rawUrl.slice(cleanUrl.length);
     segments.push(classifyUrl(cleanUrl));
     if (trailing) {

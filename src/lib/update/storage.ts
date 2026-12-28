@@ -212,6 +212,11 @@ function isValidCachedUpdateInfo(value: unknown): value is UpdateInfo {
     typeof obj.releaseUrl === 'string' &&
     typeof obj.downloadUrl === 'string' &&
     typeof obj.downloadLabel === 'string' &&
+    typeof obj.downloadHint === 'string' &&
+    typeof obj.releaseNotes === 'string' &&
+    (obj.assetSizeLabel === null || obj.assetSizeLabel === undefined || typeof obj.assetSizeLabel === 'string') &&
+    (obj.assetSizeBytes === null || obj.assetSizeBytes === undefined || (typeof obj.assetSizeBytes === 'number' && Number.isFinite(obj.assetSizeBytes))) &&
+    (obj.publishedAt === null || obj.publishedAt === undefined || typeof obj.publishedAt === 'string') &&
     typeof obj.providerId === 'string' &&
     isTrustedUpdateUrl(obj.releaseUrl) &&
     isTrustedUpdateUrl(obj.downloadUrl)

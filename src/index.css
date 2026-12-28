@@ -375,14 +375,9 @@
   --ansi-b7: #cccccc;
 }
 
-/* Colored ANSI background cells keep high-contrast foregrounds even inside Light Mode reader */
-.ptt-ansi-b0,
-.ptt-ansi-b1,
-.ptt-ansi-b2,
-.ptt-ansi-b3,
-.ptt-ansi-b4,
-.ptt-ansi-b5,
-.ptt-ansi-b6 {
+/* Colored ANSI background cells keep high-contrast foregrounds inside Light Mode reader
+   without clobbering dark/OLED or authentic 80-col Board Mode ANSI palettes or explicit f0..f7/hl foregrounds */
+[data-theme="light"] :where(.ptt-ansi-b0, .ptt-ansi-b1, .ptt-ansi-b2, .ptt-ansi-b3, .ptt-ansi-b4, .ptt-ansi-b5, .ptt-ansi-b6):where(:not([data-surface="dark"], [data-surface="dark"] *, .ptt-board-mode, .ptt-board-mode *)) {
   --ansi-f0: #000000;
   --ansi-f1: #ff8a8a;
   --ansi-f2: #7dff99;
@@ -400,6 +395,8 @@
   --ansi-f5-hl: #ff66ff;
   --ansi-f6-hl: #66ffff;
   --ansi-f7-hl: #ffffff;
+}
+:where([data-theme="light"]) :where(.ptt-ansi-b0, .ptt-ansi-b1, .ptt-ansi-b2, .ptt-ansi-b3, .ptt-ansi-b4, .ptt-ansi-b5, .ptt-ansi-b6):where(:not([data-surface="dark"], [data-surface="dark"] *, .ptt-board-mode, .ptt-board-mode *, .ptt-ansi-f0, .ptt-ansi-f1, .ptt-ansi-f2, .ptt-ansi-f3, .ptt-ansi-f4, .ptt-ansi-f5, .ptt-ansi-f6, .ptt-ansi-f7, .ptt-ansi-hl)) {
   color: #f1f5f9;
 }
 .ptt-ansi-b7 {
@@ -476,7 +473,7 @@
 }
 
 .ptt-board-mode-content.ptt-board-mode-zoomed {
-  font-size: 0.8125rem;
+  font-size: clamp(0.8125rem, 1.96cqi, 0.9375rem);
 }
 
 .ptt-board-mode-line {

@@ -85,6 +85,7 @@ interface RawCommentDraft {
 function extractElementCommentLines(
   $: cheerio.CheerioAPI,
   $container: cheerio.Cheerio<AnyNode>,
+  stripLeadingColon = true,
 ): ArticleLine[] {
   const outLines: ArticleLine[] = [{ segments: [] }];
 
@@ -144,7 +145,7 @@ function extractElementCommentLines(
   while (outLines.length > 1 && isLineBlank(outLines[0])) outLines.shift();
   while (outLines.length > 1 && isLineBlank(outLines[outLines.length - 1])) outLines.pop();
 
-  if (outLines.length > 0 && outLines[0].segments.length > 0) {
+  if (stripLeadingColon && outLines.length > 0 && outLines[0].segments.length > 0) {
     const first = outLines[0].segments[0];
     if (first.type === 'text' && /^:\s?/.test(first.text)) {
       const stripped = first.text.replace(/^:\s?/, '');
@@ -224,8 +225,8 @@ function extractHtmlNestComment(
     const $lineEls = $el.find('.comment-line');
     if ($lineEls.length > 0) {
       commentLines = [];
-      $lineEls.each((_, lineEl) => {
-        commentLines!.push(...extractElementCommentLines($, $(lineEl)));
+      $lineEls.each((idx, lineEl) => {
+        commentLines!.push(...extractElementCommentLines($, $(lineEl), idx === 0));
       });
     } else {
       const $contentEl = $el.find('.comment-content, .push-content').first();
@@ -293,11 +294,11 @@ export function parseHotBoards(html: string): BoardInfo[] {
 
   $('.b-ent').each((_, el) => {
     const $el = $(el);
-    const name = $el.find('.board-name').text().trim();
+    const name = $el.find('.board-name').first().text().trim();
     if (!name) return;
-    const nuserRaw = $el.find('.board-nuser').text().trim();
-    const className = $el.find('.board-class').text().trim();
-    const title = $el.find('.board-title').text().trim();
+    const nuserRaw = $el.find('.board-nuser').first().text().trim();
+    const className = $el.find('.board-class').first().text().trim();
+    const title = $el.find('.board-title').first().text().trim();
 
     let nuser = parseInt(nuserRaw, 10);
     if (!Number.isFinite(nuser)) {
@@ -351,11 +352,25 @@ export function parseBoardPage(
     }
   });
 
+  const resolvedPage =
+    currentPage ??
+    (isSearch
+      ? nextPage !== null
+        ? nextPage + 1
+        : prevPage !== null
+          ? Math.max(1, prevPage - 1)
+          : null
+      : prevPage !== null
+        ? prevPage + 1
+        : null);
+  const deletedPageTag =
+    resolvedPage !== null ? `p${resolvedPage}` : prevPage !== null ? `prev${prevPage}` : 'latest';
+
   const articles: ArticleSummary[] = [];
   const pinnedArticles: ArticleSummary[] = [];
   let inPinnedSection = false;
 
-  const container = $('.r-list-container');
+  const container = $('.r-list-container').first();
   container.children().each((_, child) => {
     const $child = $(child);
     if ($child.hasClass('r-list-sep')) {
@@ -364,15 +379,17 @@ export function parseBoardPage(
     }
     if (!$child.hasClass('r-ent')) return;
 
-    const pushRaw = $child.find('.nrec').text().trim();
-    const $titleLink = $child.find('.title a');
-    const titleText = ($titleLink.length ? $titleLink.text() : $child.find('.title').text()).trim();
+    const pushRaw = $child.find('.nrec').first().text().trim();
+    const $titleLink = $child.find('.title a').first();
+    const titleText = ($titleLink.length ? $titleLink.text() : $child.find('.title').first().text()).trim();
     const href = $titleLink.attr('href') || '';
-    const author = $child.find('.meta .author').text().trim();
-    const date = $child.find('.meta .date').text().trim();
+    const author = $child.find('.meta .author').first().text().trim();
+    const date = $child.find('.meta .date').first().text().trim();
 
     const idMatch = /\/bbs\/[^/]+\/([^/]+)\.html/.exec(href);
-    const id = idMatch ? idMatch[1] : `deleted-${articles.length}-${pinnedArticles.length}`;
+    const id = idMatch
+      ? idMatch[1]
+      : `deleted-${deletedPageTag}-${articles.length}-${pinnedArticles.length}`;
     const isDeleted = !idMatch || author === '-';
     const aid = isDeleted ? null : articleIdToAid(id);
     const { category, cleanTitle, isReply } = extractTitleParts(titleText);
@@ -408,7 +425,7 @@ export function parseBoardPage(
 
   return {
     board,
-    page: currentPage ?? (prevPage !== null ? prevPage + 1 : null),
+    page: resolvedPage,
     prevPage,
     nextPage,
     query,
@@ -450,7 +467,7 @@ export function parseArticle(
   }
 
   const $ = cheerio.load(html);
-  const $main = $('#main-content');
+  const $main = $('#main-content').first();
 
   let author = '';
   let title = '';
@@ -458,16 +475,16 @@ export function parseArticle(
   let parsedBoard = board;
 
   $main.find('.article-metaline').each((_, el) => {
-    const tag = $(el).find('.article-meta-tag').text().trim();
-    const val = $(el).find('.article-meta-value').text().trim();
+    const tag = $(el).find('.article-meta-tag').first().text().trim();
+    const val = $(el).find('.article-meta-value').first().text().trim();
     if (tag === '作者') author = val.replace(/\s*\(\s*\)$/, '').trim();
     else if (tag === '標題') title = val;
     else if (tag === '時間') date = val;
   });
 
   $main.find('.article-metaline-right').each((_, el) => {
-    const tag = $(el).find('.article-meta-tag').text().trim();
-    const val = $(el).find('.article-meta-value').text().trim();
+    const tag = $(el).find('.article-meta-tag').first().text().trim();
+    const val = $(el).find('.article-meta-value').first().text().trim();
     if (tag === '看板' && val) parsedBoard = val;
   });
 
@@ -583,8 +600,8 @@ export function parseArticle(
       const $el = $(node);
       const tagName = node.name.toLowerCase();
       if ($el.hasClass('push')) {
-        const rawTag = $el.find('.push-tag').text().trim();
-        const userId = $el.find('.push-userid').text().trim();
+        const rawTag = $el.find('.push-tag').first().text().trim();
+        const userId = $el.find('.push-userid').first().text().trim();
         if (!userId) return;
         if (hasSeenPush) {
           flushPostPushBuffer();
@@ -593,9 +610,9 @@ export function parseArticle(
           postPushBuffer = [{ segments: [] }];
         }
         const pushTag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
-        const rawContent = $el.find('.push-content').text();
+        const rawContent = $el.find('.push-content').first().text();
         const content = rawContent.replace(/^:\s?/, '');
-        const ipDatetime = $el.find('.push-ipdatetime').text().trim();
+        const ipDatetime = $el.find('.push-ipdatetime').first().text().trim();
         rawPushes.push({
           tag: pushTag,
           userId,
@@ -707,7 +724,7 @@ export function parseArticle(
 
   // Fallback metadata recovery for metaline-stripped PTT posts
   if (!title) {
-    const ogTitle = $('meta[property="og:title"]').attr('content');
+    const ogTitle = $('meta[property="og:title"]').first().attr('content');
     title = cleanFallbackTitle(ogTitle, parsedBoard);
   }
   if (!title) {
@@ -1013,8 +1030,8 @@ export function parsePushDelta(
       const $el = $(node);
       const tagName = node.name.toLowerCase();
       if ($el.hasClass('push')) {
-        const rawTag = $el.find('.push-tag').text().trim();
-        const userId = $el.find('.push-userid').text().trim();
+        const rawTag = $el.find('.push-tag').first().text().trim();
+        const userId = $el.find('.push-userid').first().text().trim();
         if (!userId) return;
         if (hasSeenPush) {
           flushDeltaPostPushBuffer();
@@ -1024,9 +1041,9 @@ export function parsePushDelta(
         }
 
         const pushTag: PushTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
-        const rawContent = $el.find('.push-content').text();
+        const rawContent = $el.find('.push-content').first().text();
         const content = rawContent.replace(/^:\s?/, '');
-        const ipDatetime = $el.find('.push-ipdatetime').text().trim();
+        const ipDatetime = $el.find('.push-ipdatetime').first().text().trim();
         const floor = startFloor + pushes.length + 1;
         const segments = tokenizeCommentText(content);
         const pushMedia: MediaItem[] = [];

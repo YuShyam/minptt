@@ -1146,21 +1146,28 @@ export function BoardsPanel({
       return;
     }
 
-    const cached = liveProbeCacheRef.current.get(lower);
+    const over18 = Boolean(settings.over18Confirmed);
+    const cacheKey = `${lower}:over18=${over18 ? 1 : 0}`;
+    const cached = liveProbeCacheRef.current.get(cacheKey);
     if (cached) {
       setLiveProbe({ ...cached, query: trimmed });
       return;
     }
 
     let cancelled = false;
+    const controller = new AbortController();
     const seq = ++probeSeqRef.current;
     setLiveProbe({ status: 'checking', query: trimmed });
 
     const timer = window.setTimeout(async () => {
-      if (cancelled || seq !== probeSeqRef.current) return;
+      if (cancelled || controller.signal.aborted || seq !== probeSeqRef.current) return;
       try {
-        const res = await fetchBoardPage({ board: trimmed, over18: true });
-        if (cancelled || seq !== probeSeqRef.current) return;
+        const res = await fetchBoardPage({
+          board: trimmed,
+          over18,
+          signal: controller.signal,
+        });
+        if (cancelled || controller.signal.aborted || seq !== probeSeqRef.current) return;
         const canonicalBoard = extractCanonicalBoardName(res, trimmed);
         const { subtitle, className } = extractLiveBoardSubtitle(res, canonicalBoard);
         const found: LiveBoardProbe = {
@@ -1174,10 +1181,17 @@ export function BoardsPanel({
           const oldest = liveProbeCacheRef.current.keys().next().value;
           if (oldest) liveProbeCacheRef.current.delete(oldest);
         }
-        liveProbeCacheRef.current.set(lower, found);
+        liveProbeCacheRef.current.set(cacheKey, found);
         setLiveProbe(found);
       } catch (err) {
-        if (cancelled || seq !== probeSeqRef.current) return;
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          seq !== probeSeqRef.current ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : '';
         if (/找不到看板|404/i.test(msg)) {
           const notFound: LiveBoardProbe = { status: 'not_found', query: trimmed };
@@ -1185,7 +1199,7 @@ export function BoardsPanel({
             const oldest = liveProbeCacheRef.current.keys().next().value;
             if (oldest) liveProbeCacheRef.current.delete(oldest);
           }
-          liveProbeCacheRef.current.set(lower, notFound);
+          liveProbeCacheRef.current.set(cacheKey, notFound);
           setLiveProbe(notFound);
         } else {
           setLiveProbe({ status: 'error', query: trimmed });
@@ -1195,9 +1209,10 @@ export function BoardsPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [isVisible, canDirectJump, lower, trimmed]);
+  }, [isVisible, canDirectJump, lower, trimmed, settings.over18Confirmed]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1205,6 +1220,9 @@ export function BoardsPanel({
     if (parsedJump && parsedJump.board) {
       onSelectBookmark(parsedJump.board, parsedJump.articleId);
       setFilter('');
+      return;
+    }
+    if (tab === 'bookmarks' || tab === 'history') {
       return;
     }
     if (siteSearch) {
@@ -1249,6 +1267,17 @@ export function BoardsPanel({
       setActionSheetBoard(null);
     }
   }, [tab, isBoardSearchMode, reorderableFavorites.length, cancelAllDrag]);
+
+  useEffect(() => {
+    if (actionSheetBoard === null) return;
+    const targetLower = actionSheetBoard.toLowerCase();
+    const stillExists = favoriteTree
+      ? reorderableFavorites.some((b) => b.toLowerCase() === targetLower)
+      : favorites.some((b) => b.toLowerCase() === targetLower);
+    if (!stillExists) {
+      setActionSheetBoard(null);
+    }
+  }, [actionSheetBoard, favoriteTree, reorderableFavorites, favorites]);
 
   const isFavoriteSyncActive =
     syncingFavorites ||

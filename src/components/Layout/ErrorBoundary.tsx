@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, RotateCcw, RefreshCw, X } from 'lucide-react';
 
 export interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -7,7 +7,9 @@ export interface ErrorBoundaryProps {
   title?: string;
   description?: string;
   resetKey?: string | number | null;
+  fallback?: React.ReactNode;
   onReset?: () => void;
+  onBack?: () => void;
   onClose?: () => void;
 }
 
@@ -51,6 +53,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     this.props.onReset?.();
   };
 
+  private handleBack = (): void => {
+    this.setState({ hasError: false, errorMessage: null });
+    this.props.onBack?.();
+  };
+
   private handleReload = (): void => {
     if (typeof window !== 'undefined') {
       window.location.reload();
@@ -60,6 +67,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   override render(): React.ReactNode {
     if (!this.state.hasError) {
       return this.props.children;
+    }
+
+    if (this.props.fallback !== undefined) {
+      return this.props.fallback;
     }
 
     const variant = this.props.variant ?? 'panel';
@@ -92,6 +103,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           </p>
         )}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          {variant !== 'modal' && this.props.onBack && (
+            <button
+              type="button"
+              onClick={this.handleBack}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] active:scale-95"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>返回</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={this.handleReset}

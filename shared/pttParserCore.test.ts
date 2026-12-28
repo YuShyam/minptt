@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyUrl,
+  cleanFallbackTitle,
   getImageFallbackCandidates,
+  isOver18Html,
+  tokenizeTextWithUrls,
   upgradeKnownHttpsImageUrl,
 } from './pttParserCore';
 
@@ -207,5 +210,76 @@ describe('getImageFallbackCandidates', () => {
     expect(getImageFallbackCandidates('file:///etc/passwd')).toEqual([]);
     expect(getImageFallbackCandidates('')).toEqual([]);
     expect(getImageFallbackCandidates('not-a-url')).toEqual([]);
+  });
+});
+
+describe('Issue #27 P2 parser core hardening', () => {
+  it('strips board suffixes for hyphenated board names like Boy-Girl and G-S-WARRIORS', () => {
+    expect(cleanFallbackTitle('[討論] 交往三年 - 看板 Boy-Girl - 批踢踢實業坊', 'Boy-Girl')).toBe(
+      '[討論] 交往三年',
+    );
+    expect(cleanFallbackTitle('[情報] 賽後 - 看板 G-S-WARRIORS - 批踢踢實業坊', 'G-S-WARRIORS')).toBe(
+      '[情報] 賽後',
+    );
+    expect(cleanFallbackTitle('閱讀文章 - 看板 Boy-Girl - 批踢踢實業坊', 'Boy-Girl')).toBe('');
+  });
+
+  it('preserves balanced parentheses in Wikipedia URLs while stripping outer enclosing parens and punctuation', () => {
+    const wiki = 'https://en.wikipedia.org/wiki/TypeScript_(programming_language)';
+    expect(classifyUrl(wiki)).toEqual({ type: 'link', url: wiki, label: wiki });
+    expect(classifyUrl(`${wiki})`)).toEqual({ type: 'link', url: wiki, label: wiki });
+    expect(classifyUrl(`${wiki}.`)).toEqual({ type: 'link', url: wiki, label: wiki });
+
+    expect(tokenizeTextWithUrls(`參考(${wiki})。`)).toEqual([
+      { type: 'text', text: '參考(' },
+      { type: 'link', url: wiki, label: wiki },
+      { type: 'text', text: ')。' },
+    ]);
+
+    expect(tokenizeTextWithUrls('看(https://example.com/a)喔')).toEqual([
+      { type: 'text', text: '看(' },
+      { type: 'link', url: 'https://example.com/a', label: 'https://example.com/a' },
+      { type: 'text', text: ')喔' },
+    ]);
+  });
+
+  it('does not match YouTube prev= query param as video id v=', () => {
+    expect(classifyUrl('https://www.youtube.com/watch?prev=dQw4w9WgXcQ')).toEqual({
+      type: 'link',
+      url: 'https://www.youtube.com/watch?prev=dQw4w9WgXcQ',
+      label: 'https://www.youtube.com/watch?prev=dQw4w9WgXcQ',
+    });
+    expect(classifyUrl('https://www.youtube.com/watch?prev=12345678901&v=dQw4w9WgXcQ')).toEqual({
+      type: 'youtube',
+      videoId: 'dQw4w9WgXcQ',
+      url: 'https://www.youtube.com/watch?prev=12345678901&v=dQw4w9WgXcQ',
+    });
+    expect(classifyUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toEqual({
+      type: 'youtube',
+      videoId: 'dQw4w9WgXcQ',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    });
+  });
+
+  it('only treats real over18 gate markup as over18, ignoring raw /ask/over18 text and links', () => {
+    expect(isOver18Html('<div class="over18-notice">年滿18</div>')).toBe(true);
+    expect(isOver18Html('<button name="yes" value="yes">我同意</button>')).toBe(true);
+    expect(isOver18Html('<form action="/ask/over18" method="post"></form>')).toBe(true);
+    expect(
+      isOver18Html('<meta http-equiv="refresh" content="0;url=https://www.ptt.cc/ask/over18">'),
+    ).toBe(true);
+    expect(
+      isOver18Html(
+        `<head><script>if(document.cookie.indexOf('over18=1')===-1){location='/ask/over18?from=/bbs/Gossiping/index.html'}</script></head>`,
+      ),
+    ).toBe(true);
+
+    // Raw text or anchor referencing /ask/over18 in a normal article must NOT trigger gate
+    expect(
+      isOver18Html('<div id="main-content">大家不要點 https://www.ptt.cc/ask/over18 連結</div>'),
+    ).toBe(false);
+    expect(
+      isOver18Html('<div id="main-content"><a href="https://www.ptt.cc/ask/over18">說明</a></div>'),
+    ).toBe(false);
   });
 });

@@ -840,3 +840,77 @@ export function renderBoardModeText(text: string): React.ReactNode {
   flushAscii();
   return nodes.length === 1 && typeof nodes[0] === 'string' ? nodes[0] : nodes;
 }
+
+function serializeBoardModeNode(node: Node, out: string[]): void {
+  if (node.nodeType === 3) {
+    out.push(node.textContent ?? '');
+    return;
+  }
+  if (node.nodeType !== 1) return;
+  const el = node as Element;
+  const dataChar = el.getAttribute('data-char');
+  if (dataChar !== null) {
+    out.push(dataChar);
+    return;
+  }
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'br') {
+    out.push('\n');
+    return;
+  }
+  for (let i = 0; i < el.childNodes.length; i++) {
+    serializeBoardModeNode(el.childNodes[i], out);
+  }
+}
+
+function serializeBoardModeFragment(root: DocumentFragment): string {
+  const lineEls = Array.from(root.querySelectorAll('.ptt-board-mode-line'));
+  if (lineEls.length > 0) {
+    const parts: string[] = [];
+    for (let i = 0; i < lineEls.length; i++) {
+      const buf: string[] = [];
+      serializeBoardModeNode(lineEls[i], buf);
+      const lineText = buf.join('');
+      parts.push(lineText === '\u00A0' ? '' : lineText);
+    }
+    return parts.join('\n');
+  }
+  const buf: string[] = [];
+  for (let i = 0; i < root.childNodes.length; i++) {
+    serializeBoardModeNode(root.childNodes[i], buf);
+  }
+  return buf.join('');
+}
+
+/**
+ * Reconstructs plain text from a DOM selection inside `.ptt-board-mode` so
+ * vector `<svg data-char>` box-drawing, block, and triangle glyphs are preserved
+ * on copy instead of being dropped by the browser's default text serializer.
+ * Returns `null` when the selection is empty, outside `container`, or contains
+ * no `data-char` SVG cells (allowing default native copy to run untouched).
+ */
+export function extractBoardModeSelectionText(
+  selection: Selection | null,
+  container: HTMLElement | null,
+): string | null {
+  if (!selection || !container || selection.isCollapsed || selection.rangeCount === 0) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.commonAncestorContainer)) {
+    return null;
+  }
+  const fragment = range.cloneContents();
+  if (!fragment.querySelector('svg[data-char]')) {
+    return null;
+  }
+  return serializeBoardModeFragment(fragment);
+}
+
+export function handleBoardModeCopy(e: React.ClipboardEvent<HTMLElement>): void {
+  if (!e.clipboardData || typeof window === 'undefined') return;
+  const text = extractBoardModeSelectionText(window.getSelection(), e.currentTarget);
+  if (text === null) return;
+  e.clipboardData.setData('text/plain', text);
+  e.preventDefault();
+}
