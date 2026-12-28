@@ -12,7 +12,12 @@ import {
   type PushType,
   type VoteDetailItem,
 } from '../../shared/types';
-import { getBig5ByteLength, isValidBoardName, splitPushText } from '../../shared/aid';
+import {
+  aidToArticleId,
+  getBig5ByteLength,
+  isValidBoardName,
+  splitPushText,
+} from '../../shared/aid';
 import { parseBbsTailLines } from '../../shared/bbsTailPushes';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../shared/nestComments';
 import {
@@ -80,6 +85,7 @@ import {
   isVeditEofTilde,
   isVeditOriginBoundary,
   isVoteDetailsScreen,
+  listRegularBoardArticles,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
   parseArticleViewerPageInfo,
@@ -453,6 +459,7 @@ export class PttBbsSession {
   private disconnectSeq = 0;
   private sessionAbortController = new AbortController();
   private allowOver18 = true;
+  private recentlyPublishedAids = new Map<string, number>();
   private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
     null;
   private version = 0;
@@ -1696,7 +1703,7 @@ export class PttBbsSession {
         loginInvoked = true;
         await this.login(savedUser, savedPass, {
           remember: true,
-          autoKeepDuplicate: Boolean(this.autoLoginSilent),
+          autoKeepDuplicate: true,
           isAutoLogin: true,
           isSilentAutoLogin: this.autoLoginSilent,
         });
@@ -2701,6 +2708,7 @@ export class PttBbsSession {
         loginUsername: cleanId,
         allowClearSavedCredentials,
         verifyPassword: true,
+        isSilentAutoLogin: Boolean(opts.isSilentAutoLogin),
       });
       this.assertAuthEpoch(epoch);
 
@@ -2905,6 +2913,7 @@ export class PttBbsSession {
       loginUsername?: string;
       allowClearSavedCredentials?: boolean;
       verifyPassword?: boolean;
+      isSilentAutoLogin?: boolean;
     } = {},
   ): Promise<void> {
     const epoch = opts.epoch ?? this.authEpoch;
@@ -3114,7 +3123,11 @@ export class PttBbsSession {
           throw new Error(postBlock.message);
         }
         if (text.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(text)) {
-          if (!sentDuplicate && !autoKeepDuplicate && text.includes('您想刪除其他重複登入')) {
+          if (
+            !sentDuplicate &&
+            (!autoKeepDuplicate || !opts.isSilentAutoLogin) &&
+            text.includes('您想刪除其他重複登入')
+          ) {
             this.setStatus(
               'needs_kick_confirm',
               '已超過最大重複登入次數，是否刪除其他連線？',
@@ -4658,10 +4671,10 @@ export class PttBbsSession {
 
   /**
    * Best-effort lookup of the newly published article's `#AID` and `articleId` while still
-   * on the board list immediately after saving. Strictly bounded to <= 1.5s so publishing
+   * on the board list immediately after saving. Strictly bounded to <= 2.5s so publishing
    * never fails or stalls on metadata capture.
    */
-  private async captureLatestPublishedMeta(timeoutMs = 1_500): Promise<PublishArticleResult> {
+  private async captureLatestPublishedMeta(timeoutMs = 2_500): Promise<PublishArticleResult> {
     const deadline = Date.now() + timeoutMs;
     const remaining = () => deadline - Date.now();
 
@@ -4671,34 +4684,60 @@ export class PttBbsSession {
       }
 
       const snapBeforeEnd = this.screen.getPlainText();
+      const revBeforeEnd = this.screenRevision;
       this.sendRaw('$');
-      await this.waitForScreenUpdate(snapBeforeEnd, Math.min(350, Math.max(80, remaining())));
+      await this.waitForScreenUpdate(
+        snapBeforeEnd,
+        Math.min(450, Math.max(80, remaining())),
+        revBeforeEnd,
+      );
       if (remaining() < 120) return {};
 
       const afterEndLines = this.getScreenLines();
       if (!isBoardListScreen(afterEndLines)) return {};
 
       // On boards with pinned (★) notices, `$` lands on the last pinned notice.
-      // Move cursor up to the newest regular numbered article (preferring our own username) before pressing `Q`.
+      // Move cursor up to the newest regular numbered article (preferring our own username) and
+      // wait for the cursor to actually arrive (multi-`k` redraws arrive in separate TCP packets)
+      // before pressing `Q`, so we never capture a pinned notice's AID.
       const target = findLatestRegularBoardArticle(afterEndLines, this.username);
-      if (!target && this.username) {
+      if (!target) {
         return {};
       }
-      if (target && !target.isCursorOnTarget && remaining() > 180) {
-        const snapBeforeJump = this.screen.getPlainText();
+      if (!target.isCursorOnTarget) {
+        if (remaining() <= 200) return {};
         if (target.cursorRow !== null && target.cursorRow > target.row) {
           this.sendRaw('k'.repeat(target.cursorRow - target.row));
         } else {
           this.sendRaw(`${target.articleNum}\r`);
         }
-        await this.waitForScreenUpdate(snapBeforeJump, Math.min(350, Math.max(80, remaining())));
-      }
-      if (remaining() < 100) return {};
+        const expectedArticleNum = target.articleNum;
+        const expectedRow = target.row;
+        await this.waitForLines(
+          (l) => {
+            if (!isBoardListScreen(l)) return false;
+            const latest = findLatestRegularBoardArticle(l, this.username);
+            return Boolean(
+              latest &&
+                latest.isCursorOnTarget &&
+                (latest.articleNum === expectedArticleNum || latest.row === expectedRow),
+            );
+          },
+          Math.min(1_000, Math.max(150, remaining())),
+        ).catch(() => this.getScreenLines());
 
+        const landed = findLatestRegularBoardArticle(this.getScreenLines(), this.username);
+        if (!landed || !landed.isCursorOnTarget) {
+          return {};
+        }
+      }
+      if (remaining() < 120) return {};
+
+      const beforeQRev = this.screenRevision;
       this.sendRaw('Q');
       const infoLines = await this.waitForLines(
-        (l) => parseArticleInfoFromScreen(l) !== null,
-        Math.min(600, Math.max(100, remaining())),
+        (l) => this.screenRevision !== beforeQRev && parseArticleInfoFromScreen(l) !== null,
+        Math.min(800, Math.max(150, remaining())),
       ).catch(() => this.getScreenLines());
 
       const parsed = parseArticleInfoFromScreen(infoLines);
@@ -4706,7 +4745,7 @@ export class PttBbsSession {
         const qSnap = this.screen.getPlainText();
         this.sendRaw(' ');
         if (remaining() > 100) {
-          await this.waitForScreenUpdate(qSnap, Math.min(250, Math.max(60, remaining())));
+          await this.waitForScreenUpdate(qSnap, Math.min(300, Math.max(60, remaining())));
         }
         return { aid: parsed.aid, articleId: parsed.articleId };
       }
@@ -4807,7 +4846,7 @@ export class PttBbsSession {
     }
 
     const publishedMeta = isBoardListScreen(this.getScreenLines())
-      ? await this.captureLatestPublishedMeta(1_500)
+      ? await this.captureLatestPublishedMeta(2_500)
       : {};
 
     await this.ensureMainMenu().catch(() => {});
@@ -4916,6 +4955,9 @@ export class PttBbsSession {
         }
 
         const published = await this.writeEditorAndPublish(body);
+        if (published.aid) {
+          this.recordRecentlyPublishedAid(board, published.aid);
+        }
         if (this.isEpochActive(opEpoch)) {
           this.setStatus('logged_in', `已發表文章至 ${board}`);
         }
@@ -4937,6 +4979,149 @@ export class PttBbsSession {
     });
   }
 
+  private recordRecentlyPublishedAid(board: string, aid: string, nowMs = Date.now()): void {
+    const trimmed = aid.trim();
+    const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    if (!/^#[0-9A-Za-z\-_]{8}$/.test(normalized)) return;
+    const ttlMs = 60_000;
+    for (const [key, ts] of this.recentlyPublishedAids) {
+      if (nowMs - ts > ttlMs) {
+        this.recentlyPublishedAids.delete(key);
+      }
+    }
+    const key = `${board.trim().toLowerCase()}:${normalized}`;
+    this.recentlyPublishedAids.delete(key);
+    this.recentlyPublishedAids.set(key, nowMs);
+    while (this.recentlyPublishedAids.size > 32) {
+      const oldestKey = this.recentlyPublishedAids.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.recentlyPublishedAids.delete(oldestKey);
+    }
+  }
+
+  private isRecentlyPublishedAid(board: string, normalizedAid: string, nowMs = Date.now()): boolean {
+    const key = `${board.trim().toLowerCase()}:${normalizedAid}`;
+    const ts = this.recentlyPublishedAids.get(key);
+    if (ts === undefined) return false;
+    if (nowMs - ts > 60_000) {
+      this.recentlyPublishedAids.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private isFreshAidTimestamp(normalizedAid: string, nowMs = Date.now()): boolean {
+    const articleId = aidToArticleId(normalizedAid);
+    if (!articleId) return false;
+    const match = /^[MG]\.(\d{1,12})\./.exec(articleId);
+    if (!match) return false;
+    const tsSec = Number(match[1]);
+    if (!Number.isFinite(tsSec) || tsSec <= 0) return false;
+    return Math.abs(nowMs - tsSec * 1_000) <= 5 * 60_000;
+  }
+
+  /**
+   * Fallback for freshly published articles when `pttbbs` `search.svc` has not yet indexed
+   * the new post (`common/bbs/aids.c:308-311` returns `0` without falling back to `.DIR`).
+   * Jumps to the board bottom (`$`) and inspects up to the 5 newest regular (non-pinned) rows
+   * with strict `Q` (`view_postinfo`) AID verification so the cursor never stops on the wrong post.
+   */
+  private async locateRecentArticleAtBottomViaQ(
+    normalizedAid: string,
+    timeoutMs = 4_500,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => deadline - Date.now();
+    if (!isBoardListScreen(this.getScreenLines()) || remaining() < 300) {
+      return false;
+    }
+
+    const snapBeforeEnd = this.screen.getPlainText();
+    const revBeforeEnd = this.screenRevision;
+    this.sendRaw('$');
+    await this.waitForScreenUpdate(
+      snapBeforeEnd,
+      Math.min(450, Math.max(80, remaining())),
+      revBeforeEnd,
+    );
+    if (remaining() < 300) return false;
+
+    const initialLines = this.getScreenLines();
+    if (!isBoardListScreen(initialLines)) return false;
+
+    const candidates = listRegularBoardArticles(initialLines).rows.slice(-5).reverse();
+    const checkedNums = new Set<number>();
+
+    for (const candidate of candidates) {
+      if (remaining() < 250) break;
+      if (checkedNums.has(candidate.articleNum)) continue;
+      checkedNums.add(candidate.articleNum);
+
+      const curLines = this.getScreenLines();
+      if (!isBoardListScreen(curLines)) break;
+      const curListed = listRegularBoardArticles(curLines);
+      const liveRow = curListed.rows.find((r) => r.articleNum === candidate.articleNum);
+      if (!liveRow) continue;
+
+      if (!liveRow.isCursor) {
+        if (curListed.cursorRow !== null && curListed.cursorRow > liveRow.row) {
+          this.sendRaw('k'.repeat(curListed.cursorRow - liveRow.row));
+        } else if (curListed.cursorRow !== null && curListed.cursorRow < liveRow.row) {
+          this.sendRaw('j'.repeat(liveRow.row - curListed.cursorRow));
+        } else {
+          this.sendRaw(`${liveRow.articleNum}\r`);
+        }
+        await this.waitForLines(
+          (l) => {
+            if (!isBoardListScreen(l)) return false;
+            const next = listRegularBoardArticles(l).rows.find(
+              (r) => r.articleNum === liveRow.articleNum,
+            );
+            return Boolean(next?.isCursor);
+          },
+          Math.min(800, Math.max(120, remaining())),
+        ).catch(() => this.getScreenLines());
+      }
+
+      if (remaining() < 200) break;
+      const beforeQRev = this.screenRevision;
+      this.sendRaw('Q');
+      let qLines = await this.waitForLines(
+        (l) =>
+          this.screenRevision !== beforeQRev &&
+          (Boolean(parseArticleInfoFromScreen(l)) || isPostInfoOverlayScreen(l)),
+        Math.min(1_000, Math.max(150, remaining())),
+      ).catch(() => this.getScreenLines());
+      let parsed = parseArticleInfoFromScreen(qLines);
+      if (!parsed && isPostInfoOverlayScreen(qLines) && remaining() > 150) {
+        qLines = await this.waitForLines(
+          (l) => Boolean(parseArticleInfoFromScreen(l)),
+          Math.min(400, remaining()),
+        ).catch(() => this.getScreenLines());
+        parsed = parseArticleInfoFromScreen(qLines);
+      }
+
+      const nowLines = this.getScreenLines();
+      if (Boolean(parsed) || isPostInfoOverlayScreen(nowLines) || !isBoardListScreen(nowLines)) {
+        const beforeDismissRev = this.screenRevision;
+        this.sendRaw(' ');
+        await this.waitForLines(
+          (l) =>
+            this.screenRevision !== beforeDismissRev &&
+            isBoardListScreen(l) &&
+            !isPostInfoOverlayScreen(l),
+          Math.max(800, Math.min(1_200, remaining())),
+        ).catch(() => {});
+      }
+
+      if (parsed?.aid === normalizedAid) {
+        return !isPostInfoOverlayScreen(this.getScreenLines());
+      }
+    }
+
+    return false;
+  }
+
   /**
    * Jump to an article by `#AID` on the current board list without stalling 1.5s
    * when the cursor is already on that article, while never racing ahead before
@@ -4948,72 +5133,151 @@ export class PttBbsSession {
     if (!/^#[0-9A-Za-z\-_]{8}$/.test(normalized)) {
       throw new Error('無效的文章代碼');
     }
-    const getAidPromptText = (l: string[]): string =>
-      hasBoardListChrome(l) ? (l[23] ?? '') : getBottomPromptText(l);
 
-    const beforeRev = this.screenRevision;
-    this.sendRaw(`${normalized}\r`);
-
-    try {
-      await this.waitForLines(
-        () => this.screenRevision !== beforeRev,
-        2_500,
-        '搜尋文章代碼',
-      );
-
-      let afterAid = await this.waitForLines(
-        (l) => {
-          const prompt = getAidPromptText(l);
-          return (
-            prompt.includes('找不到這個文章代碼') ||
-            (isBoardListScreen(l) && !prompt.includes('搜尋文章代碼'))
-          );
-        },
-        2_500,
-        '跳轉至文章代碼',
-      );
-
-      if (getAidPromptText(afterAid).includes('找不到這個文章代碼')) {
-        this.sendRaw(' ');
-        throw new Error(`在 ${board} 板找不到文章代碼 ${normalized}`);
+    const getAidPromptText = (l: string[]): string => {
+      if (!hasBoardListChrome(l)) return getBottomPromptText(l);
+      const row23 = l[23] ?? '';
+      // pttbbs mbbsd/read.c:497-501 & 589-596 prints AID errors on row 22 with pressanykey()
+      // on row 23 while rows 0..2 retain board chrome. Exclude row 22 whenever the normal board
+      // footer is active so pinned row-22 titles (e.g. `[公告] 找不到這個文章代碼`) never match.
+      if (!isBoardListScreen(l) && row23.includes('任意鍵')) {
+        return `${l[22] ?? ''}\n${row23}`;
       }
+      return row23;
+    };
 
-      await this.delay(70);
+    type AidErrorKind = 'not_found' | 'invalid' | 'unavailable';
+    const getAidErrorKind = (prompt: string): AidErrorKind | null => {
+      if (prompt.includes('找不到這個文章代碼')) return 'not_found';
+      if (prompt.includes('不合法的文章代碼')) return 'invalid';
+      if (prompt.includes('無法使用搜尋文章代碼')) return 'unavailable';
+      return null;
+    };
 
-      // Re-check after brief settle in case a late `搜尋文章代碼` prompt arrived right after a stale redraw
-      const settled = this.getScreenLines();
-      if (getAidPromptText(settled).includes('搜尋文章代碼')) {
-        afterAid = await this.waitForLines(
+    const dismissAidOverlay = async (): Promise<void> => {
+      const beforeDismissRev = this.screenRevision;
+      this.sendRaw(' ');
+      await this.waitForLines(
+        (l) =>
+          this.screenRevision !== beforeDismissRev &&
+          isBoardListScreen(l) &&
+          !(l[23] ?? '').includes('任意鍵'),
+        1_200,
+      ).catch(() => {});
+    };
+
+    const tryJumpByAidOnce = async (): Promise<'found' | AidErrorKind> => {
+      const beforeRev = this.screenRevision;
+      this.sendRaw(`${normalized}\r`);
+
+      try {
+        try {
+          await this.waitForLines(
+            () => this.screenRevision !== beforeRev,
+            2_500,
+            '搜尋文章代碼',
+          );
+        } catch (revErr) {
+          // pfterm typeahead suppression + differential redraw (ds == 0) emits 0 bytes when
+          // the cursor is already on the target article. Verify strictly via Q before accepting.
+          if (isBoardListScreen(this.getScreenLines())) {
+            try {
+              await this.verifyArticleAidViaQ(board, normalized);
+              return 'found';
+            } catch {
+              // Fall through to rethrow the original timeout/abort error
+            }
+          }
+          throw revErr;
+        }
+
+        let afterAid = await this.waitForLines(
           (l) => {
             const prompt = getAidPromptText(l);
             return (
-              prompt.includes('找不到這個文章代碼') ||
+              getAidErrorKind(prompt) !== null ||
               (isBoardListScreen(l) && !prompt.includes('搜尋文章代碼'))
             );
           },
           2_500,
           '跳轉至文章代碼',
         );
-      } else {
-        afterAid = settled;
-      }
 
-      const finalPrompt = getAidPromptText(afterAid);
-      if (finalPrompt.includes('找不到這個文章代碼')) {
-        this.sendRaw(' ');
-        throw new Error(`在 ${board} 板找不到文章代碼 ${normalized}`);
+        const initialErr = getAidErrorKind(getAidPromptText(afterAid));
+        if (initialErr) {
+          await dismissAidOverlay();
+          return initialErr;
+        }
+
+        await this.delay(70);
+
+        // Re-check after brief settle in case a late `搜尋文章代碼` prompt arrived right after a stale redraw
+        const settled = this.getScreenLines();
+        if (getAidPromptText(settled).includes('搜尋文章代碼')) {
+          afterAid = await this.waitForLines(
+            (l) => {
+              const prompt = getAidPromptText(l);
+              return (
+                getAidErrorKind(prompt) !== null ||
+                (isBoardListScreen(l) && !prompt.includes('搜尋文章代碼'))
+              );
+            },
+            2_500,
+            '跳轉至文章代碼',
+          );
+        } else {
+          afterAid = settled;
+        }
+
+        const finalPrompt = getAidPromptText(afterAid);
+        const finalErr = getAidErrorKind(finalPrompt);
+        if (finalErr) {
+          await dismissAidOverlay();
+          return finalErr;
+        }
+        if (!isBoardListScreen(afterAid) || finalPrompt.includes('搜尋文章代碼')) {
+          throw new Error(`無法跳轉至 ${board} 板文章代碼 ${normalized}`);
+        }
+        return 'found';
+      } catch (err) {
+        if (getAidPromptText(this.getScreenLines()).includes('搜尋文章代碼')) {
+          // Ctrl-C exits pttbbs getdata() cleanly (vtuikit.c:1593-1598). Never append a bare
+          // `\x1b`, which would remain in VKSTATE_ESC and corrupt the next KEY_LEFT (`\x1b[D`).
+          this.sendRaw(KEY_CTRL_C);
+        }
+        throw err;
       }
-      if (!isBoardListScreen(afterAid) || finalPrompt.includes('搜尋文章代碼')) {
-        throw new Error(`無法跳轉至 ${board} 板文章代碼 ${normalized}`);
+    };
+
+    const makeAidError = (kind: AidErrorKind): Error => {
+      if (kind === 'invalid') {
+        return new Error('無效的文章代碼');
       }
-    } catch (err) {
-      if (getAidPromptText(this.getScreenLines()).includes('搜尋文章代碼')) {
-        this.sendRaw(`${KEY_CTRL_C}\x1b`);
+      if (kind === 'unavailable') {
+        return new Error(`目前無法在 ${board} 板搜尋文章代碼 ${normalized}`);
       }
-      throw err;
+      return new Error(`在 ${board} 板找不到文章代碼 ${normalized}`);
+    };
+
+    const first = await tryJumpByAidOnce();
+    if (first === 'found') return normalized;
+    if (first !== 'not_found') {
+      throw makeAidError(first);
     }
 
-    return normalized;
+    if (this.isRecentlyPublishedAid(board, normalized) || this.isFreshAidTimestamp(normalized)) {
+      await this.delay(350);
+      const retry = await tryJumpByAidOnce();
+      if (retry === 'found') return normalized;
+      if (retry !== 'not_found') {
+        throw makeAidError(retry);
+      }
+      if (await this.locateRecentArticleAtBottomViaQ(normalized)) {
+        return normalized;
+      }
+    }
+
+    throw makeAidError('not_found');
   }
 
   /**
@@ -5183,6 +5447,9 @@ export class PttBbsSession {
         }
 
         const published = await this.writeEditorAndPublish(body);
+        if (published.aid) {
+          this.recordRecentlyPublishedAid(board, published.aid);
+        }
         if (this.isEpochActive(opEpoch)) {
           this.setStatus('logged_in', `已回文至 ${board}`);
         }

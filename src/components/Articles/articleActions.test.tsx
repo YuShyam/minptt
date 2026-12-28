@@ -118,6 +118,7 @@ import {
 import {
   applyRecentlyEditedArticle,
   applyRecentlyEditedSummaries,
+  buildOptimisticPublishedDetail,
   createOptimisticArticle,
   formatOptimisticArticleDate,
   HOT_UPDATE_SCROLL_DEFER_THRESHOLD,
@@ -1086,6 +1087,7 @@ describe('PostComposerModal metadata callback & App optimistic post reconciliati
       board: 'Test',
       title: '[閒聊] 即時顯示測試',
       author: 'myuser',
+      body: expect.stringMatching(/^測試內文\n\n-----\nSent from MinPtt/),
       aid: '#1Kcjcttm',
       articleId: 'M.1419434423.A.DF0',
     });
@@ -1179,6 +1181,22 @@ describe('PostComposerModal metadata callback & App optimistic post reconciliati
     );
     expect(fallbackOpt.id.startsWith('optimistic-')).toBe(true);
     expect(fallbackOpt.aid).toBeNull();
+
+    const optDetail = buildOptimisticPublishedDetail({
+      summary: optSummary,
+      body: '第一行內文\n> 引用文字\n第三行',
+      createdAt: 1000,
+    });
+    expect(optDetail.id).toBe('M.1419434423.A.DF0');
+    expect(optDetail.aid).toBe('#1Kcjcttm');
+    expect(optDetail.board).toBe('Test');
+    expect(optDetail.authorId).toBe('myuser');
+    expect(optDetail.url).toBe('https://www.ptt.cc/bbs/Test/M.1419434423.A.DF0.html');
+    expect(
+      optDetail.lines.map((l) => l.segments.map((s) => (s.type === 'text' ? s.text : '')).join('')),
+    ).toEqual(['第一行內文', '> 引用文字', '第三行']);
+    expect(optDetail.lines[1]?.isQuote).toBe(true);
+    expect(optDetail.stats).toEqual({ total: 0, push: 0, boo: 0, arrow: 0, score: 0 });
     const matchedFallback = reconcileOptimisticArticles(
       [
         makeSummary({

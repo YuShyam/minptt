@@ -54,6 +54,7 @@ export interface PublishedArticleInfo {
   board: string;
   title: string;
   author: string;
+  body?: string;
   aid?: string;
   articleId?: string;
 }
@@ -764,6 +765,7 @@ export function PostComposerModal({
         board: target.board,
         title: finalTitle,
         author: resolvedAuthor,
+        body: bodyToSubmit,
         ...(resolvedAid ? { aid: resolvedAid } : {}),
         ...(resolvedArticleId ? { articleId: resolvedArticleId } : {}),
       });

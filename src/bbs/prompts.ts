@@ -1191,6 +1191,57 @@ export function parseVeditStatusPosition(lines: string[]): { line: number; col: 
   return { line, col };
 }
 
+/** Parsed regular (non-pinned) numbered article row on a board list screen. */
+export interface RegularBoardArticleRow {
+  articleNum: number;
+  row: number;
+  isCursor: boolean;
+  author: string | null;
+}
+
+// Match selection cursors anchored at col 0..1 for `★` (so pinned rows with `   ★` at col 4+
+// never false-match) and col 0..2 for other glyphs; when no cursor glyph is present, allow
+// arbitrary leading spaces before right-aligned article numbers (e.g. `      1`, `   708`).
+const BOARD_CURSOR_LINE_RE =
+  /^(?:\s{0,1}★|\s{0,2}(?:>>|=>|->|[●>＞》◆◇☆◎■□▲△▼▽►▶▸▹▷→⇒➔➜➤➢➣»❯›※♠♥♣♦•‣⁃◉○◈❖*]))/;
+const BOARD_REGULAR_ROW_RE =
+  /^(?:(?:\s{0,1}(★)|\s{0,2}(>>|=>|->|[●>＞》◆◇☆◎■□▲△▼▽►▶▸▹▷→⇒➔➜➤➢➣»❯›※♠♥♣♦•‣⁃◉○◈❖*]))\s*|\s*)(\d{1,7})(?:\s+|(?=[+~=\-!msXSD*]))(.*)$/;
+
+/**
+ * Lists all regular (non-pinned `★`) numbered article rows on a board list screen (rows 3..22)
+ * along with the detected selection cursor row (which may sit on a pinned row).
+ */
+export function listRegularBoardArticles(lines: string[]): {
+  cursorRow: number | null;
+  rows: RegularBoardArticleRow[];
+} {
+  let cursorRow: number | null = null;
+  const rows: RegularBoardArticleRow[] = [];
+
+  for (let r = 3; r <= 22; r++) {
+    const line = lines[r] ?? '';
+    if (!line.trim()) continue;
+    if (BOARD_CURSOR_LINE_RE.test(line)) {
+      cursorRow = r;
+    }
+    const numMatch = BOARD_REGULAR_ROW_RE.exec(line);
+    if (!numMatch) continue;
+    const articleNum = parseInt(numMatch[3], 10);
+    if (!Number.isFinite(articleNum) || articleNum <= 0) continue;
+    const rest = numMatch[4];
+    // Extract author right after MM/DD date column (allows tight flag like `+12/28` or `m12/28`)
+    const authorMatch = /(?:^|[^0-9])\d{1,2}\/\d{2}\s+([A-Za-z0-9_-]{2,16})\b/.exec(rest);
+    rows.push({
+      articleNum,
+      row: r,
+      isCursor: Boolean(numMatch[1] || numMatch[2]),
+      author: authorMatch ? authorMatch[1] : null,
+    });
+  }
+
+  return { cursorRow, rows };
+}
+
 /**
  * Inspects a board list screen (rows 3..22) and finds the newest regular (non-pinned `★`)
  * article row so post/reply metadata lookup (`Q`) never lands on pinned notices.
@@ -1200,36 +1251,7 @@ export function findLatestRegularBoardArticle(
   lines: string[],
   preferredAuthor?: string | null,
 ): { articleNum: number; row: number; cursorRow: number | null; isCursorOnTarget: boolean } | null {
-  let cursorRow: number | null = null;
-  const regularRows: Array<{
-    articleNum: number;
-    row: number;
-    isCursor: boolean;
-    author: string | null;
-  }> = [];
-
-  for (let r = 3; r <= 22; r++) {
-    const line = lines[r] ?? '';
-    if (!line.trim()) continue;
-    if (/^\s*[●>]/.test(line)) {
-      cursorRow = r;
-    }
-    // Skip pinned (★) rows — regular rows always begin with optional cursor + numeric index
-    const numMatch = /^\s*([●>])?\s*(\d{1,7})\s+(.*)$/.exec(line);
-    if (!numMatch) continue;
-    const articleNum = parseInt(numMatch[2], 10);
-    if (!Number.isFinite(articleNum) || articleNum <= 0) continue;
-    const rest = numMatch[3];
-    // Extract author right after MM/DD date column (e.g. `12/27 CMturtle     □ ...`)
-    const authorMatch = /\b\d{1,2}\/\d{2}\s+([A-Za-z0-9_-]{2,16})\b/.exec(rest);
-    regularRows.push({
-      articleNum,
-      row: r,
-      isCursor: Boolean(numMatch[1]),
-      author: authorMatch ? authorMatch[1] : null,
-    });
-  }
-
+  const { cursorRow, rows: regularRows } = listRegularBoardArticles(lines);
   if (regularRows.length === 0) return null;
 
   const targetAuthor = preferredAuthor?.trim().toLowerCase() || '';

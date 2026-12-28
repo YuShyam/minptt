@@ -122,6 +122,7 @@ interface ArticleMetaHint {
 
 export interface OptimisticPublishedArticle {
   summary: ArticleSummary;
+  body?: string;
   createdAt: number;
 }
 
@@ -499,6 +500,36 @@ function buildOptimisticEditedLines(body: string, prevLines?: ArticleLine[]): Ar
     return bodyLines;
   }
   return [...bodyLines, ...prevLines.slice(footerStart)];
+}
+
+/**
+ * Builds an optimistic `ArticleDetail` from a freshly published post so the user can immediately
+ * read and push it if `www.ptt.cc` briefly returns HTTP 404 before serving `M.*.html`.
+ */
+export function buildOptimisticPublishedDetail(entry: OptimisticPublishedArticle): ArticleDetail {
+  const { summary, body } = entry;
+  const lines = body !== undefined ? buildOptimisticEditedLines(body) : [];
+  const url =
+    summary.url ||
+    (isValidArticleId(summary.id)
+      ? `https://www.ptt.cc/bbs/${encodeURIComponent(summary.board)}/${encodeURIComponent(summary.id)}.html`
+      : '');
+  return {
+    id: summary.id,
+    board: summary.board,
+    aid: summary.aid ?? (isValidArticleId(summary.id) ? articleIdToAid(summary.id) : null),
+    author: summary.author,
+    authorId: summary.author,
+    title: summary.title,
+    category: summary.category,
+    cleanTitle: summary.cleanTitle,
+    date: summary.date,
+    url,
+    lines,
+    pushes: [],
+    media: [],
+    stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+  };
 }
 
 /**
@@ -892,11 +923,27 @@ function MinPttAppShell() {
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const publishArticleRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
+  const recentlyPublishedDetailsRef = useRef<Map<string, OptimisticPublishedArticle>>(new Map());
   const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(new Map());
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const recentlyPushedRef = useRef<Map<string, RecentlyPushedRecord>>(new Map());
   const bbsAutoTailSyncAtRef = useRef<Map<string, number>>(new Map());
+  const loadArticleRef = useRef<
+    | ((
+        board: string,
+        articleId: string,
+        opts?: {
+          refresh?: boolean;
+          silent?: boolean;
+          over18Override?: boolean;
+          signal?: AbortSignal;
+          publishRetryAttempt?: number;
+        },
+      ) => Promise<void>)
+    | null
+  >(null);
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
   const boardsContainerRef = useRef<HTMLElement | null>(null);
@@ -912,6 +959,13 @@ function MinPttAppShell() {
     publishReloadTimersRef.current = [];
   }, []);
 
+  const clearPublishArticleRetryTimer = useCallback(() => {
+    if (publishArticleRetryTimerRef.current) {
+      clearTimeout(publishArticleRetryTimerRef.current);
+      publishArticleRetryTimerRef.current = null;
+    }
+  }, []);
+
   const clearEditReloadTimers = useCallback(() => {
     for (const timer of editReloadTimersRef.current) {
       clearTimeout(timer);
@@ -923,9 +977,10 @@ function MinPttAppShell() {
     return () => {
       if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
       clearPublishReloadTimers();
+      clearPublishArticleRetryTimer();
       clearEditReloadTimers();
     };
-  }, [clearPublishReloadTimers, clearEditReloadTimers]);
+  }, [clearPublishReloadTimers, clearPublishArticleRetryTimer, clearEditReloadTimers]);
 
   const showGlobalToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     setGlobalToast({ kind, text: msg });
@@ -1215,6 +1270,7 @@ function MinPttAppShell() {
   );
 
   const clearArticleSelection = useCallback(() => {
+    clearPublishArticleRetryTimer();
     articleAbortRef.current?.abort();
     articleAbortRef.current = null;
     articleBgPollAbortRef.current?.abort();
@@ -1226,7 +1282,7 @@ function MinPttAppShell() {
     setArticleError(null);
     setArticleRequiresOver18(false);
     setLoadingArticle(false);
-  }, []);
+  }, [clearPublishArticleRetryTimer]);
 
   const resetBoardFeedState = useCallback(
     (nextBoard: string) => {
@@ -1764,9 +1820,11 @@ function MinPttAppShell() {
         silent?: boolean;
         over18Override?: boolean;
         signal?: AbortSignal;
+        publishRetryAttempt?: number;
       } = {},
     ) => {
       const seq = ++articleReqSeqRef.current;
+      clearPublishArticleRetryTimer();
       articleAbortRef.current?.abort();
       articleBgPollAbortRef.current?.abort();
       articleBgPollAbortRef.current = null;
@@ -1816,6 +1874,7 @@ function MinPttAppShell() {
           signal: controller.signal,
         });
         if (seq !== articleReqSeqRef.current || controller.signal.aborted) return;
+        recentlyPublishedDetailsRef.current.delete(`${boardLower}:${articleId}`);
         if (detail.requiresOver18) {
           setArticleRequiresOver18(true);
           setArticleDetail(null);
@@ -1964,7 +2023,75 @@ function MinPttAppShell() {
         if (seq !== articleReqSeqRef.current || controller.signal.aborted || isAbortError(err)) {
           return;
         }
-        setArticleError(err instanceof Error ? err.message : '無法載入文章');
+        const msg = err instanceof Error ? err.message : '無法載入文章';
+        const boardLower = board.toLowerCase();
+        const recentKey = `${boardLower}:${articleId}`;
+        const recentEntry = recentlyPublishedDetailsRef.current.get(recentKey);
+        const isFreshPublished =
+          Boolean(recentEntry) && Date.now() - recentEntry!.createdAt <= OPTIMISTIC_ARTICLE_TTL_MS;
+        if (recentEntry && !isFreshPublished) {
+          recentlyPublishedDetailsRef.current.delete(recentKey);
+        }
+        const isNotFound = msg.includes('文章不存在') || msg.includes('404');
+        if (isNotFound && isFreshPublished && recentEntry) {
+          const attempt = opts.publishRetryAttempt ?? 0;
+          if (recentEntry.body !== undefined) {
+            const seeded = applyRecentlyEditedArticle(
+              buildOptimisticPublishedDetail(recentEntry),
+              getFreshRecentlyEdited(board, articleId),
+            );
+            const freshPushed = getFreshRecentlyPushed(board, articleId);
+            setArticleDetail((prev) =>
+              prev && prev.board.toLowerCase() === boardLower && prev.id === articleId
+                ? prev
+                : applyRecentlyPushedArticle(seeded, freshPushed).detail,
+            );
+            setArticleError(null);
+            const retryDelays = [1_000, 2_500, 5_000];
+            if (attempt < retryDelays.length) {
+              publishArticleRetryTimerRef.current = setTimeout(() => {
+                publishArticleRetryTimerRef.current = null;
+                if (
+                  articleReqSeqRef.current !== seq ||
+                  selectedArticleRef.current?.board.toLowerCase() !== boardLower ||
+                  selectedArticleRef.current?.id !== articleId
+                ) {
+                  return;
+                }
+                void loadArticleRef.current?.(board, articleId, {
+                  refresh: true,
+                  silent: true,
+                  over18Override: opts.over18Override,
+                  publishRetryAttempt: attempt + 1,
+                });
+              }, retryDelays[attempt]);
+            }
+            return;
+          }
+          if (attempt < 2) {
+            setArticleError('文章剛發表，正在等待 PTT 網頁版同步…');
+            publishArticleRetryTimerRef.current = setTimeout(() => {
+              publishArticleRetryTimerRef.current = null;
+              if (
+                articleReqSeqRef.current !== seq ||
+                selectedArticleRef.current?.board.toLowerCase() !== boardLower ||
+                selectedArticleRef.current?.id !== articleId
+              ) {
+                return;
+              }
+              void loadArticleRef.current?.(board, articleId, {
+                refresh: true,
+                silent: false,
+                over18Override: opts.over18Override,
+                publishRetryAttempt: attempt + 1,
+              });
+            }, attempt === 0 ? 800 : 2_000);
+            return;
+          }
+          setArticleError('文章剛發表，正在等待 PTT 網頁版同步，請稍後重試');
+          return;
+        }
+        setArticleError(msg);
       } finally {
         opts.signal?.removeEventListener('abort', onExternalAbort);
         if (articleAbortRef.current === controller) {
@@ -1976,6 +2103,7 @@ function MinPttAppShell() {
       }
     },
     [
+      clearPublishArticleRetryTimer,
       settings.over18Confirmed,
       mergeArticleMetadata,
       getFreshRecentlyEdited,
@@ -1986,6 +2114,7 @@ function MinPttAppShell() {
       handleBbsTailSync,
     ],
   );
+  loadArticleRef.current = loadArticle;
 
   // Re-merge title/metadata when the board page finishes loading right after a direct-link article
   useEffect(() => {
@@ -2205,8 +2334,14 @@ function MinPttAppShell() {
         });
       }
 
+      const nowMs = Date.now();
+      const optimisticEntry: OptimisticPublishedArticle = {
+        summary: optimisticSummary,
+        ...(info.body !== undefined ? { body: info.body } : {}),
+        createdAt: nowMs,
+      };
       optimisticArticlesRef.current = [
-        { summary: optimisticSummary, createdAt: Date.now() },
+        optimisticEntry,
         ...optimisticArticlesRef.current.filter(
           (entry) =>
             !(
@@ -2215,6 +2350,25 @@ function MinPttAppShell() {
             ),
         ),
       ].slice(0, 20);
+
+      const optBoardLower = optimisticSummary.board.toLowerCase();
+      const optId = optimisticSummary.id;
+      if (isValidArticleId(optId)) {
+        const recentMap = recentlyPublishedDetailsRef.current;
+        for (const [key, entry] of recentMap) {
+          if (nowMs - entry.createdAt > OPTIMISTIC_ARTICLE_TTL_MS) {
+            recentMap.delete(key);
+          }
+        }
+        const recentKey = `${optBoardLower}:${optId}`;
+        recentMap.delete(recentKey);
+        recentMap.set(recentKey, optimisticEntry);
+        while (recentMap.size > 20) {
+          const oldestKey = recentMap.keys().next().value;
+          if (oldestKey === undefined) break;
+          recentMap.delete(oldestKey);
+        }
+      }
 
       const isViewingBoard =
         selectedBoardRef.current.toLowerCase() === info.board.toLowerCase();
@@ -2242,10 +2396,8 @@ function MinPttAppShell() {
 
       showGlobalToast('文章已發表', 'ok');
 
-      const optBoardLower = optimisticSummary.board.toLowerCase();
-      const optId = optimisticSummary.id;
       clearPublishReloadTimers();
-      for (const delayMs of [500, 2000]) {
+      for (const delayMs of [500, 2000, 4500]) {
         const timer = setTimeout(() => {
           const stillPending = optimisticArticlesRef.current.some(
             (entry) =>

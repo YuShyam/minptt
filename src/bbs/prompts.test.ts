@@ -299,6 +299,38 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       isCursorOnTarget: false,
     });
 
+    const boardTightAndCustomCursor = makeScreen({
+      3: '      1 + 12/28 cmturtle     □ [閒聊] Single post on Test',
+      4: '    ★  !  1/19 mtdas        □ [公告] 1',
+      5: '    ★  !  2/19 mtdas        □ [公告] 2',
+      6: '    ★  !  3/19 mtdas        □ [公告] 3',
+      7: '▶   ★  !  9/10 hank2579     □ [公告] 4',
+    });
+    expect(findLatestRegularBoardArticle(boardTightAndCustomCursor, 'cmturtle')).toEqual({
+      articleNum: 1,
+      row: 3,
+      cursorRow: 7,
+      isCursorOnTarget: false,
+    });
+
+    const boardSixDigit = makeScreen({
+      16: ' 123456+12/28 alice        □ [測試] Tight plus',
+      17: '●123457m12/28 cmturtle     □ [測試] Tight m mark',
+      18: '    ★  !  9/10 mod          □ [公告] Pinned without cursor',
+    });
+    expect(findLatestRegularBoardArticle(boardSixDigit, 'cmturtle')).toEqual({
+      articleNum: 123457,
+      row: 17,
+      cursorRow: 17,
+      isCursorOnTarget: true,
+    });
+    expect(findLatestRegularBoardArticle(boardSixDigit, 'alice')).toEqual({
+      articleNum: 123456,
+      row: 16,
+      cursorRow: 17,
+      isCursorOnTarget: false,
+    });
+
     const qOverlay = makeScreen({
       13: '┌─────────────────────────────────────┐',
       14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',

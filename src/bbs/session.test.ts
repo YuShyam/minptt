@@ -2606,15 +2606,12 @@ describe('PttBbsSession protocol state machine', () => {
         title: 'Test',
         body: 'Test\n\n--\nSent from MinPtt on iPhone 17 Pro',
       };
-      // Interactive reconnect (tryAutoLogin(false)) sets autoKeepDuplicate=false and pauses for kick confirmation
-      await expect(session.postArticle(postPayload)).rejects.toThrow('請先確認是否剔除重複登入連線');
-      expect(session.getSnapshot().status).toBe('needs_kick_confirm');
-      await session.respondKickDuplicate(false);
-      expect(session.getSnapshot().accountState).toBe('connected');
-
+      // On-demand reconnect (tryAutoLogin(false)) MUST keep autoKeepDuplicate=true so users logged
+      // in on desktop are never interrupted by a kick-confirmation prompt when posting or pushing.
       const published = await session.postArticle(postPayload);
       expect(published).toEqual({ aid: '#1Kd-77xF', articleId: 'M.1419764167.A.ECF' });
       expect(session.getSnapshot().accountState).toBe('connected');
+      expect(session.getSnapshot().status).toBe('logged_in');
       expect(sentCommands).toContain('cmturtle,\r');
       expect(sentCommands).toContain('[閒聊] Test\r');
 
@@ -7977,6 +7974,246 @@ describe('PttBbsSession protocol state machine', () => {
       }
     });
 
+    it('waits for multi-packet k arrival past 4 pinned posts, detects row-22 pressanykey AID errors, falls back via $ + Q for freshly published posts, verifies 0-byte redraw via Q, and cancels with bare Ctrl-C', async () => {
+      let stage = 'login_user';
+      let cursorRow = 8; // 4 pinned posts at rows 5..8, regular posts at rows 3 (demo) & 4 (bob)
+      let aidBehavior: 'not_found_row22' | 'invalid_row22' | 'unavailable_row22' | 'hang_prompt' | 'silent_noop' =
+        'not_found_row22';
+      let blockMultiKArrival = false;
+      let pushedRow: number | null = null;
+      let aidQueryCount = 0;
+      let endKeyCount = 0;
+      const seenCommands: string[] = [];
+
+      const renderTestBoard = (cRow = cursorRow): Record<number, string> => ({
+        0: '【板主:SYSOP】 測試板                                     看板《Test》',
+        1: '[→]閱讀 [z]精華區 [s]選擇看板 [b]進板 [i]看板設定',
+        2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+        3: `${cRow === 3 ? '●' : ' '}     1 + 12/28 demo         □ [閒聊] My fresh post`,
+        4: `${cRow === 4 ? '●' : ' '}     2 + 12/28 bob          □ [閒聊] Newer stranger post`,
+        5: `${cRow === 5 ? '●' : ' '}   ★  !   1/19 mtdas        □ [公告] 置底一`,
+        6: `${cRow === 6 ? '●' : ' '}   ★  !   2/19 mtdas        □ [公告] 置底二`,
+        7: `${cRow === 7 ? '●' : ' '}   ★  !   3/19 mtdas        □ [公告] 置底三`,
+        8: `${cRow === 8 ? '●' : ' '}   ★  !   9/10 hank2579     □ [公告] 置底四`,
+        23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+      });
+
+      const aidForRow = (row: number): { aid: string; url: string } => {
+        if (row === 3) {
+          return {
+            aid: '#1Kd-77xF',
+            url: 'https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html',
+          };
+        }
+        if (row === 4) {
+          return {
+            aid: '#1Kd-77xG',
+            url: 'https://www.ptt.cc/bbs/Test/M.1419764168.A.ECF.html',
+          };
+        }
+        return {
+          aid: '#1Pinned1',
+          url: 'https://www.ptt.cc/bbs/Test/M.1400000000.A.001.html',
+        };
+      };
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+        } else if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          cursorRow = 8;
+          ws.emitScreen(renderTestBoard(cursorRow));
+        } else if (stage === 'board') {
+          if (text === '\x10') {
+            stage = 'post_cat';
+            ws.emitScreen({ 19: '發表文章於【 Test 】 看板', 21: '種類：1.閒聊 (不選)' });
+          } else if (text === '$') {
+            endKeyCount++;
+            cursorRow = 8;
+            ws.emitScreen(renderTestBoard(cursorRow));
+          } else if (/^k+$/.test(text)) {
+            const steps = text.length;
+            if (blockMultiKArrival) {
+              // Simulate cursor only stepping once and never landing on target
+              cursorRow = Math.max(3, cursorRow - 1);
+              ws.emitScreen(renderTestBoard(cursorRow));
+              return;
+            }
+            for (let i = 1; i <= steps; i++) {
+              setTimeout(() => {
+                cursorRow = Math.max(3, cursorRow - 1);
+                ws.emitScreen(renderTestBoard(cursorRow));
+              }, i * 15);
+            }
+          } else if (text === 'Q') {
+            stage = 'q_info';
+            const info = aidForRow(cursorRow);
+            ws.emitScreen({
+              ...renderTestBoard(cursorRow),
+              13: '┌─────────────────────────────────────┐',
+              14: `│ 文章代碼(AID): ${info.aid} (Test) [ptt.cc] [閒聊] Post            │`,
+              15: `│ 文章網址: ${info.url}        │`,
+              16: '└─────────────────────────────────────┘',
+              23: ' 文章資訊',
+            });
+          } else if (text.startsWith('#')) {
+            aidQueryCount++;
+            if (aidBehavior === 'silent_noop') {
+              // pfterm ds == 0 differential redraw: emits 0 bytes when already on target
+              return;
+            }
+            ws.emitScreen({ ...renderTestBoard(cursorRow), 23: `搜尋文章代碼(AID): ${text.trim()}` });
+            if (aidBehavior === 'hang_prompt') {
+              return;
+            }
+            setTimeout(() => {
+              stage = 'aid_err_overlay';
+              const row22 =
+                aidBehavior === 'invalid_row22'
+                  ? '不合法的文章代碼(AID)，請確定輸入是正確的'
+                  : aidBehavior === 'unavailable_row22'
+                    ? '此狀態下無法使用搜尋文章代碼(AID)功能'
+                    : '找不到這個文章代碼(AID)，可能是文章已消失，或是你找錯看板了';
+              ws.emitScreen({
+                ...renderTestBoard(cursorRow),
+                21: '',
+                22: row22,
+                23: '請按任意鍵繼續',
+              });
+            }, 15);
+          } else if (text === 'X') {
+            pushedRow = cursorRow;
+            stage = 'push_choice';
+            ws.emitScreen({
+              ...renderTestBoard(cursorRow),
+              23: '您覺得這篇文章 1.值得推薦 2.給它噓聲 3.只加→註解? [1]',
+            });
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+        } else if (stage === 'q_info' && text === ' ') {
+          stage = 'board';
+          ws.emitScreen(renderTestBoard(cursorRow));
+        } else if (stage === 'aid_err_overlay' && text === ' ') {
+          stage = 'board';
+          ws.emitScreen(renderTestBoard(cursorRow));
+        } else if (stage === 'post_cat' && text === '\r') {
+          stage = 'post_title';
+          ws.emitScreen({ 19: '發表文章於【 Test 】 看板', 22: '標題：' });
+        } else if (stage === 'post_title' && text.endsWith('\r')) {
+          stage = 'editor';
+          ws.emitScreen({ 0: '編輯文章', 23: '編輯文章 (^X)存檔 輔助說明' });
+        } else if (stage === 'editor' && text === '\x18') {
+          stage = 'save_menu';
+          ws.emitScreen({ 0: '檔案處理', 23: '確定要儲存檔案嗎 [S]儲存' });
+        } else if (stage === 'save_menu' && text === 's\r') {
+          stage = 'board';
+          cursorRow = 8;
+          ws.emitScreen(renderTestBoard(cursorRow));
+        } else if (stage === 'push_choice' && text === '3') {
+          stage = 'push_text';
+          ws.emitScreen({ ...renderTestBoard(cursorRow), 23: '→ demo:' });
+        } else if (stage === 'push_text' && text.endsWith('\r')) {
+          stage = 'push_confirm';
+          ws.emitScreen({ ...renderTestBoard(cursorRow), 23: '確定[y/N]:' });
+        } else if (stage === 'push_confirm' && text === 'y\r') {
+          stage = 'board';
+          ws.emitScreen(renderTestBoard(cursorRow));
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginP = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 10));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      // 1. postArticle waits for all 5 incremental k packets (row 8 -> 3 past 4 pinned posts + bob)
+      //    instead of reading Q on an intermediate pinned row.
+      const published = await session.postArticle({
+        board: 'Test',
+        category: '閒聊',
+        title: 'My fresh post',
+        body: 'hello',
+      });
+      expect(published).toEqual({ aid: '#1Kd-77xF', articleId: 'M.1419764167.A.ECF' });
+
+      // 2. Immediate push hits row-22 `找不到這個文章代碼` twice (stale search.svc), then falls back
+      //    to `$` + Q scan, skips bob's newer row 4 (#1Kd-77xG), and pushes demo's row 3 (#1Kd-77xF).
+      aidQueryCount = 0;
+      endKeyCount = 0;
+      pushedRow = null;
+      const sent = await session.pushArticle('Test', '#1Kd-77xF', 'arrow', 'immediate');
+      expect(sent).toBe(1);
+      expect(aidQueryCount).toBe(2);
+      expect(endKeyCount).toBeGreaterThanOrEqual(1);
+      expect(pushedRow).toBe(3);
+
+      // 3. Stale/unknown AID (neither recently published nor <= 5 min old) fails fast on row-22 error
+      //    without triggering `$` fallback scan or retry.
+      aidQueryCount = 0;
+      endKeyCount = 0;
+      await expect(session.pushArticle('Test', '#1Old0000', 'arrow', 'nope')).rejects.toThrow(
+        '在 Test 板找不到文章代碼 #1Old0000',
+      );
+      expect(aidQueryCount).toBe(1);
+      expect(endKeyCount).toBe(0);
+
+      // 4. Row-22 `不合法的文章代碼` and `無法使用搜尋文章代碼` are reported directly.
+      aidBehavior = 'invalid_row22';
+      await expect(session.pushArticle('Test', '#1Old0000', 'arrow', 'nope')).rejects.toThrow(
+        '無效的文章代碼',
+      );
+      aidBehavior = 'unavailable_row22';
+      await expect(session.pushArticle('Test', '#1Old0000', 'arrow', 'nope')).rejects.toThrow(
+        '目前無法在 Test 板搜尋文章代碼 #1Old0000',
+      );
+
+      // 5. If captureLatestPublishedMeta cursor never reaches target, return {} (never a pinned AID).
+      blockMultiKArrival = true;
+      const stalledPublish = await session.postArticle({
+        board: 'Test',
+        category: '閒聊',
+        title: 'Stalled cursor',
+        body: 'hello',
+      });
+      expect(stalledPublish).toEqual({});
+      blockMultiKArrival = false;
+
+      // 6. 0-byte pfterm redraw when cursor is already on target succeeds after Q verification.
+      const jumpToAid = (
+        session as unknown as {
+          enterBoard(board: string): Promise<void>;
+          jumpToAid(board: string, aid: string): Promise<string>;
+        }
+      );
+      await jumpToAid.enterBoard('Test');
+      cursorRow = 3;
+      env.getWs().emitScreen(renderTestBoard(3));
+      aidBehavior = 'silent_noop';
+      expect(await jumpToAid.jumpToAid('Test', '#1Kd-77xF')).toBe('#1Kd-77xF');
+
+      // 7. Hanging `搜尋文章代碼` prompt cancels with bare Ctrl-C (`\x03`), never `\x03\x1b`.
+      seenCommands.length = 0;
+      aidBehavior = 'hang_prompt';
+      await expect(jumpToAid.jumpToAid('Test', '#1Kd-77xF')).rejects.toThrow();
+      expect(seenCommands).toContain('\x03');
+      expect(seenCommands).not.toContain('\x03\x1b');
+
+      session.disconnect(false);
+    }, 15_000);
+
     it('debounces split-packet initial DDoS banner and never auto-flips connected_guest to logged_in (Issue #12)', async () => {
       vi.useFakeTimers();
       try {
@@ -8280,9 +8517,9 @@ describe('PttBbsSession protocol state machine', () => {
       session.disconnect(false);
     });
 
-    it('reuses in-flight autoLoginPromise in ensureAuthenticated without firing a second login and upgrades autoKeepDuplicate by autoLoginSilent (Issue #16)', async () => {
+    it('reuses in-flight autoLoginPromise in ensureAuthenticated, keeps normal duplicates on reconnectNow, and pauses only when max duplicate limit is exceeded (Issue #16)', async () => {
       let connectCount = 0;
-      let mode: 'hang_then_fail' | 'dup_prompt' = 'hang_then_fail';
+      let mode: 'hang_then_fail' | 'dup_prompt' | 'max_dup_prompt' = 'hang_then_fail';
       let emitFail!: () => void;
       const env = setupNativeTestHarness({
         initialStorage: { minptt_bbs_saved_user: 'userA' },
@@ -8300,6 +8537,11 @@ describe('PttBbsSession protocol state machine', () => {
             c.emitScreen({ 20: '請輸入您的密碼：' });
           } else if (text === 'n\r') {
             c.emitScreen(MAIN_MENU_SCREEN);
+          } else if (mode === 'max_dup_prompt') {
+            c.emitScreen({
+              21: '注意：您已超過最大重複登入次數！',
+              22: '您想刪除其他重複登入的連線嗎？[Y/n]',
+            });
           } else {
             c.emitScreen({ 22: '您想刪除其他重複登入的連線嗎？[Y/n]' });
           }
@@ -8329,14 +8571,24 @@ describe('PttBbsSession protocol state machine', () => {
       expect(silentSession.getSnapshot().status).toBe('logged_in');
       silentSession.disconnect(false);
 
-      // Interactive reconnectNow() uses tryAutoLogin(false) -> autoKeepDuplicate=false -> needs_kick_confirm
+      // Interactive reconnectNow() also keeps normal duplicates (auto-sends n\r) -> logged_in
       env.storageMap.set('minptt_bbs_saved_user', 'userA');
       env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
       nativeBridge.activeUsername = 'userA';
       const interactiveSession = new PttBbsSession();
-      expect(await interactiveSession.reconnectNow()).toBe(false);
-      expect(interactiveSession.getSnapshot().status).toBe('needs_kick_confirm');
+      expect(await interactiveSession.reconnectNow()).toBe(true);
+      expect(interactiveSession.getSnapshot().status).toBe('logged_in');
       interactiveSession.disconnect(false);
+
+      // Interactive reconnectNow() pauses at needs_kick_confirm only when max duplicate limit is exceeded
+      env.storageMap.set('minptt_bbs_saved_user', 'userA');
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      nativeBridge.activeUsername = 'userA';
+      mode = 'max_dup_prompt';
+      const maxDupSession = new PttBbsSession();
+      expect(await maxDupSession.reconnectNow()).toBe(false);
+      expect(maxDupSession.getSnapshot().status).toBe('needs_kick_confirm');
+      maxDupSession.disconnect(false);
     });
 
     it('preserves saved credentials on manual wrong password / 無此帳號, clears only on fromSavedAccount/auto-login, and tears down transport (Issue #16)', async () => {
