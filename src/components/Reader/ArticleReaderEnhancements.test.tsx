@@ -1516,4 +1516,48 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     });
     expect(view.container.querySelector('[data-testid="reader-mobile-bottom-actions"]')).not.toBeNull();
   });
+
+  it('exposes Bookmark and Share inside the More Menu sheet with toast feedback (#52)', async () => {
+    const onNotify = vi.fn();
+    const article = makeArticle([], { hasAnsiArt: false });
+    const view = renderReader({ article, onNotify });
+    const openMore = () => {
+      const btn = view.container.querySelector<HTMLButtonElement>(
+        '[data-testid="reader-bottom-more"]',
+      )!;
+      act(() => btn.click());
+    };
+
+    // Bookmark ON
+    openMore();
+    const bmBtn1 = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-more-bookmark"]',
+    )!;
+    expect(bmBtn1.textContent).toContain('收藏文章');
+    act(() => bmBtn1.click());
+    expect(onNotify).toHaveBeenCalledWith('ok', '已加入收藏');
+    expect(view.container.querySelector('[data-testid="reader-more-bookmark"]')).toBeNull();
+
+    // Bookmark OFF
+    openMore();
+    const bmBtn2 = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-more-bookmark"]',
+    )!;
+    expect(bmBtn2.textContent).toContain('取消收藏');
+    act(() => bmBtn2.click());
+    expect(onNotify).toHaveBeenCalledWith('ok', '已取消收藏');
+
+    // Share (mock returns 'copied')
+    openMore();
+    const shareBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-more-share"]',
+    )!;
+    expect(shareBtn.textContent).toContain('分享文章');
+    await act(async () => {
+      shareBtn.click();
+      await Promise.resolve();
+    });
+    expect(onNotify).toHaveBeenCalledWith('ok', '已複製文章連結');
+    expect(view.container.querySelector('[data-testid="reader-more-share"]')).toBeNull();
+  });
 });

@@ -4150,6 +4150,21 @@ export function ArticleReader({
     }, 1800);
   };
 
+  const handleToggleBookmark = (notify = false) => {
+    if (!article) return;
+    const wasBookmarked = bookmarked;
+    toggleBookmark({
+      id: article.id,
+      board: article.board,
+      title: article.title,
+      author: article.authorId || article.author,
+      date: article.date,
+    });
+    if (notify) {
+      onNotifyRef.current?.('ok', wasBookmarked ? '已取消收藏' : '已加入收藏');
+    }
+  };
+
   const handleShareArticle = async () => {
     if (!article) return;
     const key = articleKey;
@@ -4161,6 +4176,7 @@ export function ArticleReader({
     if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
     if (res === 'copied') {
       setSharedToast(true);
+      onNotifyRef.current?.('ok', '已複製文章連結');
       if (sharedToastTimerRef.current) clearTimeout(sharedToastTimerRef.current);
       sharedToastTimerRef.current = setTimeout(() => {
         sharedToastTimerRef.current = null;
@@ -4861,15 +4877,7 @@ export function ArticleReader({
             <div className="relative flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                onClick={() =>
-                  toggleBookmark({
-                    id: article.id,
-                    board: article.board,
-                    title: article.title,
-                    author: article.authorId || article.author,
-                    date: article.date,
-                  })
-                }
+                onClick={() => handleToggleBookmark()}
                 title={bookmarked ? '取消收藏' : '收藏文章'}
                 aria-label={bookmarked ? '取消收藏' : '收藏文章'}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
@@ -5818,6 +5826,36 @@ export function ArticleReader({
                   回覆此篇文章
                 </button>
               )}
+              <button
+                type="button"
+                data-testid="reader-more-bookmark"
+                disabled={deletingArticle}
+                onClick={() => {
+                  handleToggleBookmark(true);
+                  closeMoreMenu();
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+              >
+                <Bookmark
+                  className={`h-4 w-4 shrink-0 ${
+                    bookmarked ? 'fill-current text-amber-400' : 'text-[var(--text-secondary)]'
+                  }`}
+                />
+                {bookmarked ? '取消收藏' : '收藏文章'}
+              </button>
+              <button
+                type="button"
+                data-testid="reader-more-share"
+                disabled={deletingArticle}
+                onClick={() => {
+                  void handleShareArticle();
+                  closeMoreMenu();
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+              >
+                <Share2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                分享文章
+              </button>
               {article.cleanTitle && (
                 <button
                   type="button"
