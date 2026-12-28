@@ -468,6 +468,32 @@ interface PushUserSheetTarget {
   pushKey?: string;
 }
 
+function extractPushTime(ipDatetime: string): string {
+  const ipMatch = ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(.+)$/);
+  return ipMatch ? ipMatch[2] : ipDatetime;
+}
+
+function canMergePushWithPrev(
+  prev: PushItem | null,
+  curr: PushItem,
+  currIsFirstNew: boolean,
+  commentMode?: 'legacy' | 'nest',
+): boolean {
+  if (!prev || currIsFirstNew) return false;
+  if (prev.userId !== curr.userId) return false;
+  if (curr.floor !== prev.floor + 1) return false;
+  if (prev.inlineReplies?.length) return false;
+  if (prev.isDeleted || prev.isRemoved || curr.isDeleted || curr.isRemoved) return false;
+  if (commentMode === 'nest' || prev.mode === 'nest' || curr.mode === 'nest') return false;
+  if (
+    (prev.tag === '推' && curr.tag === '噓') ||
+    (prev.tag === '噓' && curr.tag === '推')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 interface PushRowProps {
   push: PushItem;
   pushIndex: number;
@@ -475,6 +501,9 @@ interface PushRowProps {
   authorId?: string;
   commentMode?: 'legacy' | 'nest';
   sameAsPrev: boolean;
+  mergedWithPrev: boolean;
+  mergedWithNext: boolean;
+  sameTimeAsPrev: boolean;
   isFirstNew: boolean;
   newCount: number;
   isNew: boolean;
@@ -871,6 +900,9 @@ const PushRow = React.memo(function PushRow({
   authorId,
   commentMode,
   sameAsPrev,
+  mergedWithPrev,
+  mergedWithNext,
+  sameTimeAsPrev,
   isFirstNew,
   newCount,
   isNew,
@@ -1007,6 +1039,7 @@ const PushRow = React.memo(function PushRow({
       <div
         id={`minptt-floor-${p.floor}`}
         data-floor={p.floor}
+        data-merged-continuation={mergedWithPrev ? 'true' : undefined}
         data-highlighted={isUserHighlighted ? 'true' : undefined}
         data-highlight-active={isUserHighlightActive ? 'true' : undefined}
         {...longPressHandlers}
@@ -1025,19 +1058,75 @@ const PushRow = React.memo(function PushRow({
                   : p.isOp
                     ? 'bg-emerald-500/[0.04]'
                     : ''
-        } ${sameAsPrev && !isFirstNew ? 'border-t-0 pt-1.5' : ''} ${
+        } ${
+          mergedWithPrev
+            ? 'border-t-0 pt-0.5'
+            : sameAsPrev && !isFirstNew
+              ? 'border-t-0 pt-1.5'
+              : ''
+        } ${
+          mergedWithNext
+            ? mergedWithPrev
+              ? 'border-b-0! pb-0.5'
+              : 'border-b-0! pb-1'
+            : ''
+        } ${
           p.inlineReplies && p.inlineReplies.length > 0 ? 'border-b-[var(--border-strong)]' : ''
         }`}
       >
         <div
           className={`min-w-0 ${
-            sameAsPrev && !isFirstNew
+            sameAsPrev && !isFirstNew && !mergedWithPrev
               ? isUserHighlighted
                 ? 'border-l-2 border-l-[var(--accent)]/45 pl-2.5'
                 : 'border-l-2 border-l-[var(--border-strong)] pl-2.5'
               : ''
           }`}
         >
+          {mergedWithPrev && !editing && !isTombstone ? (
+            <div className="flex items-start gap-2">
+              <div
+                className={`min-w-0 flex-1 break-words ${pushContentColorClass} ${PUSH_TEXT_FONT_CLASS}`}
+              >
+                {p.tag !== '→' && (
+                  <span
+                    data-testid={`push-tag-${p.floor}`}
+                    className={`mr-1.5 inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 align-middle text-[0.6875rem] font-bold leading-none ${tagColor}`}
+                  >
+                    {p.tag}
+                  </span>
+                )}
+                {renderRichSegments(
+                  p.segments,
+                  autoLoadImages,
+                  onOpenLightbox,
+                  true,
+                  onJumpToFloor,
+                )}
+              </div>
+              <span
+                title={p.ipDatetime}
+                className="mt-0.5 ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+              >
+                {!sameTimeAsPrev && (
+                  <span className="font-mono-num text-[0.65625rem] text-[var(--text-muted)]">
+                    {extractPushTime(p.ipDatetime)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid={`floor-badge-${p.floor}`}
+                  onClick={() => onQuoteFloor(p.floor)}
+                  title="點擊引用樓層"
+                  aria-label={`引用 ${p.floor}F`}
+                  className="no-touch-callout font-mono-num select-none rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
+                >
+                  {p.floor}F
+                </button>
+              </span>
+            </div>
+          ) : (
+            <>
           <div className="flex items-center gap-1.5 text-xs">
             <span
               data-testid={`push-tag-${p.floor}`}
@@ -1301,6 +1390,8 @@ const PushRow = React.memo(function PushRow({
                 )}
               </div>
             )}
+            </>
+          )}
         </div>
       </div>
 
@@ -3128,6 +3219,7 @@ export function ArticleReader({
   } = useAppStore();
   const pushColorStyle: PushColorStyle = settings.pushColorStyle ?? 'modern';
   const readerDockSide: ReaderDockSide = settings.readerDockSide ?? 'right';
+  const mergeConsecutivePushes = settings.mergeConsecutivePushes ?? true;
 
   const handlePtrRefresh = useCallback(() => {
     clearPostPushTimers();
@@ -5544,6 +5636,7 @@ export function ArticleReader({
                     <>
                       {renderedPushes.map((p, idx) => {
                         const prev = idx > 0 ? renderedPushes[idx - 1] : null;
+                        const next = idx + 1 < renderedPushes.length ? renderedPushes[idx + 1] : null;
                         const sameAsPrev = Boolean(
                           prev && prev.userId === p.userId && !(prev.inlineReplies?.length),
                         );
@@ -5553,6 +5646,26 @@ export function ArticleReader({
                           pushFilter === 'all' &&
                           !filterUserId &&
                           (!prev || prev.floor <= baselineFloor);
+                        const nextIsFirstNew = Boolean(
+                          next &&
+                            newPushCount > 0 &&
+                            next.floor > baselineFloor &&
+                            pushFilter === 'all' &&
+                            !filterUserId &&
+                            p.floor <= baselineFloor,
+                        );
+                        const mergedWithPrev =
+                          mergeConsecutivePushes &&
+                          canMergePushWithPrev(prev, p, isFirstNew, article.commentMode);
+                        const mergedWithNext =
+                          mergeConsecutivePushes &&
+                          next !== null &&
+                          canMergePushWithPrev(p, next, nextIsFirstNew, article.commentMode);
+                        const sameTimeAsPrev = Boolean(
+                          mergedWithPrev &&
+                            prev &&
+                            extractPushTime(prev.ipDatetime) === extractPushTime(p.ipDatetime),
+                        );
 
                         const canManageOwnComment = Boolean(
                           isNestMode &&
@@ -5581,6 +5694,9 @@ export function ArticleReader({
                             authorId={article.authorId}
                             commentMode={article.commentMode}
                             sameAsPrev={sameAsPrev}
+                            mergedWithPrev={mergedWithPrev}
+                            mergedWithNext={mergedWithNext}
+                            sameTimeAsPrev={sameTimeAsPrev}
                             isFirstNew={isFirstNew}
                             newCount={newPushCount}
                             isNew={isNew}

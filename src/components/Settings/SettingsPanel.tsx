@@ -1136,6 +1136,42 @@ export function SettingsPanel({
             </button>
           </div>
 
+          <div
+            onClick={() =>
+              updateSettings({ mergeConsecutivePushes: !settings.mergeConsecutivePushes })
+            }
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                合併同作者連續推文
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                同作者緊鄰的連續推文僅在第一則顯示 ID，並隱藏分隔線與重複時間
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-testid="settings-merge-consecutive-pushes"
+              aria-checked={settings.mergeConsecutivePushes}
+              aria-label="合併同作者連續推文"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateSettings({ mergeConsecutivePushes: !settings.mergeConsecutivePushes });
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                settings.mergeConsecutivePushes ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                  settings.mergeConsecutivePushes ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
           <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
             <div className="px-3.5 py-3">
               <div className="min-w-0">

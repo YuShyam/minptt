@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   demoMode: false,
   pushColorStyle: 'modern' as 'modern' | 'classic',
   readerDockSide: 'right' as 'right' | 'left',
+  mergeConsecutivePushes: true,
   openExternalUrl: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   bbsSnapshot: {
     status: 'logged_in' as BbsAuthStatus,
@@ -89,6 +90,7 @@ vi.mock('../../store/useAppStore', async () => {
           ...store.settings,
           pushColorStyle: mocks.pushColorStyle,
           readerDockSide: mocks.readerDockSide,
+          mergeConsecutivePushes: mocks.mergeConsecutivePushes,
         },
       };
     },
@@ -242,6 +244,7 @@ beforeEach(() => {
   mocks.demoMode = false;
   mocks.pushColorStyle = 'modern';
   mocks.readerDockSide = 'right';
+  mocks.mergeConsecutivePushes = true;
   mocks.openExternalUrl.mockReset();
   Object.defineProperty(window, 'localStorage', {
     value: createMemoryStorage(),
@@ -661,6 +664,7 @@ describe('Issue #40: Classic PTT push colors', () => {
   it('uses distinct author ID color in modern mode while keeping push body in primary text', () => {
     mocks.pushColorStyle = 'modern';
   mocks.readerDockSide = 'right';
+  mocks.mergeConsecutivePushes = true;
     const modernPushes = [
       ...pushes,
       makePush(4, { userId: 'opuser', tag: '→', content: '感謝補充', isOp: true }),
@@ -814,8 +818,18 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
     const userBtn1 = findButtonByText(row1, 'alice')!;
     expect(tag1.parentElement).toBe(userBtn1.parentElement);
 
-    // Consecutive sameAsPrev keeps border-t-0 and inner left connector
+    // Consecutive sameAsPrev merges by default (hides repeated ID & hairline) and restores
+    // border-l-2 left connector when mergeConsecutivePushes is disabled
+    const row2Merged = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
+    expect(row1.className).toContain('border-b-0!');
+    expect(row2Merged.getAttribute('data-merged-continuation')).toBe('true');
+    expect(row2Merged.className).toContain('border-t-0');
+    expect(findButtonByText(row2Merged, 'alice')).toBeUndefined();
+
+    mocks.mergeConsecutivePushes = false;
+    view.rerender({ article });
     const row2 = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
+    expect(row2.getAttribute('data-merged-continuation')).toBeNull();
     expect(row2.className).toContain('border-t-0');
     expect(row2.firstElementChild?.className).toContain('border-l-2');
     expect(row2.firstElementChild?.className).toContain('border-l-[var(--border-strong)]');
@@ -1627,5 +1641,64 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     expect(textarea.value).toBe('');
     expect(view.container.querySelector('[data-testid="quick-push-clear-btn"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="quick-push-collapse-btn"]')).not.toBeNull();
+  });
+
+  it('merges consecutive same-author pushes cleanly while preserving timestamps on change, inline non-arrow tags, sentiment splits, and non-adjacent gaps', () => {
+    mocks.mergeConsecutivePushes = true;
+    const article = makeArticle([
+      makePush(1, { userId: 'iku', tag: '推', content: '第一條', ipDatetime: '12/28 18:56' }),
+      makePush(2, { userId: 'iku', tag: '→', content: '同分續推', ipDatetime: '12/28 18:56' }),
+      makePush(3, { userId: 'iku', tag: '→', content: '隔分續推', ipDatetime: '12/28 18:57' }),
+      makePush(4, { userId: 'iku', tag: '推', content: '再推一次', ipDatetime: '12/28 18:58' }),
+      makePush(5, { userId: 'iku', tag: '噓', content: '轉噓不合併', ipDatetime: '12/28 18:59' }),
+      makePush(8, { userId: 'iku', tag: '→', content: '跨樓層不合併', ipDatetime: '12/28 19:00' }),
+    ]);
+    const view = renderReader({ article });
+
+    const r1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
+    const r2 = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
+    const r3 = view.container.querySelector<HTMLElement>('#minptt-floor-3')!;
+    const r4 = view.container.querySelector<HTMLElement>('#minptt-floor-4')!;
+    const r5 = view.container.querySelector<HTMLElement>('#minptt-floor-5')!;
+    const r8 = view.container.querySelector<HTMLElement>('#minptt-floor-8')!;
+
+    expect(r1.getAttribute('data-merged-continuation')).toBeNull();
+    expect(r1.className).toContain('border-b-0!');
+    expect(findButtonByText(r1, 'iku')).toBeDefined();
+
+    // 2F: same minute, → tag -> no ID, no → badge, no repeated timestamp, floor badge stays clickable
+    expect(r2.getAttribute('data-merged-continuation')).toBe('true');
+    expect(r2.className).toContain('border-b-0!');
+    expect(findButtonByText(r2, 'iku')).toBeUndefined();
+    expect(r2.querySelector('[data-testid="push-tag-2"]')).toBeNull();
+    expect(r2.textContent).not.toContain('12/28 18:56');
+    expect(r2.querySelector('[data-testid="floor-badge-2"]')?.textContent).toBe('2F');
+
+    // 3F: different minute -> keeps timestamp while omitting ID
+    expect(r3.getAttribute('data-merged-continuation')).toBe('true');
+    expect(findButtonByText(r3, 'iku')).toBeUndefined();
+    expect(r3.textContent).toContain('12/28 18:57');
+
+    // 4F: non-arrow 推 tag -> keeps inline 推 badge while omitting ID; stops border-b-0 before 5F split
+    expect(r4.getAttribute('data-merged-continuation')).toBe('true');
+    expect(r4.className).not.toContain('border-b-0!');
+    expect(findButtonByText(r4, 'iku')).toBeUndefined();
+    expect(r4.querySelector('[data-testid="push-tag-4"]')?.textContent).toBe('推');
+
+    // 5F: opposite sentiment (推 -> 噓) starts a new unmerged row
+    expect(r5.getAttribute('data-merged-continuation')).toBeNull();
+    expect(findButtonByText(r5, 'iku')).toBeDefined();
+
+    // 8F: non-adjacent floor (gap after 5F) starts a new unmerged row
+    expect(r8.getAttribute('data-merged-continuation')).toBeNull();
+    expect(findButtonByText(r8, 'iku')).toBeDefined();
+
+    // Quote badge on merged 2F inserts >>2 into quick-push-input
+    act(() => {
+      r2.querySelector<HTMLButtonElement>('[data-testid="floor-badge-2"]')!.click();
+    });
+    expect(
+      view.container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]')!.value,
+    ).toBe('>>2 ');
   });
 });

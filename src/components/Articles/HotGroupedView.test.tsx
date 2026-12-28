@@ -966,6 +966,17 @@ describe('Hot Articles Grouped-by-Board View', () => {
       expect.arrayContaining(['order-first', 'flex-row-reverse']),
     );
 
+    // 3c. Merge consecutive pushes toggle (defaults ON, switches cleanly)
+    const mergeToggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-merge-consecutive-pushes"]',
+    )!;
+    expect(mergeToggle).not.toBeNull();
+    expect(mergeToggle.getAttribute('aria-checked')).toBe('true');
+    act(() => {
+      mergeToggle.click();
+    });
+    expect(mergeToggle.getAttribute('aria-checked')).toBe('false');
+
     // 4. List density 3-segment control & nested ultra thumbnail toggle
     const densityGroup = view.container.querySelector('[data-testid="settings-list-density"]')!;
     expect(

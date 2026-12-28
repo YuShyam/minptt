@@ -114,6 +114,7 @@ export interface AppSettings {
   listDensity: ListDensity;
   hideHotThumbnailsInUltra: boolean;
   autoLoadImages: boolean;
+  mergeConsecutivePushes: boolean;
   compactList: boolean;
   reverseArticleList: boolean;
   over18Confirmed: boolean;
@@ -629,6 +630,7 @@ const DEFAULT_STATE: PersistedState = {
     listDensity: 'comfortable',
     hideHotThumbnailsInUltra: true,
     autoLoadImages: true,
+    mergeConsecutivePushes: true,
     compactList: false,
     reverseArticleList: false,
     over18Confirmed: false,
@@ -891,6 +893,10 @@ function loadState(): PersistedState {
           typeof rawSettings.autoLoadImages === 'boolean'
             ? rawSettings.autoLoadImages
             : DEFAULT_STATE.settings.autoLoadImages,
+        mergeConsecutivePushes:
+          typeof rawSettings.mergeConsecutivePushes === 'boolean'
+            ? rawSettings.mergeConsecutivePushes
+            : DEFAULT_STATE.settings.mergeConsecutivePushes,
         compactList: resolvedCompactList,
         reverseArticleList:
           typeof rawSettings.reverseArticleList === 'boolean'
@@ -2217,6 +2223,9 @@ export function AppStoreProvider({
       }
       if (patch.hideHotThumbnailsInUltra !== undefined) {
         next.hideHotThumbnailsInUltra = Boolean(patch.hideHotThumbnailsInUltra);
+      }
+      if (patch.mergeConsecutivePushes !== undefined) {
+        next.mergeConsecutivePushes = Boolean(patch.mergeConsecutivePushes);
       }
       return { ...prev, settings: next };
     });
