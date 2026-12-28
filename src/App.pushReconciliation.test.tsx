@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ArticleDetail, PushItem } from '../shared/types';
 import {
   applyRecentlyPushedArticle,
+  formatOptimisticArticleDate,
+  mergePolledPushDelta,
   preserveSyncedPushesOnRefresh,
   RECENTLY_PUSHED_TTL_MS,
+  resolvePolledPushDelta,
   stripOptimisticTailPushes,
   type RecentlyPushedRecord,
 } from './App';
@@ -396,5 +399,61 @@ describe('App push reconciliation & duplicate prevention', () => {
       content: '推',
       isOptimistic: true,
     });
+  });
+
+  it('refuses to append across a gap in mergePolledPushDelta/resolvePolledPushDelta and preserves duplicate same-minute pushes when aligned', () => {
+    const base = makeDetail([
+      makePush(1, 'alice', '+1', '12/28 07:47', { tag: '→' }),
+    ]);
+
+    // Gap: cur has 1 push, delta starts at basePushCount=2 -> must NOT append across gap!
+    const onGap = vi.fn();
+    const gapDelta = {
+      status: 'updated' as const,
+      basePushCount: 2,
+      pushes: [makePush(3, 'bob', '3F', '12/28 07:48')],
+      media: [],
+      totalPushes: 3,
+    };
+    const resolvedGap = resolvePolledPushDelta(base, gapDelta);
+    expect(resolvedGap.needsRefetch).toBe(true);
+    expect(resolvedGap.detail).toBe(base);
+    expect(mergePolledPushDelta(base, gapDelta, { onGap })).toBe(base);
+    expect(onGap).toHaveBeenCalledTimes(1);
+
+    // Aligned: cur has 1 push, delta starts at basePushCount=1 with identical same-minute `+1` -> preserved!
+    const aligned = mergePolledPushDelta(base, {
+      status: 'updated',
+      basePushCount: 1,
+      pushes: [makePush(2, 'alice', '+1', '12/28 07:47', { tag: '→' })],
+      media: [],
+      totalPushes: 2,
+    });
+    expect(aligned.pushes).toHaveLength(2);
+    expect(aligned.pushes.map((p) => p.content)).toEqual(['+1', '+1']);
+  });
+
+  it('deduplicates CONFIG_NEST polled deltas by floor and formats optimistic article date in UTC+8', () => {
+    const nestBase: ArticleDetail = {
+      ...makeDetail([
+        makePush(1, 'alice', '+1', '12/28/2026 07:47', { tag: '→', mode: 'nest' }),
+        makePush(2, 'bob', 'hi', '12/28/2026 07:47', { tag: '→', mode: 'nest' }),
+      ]),
+      commentMode: 'nest',
+    };
+    const merged = mergePolledPushDelta(nestBase, {
+      status: 'updated',
+      basePushCount: 1,
+      pushes: [
+        makePush(2, 'bob', 'hi', '12/28/2026 07:47', { tag: '→', mode: 'nest' }),
+        makePush(4, 'alice', '+1', '12/28/2026 07:47', { tag: '→', mode: 'nest' }),
+      ],
+      media: [],
+    });
+    expect(merged.pushes.map((p) => p.floor)).toEqual([1, 2, 4]);
+
+    // Fixed UTC+8 across midnight boundary
+    expect(formatOptimisticArticleDate(new Date('2026-04-04T16:00:00.000Z'))).toBe('4/05');
+    expect(formatOptimisticArticleDate(new Date('2026-04-04T15:59:59.000Z'))).toBe('4/04');
   });
 });

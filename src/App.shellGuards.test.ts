@@ -12,6 +12,19 @@ const mocks = vi.hoisted(() => ({
     onArticleDeleted?: (board: string, articleId: string) => void;
     onSelectArticle?: (article: ArticleSummary) => void;
   },
+  lastArticleReaderProps: null as null | {
+    article: ArticleDetail | null;
+    loading?: boolean;
+    onRefresh?: () => void;
+    onLiveModeChange?: (active: boolean) => void;
+    onBbsTailSync?: () => Promise<{ addedCount: number; updatedInlineReplies: number }>;
+    onPushCommitted?: (board: string, articleId: string, entries: unknown[]) => void;
+  },
+  lastComposerProps: null as null | {
+    target: { kind: string; board: string } | null;
+    onPublished?: (info: unknown) => void;
+    onEdited?: (info: unknown) => void;
+  },
   bbsSnapshot: {
     status: 'logged_in' as
       | 'disconnected'
@@ -47,6 +60,12 @@ const mocks = vi.hoisted(() => ({
   fetchBoardPage: vi.fn(),
   fetchArticleDetail: vi.fn(),
   invalidateArticleCache: vi.fn(),
+  invalidateBoardCache: vi.fn(),
+  pollArticlePushesOnce: vi.fn<(params?: unknown) => Promise<unknown>>(async () => null),
+  syncCachedArticleDetail: vi.fn(),
+  fetchArticleTailPushes: vi.fn<(...args: unknown[]) => Promise<{ pushes: unknown[] }>>(
+    async () => ({ pushes: [] }),
+  ),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -107,6 +126,7 @@ vi.mock('./bbs/session', () => ({
     tryAutoLogin: vi.fn(async () => false),
     refreshSavedAccounts: vi.fn(async () => ['alice', 'bob']),
     handleAppResume: vi.fn(async () => {}),
+    fetchArticleTailPushes: (...args: unknown[]) => mocks.fetchArticleTailPushes(...args),
   },
 }));
 
@@ -123,10 +143,11 @@ vi.mock('./api/pttApi', () => ({
   fetchMissingFavoriteHotBoards: vi.fn(async () => null),
   fetchBoardPage: (params: unknown) => mocks.fetchBoardPage(params),
   fetchArticleDetail: (params: unknown) => mocks.fetchArticleDetail(params),
-  invalidateArticleCache: (board: string, articleId?: string) =>
-    mocks.invalidateArticleCache(board, articleId),
-  pollArticlePushesOnce: vi.fn(async () => null),
-  syncCachedArticleDetail: vi.fn(),
+  invalidateArticleCache: (board: string, articleId?: string, opts?: unknown) =>
+    mocks.invalidateArticleCache(board, articleId, opts),
+  invalidateBoardCache: (board: string) => mocks.invalidateBoardCache(board),
+  pollArticlePushesOnce: (params: unknown) => mocks.pollArticlePushesOnce(params),
+  syncCachedArticleDetail: (...args: unknown[]) => mocks.syncCachedArticleDetail(...args),
 }));
 
 vi.mock('./lib/hotThumbnailHydrator', () => ({
@@ -177,11 +198,21 @@ vi.mock('./components/Articles/ArticleList', () => ({
 }));
 
 vi.mock('./components/Reader/ArticleReader', () => ({
-  ArticleReader: (props: { article: ArticleDetail | null }) => {
+  ArticleReader: (props: {
+    article: ArticleDetail | null;
+    loading?: boolean;
+    onRefresh?: () => void;
+    onLiveModeChange?: (active: boolean) => void;
+    onBbsTailSync?: () => Promise<{ addedCount: number; updatedInlineReplies: number }>;
+    onPushCommitted?: (board: string, articleId: string, entries: unknown[]) => void;
+  }) => {
     mocks.readerRenderCount += 1;
+    mocks.lastArticleReaderProps = props;
     return React.createElement('div', {
       'data-testid': 'stub-article-reader',
       'data-title': props.article?.title ?? '',
+      'data-loading': String(Boolean(props.loading)),
+      'data-push-count': String(props.article?.pushes.length ?? 0),
     });
   },
 }));
@@ -191,8 +222,14 @@ vi.mock('./components/Mail/MailPanel', () => ({
 }));
 
 vi.mock('./components/Composer/PostComposerModal', () => ({
-  PostComposerModal: (props: { target: { kind: string; board: string } | null }) =>
-    props.target ? React.createElement('div', { 'data-testid': 'stub-composer' }) : null,
+  PostComposerModal: (props: {
+    target: { kind: string; board: string } | null;
+    onPublished?: (info: unknown) => void;
+    onEdited?: (info: unknown) => void;
+  }) => {
+    mocks.lastComposerProps = props;
+    return props.target ? React.createElement('div', { 'data-testid': 'stub-composer' }) : null;
+  },
 }));
 
 vi.mock('./components/Boards/BoardsPanel', () => ({
@@ -287,6 +324,12 @@ describe('App shell guards (APP-1, APP-2, APP-4, delete cache sync)', () => {
     window.history.replaceState(null, '', '#/Test');
     mocks.readerRenderCount = 0;
     mocks.lastArticleListProps = null;
+    mocks.lastArticleReaderProps = null;
+    mocks.lastComposerProps = null;
+    mocks.pollArticlePushesOnce.mockReset();
+    mocks.pollArticlePushesOnce.mockResolvedValue(null);
+    mocks.fetchArticleTailPushes.mockReset();
+    mocks.fetchArticleTailPushes.mockResolvedValue({ pushes: [] });
     mocks.boardArticles = [];
     mocks.cachedMails = [];
     mocks.bbsSnapshot = {
@@ -592,7 +635,9 @@ describe('App shell guards (APP-1, APP-2, APP-4, delete cache sync)', () => {
       await flushMicrotasks();
     });
 
-    expect(mocks.invalidateArticleCache).toHaveBeenCalledWith('Test', 'M.1798265200.A.df0');
+    expect(mocks.invalidateArticleCache).toHaveBeenCalledWith('Test', 'M.1798265200.A.df0', {
+      evictHotFeed: true,
+    });
     const saved = JSON.parse(window.localStorage.getItem(RECENTLY_DELETED_STORAGE_KEY) || '{}') as Record<
       string,
       { author: string }
@@ -617,6 +662,178 @@ describe('App shell guards (APP-1, APP-2, APP-4, delete cache sync)', () => {
     // Stale reload still shows the tombstone (never resurrected)
     const rowAfter = view.container.querySelector('[data-article-id="M.1798265200.A.DF0"]');
     expect(rowAfter?.getAttribute('data-deleted')).toBe('true');
+
+    view.unmount();
+  });
+
+  it('clears loadingArticle when a silent Live refetch preempts a manual refresh, and handles initial poll refetch & Nest tail sync skip (#17)', async () => {
+    const summary: ArticleSummary = {
+      id: 'M.1798265200.A.222',
+      board: 'Test',
+      title: '[測試] Sync',
+      category: '測試',
+      cleanTitle: 'Sync',
+      isReply: false,
+      author: 'tester',
+      date: '12/28',
+      pushRaw: '',
+      pushScore: 0,
+      url: 'https://www.ptt.cc/bbs/Test/M.1798265200.A.222.html',
+      aid: '#1bcdef22',
+      isPinned: false,
+      isDeleted: false,
+    };
+    mocks.boardArticles = [summary];
+
+    const baseDetail: ArticleDetail = {
+      id: summary.id,
+      board: 'Test',
+      aid: summary.aid,
+      author: 'tester',
+      authorId: 'tester',
+      title: summary.title,
+      category: '測試',
+      cleanTitle: 'Sync',
+      date: 'Mon Dec 28 00:00:00 2026',
+      url: summary.url,
+      lines: [],
+      pushes: [
+        {
+          floor: 1,
+          tag: '推',
+          userId: 'u1',
+          content: 'p1',
+          segments: [{ type: 'text', text: 'p1' }],
+          ipDatetime: '12/28 08:01',
+          isOp: false,
+          media: [],
+        },
+      ],
+      media: [],
+      stats: { total: 1, push: 1, boo: 0, arrow: 0, score: 1 },
+    };
+
+    const deferredFetches: Array<{ resolve: (d: ArticleDetail) => void; signal?: AbortSignal }> = [];
+    let fetchCall = 0;
+    mocks.fetchArticleDetail.mockImplementation(
+      async (params: { signal?: AbortSignal }) => {
+        fetchCall++;
+        if (fetchCall === 1) return baseDetail;
+        if (fetchCall === 2) {
+          // Triggered by initial poll refetch -> returns shrunk 0-push detail
+          return { ...baseDetail, pushes: [], stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 } };
+        }
+        return new Promise<ArticleDetail>((resolve, reject) => {
+          deferredFetches.push({ resolve, signal: params.signal });
+          params.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      },
+    );
+
+    let resolveLivePoll!: (v: unknown) => void;
+    let pollCall = 0;
+    mocks.pollArticlePushesOnce.mockImplementation(async () => {
+      pollCall++;
+      if (pollCall === 1) {
+        // Initial open background poll returns 'refetch'
+        return { status: 'refetch' };
+      }
+      if (pollCall === 2) {
+        return new Promise((resolve) => {
+          resolveLivePoll = resolve;
+        });
+      }
+      return new Promise(() => {});
+    });
+
+    const view = await renderApp();
+    await act(async () => {
+      mocks.lastArticleListProps?.onSelectArticle?.(summary);
+      await flushMicrotasks(12);
+    });
+
+    // Initial poll 'refetch' must have triggered a silent refresh: true and cleared the deleted push
+    expect(mocks.fetchArticleDetail).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchArticleDetail.mock.calls[1]?.[0]).toMatchObject({
+      board: 'Test',
+      articleId: summary.id,
+      refresh: true,
+    });
+    expect(mocks.pollArticlePushesOnce.mock.calls[0]?.[0]).toMatchObject({ sincePushCount: 1 });
+    expect(mocks.lastArticleReaderProps?.article?.pushes).toHaveLength(0);
+
+    // Enable Live mode, then trigger a manual refresh (sets loadingArticle = true)
+    await act(async () => {
+      mocks.lastArticleReaderProps?.onLiveModeChange?.(true);
+      await flushMicrotasks(8);
+    });
+    await act(async () => {
+      mocks.lastArticleReaderProps?.onRefresh?.();
+      await flushMicrotasks(4);
+    });
+    expect(mocks.lastArticleReaderProps?.loading).toBe(true);
+    expect(deferredFetches).toHaveLength(1);
+
+    // While manual refresh is pending, Live poll returns 'refetch' -> silent loadArticle preempts it!
+    await act(async () => {
+      resolveLivePoll({ status: 'refetch' });
+      await flushMicrotasks(10);
+    });
+    expect(deferredFetches[0].signal?.aborted).toBe(true);
+    expect(deferredFetches).toHaveLength(2);
+    // Resolve the preempting silent refresh with a Nest article
+    await act(async () => {
+      deferredFetches[1].resolve({
+        ...baseDetail,
+        commentMode: 'nest',
+        pushes: [],
+        stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+      });
+      await flushMicrotasks(10);
+    });
+
+    // loadingArticle MUST be false (never stuck true!) and Nest disables manual onBbsTailSync
+    expect(mocks.lastArticleReaderProps?.loading).toBe(false);
+    expect(mocks.lastArticleReaderProps?.onBbsTailSync).toBeUndefined();
+    expect(mocks.fetchArticleTailPushes).not.toHaveBeenCalled();
+
+    // Write-success invalidation: push, publish, edit
+    mocks.invalidateArticleCache.mockClear();
+    mocks.invalidateBoardCache.mockClear();
+    await act(async () => {
+      mocks.lastArticleReaderProps?.onPushCommitted?.('Test', summary.id, [
+        { id: 'o1', tag: '推', userId: 'alice', content: 'hi', ipDatetime: '12/28 08:05', baseCount: 0 },
+      ]);
+      mocks.lastArticleListProps?.onComposePost?.('Test');
+      await flushMicrotasks(6);
+    });
+    expect(mocks.invalidateArticleCache).toHaveBeenCalledWith('Test', summary.id, undefined);
+    await act(async () => {
+      mocks.lastComposerProps?.onPublished?.({
+        board: 'Test',
+        title: '[測試] New',
+        author: 'alice',
+        body: 'body',
+      });
+      mocks.lastComposerProps?.onEdited?.({
+        board: 'Test',
+        articleId: summary.id,
+        title: '[測試] Edited',
+        titleChanged: true,
+        bodyChanged: false,
+      });
+      await flushMicrotasks(6);
+    });
+    expect(mocks.invalidateBoardCache).toHaveBeenCalledWith('Test');
+    expect(mocks.invalidateArticleCache).toHaveBeenCalledWith('Test', summary.id, undefined);
 
     view.unmount();
   });

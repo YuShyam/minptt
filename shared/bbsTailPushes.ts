@@ -6,7 +6,11 @@ import type {
   PushTag,
   RichSegment,
 } from './types.js';
-import { appendPushesToArticleDetail } from './polling.js';
+import {
+  appendPushesToArticleDetail,
+  dedupeNestPushesByFloor,
+  isNestCommentArticle,
+} from './polling.js';
 import { getDisplayColumns, tokenizeCommentText } from './pttParserCore.js';
 
 /**
@@ -715,6 +719,24 @@ export function mergeBbsTailPushes(
   const realTailPushes = stripOptimisticPushItems(tailPushes);
   if (realTailPushes.length === 0) {
     return { detail: existing, addedCount: 0, updatedInlineReplies: 0 };
+  }
+
+  if (isNestCommentArticle(existing, realTailPushes)) {
+    const deduped = dedupeNestPushesByFloor(
+      existing.pushes,
+      realTailPushes,
+      realTailPushes.flatMap((p) => p.media),
+      existing.commentMode === 'nest',
+    );
+    if (deduped.pushes.length === 0) {
+      return { detail: existing, addedCount: 0, updatedInlineReplies: 0 };
+    }
+    const appended = appendPushesToArticleDetail(existing, deduped.pushes, deduped.media);
+    return {
+      detail: appended,
+      addedCount: deduped.pushes.length,
+      updatedInlineReplies: 0,
+    };
   }
 
   if (existing.pushes.length === 0) {

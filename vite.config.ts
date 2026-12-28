@@ -48,6 +48,13 @@ function resolveAppVersion(): string {
 const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
 const appVersion = resolveAppVersion();
 
+// Must remain completely self-contained: Workbox serializes this function via `.toString()` into `sw.js`.
+export const boardApiRuntimeCachePattern = ({ url }: { url: URL }): boolean =>
+  url.pathname.startsWith('/api/boards/') &&
+  !/\/poll\/?$/i.test(url.pathname) &&
+  url.searchParams.get('refresh') !== '1' &&
+  !url.searchParams.has('_t');
+
 export default defineConfig({
   base: basePath,
   define: {
@@ -105,7 +112,7 @@ export default defineConfig({
               ],
               runtimeCaching: [
                 {
-                  urlPattern: ({ url }) => url.pathname.startsWith('/api/boards/'),
+                  urlPattern: boardApiRuntimeCachePattern,
                   handler: 'NetworkFirst',
                   options: {
                     cacheName: 'minptt-api-cache',

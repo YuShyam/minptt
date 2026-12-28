@@ -10,14 +10,20 @@ import { LruTtlCache } from '../../shared/ttlCache';
 import {
   appendCacheBuster,
   appendPushesToArticleDetail,
+  ARTICLE_PREVIEW_MAX_BYTES,
+  awaitCoalescedPoll,
   buildLongPollHeaders,
   buildPollingDeltaCandidates,
   buildRefollowPollUrl,
+  dedupeNestPushesByFloor,
   extractArticlePollingMeta,
   isArticleLikelyStale,
+  isNestCommentArticle,
   isSafePttRelativePath,
   shouldReloadArticleOnPollDelta,
+  slicePolledDeltaFromDetail,
   splicePollingContentHtml,
+  type CoalescedPollEntry,
   type LongPollPayload,
   type PollDeltaPayload,
 } from '../../shared/polling';
@@ -37,6 +43,7 @@ import {
   parsePushDeltaDom,
 } from '../lib/pttHtmlParser';
 import { fetchJson, isAbortError, raceWithSignal, throwIfAborted } from './http';
+import { invalidateHotFeedArticle } from './hotFeed';
 
 export { extractArticlePollingMeta, splicePollingContentHtml };
 
@@ -44,6 +51,7 @@ export {
   fetchHotArticles,
   fetchMissingFavoriteHotBoards,
   getStaleHotArticles,
+  invalidateHotFeedArticle,
 } from './hotFeed';
 
 const PTT_BASE = 'https://www.ptt.cc';
@@ -82,51 +90,96 @@ interface NativeArticlePollingSession {
   pollUrl: string;
   longPollUrl: string;
   offset: number;
+  htmlOffset: number;
+  httpPushCount: number;
   lastModified: string | null;
   etag: string | null;
   authorId: string;
   hydratedDetail: ArticleDetail | null;
+  hasAheadBbsTail: boolean;
+  pendingRefetch: boolean;
+  replacedAfterRefetch: boolean;
   updatedAt: number;
 }
 
 const nativeCache = new LruTtlCache<string, unknown>({ maxEntries: 120 });
 const nativeCacheKeys = new Set<string>();
-const nativePollingSessions = new Map<string, NativeArticlePollingSession>();
 const MAX_NATIVE_POLLING_SESSIONS = 120;
 const NATIVE_POLLING_SESSION_IDLE_TTL_MS = 20 * 60_000;
+const nativePollingSessions = new LruTtlCache<string, NativeArticlePollingSession>({
+  maxEntries: MAX_NATIVE_POLLING_SESSIONS,
+  defaultTtlMs: NATIVE_POLLING_SESSION_IDLE_TTL_MS,
+});
+const inFlightNativePolls = new Map<
+  string,
+  CoalescedPollEntry<NativeArticlePollingSession, PollArticlePushesResult>
+>();
 
-function getNativePollingKey(board: string, cleanId: string): string {
-  return `${board.toLowerCase()}:${cleanId}`;
+function getNativeBoardCacheKey(board: string, suffix: string, over18: boolean): string {
+  return `native:board:/bbs/${encodeURIComponent(board.trim().toLowerCase())}/${suffix}:over18=${over18 ? 1 : 0}`;
 }
 
-function pruneNativePollingSessions(now = Date.now()): void {
-  for (const [key, session] of nativePollingSessions) {
-    if (now - session.updatedAt > NATIVE_POLLING_SESSION_IDLE_TTL_MS) {
-      nativePollingSessions.delete(key);
-    }
-  }
+function getNativeArticleCacheKey(board: string, cleanId: string, over18: boolean): string {
+  return `native:article:/bbs/${encodeURIComponent(board.trim().toLowerCase())}/${encodeURIComponent(cleanId.trim().toLowerCase())}.html:over18=${over18 ? 1 : 0}`;
+}
+
+function getNativePollingKey(board: string, cleanId: string): string {
+  return `${board.trim().toLowerCase()}:${cleanId.trim().toLowerCase()}`;
 }
 
 function getNativePollingSession(key: string): NativeArticlePollingSession | undefined {
   const session = nativePollingSessions.get(key);
   if (!session) return undefined;
-  const now = Date.now();
-  if (now - session.updatedAt > NATIVE_POLLING_SESSION_IDLE_TTL_MS) {
+  if (Date.now() - session.updatedAt > NATIVE_POLLING_SESSION_IDLE_TTL_MS) {
     nativePollingSessions.delete(key);
     return undefined;
   }
   return session;
 }
 
+function touchNativePollingSession(key: string, session: NativeArticlePollingSession): void {
+  session.updatedAt = Date.now();
+  nativePollingSessions.set(key, session, NATIVE_POLLING_SESSION_IDLE_TTL_MS);
+}
+
 function setNativePollingSession(key: string, session: NativeArticlePollingSession): void {
-  const now = Date.now();
-  pruneNativePollingSessions(now);
-  nativePollingSessions.delete(key);
-  nativePollingSessions.set(key, session);
-  while (nativePollingSessions.size > MAX_NATIVE_POLLING_SESSIONS) {
-    const oldest = nativePollingSessions.keys().next().value;
-    if (!oldest) break;
-    nativePollingSessions.delete(oldest);
+  nativePollingSessions.set(key, session, NATIVE_POLLING_SESSION_IDLE_TTL_MS);
+}
+
+function clearInFlightNativePollsForSession(sessionKey: string): void {
+  inFlightNativePolls.delete(`${sessionKey}:0`);
+  inFlightNativePolls.delete(`${sessionKey}:1`);
+}
+
+function evictNativeArticleEntry(board: string, cleanId: string, evictHotFeed: boolean): void {
+  const trimmedBoard = board.trim();
+  const normalizedId = cleanId.replace(/\.html$/i, '').trim();
+  if (!trimmedBoard || !normalizedId) return;
+
+  const key1 = getNativeArticleCacheKey(trimmedBoard, normalizedId, true);
+  const key0 = getNativeArticleCacheKey(trimmedBoard, normalizedId, false);
+  nativeCache.delete(key1);
+  nativeCache.delete(key0);
+  nativeCacheKeys.delete(key1);
+  nativeCacheKeys.delete(key0);
+
+  const encodedBoardLower = encodeURIComponent(trimmedBoard.toLowerCase());
+  const encodedIdLower = encodeURIComponent(normalizedId.toLowerCase());
+  const articlePrefix = `native:article:/bbs/${encodedBoardLower}/${encodedIdLower}.html`;
+  for (const key of Array.from(nativeCacheKeys)) {
+    const keyLower = key.toLowerCase();
+    if (keyLower === articlePrefix || keyLower.startsWith(`${articlePrefix}:`)) {
+      nativeCache.delete(key);
+      nativeCacheKeys.delete(key);
+    }
+  }
+
+  const sessionKey = getNativePollingKey(trimmedBoard, normalizedId);
+  nativePollingSessions.delete(sessionKey);
+  clearInFlightNativePollsForSession(sessionKey);
+
+  if (evictHotFeed) {
+    invalidateHotFeedArticle(trimmedBoard, normalizedId);
   }
 }
 
@@ -134,49 +187,49 @@ export function clearPttApiCacheForTests(): void {
   nativeCache.clear();
   nativeCacheKeys.clear();
   nativePollingSessions.clear();
+  inFlightNativePolls.clear();
   inflightHotBoards = null;
 }
 
 /**
  * Evicts cached native board pages (index and search) matching `board` and, when
  * `articleId` is provided, the cached article entry and active polling session.
+ * Pass `{ evictHotFeed: true }` when an article is deleted or returns 404 so it is
+ * also dropped from the `hotFeed` memory & 24h `localStorage` SWR caches.
  * Matching is case-insensitive on both `board` and `articleId`.
  */
-export function invalidateArticleCache(board: string, articleId?: string): void {
+export function invalidateArticleCache(
+  board: string,
+  articleId?: string,
+  opts?: { evictHotFeed?: boolean },
+): void {
   const trimmedBoard = board.trim();
   if (!trimmedBoard) return;
 
-  const encodedBoardLower = encodeURIComponent(trimmedBoard).toLowerCase();
+  const encodedBoardLower = encodeURIComponent(trimmedBoard.toLowerCase());
   const boardIndexPrefix = `native:board:/bbs/${encodedBoardLower}/index`;
   const boardSearchPrefix = `native:board:/bbs/${encodedBoardLower}/search`;
 
-  const cleanId = articleId?.replace(/\.html$/i, '').trim() || '';
-  const encodedIdLower = cleanId ? encodeURIComponent(cleanId).toLowerCase() : '';
-  const articlePrefix = encodedIdLower
-    ? `native:article:/bbs/${encodedBoardLower}/${encodedIdLower}.html`
-    : '';
-
   for (const key of Array.from(nativeCacheKeys)) {
     const keyLower = key.toLowerCase();
-    const matchesBoard =
-      keyLower.startsWith(boardIndexPrefix) || keyLower.startsWith(boardSearchPrefix);
-    const matchesArticle =
-      Boolean(articlePrefix) &&
-      (keyLower === articlePrefix || keyLower.startsWith(`${articlePrefix}:`));
-    if (matchesBoard || matchesArticle) {
+    if (keyLower.startsWith(boardIndexPrefix) || keyLower.startsWith(boardSearchPrefix)) {
       nativeCache.delete(key);
       nativeCacheKeys.delete(key);
     }
   }
 
+  const cleanId = articleId?.replace(/\.html$/i, '').trim() || '';
   if (cleanId) {
-    const targetSessionLower = `${trimmedBoard.toLowerCase()}:${cleanId.toLowerCase()}`;
-    for (const sessionKey of Array.from(nativePollingSessions.keys())) {
-      if (sessionKey.toLowerCase() === targetSessionLower) {
-        nativePollingSessions.delete(sessionKey);
-      }
-    }
+    evictNativeArticleEntry(trimmedBoard, cleanId, Boolean(opts?.evictHotFeed));
   }
+}
+
+/**
+ * Evicts cached native board index and search pages matching `board` (case-insensitive)
+ * without evicting individual cached articles.
+ */
+export function invalidateBoardCache(board: string): void {
+  invalidateArticleCache(board);
 }
 
 function cacheGet<T>(key: string): T | null {
@@ -253,14 +306,21 @@ function stripOptimisticFromDetail(detail: ArticleDetail): ArticleDetail {
  * Syncs locally merged pushes/inline replies (e.g. from BBS tail sync) into
  * the 15s native article cache and active polling session snapshot so reopening
  * within 15s or refreshing stale HTML does not regress newly synced pushes.
+ * When `fromBbsTail` is `true` (default) and `detail` advances past the session's
+ * current `hydratedDetail` push count on a non-Nest article, sets `hasAheadBbsTail`
+ * so subsequent `/poll` deltas deduplicate overlaps until HTTP catches up.
  */
-export function syncCachedArticleDetail(detail: ArticleDetail, over18: boolean): void {
+export function syncCachedArticleDetail(
+  detail: ArticleDetail,
+  over18: boolean,
+  opts: { fromBbsTail?: boolean } = {},
+): void {
+  const { fromBbsTail = true } = opts;
   const cleanDetail = stripOptimisticFromDetail(detail);
   const cleanId = cleanDetail.id.replace(/\.html$/i, '').trim();
   if (!isValidBoardName(cleanDetail.board) || !isValidArticleId(cleanId)) return;
 
-  const path = `/bbs/${encodeURIComponent(cleanDetail.board)}/${encodeURIComponent(cleanId)}.html`;
-  const key = `native:article:${path}:over18=${over18 ? 1 : 0}`;
+  const key = getNativeArticleCacheKey(cleanDetail.board, cleanId, over18);
   const existingCached = cacheGet<ArticleDetail>(key);
   if (isArticleDetailAtLeastAsFresh(cleanDetail, existingCached)) {
     cacheSet(key, cleanDetail, 15_000);
@@ -269,8 +329,15 @@ export function syncCachedArticleDetail(detail: ArticleDetail, over18: boolean):
   const sessionKey = getNativePollingKey(cleanDetail.board, cleanId);
   const session = getNativePollingSession(sessionKey);
   if (session && isArticleDetailAtLeastAsFresh(cleanDetail, session.hydratedDetail)) {
+    const prevCount = session.hydratedDetail?.pushes.length ?? 0;
+    const isAheadByPushes = cleanDetail.pushes.length > prevCount;
     session.hydratedDetail = cleanDetail;
-    session.updatedAt = Date.now();
+    if (fromBbsTail && isAheadByPushes && !isNestCommentArticle(cleanDetail)) {
+      session.hasAheadBbsTail = true;
+    } else if (!fromBbsTail && !session.hasAheadBbsTail) {
+      session.httpPushCount = Math.max(session.httpPushCount, cleanDetail.pushes.length);
+    }
+    touchNativePollingSession(sessionKey, session);
   }
 }
 
@@ -334,8 +401,9 @@ async function fetchNativePollingDeltaPayload(
   over18: boolean,
   longPollCacheKey?: string,
   signal?: AbortSignal,
-): Promise<PollDeltaPayload | null> {
+): Promise<{ payload: PollDeltaPayload | null; serverError: boolean }> {
   const candidates = buildPollingDeltaCandidates(pollUrl, size, sig, longPollCacheKey);
+  let serverError = false;
   for (const deltaPath of candidates) {
     const pollRes = await nativeFetchHtml(deltaPath, over18, {
       noCache: false,
@@ -344,17 +412,21 @@ async function fetchNativePollingDeltaPayload(
       timeoutMs: 4_000,
       signal,
     });
+    if (pollRes.status >= 500) {
+      serverError = true;
+      continue;
+    }
     if (pollRes.status !== 200) continue;
     try {
       const parsed = JSON.parse(pollRes.body) as PollDeltaPayload;
       if (parsed && typeof parsed === 'object') {
-        return parsed;
+        return { payload: parsed, serverError: false };
       }
     } catch {
       // Try next candidate
     }
   }
-  return null;
+  return { payload: null, serverError };
 }
 
 /**
@@ -371,6 +443,8 @@ async function hydrateNativeArticlePushes(
   longPollUrl: string | null;
   offset: number;
   htmlOffset: number;
+  liveSize: number | null;
+  rewritten: boolean;
   lastModified: string | null;
   etag: string | null;
 }> {
@@ -383,6 +457,8 @@ async function hydrateNativeArticlePushes(
       longPollUrl: null,
       offset: 0,
       htmlOffset: 0,
+      liveSize: null,
+      rewritten: false,
       lastModified: null,
       etag: null,
     };
@@ -390,6 +466,8 @@ async function hydrateNativeArticlePushes(
 
   let nextPollUrl = meta.pollUrl;
   let nextOffset = meta.offset;
+  let liveSize: number | null = null;
+  let rewritten = false;
   let lastModified: string | null = null;
   let etag: string | null = null;
 
@@ -402,11 +480,12 @@ async function hydrateNativeArticlePushes(
       signal,
     });
     if (lpRes.status === 200) {
-      lastModified = lpRes.lastModified;
-      etag = lpRes.etag;
       const lp = JSON.parse(lpRes.body) as LongPollPayload;
+      if (typeof lp.size === 'number' && Number.isFinite(lp.size)) {
+        liveSize = lp.size;
+      }
       if (typeof lp.size === 'number' && lp.size > meta.offset && lp.sig) {
-        const payload = await fetchNativePollingDeltaPayload(
+        const { payload } = await fetchNativePollingDeltaPayload(
           meta.pollUrl,
           lp.size,
           lp.sig,
@@ -414,21 +493,35 @@ async function hydrateNativeArticlePushes(
           lp.cacheKey,
           signal,
         );
-        if (payload?.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
+        if (payload?.success === false) {
+          rewritten = true;
+          lastModified = lpRes.lastModified;
+          etag = lpRes.etag;
+        } else if (payload?.success && typeof payload.contentHtml === 'string' && payload.contentHtml.trim()) {
           if (payload.pollUrl && isSafePttRelativePath(payload.pollUrl)) {
             nextPollUrl = payload.pollUrl;
           }
           nextOffset = lp.size;
+          lastModified = lpRes.lastModified;
+          etag = lpRes.etag;
           return {
             html: splicePollingContentHtml(html, meta.tagStart, payload.contentHtml),
             pollUrl: nextPollUrl,
             longPollUrl: meta.longPollUrl,
             offset: nextOffset,
             htmlOffset: meta.offset,
+            liveSize,
+            rewritten: false,
             lastModified,
             etag,
           };
         }
+      } else {
+        if (typeof lp.size === 'number' && lp.size < meta.offset) {
+          rewritten = true;
+        }
+        lastModified = lpRes.lastModified;
+        etag = lpRes.etag;
       }
     }
   } catch (err) {
@@ -442,6 +535,8 @@ async function hydrateNativeArticlePushes(
     longPollUrl: meta.longPollUrl,
     offset: nextOffset,
     htmlOffset: meta.offset,
+    liveSize,
+    rewritten,
     lastModified,
     etag,
   };
@@ -508,24 +603,29 @@ export async function fetchBoardPage(params: {
   if (isNativeApp()) {
     if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
     const trimmedQuery = query?.trim() || null;
-    let path: string;
+    let suffix: string;
     if (trimmedQuery) {
       const qs = new URLSearchParams({ q: trimmedQuery });
       if (page && page > 0) qs.set('page', String(page));
-      path = `/bbs/${encodeURIComponent(board)}/search?${qs.toString()}`;
+      suffix = `search?${qs.toString()}`;
     } else if (page && page > 0) {
-      path = `/bbs/${encodeURIComponent(board)}/index${page}.html`;
+      suffix = `index${page}.html`;
     } else {
-      path = `/bbs/${encodeURIComponent(board)}/index.html`;
+      suffix = 'index.html';
     }
 
-    const key = `native:board:${path}:over18=${over18 ? 1 : 0}`;
+    const path = `/bbs/${encodeURIComponent(board)}/${suffix}`;
+    const key = getNativeBoardCacheKey(board, suffix, over18);
     if (!refresh) {
       const cached = cacheGet<BoardPageResponse>(key);
       if (cached) return cached;
     }
     const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh, signal });
-    if (status === 404) throw new Error(`找不到看板「${board}」或該頁不存在`);
+    if (status === 404) {
+      nativeCache.delete(key);
+      nativeCacheKeys.delete(key);
+      throw new Error(`找不到看板「${board}」或該頁不存在`);
+    }
     if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
     const data = parseBoardPageDom(body, board, trimmedQuery, page, over18);
     if (!data.requiresOver18) cacheSet(key, data, 10_000);
@@ -572,7 +672,7 @@ export async function fetchArticleDetail(params: {
     if (!isValidArticleId(cleanId)) throw new Error('無效的文章編號');
 
     const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
-    const key = `native:article:${path}:over18=${over18 ? 1 : 0}`;
+    const key = getNativeArticleCacheKey(board, cleanId, over18);
     const sessionKey = getNativePollingKey(board, cleanId);
     if (!refresh) {
       const cached = cacheGet<ArticleDetail>(key);
@@ -581,7 +681,10 @@ export async function fetchArticleDetail(params: {
       }
     }
     const { status, body } = await nativeFetchHtml(path, over18, { noCache: refresh, signal });
-    if (status === 404) throw new Error('文章不存在或已被刪除');
+    if (status === 404) {
+      invalidateArticleCache(board, cleanId, { evictHotFeed: true });
+      throw new Error('文章不存在或已被刪除');
+    }
     if (status >= 400) throw new Error(`PTT 回傳錯誤狀態碼 (${status})`);
 
     const prevSession = getNativePollingSession(sessionKey);
@@ -598,6 +701,8 @@ export async function fetchArticleDetail(params: {
     let longPollUrl: string | null = null;
     let offset = 0;
     let htmlOffset = 0;
+    let hydratedLiveSize: number | null = null;
+    let hydratedRewritten = false;
     let lastModified: string | null = null;
     let etag: string | null = null;
 
@@ -612,6 +717,8 @@ export async function fetchArticleDetail(params: {
       longPollUrl = hydrated.longPollUrl;
       offset = hydrated.offset;
       htmlOffset = hydrated.htmlOffset;
+      hydratedLiveSize = hydrated.liveSize;
+      hydratedRewritten = hydrated.rewritten;
       lastModified = hydrated.lastModified;
       etag = hydrated.etag;
     } else {
@@ -624,8 +731,26 @@ export async function fetchArticleDetail(params: {
       }
     }
 
-    // Prevent push regression when PTT's static HTML is still 900s-stale and nchan's ~3m buffer expired
+    const isNestArticle =
+      detail.commentMode === 'nest' || prevSession?.hydratedDetail?.commentMode === 'nest';
+    const hasConfirmedShrinkOrRewrite =
+      Boolean(prevSession?.pendingRefetch) ||
+      hydratedRewritten ||
+      (hydratedLiveSize !== null &&
+        prevSession !== undefined &&
+        hydratedLiveSize < prevSession.offset) ||
+      (refresh &&
+        prevSession !== undefined &&
+        prevSession.htmlOffset > 0 &&
+        htmlOffset > 0 &&
+        htmlOffset < prevSession.htmlOffset);
+
+    let shrinkGuarded = false;
+    // Prevent push regression when PTT's static HTML is still 900s-stale and nchan's ~3m buffer
+    // expired, while skipping Nest articles and genuine shrinkage / explicit refetch rewrites.
     if (
+      !isNestArticle &&
+      !hasConfirmedShrinkOrRewrite &&
       prevSession &&
       prevSession.hydratedDetail &&
       htmlOffset <= prevSession.offset &&
@@ -640,6 +765,7 @@ export async function fetchArticleDetail(params: {
       offset = prevSession.offset;
       lastModified = lastModified ?? prevSession.lastModified;
       etag = etag ?? prevSession.etag;
+      shrinkGuarded = true;
     }
 
     if (pollUrl && longPollUrl) {
@@ -647,12 +773,27 @@ export async function fetchArticleDetail(params: {
         pollUrl,
         longPollUrl,
         offset,
+        htmlOffset,
+        httpPushCount: shrinkGuarded
+          ? Math.min(prevSession!.httpPushCount, detail.pushes.length)
+          : detail.pushes.length,
         lastModified,
         etag,
         authorId: detail.authorId,
         hydratedDetail: detail,
+        hasAheadBbsTail: shrinkGuarded ? prevSession!.hasAheadBbsTail : false,
+        pendingRefetch: false,
+        replacedAfterRefetch: Boolean(
+          hasConfirmedShrinkOrRewrite ||
+            (isNestArticle &&
+              prevSession?.hydratedDetail &&
+              detail.pushes.length < prevSession.hydratedDetail.pushes.length),
+        ),
         updatedAt: Date.now(),
       });
+      if (prevSession) {
+        clearInFlightNativePollsForSession(sessionKey);
+      }
     }
 
     cacheSet(key, detail, 15_000);
@@ -669,11 +810,21 @@ export async function fetchArticleDetail(params: {
     qs.set('_t', String(Date.now()));
   }
 
-  return fetchJson<ArticleDetail>(
-    `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(articleId)}?${qs.toString()}`,
-    refresh,
-    signal,
-  );
+  try {
+    return await fetchJson<ArticleDetail>(
+      `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(articleId)}?${qs.toString()}`,
+      refresh,
+      signal,
+    );
+  } catch (err) {
+    if (!isAbortError(err)) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('文章不存在') || msg.includes('404')) {
+        invalidateArticleCache(board, articleId, { evictHotFeed: true });
+      }
+    }
+    throw err;
+  }
 }
 
 export interface PollArticlePushesResult {
@@ -689,6 +840,231 @@ function isLikelyTimeoutError(err: unknown): boolean {
   return /timeout|timed out|逾時|aborted/i.test(msg);
 }
 
+function markNativeSessionPendingRefetch(
+  board: string,
+  cleanId: string,
+  session: NativeArticlePollingSession,
+  lpRes: { lastModified: string | null; etag: string | null },
+  lp: LongPollPayload,
+): void {
+  session.hydratedDetail = null;
+  session.hasAheadBbsTail = false;
+  session.pendingRefetch = true;
+  session.httpPushCount = 0;
+  if (lpRes.lastModified) {
+    session.lastModified = lpRes.lastModified;
+    session.etag = lpRes.etag;
+  }
+  if (typeof lp.size === 'number' && Number.isFinite(lp.size)) {
+    if (lp.sig && lp.cacheKey) {
+      const refollow = buildRefollowPollUrl(session.pollUrl, lp.size, lp.sig, lp.cacheKey);
+      if (refollow) {
+        session.pollUrl = refollow;
+      }
+    }
+    session.offset = lp.size;
+  }
+  const key1 = getNativeArticleCacheKey(board, cleanId, true);
+  const key0 = getNativeArticleCacheKey(board, cleanId, false);
+  nativeCache.delete(key1);
+  nativeCache.delete(key0);
+  nativeCacheKeys.delete(key1);
+  nativeCacheKeys.delete(key0);
+}
+
+async function runNativeUpstreamPoll(params: {
+  board: string;
+  cleanId: string;
+  sessionKey: string;
+  session: NativeArticlePollingSession;
+  over18: boolean;
+  longPoll: boolean;
+  timeoutMs: number;
+  signal: AbortSignal;
+}): Promise<PollArticlePushesResult> {
+  const { board, cleanId, sessionKey, session, over18, longPoll, timeoutMs, signal } = params;
+  touchNativePollingSession(sessionKey, session);
+
+  const useCursor = longPoll && Boolean(session.lastModified);
+  let lpRes: { status: number; body: string; lastModified: string | null; etag: string | null };
+  try {
+    lpRes = await nativeFetchHtml(session.longPollUrl, over18, {
+      noCache: false,
+      cacheBust: false,
+      headers: buildLongPollHeaders(
+        useCursor ? { lastModified: session.lastModified, etag: session.etag } : undefined,
+      ),
+      timeoutMs,
+      signal,
+    });
+  } catch (err) {
+    if (isAbortError(err) || signal.aborted) return { status: 'idle' };
+    return isLikelyTimeoutError(err) ? { status: 'timeout' } : { status: 'error' };
+  }
+
+  if (getNativePollingSession(sessionKey) !== session) {
+    return { status: 'idle' };
+  }
+
+  if (lpRes.status === 400 && useCursor) {
+    session.lastModified = null;
+    session.etag = null;
+    return { status: 'idle' };
+  }
+  if (lpRes.status >= 500) {
+    return { status: 'error' };
+  }
+  if (lpRes.status !== 200) {
+    return { status: 'idle' };
+  }
+
+  let lp: LongPollPayload;
+  try {
+    lp = JSON.parse(lpRes.body) as LongPollPayload;
+  } catch {
+    return { status: 'idle' };
+  }
+
+  const pollStartOffset = session.offset;
+  if (typeof lp.size !== 'number' || !Number.isFinite(lp.size)) {
+    return { status: 'idle' };
+  }
+  if (shouldReloadArticleOnPollDelta(null, pollStartOffset, lp.size)) {
+    markNativeSessionPendingRefetch(board, cleanId, session, lpRes, lp);
+    touchNativePollingSession(sessionKey, session);
+    return { status: 'refetch' };
+  }
+  if (lp.size <= pollStartOffset || !lp.sig) {
+    if (lpRes.lastModified) {
+      session.lastModified = lpRes.lastModified;
+      session.etag = lpRes.etag;
+    }
+    return { status: 'idle' };
+  }
+
+  let payload: PollDeltaPayload | null;
+  let deltaServerError = false;
+  try {
+    const deltaRes = await fetchNativePollingDeltaPayload(
+      session.pollUrl,
+      lp.size,
+      lp.sig,
+      over18,
+      lp.cacheKey,
+      signal,
+    );
+    payload = deltaRes.payload;
+    deltaServerError = deltaRes.serverError;
+  } catch (err) {
+    if (isAbortError(err) || signal.aborted) return { status: 'idle' };
+    return isLikelyTimeoutError(err) ? { status: 'timeout' } : { status: 'error' };
+  }
+
+  if (
+    getNativePollingSession(sessionKey) !== session ||
+    lp.size <= session.offset ||
+    session.offset !== pollStartOffset
+  ) {
+    return { status: 'idle' };
+  }
+
+  if (!payload) {
+    return { status: deltaServerError ? 'error' : 'idle' };
+  }
+  if (payload.success === false) {
+    markNativeSessionPendingRefetch(board, cleanId, session, lpRes, lp);
+    touchNativePollingSession(sessionKey, session);
+    return { status: 'refetch' };
+  }
+
+  // Only advance nchan cursor headers AFTER the `/poll` delta fetch succeeds
+  if (lpRes.lastModified) {
+    session.lastModified = lpRes.lastModified;
+    session.etag = lpRes.etag;
+  }
+  if (payload.pollUrl && isSafePttRelativePath(payload.pollUrl)) {
+    session.pollUrl = payload.pollUrl;
+  }
+  session.offset = lp.size;
+  session.pendingRefetch = false;
+  touchNativePollingSession(sessionKey, session);
+
+  const contentHtml = typeof payload.contentHtml === 'string' ? payload.contentHtml : '';
+  if (!contentHtml.trim()) {
+    return { status: 'idle' };
+  }
+
+  const prevDetail = session.hydratedDetail;
+  const basePushCount = prevDetail?.pushes.length ?? 0;
+  const existingMediaUrls = new Set(prevDetail?.media.map((m) => m.url) ?? []);
+  const { pushes, media } = parsePushDeltaDom(
+    contentHtml,
+    session.authorId,
+    basePushCount,
+    existingMediaUrls,
+    prevDetail?.media.length ?? 0,
+  );
+  if (pushes.length === 0) {
+    return { status: 'idle' };
+  }
+
+  let addedPushes = pushes;
+  let addedMedia = media;
+  let totalPushes = basePushCount + pushes.length;
+
+  if (prevDetail) {
+    let updatedDetail: ArticleDetail;
+    let updatedInlineReplies = 0;
+    if (isNestCommentArticle(prevDetail, pushes)) {
+      const deduped = dedupeNestPushesByFloor(
+        prevDetail.pushes,
+        pushes,
+        media,
+        prevDetail.commentMode === 'nest',
+      );
+      if (deduped.pushes.length === 0) {
+        return { status: 'idle' };
+      }
+      updatedDetail = appendPushesToArticleDetail(prevDetail, deduped.pushes, deduped.media);
+      addedPushes = updatedDetail.pushes.slice(basePushCount);
+      addedMedia = updatedDetail.media.slice(prevDetail.media.length);
+      session.httpPushCount = updatedDetail.pushes.length;
+      session.hasAheadBbsTail = false;
+    } else if (session.hasAheadBbsTail && prevDetail.pushes.length > 0) {
+      const merged = mergeBbsTailPushes(prevDetail, pushes);
+      updatedDetail = merged.detail;
+      updatedInlineReplies = merged.updatedInlineReplies;
+      addedPushes = merged.addedCount > 0 ? updatedDetail.pushes.slice(basePushCount) : [];
+      addedMedia = updatedDetail.media.slice(prevDetail.media.length);
+      session.httpPushCount += pushes.length;
+      if (merged.addedCount > 0 || session.httpPushCount >= updatedDetail.pushes.length) {
+        session.hasAheadBbsTail = false;
+        session.httpPushCount = updatedDetail.pushes.length;
+      }
+    } else {
+      // Strict new byte-offset delta with no ahead BBS tail: preserve identical same-minute pushes!
+      updatedDetail = appendPushesToArticleDetail(prevDetail, pushes, media);
+      addedPushes = updatedDetail.pushes.slice(basePushCount);
+      addedMedia = updatedDetail.media.slice(prevDetail.media.length);
+      session.httpPushCount = updatedDetail.pushes.length;
+    }
+    session.hydratedDetail = updatedDetail;
+    cacheSet(getNativeArticleCacheKey(board, cleanId, over18), updatedDetail, 15_000);
+    totalPushes = updatedDetail.pushes.length;
+    if (addedPushes.length === 0) {
+      return updatedInlineReplies > 0 ? { status: 'refetch' } : { status: 'idle' };
+    }
+  }
+
+  return {
+    status: 'updated',
+    basePushCount,
+    pushes: addedPushes,
+    media: addedMedia,
+    totalPushes,
+  };
+}
+
 /**
  * Performs a single incremental push-poll cycle using PTT's `#article-polling` protocol
  * (`/v1/longpoll` + `/poll/...`).
@@ -702,6 +1078,7 @@ export async function pollArticlePushesOnce(params: {
   over18?: boolean;
   longPoll?: boolean;
   timeoutMs?: number;
+  sincePushCount?: number;
   signal?: AbortSignal;
 }): Promise<PollArticlePushesResult> {
   const {
@@ -710,6 +1087,7 @@ export async function pollArticlePushesOnce(params: {
     over18 = true,
     longPoll = false,
     timeoutMs = longPoll ? 22_000 : 2_500,
+    sincePushCount: rawSincePushCount,
     signal,
   } = params;
   throwIfAborted(signal);
@@ -722,180 +1100,119 @@ export async function pollArticlePushesOnce(params: {
   const cleanId = articleId.replace(/\.html$/i, '').trim();
   if (!isValidArticleId(cleanId)) return { status: 'idle' };
 
+  const sincePushCount =
+    rawSincePushCount !== undefined &&
+    Number.isInteger(rawSincePushCount) &&
+    rawSincePushCount >= 0
+      ? rawSincePushCount
+      : undefined;
+
   if (isNativeApp()) {
     const sessionKey = getNativePollingKey(board, cleanId);
     const session = getNativePollingSession(sessionKey);
     if (!session) {
       return { status: 'idle' };
     }
-    session.updatedAt = Date.now();
+    touchNativePollingSession(sessionKey, session);
 
-    const useCursor = longPoll && Boolean(session.lastModified);
-    let lpRes: { status: number; body: string; lastModified: string | null; etag: string | null };
-    try {
-      lpRes = await nativeFetchHtml(session.longPollUrl, over18, {
-        noCache: false,
-        cacheBust: false,
-        headers: buildLongPollHeaders(
-          useCursor ? { lastModified: session.lastModified, etag: session.etag } : undefined,
-        ),
+    if (session.pendingRefetch) {
+      return { status: 'refetch' };
+    }
+
+    if (sincePushCount !== undefined) {
+      if (session.hydratedDetail) {
+        const immediate = slicePolledDeltaFromDetail(session.hydratedDetail, sincePushCount);
+        if (immediate) {
+          return immediate;
+        }
+        if (
+          sincePushCount > session.hydratedDetail.pushes.length &&
+          (session.hydratedDetail.commentMode === 'nest' || session.replacedAfterRefetch)
+        ) {
+          return { status: 'refetch' };
+        }
+      } else if (sincePushCount > 0 || session.offset > session.htmlOffset) {
+        return { status: 'refetch' };
+      }
+    }
+
+    const flightKey = `${sessionKey}:${over18 ? 1 : 0}`;
+    const existing = inFlightNativePolls.get(flightKey);
+    let entry: CoalescedPollEntry<NativeArticlePollingSession, PollArticlePushesResult>;
+    if (existing && existing.session === session) {
+      entry = existing;
+    } else {
+      const controller = new AbortController();
+      const created: CoalescedPollEntry<NativeArticlePollingSession, PollArticlePushesResult> = {
+        session,
+        controller,
         timeoutMs,
-        signal,
-      });
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) throw err;
-      return isLikelyTimeoutError(err) ? { status: 'timeout' } : { status: 'error' };
-    }
-
-    if (nativePollingSessions.get(sessionKey) !== session) {
-      return { status: 'idle' };
-    }
-
-    if (lpRes.status === 400 && useCursor) {
-      session.lastModified = null;
-      session.etag = null;
-      return { status: 'idle' };
-    }
-    if (lpRes.status >= 500) {
-      return { status: 'error' };
-    }
-    if (lpRes.status !== 200) {
-      return { status: 'idle' };
-    }
-
-    if (lpRes.lastModified) {
-      session.lastModified = lpRes.lastModified;
-      session.etag = lpRes.etag;
-    }
-
-    let lp: LongPollPayload;
-    try {
-      lp = JSON.parse(lpRes.body) as LongPollPayload;
-    } catch {
-      return { status: 'idle' };
-    }
-
-    const pollStartOffset = session.offset;
-    if (typeof lp.size !== 'number') {
-      return { status: 'idle' };
-    }
-    if (shouldReloadArticleOnPollDelta(null, pollStartOffset, lp.size)) {
-      if (lp.sig && lp.cacheKey) {
-        const refollow = buildRefollowPollUrl(session.pollUrl, lp.size, lp.sig, lp.cacheKey);
-        if (refollow) {
-          session.pollUrl = refollow;
-          session.offset = lp.size;
-        }
-      }
-      return { status: 'refetch' };
-    }
-    if (lp.size <= pollStartOffset || !lp.sig) {
-      return { status: 'idle' };
-    }
-
-    let payload: PollDeltaPayload | null;
-    try {
-      payload = await fetchNativePollingDeltaPayload(
-        session.pollUrl,
-        lp.size,
-        lp.sig,
+        waiters: 0,
+        promise: Promise.resolve({ status: 'idle' }),
+      };
+      inFlightNativePolls.set(flightKey, created);
+      created.promise = runNativeUpstreamPoll({
+        board,
+        cleanId,
+        sessionKey,
+        session,
         over18,
-        lp.cacheKey,
-        signal,
-      );
-    } catch (err) {
-      if (isAbortError(err) || signal?.aborted) throw err;
-      return isLikelyTimeoutError(err) ? { status: 'timeout' } : { status: 'error' };
-    }
-
-    // Guard against concurrent pollArticlePushesOnce calls or article reload replacing the session
-    if (
-      nativePollingSessions.get(sessionKey) !== session ||
-      lp.size <= session.offset ||
-      session.offset !== pollStartOffset
-    ) {
-      return { status: 'idle' };
-    }
-
-    if (!payload) {
-      return { status: 'idle' };
-    }
-    if (payload.success === false) {
-      if (lp.cacheKey) {
-        const refollow = buildRefollowPollUrl(session.pollUrl, lp.size, lp.sig, lp.cacheKey);
-        if (refollow) {
-          session.pollUrl = refollow;
-          session.offset = lp.size;
+        longPoll,
+        timeoutMs,
+        signal: controller.signal,
+      }).finally(() => {
+        if (inFlightNativePolls.get(flightKey) === created) {
+          inFlightNativePolls.delete(flightKey);
         }
-      }
+      });
+      entry = created;
+    }
+
+    const upstream = await awaitCoalescedPoll(entry, timeoutMs, signal, { status: 'timeout' });
+
+    if (sincePushCount === undefined) {
+      return upstream;
+    }
+
+    const latest = getNativePollingSession(sessionKey);
+    if (latest?.pendingRefetch || upstream.status === 'refetch') {
       return { status: 'refetch' };
     }
-
-    if (payload.pollUrl && isSafePttRelativePath(payload.pollUrl)) {
-      session.pollUrl = payload.pollUrl;
-    }
-    session.offset = lp.size;
-    session.updatedAt = Date.now();
-
-    const contentHtml = typeof payload.contentHtml === 'string' ? payload.contentHtml : '';
-    if (!contentHtml.trim()) {
+    if (latest?.hydratedDetail) {
+      const delta = slicePolledDeltaFromDetail(latest.hydratedDetail, sincePushCount);
+      if (delta) {
+        return delta;
+      }
+      if (latest !== session && (latest.replacedAfterRefetch || sincePushCount > latest.hydratedDetail.pushes.length)) {
+        return { status: 'refetch' };
+      }
+      if (sincePushCount > latest.hydratedDetail.pushes.length && latest.hydratedDetail.commentMode === 'nest') {
+        return { status: 'refetch' };
+      }
+      if (upstream.status === 'error' || upstream.status === 'timeout') {
+        return upstream;
+      }
+      if (sincePushCount > latest.hydratedDetail.pushes.length && upstream.status === 'updated') {
+        return upstream;
+      }
       return { status: 'idle' };
     }
-
-    const prevDetail = session.hydratedDetail;
-    const basePushCount = prevDetail?.pushes.length ?? 0;
-    const existingMediaUrls = new Set(prevDetail?.media.map((m) => m.url) ?? []);
-    const { pushes, media } = parsePushDeltaDom(
-      contentHtml,
-      session.authorId,
-      basePushCount,
-      existingMediaUrls,
-      prevDetail?.media.length ?? 0,
-    );
-    if (pushes.length === 0) {
-      return { status: 'idle' };
+    if (upstream.status === 'error' || upstream.status === 'timeout') {
+      return upstream;
     }
-
-    let addedPushes = pushes;
-    let addedMedia = media;
-    let totalPushes = basePushCount + pushes.length;
-
-    if (prevDetail) {
-      let updatedDetail: ArticleDetail;
-      let updatedInlineReplies = 0;
-      if (prevDetail.pushes.length > 0) {
-        const merged = mergeBbsTailPushes(prevDetail, pushes);
-        updatedDetail = merged.detail;
-        updatedInlineReplies = merged.updatedInlineReplies;
-        addedPushes = merged.addedCount > 0 ? updatedDetail.pushes.slice(basePushCount) : [];
-        addedMedia = updatedDetail.media.slice(prevDetail.media.length);
-      } else {
-        updatedDetail = appendPushesToArticleDetail(prevDetail, pushes, media);
-        addedPushes = updatedDetail.pushes.slice(basePushCount);
-        addedMedia = updatedDetail.media.slice(prevDetail.media.length);
-      }
-      session.hydratedDetail = updatedDetail;
-      const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
-      cacheSet(`native:article:${path}:over18=${over18 ? 1 : 0}`, updatedDetail, 15_000);
-      totalPushes = updatedDetail.pushes.length;
-      if (addedPushes.length === 0) {
-        return updatedInlineReplies > 0 ? { status: 'refetch' } : { status: 'idle' };
-      }
+    if (upstream.status === 'updated' && (upstream.basePushCount ?? 0) > sincePushCount) {
+      return { status: 'refetch' };
     }
-
-    return {
-      status: 'updated',
-      basePushCount,
-      pushes: addedPushes,
-      media: addedMedia,
-      totalPushes,
-    };
+    return upstream;
   }
 
   const qs = new URLSearchParams();
   qs.set('over18', over18 ? '1' : '0');
   if (longPoll) qs.set('long', '1');
   qs.set('waitMs', String(Math.max(1_000, Math.min(timeoutMs, 28_000))));
+  if (sincePushCount !== undefined) {
+    qs.set('sincePushCount', String(sincePushCount));
+  }
   try {
     return await fetchJson<PollArticlePushesResult>(
       `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(cleanId)}/poll?${qs.toString()}`,
@@ -910,8 +1227,8 @@ export async function pollArticlePushesOnce(params: {
 
 /**
  * Bandwidth-saving preview fetch for Hot Articles thumbnails:
- * On native Android/iOS, caps the HTTP response stream to 48 KB (article body always
- * lives in the leading chunk, skipping hundreds of KB of trailing pushes).
+ * Caps the HTTP response stream to 48 KB on both native Android/iOS (`maxBytes`) and
+ * Web/PWA relay (`preview=1&maxBytes=49152`), skipping hundreds of KB of trailing pushes.
  */
 export async function fetchArticlePreviewDetail(params: {
   board: string;
@@ -927,18 +1244,33 @@ export async function fetchArticlePreviewDetail(params: {
     if (!isValidArticleId(cleanId)) throw new Error('無效的文章編號');
     return getDemoArticlePreviewDetail({ board, articleId: cleanId });
   }
-  if (isNativeApp()) {
-    if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
-    const cleanId = articleId.replace(/\.html$/i, '').trim();
-    if (!isValidArticleId(cleanId)) throw new Error('無效的文章編號');
+  if (!isValidBoardName(board)) throw new Error('無效的看板名稱');
+  const cleanId = articleId.replace(/\.html$/i, '').trim();
+  if (!isValidArticleId(cleanId)) throw new Error('無效的文章編號');
 
+  if (isNativeApp()) {
     const path = `/bbs/${encodeURIComponent(board)}/${encodeURIComponent(cleanId)}.html`;
-    const fullCached = cacheGet<ArticleDetail>(`native:article:${path}:over18=${over18 ? 1 : 0}`);
+    const fullCached = cacheGet<ArticleDetail>(getNativeArticleCacheKey(board, cleanId, over18));
     if (fullCached) return fullCached;
 
-    const { status, body } = await nativeFetchHtml(path, over18, { maxBytes: 49_152, signal });
+    const { status, body } = await nativeFetchHtml(path, over18, {
+      maxBytes: ARTICLE_PREVIEW_MAX_BYTES,
+      signal,
+    });
+    if (status === 404) {
+      evictNativeArticleEntry(board, cleanId, true);
+      throw new Error('HTTP 404');
+    }
     if (status >= 400) throw new Error(`HTTP ${status}`);
     return parseArticleDom(body, board, cleanId, over18);
   }
-  return fetchArticleDetail({ board, articleId, over18, signal });
+  const qs = new URLSearchParams();
+  qs.set('over18', over18 ? '1' : '0');
+  qs.set('preview', '1');
+  qs.set('maxBytes', String(ARTICLE_PREVIEW_MAX_BYTES));
+  return fetchJson<ArticleDetail>(
+    `/api/boards/${encodeURIComponent(board)}/articles/${encodeURIComponent(cleanId)}?${qs.toString()}`,
+    false,
+    signal,
+  );
 }

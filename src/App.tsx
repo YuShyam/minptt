@@ -38,11 +38,17 @@ import {
   getStaleHotArticles,
   getStaleHotBoards,
   invalidateArticleCache,
+  invalidateBoardCache,
   pollArticlePushesOnce,
   syncCachedArticleDetail,
   type PollArticlePushesResult,
 } from './api/pttApi';
-import { appendPushesToArticleDetail } from '../shared/polling';
+import {
+  appendPushesToArticleDetail,
+  dedupeNestPushesByFloor,
+  formatUtc8ArticleDate,
+  isNestCommentArticle,
+} from '../shared/polling';
 import {
   copyMissingInlineReplies,
   findMatchingRealPushIndex,
@@ -501,9 +507,7 @@ export function shouldDeferHotFeedUpdate(
 }
 
 export function formatOptimisticArticleDate(now = new Date()): string {
-  const month = now.getMonth() + 1;
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${month}/${day}`;
+  return formatUtc8ArticleDate(now);
 }
 
 export function createOptimisticArticle(
@@ -945,38 +949,79 @@ export function preserveSyncedPushesOnRefresh(
   return { detail: fetched, preserved: false };
 }
 
+export interface ResolvePolledPushDeltaResult {
+  detail: ArticleDetail;
+  needsRefetch: boolean;
+}
+
 /**
- * Merges a polled Live push delta onto `cur`. When `cur.pushes.length > baseCount`
- * (e.g. BBS tail sync ran ahead of nchan's `basePushCount`), falls back to
- * `mergeBbsTailPushes` so brand-new Live pushes are appended with zero duplicates
- * instead of being silently dropped.
+ * Resolves a polled Live push delta onto `cur` without ever appending across a missing gap:
+ * - When `cur.pushes.length < baseCount`, returns `needsRefetch: true` and leaves `cur` untouched.
+ * - For `CONFIG_NEST` articles, deduplicates incoming comments strictly by authoritative `floor`.
+ * - When `cur.pushes.length > baseCount` (e.g. BBS tail sync ran ahead of nchan), merges via
+ *   `mergeBbsTailPushes` so brand-new Live pushes are appended with zero duplicates.
+ * - When `cur.pushes.length === baseCount`, strictly appends via `appendPushesToArticleDetail`
+ *   so identical same-minute pushes are never dropped.
  */
-export function mergePolledPushDelta(
+export function resolvePolledPushDelta(
   cur: ArticleDetail,
   result: PollArticlePushesResult,
-): ArticleDetail {
+): ResolvePolledPushDeltaResult {
   if (result.status !== 'updated' || !result.pushes || result.pushes.length === 0) {
-    return cur;
+    return { detail: cur, needsRefetch: false };
   }
   const baseCount = result.basePushCount ?? 0;
   const incomingPushes = result.pushes;
   const incomingMedia = result.media ?? [];
 
-  if (cur.pushes.length > baseCount) {
-    const merged = mergeBbsTailPushes(cur, incomingPushes);
-    return merged.addedCount > 0 || merged.updatedInlineReplies > 0 ? merged.detail : cur;
+  if (cur.pushes.length < baseCount) {
+    return { detail: cur, needsRefetch: true };
   }
 
-  const totalExpected = baseCount + incomingPushes.length;
-  if (cur.pushes.length >= totalExpected) {
-    return cur;
+  if (isNestCommentArticle(cur, incomingPushes)) {
+    const deduped = dedupeNestPushesByFloor(
+      cur.pushes,
+      incomingPushes,
+      incomingMedia,
+      cur.commentMode === 'nest',
+    );
+    if (deduped.pushes.length === 0) {
+      return { detail: cur, needsRefetch: false };
+    }
+    return {
+      detail: appendPushesToArticleDetail(cur, deduped.pushes, deduped.media),
+      needsRefetch: false,
+    };
   }
-  const overlap = Math.max(0, cur.pushes.length - baseCount);
-  const deltaSlice = overlap > 0 ? incomingPushes.slice(overlap) : incomingPushes;
-  if (deltaSlice.length === 0) {
-    return cur;
+
+  if (cur.pushes.length > baseCount) {
+    const merged = mergeBbsTailPushes(cur, incomingPushes);
+    return {
+      detail: merged.addedCount > 0 || merged.updatedInlineReplies > 0 ? merged.detail : cur,
+      needsRefetch: false,
+    };
   }
-  return appendPushesToArticleDetail(cur, deltaSlice, incomingMedia);
+
+  return {
+    detail: appendPushesToArticleDetail(cur, incomingPushes, incomingMedia),
+    needsRefetch: false,
+  };
+}
+
+/**
+ * Merges a polled Live push delta onto `cur`. When `cur.pushes.length < baseCount`,
+ * refuses to append across the gap (returning `cur` unchanged) and invokes `opts?.onGap`.
+ */
+export function mergePolledPushDelta(
+  cur: ArticleDetail,
+  result: PollArticlePushesResult,
+  opts?: { onGap?: () => void },
+): ArticleDetail {
+  const resolved = resolvePolledPushDelta(cur, result);
+  if (resolved.needsRefetch) {
+    opts?.onGap?.();
+  }
+  return resolved.detail;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -1347,6 +1392,8 @@ function MinPttAppShell() {
         opts?: {
           refresh?: boolean;
           silent?: boolean;
+          allowShrink?: boolean;
+          fromRefetch?: boolean;
           over18Override?: boolean;
           signal?: AbortSignal;
           publishRetryAttempt?: number;
@@ -1648,6 +1695,7 @@ function MinPttAppShell() {
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
   const articleReqSeqRef = useRef(0);
+  const activeNonSilentArticleSeqRef = useRef<number | null>(null);
   const articleAbortRef = useRef<AbortController | null>(null);
   const articleBgPollAbortRef = useRef<AbortController | null>(null);
   const pendingOver18BoardRefreshRef = useRef(false);
@@ -1749,6 +1797,7 @@ function MinPttAppShell() {
     articleBgPollAbortRef.current?.abort();
     articleBgPollAbortRef.current = null;
     articleReqSeqRef.current++;
+    activeNonSilentArticleSeqRef.current = null;
     setLiveModeActive(false);
     setSelectedArticle(null);
     setArticleDetail(null);
@@ -2183,9 +2232,33 @@ function MinPttAppShell() {
     [],
   );
 
+  const commitRemainingRecentlyPushed = useCallback(
+    (
+      board: string,
+      articleId: string,
+      record: RecentlyPushedRecord | undefined,
+      remainingEntries: OptimisticPushEntry[],
+    ) => {
+      if (!record) return;
+      const key = `${board.toLowerCase()}:${articleId}`;
+      const current = recentlyPushedRef.current.get(key);
+      if (!current || current !== record) return;
+      if (remainingEntries.length === 0) {
+        recentlyPushedRef.current.delete(key);
+      } else if (remainingEntries.length !== record.entries.length) {
+        recentlyPushedRef.current.set(key, {
+          entries: remainingEntries,
+          updatedAt: record.updatedAt,
+        });
+      }
+    },
+    [],
+  );
+
   const handleArticlePushCommitted = useCallback(
     (board: string, articleId: string, entries: OptimisticPushEntry[]) => {
       if (entries.length === 0) return;
+      invalidateArticleCache?.(board, articleId);
       const boardLower = board.toLowerCase();
       const key = `${boardLower}:${articleId}`;
       const now = Date.now();
@@ -2194,10 +2267,9 @@ function MinPttAppShell() {
       const curMatches = Boolean(
         curSnap && curSnap.board.toLowerCase() === boardLower && curSnap.id === articleId,
       );
-      const maxBaseCount =
-        curMatches && curSnap
-          ? stripOptimisticTailPushes(curSnap, existing, now).pushes.length
-          : null;
+      const cleanSnap =
+        curMatches && curSnap ? stripOptimisticTailPushes(curSnap, existing, now) : null;
+      const maxBaseCount = cleanSnap ? cleanSnap.pushes.length : null;
       const normalizedEntries =
         maxBaseCount !== null
           ? entries.map((e) => ({ ...e, baseCount: Math.min(e.baseCount, maxBaseCount) }))
@@ -2208,38 +2280,83 @@ function MinPttAppShell() {
       };
       recentlyPushedRef.current.set(key, nextRecord);
 
+      const reconciledSnap = cleanSnap
+        ? applyRecentlyPushedArticle(cleanSnap, nextRecord, now)
+        : null;
+      if (reconciledSnap) {
+        commitRemainingRecentlyPushed(board, articleId, nextRecord, reconciledSnap.remainingEntries);
+      }
+
       setArticleDetail((cur) => {
         if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
           return cur;
+        }
+        if (cur === curSnap && reconciledSnap) {
+          return reconciledSnap.applied ? reconciledSnap.detail : cur;
         }
         const cleanCur = stripOptimisticTailPushes(cur, existing, now);
         const reconciled = applyRecentlyPushedArticle(cleanCur, nextRecord, now);
         return reconciled.applied ? reconciled.detail : cur;
       });
     },
-    [getFreshRecentlyPushed],
+    [commitRemainingRecentlyPushed, getFreshRecentlyPushed],
   );
 
   const applyPolledPushDelta = useCallback(
-    (board: string, articleId: string, result: PollArticlePushesResult) => {
+    (
+      board: string,
+      articleId: string,
+      result: PollArticlePushesResult,
+      fallbackBaseDetail?: ArticleDetail,
+    ): { needsRefetch: boolean } => {
       if (result.status !== 'updated' || !result.pushes || result.pushes.length === 0) {
-        return;
+        return { needsRefetch: false };
       }
       const boardLower = board.toLowerCase();
+      const curSnap =
+        articleDetailRef.current &&
+        articleDetailRef.current.board.toLowerCase() === boardLower &&
+        articleDetailRef.current.id === articleId
+          ? articleDetailRef.current
+          : fallbackBaseDetail &&
+              fallbackBaseDetail.board.toLowerCase() === boardLower &&
+              fallbackBaseDetail.id === articleId
+            ? fallbackBaseDetail
+            : null;
+      if (!curSnap) {
+        return { needsRefetch: false };
+      }
+      const freshPushed = getFreshRecentlyPushed(board, articleId);
+      const baseSnap = stripOptimisticTailPushes(curSnap, freshPushed);
+      const resolvedSnap = resolvePolledPushDelta(baseSnap, result);
+      if (resolvedSnap.needsRefetch) {
+        return { needsRefetch: true };
+      }
+      if (resolvedSnap.detail !== baseSnap) {
+        syncCachedArticleDetail?.(resolvedSnap.detail, settings.over18Confirmed, {
+          fromBbsTail: false,
+        });
+      }
+      const reconciledSnap = applyRecentlyPushedArticle(resolvedSnap.detail, freshPushed);
+      commitRemainingRecentlyPushed(board, articleId, freshPushed, reconciledSnap.remainingEntries);
+
       setArticleDetail((cur) => {
         if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
           return cur;
         }
-        const freshPushed = getFreshRecentlyPushed(board, articleId);
-        const baseCur = stripOptimisticTailPushes(cur, freshPushed);
-        const mergedReal = mergePolledPushDelta(baseCur, result);
-        if (mergedReal !== baseCur) {
-          syncCachedArticleDetail(mergedReal, settings.over18Confirmed);
+        if (cur === curSnap) {
+          return reconciledSnap.detail;
         }
-        return applyRecentlyPushedArticle(mergedReal, freshPushed).detail;
+        const baseCur = stripOptimisticTailPushes(cur, freshPushed);
+        const resolved = resolvePolledPushDelta(baseCur, result);
+        if (resolved.needsRefetch) {
+          return cur;
+        }
+        return applyRecentlyPushedArticle(resolved.detail, freshPushed).detail;
       });
+      return { needsRefetch: false };
     },
-    [getFreshRecentlyPushed, settings.over18Confirmed],
+    [commitRemainingRecentlyPushed, getFreshRecentlyPushed, settings.over18Confirmed],
   );
 
   const handleBbsTailSync = useCallback(
@@ -2257,6 +2374,9 @@ function MinPttAppShell() {
         articleDetailRef.current.id === articleId
           ? articleDetailRef.current
           : null;
+      if (currentDetail?.commentMode === 'nest') {
+        return { addedCount: 0, updatedInlineReplies: 0 };
+      }
       const aid = currentDetail?.aid?.trim() || articleIdToAid(articleId);
       if (!aid) {
         throw new Error('無法取得文章代碼');
@@ -2269,51 +2389,66 @@ function MinPttAppShell() {
       );
 
       const latest = articleDetailRef.current;
-      if (!latest || latest.board.toLowerCase() !== boardLower || latest.id !== articleId) {
+      if (
+        !latest ||
+        latest.board.toLowerCase() !== boardLower ||
+        latest.id !== articleId ||
+        latest.commentMode === 'nest'
+      ) {
         return { addedCount: 0, updatedInlineReplies: 0 };
       }
 
       const freshPushed = getFreshRecentlyPushed(board, articleId);
       const cleanLatest = stripOptimisticTailPushes(latest, freshPushed);
       const preview = mergeBbsTailPushes(cleanLatest, pushes);
+      const reconciledPreview = applyRecentlyPushedArticle(preview.detail, freshPushed);
       if (preview.addedCount > 0 || preview.updatedInlineReplies > 0) {
-        syncCachedArticleDetail(preview.detail, settings.over18Confirmed);
+        syncCachedArticleDetail?.(preview.detail, settings.over18Confirmed, {
+          fromBbsTail: true,
+        });
+        commitRemainingRecentlyPushed(
+          board,
+          articleId,
+          freshPushed,
+          reconciledPreview.remainingEntries,
+        );
         setArticleDetail((cur) => {
           if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
             return cur;
           }
           if (cur === latest) {
-            return applyRecentlyPushedArticle(preview.detail, freshPushed).detail;
+            return reconciledPreview.detail;
           }
-          const curPushed = getFreshRecentlyPushed(board, articleId);
-          const cleanCur = stripOptimisticTailPushes(cur, curPushed);
+          const cleanCur = stripOptimisticTailPushes(cur, freshPushed);
           const merged = mergeBbsTailPushes(cleanCur, pushes);
           if (merged.addedCount === 0 && merged.updatedInlineReplies === 0) {
             return cur;
           }
-          syncCachedArticleDetail(merged.detail, settings.over18Confirmed);
-          return applyRecentlyPushedArticle(merged.detail, curPushed).detail;
+          return applyRecentlyPushedArticle(merged.detail, freshPushed).detail;
         });
       }
 
-      const netAdded = Math.max(
-        0,
-        applyRecentlyPushedArticle(preview.detail, freshPushed).detail.pushes.length -
-          latest.pushes.length,
-      );
+      const netAdded = Math.max(0, reconciledPreview.detail.pushes.length - latest.pushes.length);
       return {
         addedCount: netAdded,
         updatedInlineReplies: preview.updatedInlineReplies,
       };
     },
-    [getFreshRecentlyPushed, settings.over18Confirmed],
+    [commitRemainingRecentlyPushed, getFreshRecentlyPushed, settings.over18Confirmed],
   );
 
+  const isSelectedArticleNest = Boolean(
+    selectedArticle &&
+      articleDetail &&
+      articleDetail.board.toLowerCase() === selectedArticle.board.toLowerCase() &&
+      articleDetail.id === selectedArticle.id &&
+      articleDetail.commentMode === 'nest',
+  );
   const handleCurrentArticleBbsTailSync = useMemo(() => {
-    if (demoMode || !selectedArticle) return undefined;
+    if (demoMode || !selectedArticle || isSelectedArticleNest) return undefined;
     const { board, id } = selectedArticle;
     return () => handleBbsTailSync(board, id);
-  }, [demoMode, selectedArticle, handleBbsTailSync]);
+  }, [demoMode, selectedArticle, isSelectedArticleNest, handleBbsTailSync]);
 
   const loadArticle = useCallback(
     async (
@@ -2322,12 +2457,15 @@ function MinPttAppShell() {
       opts: {
         refresh?: boolean;
         silent?: boolean;
+        allowShrink?: boolean;
+        fromRefetch?: boolean;
         over18Override?: boolean;
         signal?: AbortSignal;
         publishRetryAttempt?: number;
       } = {},
     ) => {
       const seq = ++articleReqSeqRef.current;
+      const isSilent = Boolean(opts.silent);
       clearPublishArticleRetryTimer();
       articleAbortRef.current?.abort();
       articleBgPollAbortRef.current?.abort();
@@ -2338,6 +2476,13 @@ function MinPttAppShell() {
       if (opts.signal) {
         if (opts.signal.aborted) {
           controller.abort();
+          if (
+            activeNonSilentArticleSeqRef.current !== null &&
+            activeNonSilentArticleSeqRef.current < seq
+          ) {
+            activeNonSilentArticleSeqRef.current = null;
+            setLoadingArticle(false);
+          }
           return;
         }
         opts.signal.addEventListener('abort', onExternalAbort, { once: true });
@@ -2351,7 +2496,8 @@ function MinPttAppShell() {
             : null,
         );
       }
-      if (!opts.silent) {
+      if (!isSilent) {
+        activeNonSilentArticleSeqRef.current = seq;
         setLoadingArticle(true);
       }
       setArticleError(null);
@@ -2393,19 +2539,29 @@ function MinPttAppShell() {
         const cleanSnapshot = snapshotPrev
           ? stripOptimisticTailPushes(snapshotPrev, freshPushed)
           : null;
-        const preservedSnapshot = preserveSyncedPushesOnRefresh(cleanSnapshot, merged);
+        const preservedSnapshot = opts.allowShrink
+          ? { detail: merged, preserved: false }
+          : preserveSyncedPushesOnRefresh(cleanSnapshot, merged);
         if (preservedSnapshot.preserved) {
-          syncCachedArticleDetail(preservedSnapshot.detail, effectiveOver18);
+          syncCachedArticleDetail?.(preservedSnapshot.detail, effectiveOver18, {
+            fromBbsTail: true,
+          });
         }
+        const reconciledSnapshot = applyRecentlyPushedArticle(preservedSnapshot.detail, freshPushed);
+        commitRemainingRecentlyPushed(
+          merged.board,
+          merged.id,
+          freshPushed,
+          reconciledSnapshot.remainingEntries,
+        );
         setArticleDetail((prev) => {
           if (prev === snapshotPrev) {
-            return applyRecentlyPushedArticle(preservedSnapshot.detail, freshPushed).detail;
+            return reconciledSnapshot.detail;
           }
           const cleanPrev = prev ? stripOptimisticTailPushes(prev, freshPushed) : prev;
-          const preserved = preserveSyncedPushesOnRefresh(cleanPrev, merged);
-          if (preserved.preserved) {
-            syncCachedArticleDetail(preserved.detail, effectiveOver18);
-          }
+          const preserved = opts.allowShrink
+            ? { detail: merged, preserved: false }
+            : preserveSyncedPushesOnRefresh(cleanPrev, merged);
           return applyRecentlyPushedArticle(preserved.detail, freshPushed).detail;
         });
         recordArticleVisit({
@@ -2426,18 +2582,44 @@ function MinPttAppShell() {
           const bgCtrl = new AbortController();
           articleBgPollAbortRef.current = bgCtrl;
           const artKey = `${merged.board.toLowerCase()}:${merged.id}`;
-          void pollArticlePushesOnce({
+          void pollArticlePushesOnce?.({
             board: merged.board,
             articleId: merged.id,
             over18: effectiveOver18,
             longPoll: false,
             timeoutMs: 2_500,
+            sincePushCount: preservedSnapshot.detail.pushes.length,
             signal: bgCtrl.signal,
           })
-            .then((pollRes) => {
-              if (seq !== articleReqSeqRef.current || bgCtrl.signal.aborted) return;
+            ?.then((pollRes) => {
+              if (!pollRes || seq !== articleReqSeqRef.current || bgCtrl.signal.aborted) return;
+              if (pollRes.status === 'refetch') {
+                if (!opts.fromRefetch) {
+                  void loadArticleRef.current?.(merged.board, merged.id, {
+                    refresh: true,
+                    silent: true,
+                    allowShrink: true,
+                    fromRefetch: true,
+                    over18Override: opts.over18Override,
+                  });
+                }
+                return;
+              }
               if (pollRes.status === 'updated') {
-                applyPolledPushDelta(merged.board, merged.id, pollRes);
+                const { needsRefetch } = applyPolledPushDelta(
+                  merged.board,
+                  merged.id,
+                  pollRes,
+                  reconciledSnapshot.detail,
+                );
+                if (needsRefetch && !opts.fromRefetch) {
+                  void loadArticleRef.current?.(merged.board, merged.id, {
+                    refresh: true,
+                    silent: true,
+                    fromRefetch: true,
+                    over18Override: opts.over18Override,
+                  });
+                }
                 return;
               }
               const bbsSnap = pttBbsSession.getSnapshot();
@@ -2548,10 +2730,17 @@ function MinPttAppShell() {
               getFreshRecentlyEdited(board, articleId),
             );
             const freshPushed = getFreshRecentlyPushed(board, articleId);
+            const reconciledSeeded = applyRecentlyPushedArticle(seeded, freshPushed);
+            commitRemainingRecentlyPushed(
+              board,
+              articleId,
+              freshPushed,
+              reconciledSeeded.remainingEntries,
+            );
             setArticleDetail((prev) =>
               prev && prev.board.toLowerCase() === boardLower && prev.id === articleId
                 ? prev
-                : applyRecentlyPushedArticle(seeded, freshPushed).detail,
+                : reconciledSeeded.detail,
             );
             setArticleError(null);
             const retryDelays = [1_000, 2_500, 5_000];
@@ -2598,13 +2787,22 @@ function MinPttAppShell() {
           setArticleError('文章剛發表，正在等待 PTT 網頁版同步，請稍後重試');
           return;
         }
+        if (isNotFound) {
+          invalidateArticleCache?.(board, articleId, { evictHotFeed: true });
+        }
         setArticleError(msg);
       } finally {
         opts.signal?.removeEventListener('abort', onExternalAbort);
         if (articleAbortRef.current === controller) {
           articleAbortRef.current = null;
         }
-        if (seq === articleReqSeqRef.current && !opts.silent) {
+        if (
+          (!isSilent && activeNonSilentArticleSeqRef.current === seq) ||
+          (seq === articleReqSeqRef.current &&
+            activeNonSilentArticleSeqRef.current !== null &&
+            activeNonSilentArticleSeqRef.current <= seq)
+        ) {
+          activeNonSilentArticleSeqRef.current = null;
           setLoadingArticle(false);
         }
       }
@@ -2615,6 +2813,7 @@ function MinPttAppShell() {
       mergeArticleMetadata,
       getFreshRecentlyEdited,
       getFreshRecentlyPushed,
+      commitRemainingRecentlyPushed,
       rememberArticleMeta,
       recordArticleVisit,
       applyPolledPushDelta,
@@ -2796,7 +2995,7 @@ function MinPttAppShell() {
       deleteFromArticleMap(recentlyEditedRef.current, boardLower, articleId);
       deleteFromArticleMap(recentlyPublishedDetailsRef.current, boardLower, articleId);
       deleteFromArticleMap(recentlyPushedRef.current, boardLower, articleId);
-      invalidateArticleCache?.(board, articleId);
+      invalidateArticleCache?.(board, articleId, { evictHotFeed: true });
       optimisticArticlesRef.current = markOptimisticArticleDeleted(
         optimisticArticlesRef.current,
         articlesRef.current,
@@ -2863,6 +3062,7 @@ function MinPttAppShell() {
 
   const handleArticlePublished = useCallback(
     (info: PublishedArticleInfo) => {
+      invalidateBoardCache?.(info.board);
       const optimisticSummary = createOptimisticArticle(info);
       if (isValidArticleId(optimisticSummary.id)) {
         rememberArticleMeta(optimisticSummary.board, optimisticSummary.id, {
@@ -2963,6 +3163,7 @@ function MinPttAppShell() {
 
   const handleArticleEdited = useCallback(
     (info: EditedArticleInfo) => {
+      invalidateArticleCache?.(info.board, info.articleId);
       const boardLower = info.board.toLowerCase();
       const { category, cleanTitle, isReply } = extractTitleParts(info.title);
 
@@ -3558,34 +3759,53 @@ function MinPttAppShell() {
         const ctrl = new AbortController();
         activeCtrl = ctrl;
         try {
-          const res = await pollArticlePushesOnce({
+          const curDetail = articleDetailRef.current;
+          const sincePushCount =
+            curDetail &&
+            curDetail.board.toLowerCase() === targetBoard.toLowerCase() &&
+            curDetail.id === targetId
+              ? stripOptimisticTailPushes(curDetail).pushes.length
+              : undefined;
+          const res = await pollArticlePushesOnce?.({
             board: targetBoard,
             articleId: targetId,
             over18: settings.over18Confirmed,
             longPoll: true,
             timeoutMs: 22_000,
+            sincePushCount,
             signal: ctrl.signal,
           });
           if (isStale() || ctrl.signal.aborted) return;
 
-          if (res.status === 'updated') {
+          if (res?.status === 'updated') {
             consecutiveErrors = 0;
             consecutiveTimeouts = 0;
             consecutiveIdles = 0;
-            applyPolledPushDelta(targetBoard, targetId, res);
+            const { needsRefetch } = applyPolledPushDelta(targetBoard, targetId, res);
+            if (needsRefetch) {
+              await loadArticle(targetBoard, targetId, {
+                refresh: true,
+                silent: true,
+                fromRefetch: true,
+                signal: ctrl.signal,
+              });
+              if (isStale() || ctrl.signal.aborted) return;
+            }
             await sleep(1_000);
-          } else if (res.status === 'refetch') {
+          } else if (res?.status === 'refetch') {
             consecutiveErrors = 0;
             consecutiveTimeouts = 0;
             consecutiveIdles = 0;
             await loadArticle(targetBoard, targetId, {
               refresh: true,
               silent: true,
+              allowShrink: true,
+              fromRefetch: true,
               signal: ctrl.signal,
             });
             if (isStale() || ctrl.signal.aborted) return;
             await sleep(1_000);
-          } else if (res.status === 'timeout') {
+          } else if (res?.status === 'timeout') {
             consecutiveErrors = 0;
             consecutiveIdles = 0;
             consecutiveTimeouts++;
@@ -3599,7 +3819,7 @@ function MinPttAppShell() {
               if (isStale() || ctrl.signal.aborted) return;
             }
             await sleep(300);
-          } else if (res.status === 'error') {
+          } else if (res?.status === 'error') {
             consecutiveErrors++;
             const backoffMs = Math.min(15_000, 2_500 * 2 ** Math.min(consecutiveErrors - 1, 3));
             await sleep(backoffMs);

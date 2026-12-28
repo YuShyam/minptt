@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   getArticleDetail,
+  getArticlePreviewDetail,
   getBoardArticles,
   getHotArticles,
   getHotBoards,
@@ -126,6 +127,20 @@ export function createApp(options?: { corsOrigin?: string }): Hono {
       const board = c.req.param('board');
       const articleId = c.req.param('articleId');
       const over18 = c.req.query('over18') !== '0';
+      const isPreview = c.req.query('preview') === '1';
+      if (isPreview) {
+        const rawMaxBytes = c.req.query('maxBytes');
+        const parsedMaxBytes = rawMaxBytes !== undefined ? parseInt(rawMaxBytes, 10) : NaN;
+        const maxBytes = Number.isFinite(parsedMaxBytes) ? parsedMaxBytes : undefined;
+        const preview = await getArticlePreviewDetail({
+          board,
+          articleId,
+          over18,
+          maxBytes,
+          signal: c.req.raw.signal,
+        });
+        return c.json(preview);
+      }
       const refresh = c.req.query('refresh') === '1';
       const rawExpected = c.req.query('expectedPushScore');
       const parsedExpected = rawExpected !== undefined ? parseInt(rawExpected, 10) : NaN;
@@ -155,6 +170,10 @@ export function createApp(options?: { corsOrigin?: string }): Hono {
       const rawWait = c.req.query('waitMs');
       const parsedWait = rawWait !== undefined ? parseInt(rawWait, 10) : NaN;
       const timeoutMs = Number.isFinite(parsedWait) ? parsedWait : undefined;
+      const rawSince = c.req.query('sincePushCount');
+      const parsedSince = rawSince !== undefined ? parseInt(rawSince, 10) : NaN;
+      const sincePushCount =
+        Number.isInteger(parsedSince) && parsedSince >= 0 ? parsedSince : undefined;
 
       const result = await pollArticlePushes({
         board,
@@ -162,13 +181,15 @@ export function createApp(options?: { corsOrigin?: string }): Hono {
         over18,
         longPoll,
         timeoutMs,
+        sincePushCount,
         signal: c.req.raw.signal,
       });
       c.header('Cache-Control', 'no-store');
       return c.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : '無法輪詢最新推文';
-      const status = message.includes('無效') ? 400 : 502;
+      const status = message.includes('無效') ? 400 : message.includes('不存在') ? 404 : 502;
+      c.header('Cache-Control', 'no-store');
       return c.json({ error: message }, status);
     }
   });

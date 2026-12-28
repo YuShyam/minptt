@@ -38,17 +38,86 @@ const hotFeedCache = new LruTtlCache<string, HotArticlesResponse>({
   maxEntries: 40,
   defaultTtlMs: HOT_ARTICLES_TTL_MS,
 });
+const hotFeedCacheKeys = new Set<string>();
 
 function cacheGet(key: string): HotArticlesResponse | null {
-  return hotFeedCache.get(key) ?? null;
+  const value = hotFeedCache.get(key);
+  if (value === undefined) {
+    hotFeedCacheKeys.delete(key);
+    return null;
+  }
+  return value;
 }
 
 function cacheSet(key: string, value: HotArticlesResponse, ttlMs = HOT_ARTICLES_TTL_MS): void {
   hotFeedCache.set(key, value, ttlMs);
+  hotFeedCacheKeys.add(key);
+  if (hotFeedCacheKeys.size > hotFeedCache.size + 16) {
+    for (const tracked of hotFeedCacheKeys) {
+      if (!hotFeedCache.has(tracked)) {
+        hotFeedCacheKeys.delete(tracked);
+      }
+    }
+  }
 }
 
 export function clearHotFeedCacheForTests(): void {
   hotFeedCache.clear();
+  hotFeedCacheKeys.clear();
+}
+
+/**
+ * Evicts a deleted or 404 article from both the in-memory `hotFeedCache` and
+ * persisted `localStorage` SWR entries (preserving original `savedAt` timestamps).
+ */
+export function invalidateHotFeedArticle(board: string, articleId: string): void {
+  const boardLower = board.trim().toLowerCase();
+  const cleanIdLower = articleId.replace(/\.html$/i, '').trim().toLowerCase();
+  if (!boardLower || !cleanIdLower) return;
+
+  const isTarget = (item: Pick<ArticleSummary, 'board' | 'id'>): boolean =>
+    item.board.trim().toLowerCase() === boardLower &&
+    item.id.replace(/\.html$/i, '').trim().toLowerCase() === cleanIdLower;
+
+  for (const key of Array.from(hotFeedCacheKeys)) {
+    const entry = cacheGet(key);
+    if (!entry || !entry.articles.some(isTarget)) continue;
+    hotFeedCache.set(key, {
+      ...entry,
+      articles: entry.articles.filter((item) => !isTarget(item)),
+    });
+  }
+
+  if (typeof window === 'undefined') return;
+  const swrKeys = [
+    getUnifiedSwrKey(true),
+    getUnifiedSwrKey(false),
+    `${SWR_HOT_ARTICLES_LEGACY_PREFIX}all:over18=1`,
+    `${SWR_HOT_ARTICLES_LEGACY_PREFIX}all:over18=0`,
+    `${SWR_HOT_ARTICLES_LEGACY_PREFIX}favorites:over18=1`,
+    `${SWR_HOT_ARTICLES_LEGACY_PREFIX}favorites:over18=0`,
+  ];
+  for (const swrKey of swrKeys) {
+    try {
+      const raw = window.localStorage.getItem(swrKey);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as { savedAt?: number; data?: HotArticlesResponse };
+      if (!parsed?.data?.articles || !Array.isArray(parsed.data.articles)) continue;
+      if (!parsed.data.articles.some(isTarget)) continue;
+      window.localStorage.setItem(
+        swrKey,
+        JSON.stringify({
+          savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+          data: {
+            ...parsed.data,
+            articles: parsed.data.articles.filter((item) => !isTarget(item)),
+          },
+        }),
+      );
+    } catch {
+      // Ignore storage read/quota errors
+    }
+  }
 }
 
 function swrRead(key: string): HotArticlesResponse | null {

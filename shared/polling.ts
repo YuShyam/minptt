@@ -1,5 +1,37 @@
 import type { ArticleDetail, MediaItem, PushItem } from './types.js';
 
+/** Leading-chunk byte cap (48 KB) shared by native & web Hot Articles thumbnail previews. */
+export const ARTICLE_PREVIEW_MAX_BYTES = 49_152;
+
+const TAIPEI_OFFSET_MS = 8 * 60 * 60_000;
+
+function toUtc8Parts(now: Date): { month: number; day: number; hour: number; minute: number } {
+  const shifted = new Date(now.getTime() + TAIPEI_OFFSET_MS);
+  return {
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
+/**
+ * Formats a timestamp in PTT's canonical UTC+8 (Asia/Taipei, no DST) timezone as `MM/DD HH:MM`.
+ */
+export function formatUtc8PushTime(now = new Date()): string {
+  const { month, day, hour, minute } = toUtc8Parts(now);
+  return `${String(month).padStart(2, '0')}/${String(day).padStart(2, '0')} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+/**
+ * Formats a date in PTT's canonical UTC+8 (Asia/Taipei, no DST) timezone as `M/DD`
+ * (matching PTT board list `.date` formatting, e.g. `4/05`, `12/28`).
+ */
+export function formatUtc8ArticleDate(now = new Date()): string {
+  const { month, day } = toUtc8Parts(now);
+  return `${month}/${String(day).padStart(2, '0')}`;
+}
+
 export interface ArticlePollingMeta {
   pollUrl: string;
   longPollUrl: string;
@@ -180,18 +212,223 @@ export function splicePollingContentHtml(
 
 /**
  * Checks whether a parsed article snapshot appears older than the board list's push count (`nrec`).
+ * For `CONFIG_NEST` articles, `nrec` tracks the decoupled `rating.score` (`%` voting) rather than
+ * legacy `stats.score` or total comment count.
  */
 export function isArticleLikelyStale(
-  detail: Pick<ArticleDetail, 'pushes' | 'stats'>,
+  detail: Pick<ArticleDetail, 'pushes' | 'stats' | 'commentMode' | 'rating'>,
   expectedPushScore?: number,
 ): boolean {
   if (expectedPushScore === undefined || !Number.isFinite(expectedPushScore) || expectedPushScore === 0) {
     return false;
   }
+  if (detail.commentMode === 'nest') {
+    const ratingScore = detail.rating?.score ?? 0;
+    return expectedPushScore > 0
+      ? ratingScore < expectedPushScore
+      : ratingScore > expectedPushScore;
+  }
   if (expectedPushScore > 0) {
     return detail.stats.score < expectedPushScore || detail.pushes.length < expectedPushScore;
   }
   return detail.stats.score > expectedPushScore;
+}
+
+export function isNestCommentArticle(
+  detail: Pick<ArticleDetail, 'commentMode'>,
+  pushes?: readonly Pick<PushItem, 'mode'>[],
+): boolean {
+  return detail.commentMode === 'nest' || Boolean(pushes?.some((p) => p.mode === 'nest'));
+}
+
+/**
+ * Deduplicates incoming `CONFIG_NEST` comments strictly by their authoritative positive integer
+ * `floor`, preserving same-minute identical comments that carry distinct floors and dropping
+ * duplicate media items attached solely to skipped floors.
+ */
+export function dedupeNestPushesByFloor(
+  existingPushes: readonly PushItem[],
+  incomingPushes: readonly PushItem[],
+  incomingMedia: readonly MediaItem[] = [],
+  treatAllAsNest = false,
+): { pushes: PushItem[]; media: MediaItem[] } {
+  if (incomingPushes.length === 0) {
+    return { pushes: [], media: [] };
+  }
+  const seenFloors = new Set<number>();
+  for (const p of existingPushes) {
+    if ((treatAllAsNest || p.mode === 'nest') && Number.isInteger(p.floor) && p.floor > 0) {
+      seenFloors.add(p.floor);
+    }
+  }
+  const kept: PushItem[] = [];
+  const skippedFloors = new Set<number>();
+  for (const p of incomingPushes) {
+    const isNestItem = treatAllAsNest || p.mode === 'nest';
+    if (isNestItem && Number.isInteger(p.floor) && p.floor > 0) {
+      if (seenFloors.has(p.floor)) {
+        skippedFloors.add(p.floor);
+        continue;
+      }
+      seenFloors.add(p.floor);
+    }
+    kept.push(p);
+  }
+  if (kept.length === 0) {
+    return { pushes: [], media: [] };
+  }
+  if (skippedFloors.size === 0 || incomingMedia.length === 0) {
+    return { pushes: kept, media: [...incomingMedia] };
+  }
+  const keptFloors = new Set<number>(kept.map((p) => p.floor));
+  const keptMediaUrls = new Set<string>(kept.flatMap((p) => p.media.map((m) => m.url)));
+  const media = incomingMedia.filter((m) => {
+    if (keptMediaUrls.has(m.url)) return true;
+    if (m.floor !== undefined && skippedFloors.has(m.floor) && !keptFloors.has(m.floor)) {
+      return false;
+    }
+    return true;
+  });
+  return { pushes: kept, media };
+}
+
+export interface SlicedPolledDelta {
+  status: 'updated';
+  basePushCount: number;
+  pushes: PushItem[];
+  media: MediaItem[];
+  totalPushes: number;
+}
+
+/**
+ * Slices missing trailing pushes (and unique media introduced by those pushes) from a hydrated
+ * `ArticleDetail` starting at a client's `sincePushCount` cursor.
+ * Returns `null` when the client is already at or ahead of `detail.pushes.length`.
+ */
+export function slicePolledDeltaFromDetail(
+  detail: ArticleDetail,
+  sincePushCount: number,
+): SlicedPolledDelta | null {
+  if (!Number.isInteger(sincePushCount) || sincePushCount < 0) return null;
+  const totalPushes = detail.pushes.length;
+  if (sincePushCount >= totalPushes) return null;
+  const pushes = detail.pushes.slice(sincePushCount);
+  const priorMediaUrls = new Set<string>();
+  for (const m of detail.media) {
+    if (m.source === 'body') priorMediaUrls.add(m.url);
+  }
+  for (let i = 0; i < sincePushCount; i++) {
+    for (const m of detail.pushes[i].media) {
+      priorMediaUrls.add(m.url);
+    }
+  }
+  const media: MediaItem[] = [];
+  const addedUrls = new Set<string>();
+  for (const p of pushes) {
+    for (const m of p.media) {
+      if (!priorMediaUrls.has(m.url) && !addedUrls.has(m.url)) {
+        addedUrls.add(m.url);
+        media.push(m);
+      }
+    }
+  }
+  return {
+    status: 'updated',
+    basePushCount: sincePushCount,
+    pushes,
+    media,
+    totalPushes,
+  };
+}
+
+export interface CoalescedPollEntry<TSession, TResult> {
+  session: TSession;
+  controller: AbortController;
+  timeoutMs: number;
+  waiters: number;
+  promise: Promise<TResult>;
+}
+
+function defaultCreateAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
+ * Joins an in-flight upstream poll with ref-counted cancellation and an optional shorter
+ * per-waiter timeout. Cancelling or timing out one waiter never aborts the shared upstream
+ * request while other waiters remain attached.
+ */
+export function awaitCoalescedPoll<TSession, TResult>(
+  entry: CoalescedPollEntry<TSession, TResult>,
+  waiterTimeoutMs: number,
+  signal: AbortSignal | undefined,
+  timeoutResult: TResult,
+): Promise<TResult> {
+  if (signal?.aborted) {
+    return Promise.reject(defaultCreateAbortError());
+  }
+  entry.waiters++;
+  return new Promise<TResult>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const detach = (mayAbortUpstream: boolean): boolean => {
+      if (settled) return false;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (mayAbortUpstream && entry.waiters === 0) {
+        entry.controller.abort();
+      }
+      return true;
+    };
+
+    const onAbort = () => {
+      if (detach(true)) {
+        reject(defaultCreateAbortError());
+      }
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    if (
+      Number.isFinite(waiterTimeoutMs) &&
+      waiterTimeoutMs > 0 &&
+      waiterTimeoutMs < entry.timeoutMs
+    ) {
+      timer = setTimeout(() => {
+        if (detach(true)) {
+          resolve(timeoutResult);
+        }
+      }, waiterTimeoutMs);
+    }
+
+    entry.promise.then(
+      (result) => {
+        if (detach(false)) {
+          resolve(result);
+        }
+      },
+      (err) => {
+        if (detach(false)) {
+          reject(err);
+        }
+      },
+    );
+  });
 }
 
 /**

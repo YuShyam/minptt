@@ -1,14 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ArticleDetail, MediaItem, PushItem } from './types.js';
 import {
   appendPushesToArticleDetail,
+  awaitCoalescedPoll,
   buildLongPollHeaders,
   buildPollingDeltaCandidates,
   buildRefollowPollUrl,
+  dedupeNestPushesByFloor,
   extractArticlePollingMeta,
+  formatUtc8ArticleDate,
+  formatUtc8PushTime,
   isArticleLikelyStale,
   shouldReloadArticleOnPollDelta,
+  slicePolledDeltaFromDetail,
   splicePollingContentHtml,
+  type CoalescedPollEntry,
 } from './polling.js';
 
 function makeDetail(overrides: Partial<ArticleDetail> = {}): ArticleDetail {
@@ -295,5 +301,167 @@ describe('appendPushesToArticleDetail', () => {
   it('returns the same reference when deltaPushes is empty', () => {
     const base = makeDetail();
     expect(appendPushesToArticleDetail(base, [])).toBe(base);
+  });
+});
+
+describe('isArticleLikelyStale on CONFIG_NEST', () => {
+  it('compares rating.score instead of stats.score or comment count', () => {
+    const nestFresh = makeDetail({
+      commentMode: 'nest',
+      pushes: [],
+      stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+      rating: { enabled: true, upvotes: 12, downvotes: 2, score: 10, commentCount: 0 },
+    });
+    expect(isArticleLikelyStale(nestFresh, 10)).toBe(false);
+    expect(isArticleLikelyStale(nestFresh, 8)).toBe(false);
+    expect(isArticleLikelyStale(nestFresh, 11)).toBe(true);
+    expect(isArticleLikelyStale(nestFresh, 0)).toBe(false);
+
+    const nestDownvoted = makeDetail({
+      commentMode: 'nest',
+      pushes: [makePush({ floor: 1, tag: '→', mode: 'nest' })],
+      stats: { total: 1, push: 0, boo: 0, arrow: 1, score: 0 },
+      rating: { enabled: true, upvotes: 1, downvotes: 6, score: -5, commentCount: 1 },
+    });
+    expect(isArticleLikelyStale(nestDownvoted, -5)).toBe(false);
+    expect(isArticleLikelyStale(nestDownvoted, -10)).toBe(true);
+    expect(isArticleLikelyStale(nestDownvoted, -2)).toBe(false);
+
+    const nestNoRating = makeDetail({ commentMode: 'nest', pushes: [] });
+    expect(isArticleLikelyStale(nestNoRating, 3)).toBe(true);
+    expect(isArticleLikelyStale(nestNoRating, -3)).toBe(true);
+  });
+});
+
+describe('formatUtc8PushTime & formatUtc8ArticleDate', () => {
+  it('formats timestamps in fixed UTC+8 across midnight and year boundaries', () => {
+    expect(formatUtc8PushTime(new Date('2026-04-04T15:59:00.000Z'))).toBe('04/04 23:59');
+    expect(formatUtc8ArticleDate(new Date('2026-04-04T15:59:00.000Z'))).toBe('4/04');
+
+    expect(formatUtc8PushTime(new Date('2026-04-04T16:00:00.000Z'))).toBe('04/05 00:00');
+    expect(formatUtc8ArticleDate(new Date('2026-04-04T16:00:00.000Z'))).toBe('4/05');
+
+    expect(formatUtc8PushTime(new Date('2026-12-31T16:05:00.000Z'))).toBe('01/01 00:05');
+    expect(formatUtc8ArticleDate(new Date('2026-12-31T16:05:00.000Z'))).toBe('1/01');
+  });
+});
+
+describe('dedupeNestPushesByFloor & slicePolledDeltaFromDetail', () => {
+  it('deduplicates Nest pushes strictly by floor while keeping identical same-minute content on distinct floors', () => {
+    const dupImg: MediaItem = {
+      id: 'm1',
+      url: 'https://i.imgur.com/dup.jpg',
+      originalUrl: 'https://i.imgur.com/dup.jpg',
+      source: 'push',
+      floor: 2,
+    };
+    const freshImg: MediaItem = {
+      id: 'm2',
+      url: 'https://i.imgur.com/fresh.jpg',
+      originalUrl: 'https://i.imgur.com/fresh.jpg',
+      source: 'push',
+      floor: 3,
+    };
+    const existing = [
+      makePush({ floor: 2, tag: '→', userId: 'alice', content: '+1', mode: 'nest', media: [dupImg] }),
+    ];
+    const incoming = [
+      makePush({ floor: 2, tag: '→', userId: 'alice', content: '+1', mode: 'nest', media: [dupImg] }),
+      makePush({ floor: 3, tag: '→', userId: 'alice', content: '+1', mode: 'nest', media: [freshImg] }),
+      makePush({ floor: 3, tag: '→', userId: 'alice', content: '+1', mode: 'nest' }),
+    ];
+    const res = dedupeNestPushesByFloor(existing, incoming, [dupImg, freshImg], true);
+    expect(res.pushes.map((p) => p.floor)).toEqual([3]);
+    expect(res.media.map((m) => m.url)).toEqual(['https://i.imgur.com/fresh.jpg']);
+  });
+
+  it('slices missing trailing pushes and only newly introduced media from hydratedDetail', () => {
+    const bodyImg: MediaItem = {
+      id: 'body-0',
+      url: 'https://i.imgur.com/body.jpg',
+      originalUrl: 'https://i.imgur.com/body.jpg',
+      source: 'body',
+    };
+    const img1: MediaItem = {
+      id: 'push-1',
+      url: 'https://i.imgur.com/p1.jpg',
+      originalUrl: 'https://i.imgur.com/p1.jpg',
+      source: 'push',
+      floor: 1,
+    };
+    const img2: MediaItem = {
+      id: 'push-2',
+      url: 'https://i.imgur.com/p2.jpg',
+      originalUrl: 'https://i.imgur.com/p2.jpg',
+      source: 'push',
+      floor: 2,
+    };
+    const detail = makeDetail({
+      media: [bodyImg, img1, img2],
+      pushes: [
+        makePush({ floor: 1, content: 'p1', media: [img1] }),
+        makePush({ floor: 2, content: 'p2', media: [bodyImg, img1, img2] }),
+      ],
+    });
+    expect(slicePolledDeltaFromDetail(detail, 2)).toBeNull();
+    expect(slicePolledDeltaFromDetail(detail, 3)).toBeNull();
+    expect(slicePolledDeltaFromDetail(detail, -1)).toBeNull();
+
+    const sliced = slicePolledDeltaFromDetail(detail, 1);
+    expect(sliced).not.toBeNull();
+    expect(sliced!.basePushCount).toBe(1);
+    expect(sliced!.totalPushes).toBe(2);
+    expect(sliced!.pushes.map((p) => p.content)).toEqual(['p2']);
+    expect(sliced!.media.map((m) => m.url)).toEqual(['https://i.imgur.com/p2.jpg']);
+  });
+});
+
+describe('awaitCoalescedPoll', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps upstream alive when one waiter aborts or hits a shorter timeout, and aborts upstream when last waiter leaves', async () => {
+    vi.useFakeTimers();
+    let resolveUpstream!: (v: { status: string }) => void;
+    const entry: CoalescedPollEntry<object, { status: string }> = {
+      session: {},
+      controller: new AbortController(),
+      timeoutMs: 22_000,
+      waiters: 0,
+      promise: new Promise((resolve) => {
+        resolveUpstream = resolve;
+      }),
+    };
+
+    const c1 = new AbortController();
+    const w1 = awaitCoalescedPoll(entry, 22_000, c1.signal, { status: 'timeout' });
+    const w2 = awaitCoalescedPoll(entry, 2_000, undefined, { status: 'timeout' });
+    const w3 = awaitCoalescedPoll(entry, 22_000, undefined, { status: 'timeout' });
+
+    c1.abort();
+    await expect(w1).rejects.toMatchObject({ name: 'AbortError' });
+    expect(entry.controller.signal.aborted).toBe(false);
+
+    vi.advanceTimersByTime(2_000);
+    await expect(w2).resolves.toEqual({ status: 'timeout' });
+    expect(entry.controller.signal.aborted).toBe(false);
+
+    resolveUpstream({ status: 'updated' });
+    await expect(w3).resolves.toEqual({ status: 'updated' });
+
+    // Last waiter aborting aborts upstream
+    const soloEntry: CoalescedPollEntry<object, { status: string }> = {
+      session: {},
+      controller: new AbortController(),
+      timeoutMs: 22_000,
+      waiters: 0,
+      promise: new Promise(() => {}),
+    };
+    const soloCtrl = new AbortController();
+    const soloWait = awaitCoalescedPoll(soloEntry, 22_000, soloCtrl.signal, { status: 'timeout' });
+    soloCtrl.abort();
+    await expect(soloWait).rejects.toMatchObject({ name: 'AbortError' });
+    expect(soloEntry.controller.signal.aborted).toBe(true);
   });
 });

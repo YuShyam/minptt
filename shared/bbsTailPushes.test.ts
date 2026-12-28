@@ -691,4 +691,49 @@ describe('parseBbsTailLines edge cases', () => {
       ipDatetime: '12/28 07:47',
     });
   });
+
+  it('deduplicates CONFIG_NEST items strictly by floor instead of collapsing identical same-minute text', () => {
+    const existing: ArticleDetail = {
+      ...makeArticleDetail([
+        {
+          floor: 1,
+          tag: '→',
+          userId: 'alice',
+          content: '+1',
+          segments: [{ type: 'text', text: '+1' }],
+          ipDatetime: '12/28/2026 07:47',
+          isOp: false,
+          media: [],
+          mode: 'nest',
+        },
+      ]),
+      commentMode: 'nest',
+    };
+    const merged = mergeBbsTailPushes(existing, [
+      {
+        floor: 1,
+        tag: '→',
+        userId: 'alice',
+        content: '+1',
+        segments: [{ type: 'text', text: '+1' }],
+        ipDatetime: '12/28/2026 07:47',
+        isOp: false,
+        media: [],
+        mode: 'nest',
+      },
+      {
+        floor: 2,
+        tag: '→',
+        userId: 'alice',
+        content: '+1',
+        segments: [{ type: 'text', text: '+1' }],
+        ipDatetime: '12/28/2026 07:47',
+        isOp: false,
+        media: [],
+        mode: 'nest',
+      },
+    ]);
+    expect(merged.addedCount).toBe(1);
+    expect(merged.detail.pushes.map((p) => p.floor)).toEqual([1, 2]);
+  });
 });

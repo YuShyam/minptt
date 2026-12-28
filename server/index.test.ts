@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, MAX_SHORTEN_BODY_BYTES, MAX_UPLOAD_BODY_BYTES } from './index.js';
+import { clearServerPttCacheForTests } from './pttClient.js';
 
 function createChunkedStream(totalBytes: number, chunkSize = 64 * 1024): ReadableStream<Uint8Array> {
   let sent = 0;
@@ -118,4 +119,101 @@ describe('server/index Hono routes, CORS & bodyLimit enforcement', () => {
     const body = (await chunkedOversizeRes.json()) as { error?: string };
     expect(body.error).toBe('圖片超過 10 MB 上限');
   });
+
+  it('forwards sincePushCount on /poll with Cache-Control: no-store and caps ?preview=1 responses at 48 KB', async () => {
+    const app = createApp({ corsOrigin: '' });
+    clearServerPttCacheForTests();
+    const articleHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">op ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Test</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[測試] Route</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 28 08:00:00 2026</span></div>
+        Body https://i.imgur.com/cover01.jpg
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: first</span><span class="push-ipdatetime"> 12/28 08:01</span></div>
+      </div>
+      <div id="article-polling" data-pollurl="/poll/Test/M.1798303652.A.D8E.html?cacheKey=1-1&amp;offset=300&amp;offset-sig=s300" data-longpollurl="/v1/longpoll?id=route1" data-offset="300"></div>
+    `;
+    let upstreamLongPolls = 0;
+    let previewBytesRead = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('M.1798303652.A.D8E.html')) {
+        return new Response(articleHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (url.includes('/v1/longpoll')) {
+        upstreamLongPolls++;
+        return new Response(JSON.stringify({ size: 300, sig: 's300' }), { status: 200 });
+      }
+      if (url.includes('M.1798303652.A.FFF.html')) {
+        const prefix = Buffer.from(
+          '<div id="main-content"><a href="https://i.imgur.com/thumb99.jpg">https://i.imgur.com/thumb99.jpg</a>',
+          'utf8',
+        );
+        const pad = Buffer.alloc(16 * 1024, 0x78);
+        const tailImg = Buffer.from(
+          '<a href="https://i.imgur.com/toolate.jpg">https://i.imgur.com/toolate.jpg</a></div>',
+          'utf8',
+        );
+        let chunksSent = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (chunksSent === 0) {
+              chunksSent++;
+              previewBytesRead += prefix.byteLength;
+              controller.enqueue(prefix);
+              return;
+            }
+            if (chunksSent === 9) {
+              chunksSent++;
+              previewBytesRead += tailImg.byteLength;
+              controller.enqueue(tailImg);
+              controller.close();
+              return;
+            }
+            chunksSent++;
+            previewBytesRead += pad.byteLength;
+            controller.enqueue(pad);
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html', 'Content-Length': String(160 * 1024) },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    // Poll with sincePushCount=0 immediately returns the 1 cached push without hitting /v1/longpoll
+    const pollRes = await app.request(
+      '/api/boards/Test/articles/M.1798303652.A.D8E/poll?long=1&waitMs=5000&sincePushCount=0',
+    );
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.headers.get('cache-control')).toBe('no-store');
+    const pollBody = (await pollRes.json()) as {
+      status: string;
+      basePushCount?: number;
+      pushes?: Array<{ content: string }>;
+    };
+    expect(pollBody.status).toBe('updated');
+    expect(pollBody.basePushCount).toBe(0);
+    expect(pollBody.pushes?.map((p) => p.content)).toEqual(['first']);
+    expect(upstreamLongPolls).toBe(0);
+
+    // Preview route caps streamed read to 48 KB even when caller requests maxBytes=999999
+    // (ReadableStream default highWaterMark may prefetch 1 chunk while reader.cancel() stops well before 160 KB)
+    const previewRes = await app.request(
+      '/api/boards/Test/articles/M.1798303652.A.FFF?preview=1&maxBytes=999999',
+    );
+    expect(previewRes.status).toBe(200);
+    expect(previewBytesRead).toBeLessThan(100 * 1024);
+    const previewBody = (await previewRes.json()) as { media: Array<{ url: string }> };
+    expect(previewBody.media.some((m) => m.url.includes('thumb99.jpg'))).toBe(true);
+    expect(previewBody.media.some((m) => m.url.includes('toolate.jpg'))).toBe(false);
+  });
+});
+
+afterEach(() => {
+  clearServerPttCacheForTests();
+  vi.restoreAllMocks();
 });

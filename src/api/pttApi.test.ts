@@ -36,11 +36,14 @@ import {
   fetchBoardPage,
   fetchHotArticles,
   fetchHotBoards,
+  getStaleHotArticles,
   invalidateArticleCache,
+  invalidateBoardCache,
   pollArticlePushesOnce,
   splicePollingContentHtml,
   syncCachedArticleDetail,
 } from './pttApi';
+import { boardApiRuntimeCachePattern } from '../../vite.config';
 import {
   DEMO_SNAPSHOT_MISSING_NOTICE,
   setDemoModeOverrideForTests,
@@ -345,15 +348,17 @@ describe('PTT live push polling hydration & cache-busting', () => {
     expect(merged.media).toHaveLength(1);
   });
 
-  it('deduplicates concurrent pollArticlePushesOnce calls for the same lp.size so pushes never double-append', async () => {
+  it('coalesces concurrent pollArticlePushesOnce calls for the same article into a single upstream poll and keeps upstream alive when only one waiter aborts', async () => {
     mockNativeState.isNative = true;
     const pollDeferreds: Array<() => void> = [];
+    let lpCalls = 0;
 
     mockNativeState.httpGet.mockImplementation(async (opts) => {
       if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
         return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
       }
       if (opts.url.includes('/v1/longpoll?id=deadbeef')) {
+        lpCalls++;
         return {
           status: 200,
           body: JSON.stringify({ size: 512, sig: 'sig512', cacheKey: '2117-1' }),
@@ -384,31 +389,44 @@ describe('PTT live push polling hydration & cache-busting', () => {
       refresh: false,
     });
 
-    // Launch two overlapping pollArticlePushesOnce calls simultaneously
+    // Launch three overlapping pollArticlePushesOnce calls simultaneously (one will abort)
+    const abortCtrl = new AbortController();
     const p1 = pollArticlePushesOnce({
       board: 'Test',
       articleId: 'M.1798303652.A.D8E',
       over18: true,
       longPoll: false,
+      sincePushCount: 0,
     });
     const p2 = pollArticlePushesOnce({
       board: 'Test',
       articleId: 'M.1798303652.A.D8E',
       over18: true,
       longPoll: true,
+      sincePushCount: 0,
+    });
+    const p3 = pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      over18: true,
+      longPoll: true,
+      sincePushCount: 0,
+      signal: abortCtrl.signal,
     });
 
-    // Wait until both have entered /poll/... concurrently
-    await vi.waitFor(() => expect(pollDeferreds).toHaveLength(2));
-    pollDeferreds[0]();
-    pollDeferreds[1]();
+    // Coalesced into strictly ONE upstream /v1/longpoll and ONE /poll/... request
+    await vi.waitFor(() => expect(pollDeferreds).toHaveLength(1));
+    expect(lpCalls).toBe(1);
 
+    abortCtrl.abort();
+    await expect(p3).rejects.toMatchObject({ name: 'AbortError' });
+
+    pollDeferreds[0]();
     const [res1, res2] = await Promise.all([p1, p2]);
-    const updated = [res1, res2].filter((r) => r.status === 'updated');
-    const idle = [res1, res2].filter((r) => r.status === 'idle');
-    expect(updated).toHaveLength(1);
-    expect(idle).toHaveLength(1);
-    expect(updated[0].pushes).toHaveLength(1);
+    expect(res1).toMatchObject({ status: 'updated', basePushCount: 0, totalPushes: 1 });
+    expect(res2).toMatchObject({ status: 'updated', basePushCount: 0, totalPushes: 1 });
+    expect(res1.pushes).toHaveLength(1);
+    expect(res2.pushes).toHaveLength(1);
 
     // Cached article must contain exactly 1 push, never 2!
     const cached = await fetchArticleDetail({
@@ -1176,5 +1194,389 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     await fetchBoardPage({ board: 'Test' });
     await fetchBoardPage({ board: 'Test', query: '測試' });
     expect(httpGetMock).toHaveBeenCalledTimes(12);
+
+    // invalidateBoardCache evicts board pages without evicting cached articles
+    invalidateBoardCache('test');
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(httpGetMock).toHaveBeenCalledTimes(12);
+    await fetchBoardPage({ board: 'test' });
+    await fetchBoardPage({ board: 'TEST' }); // lowercased cache key shared across casings
+    expect(httpGetMock).toHaveBeenCalledTimes(13);
+  });
+
+  it('excludes /poll, refresh=1, and _t from Workbox NetworkFirst runtimeCaching while matching normal board/article routes', () => {
+    const match = (raw: string) => boardApiRuntimeCachePattern({ url: new URL(raw, 'https://example.com') });
+    expect(match('/api/boards/hot')).toBe(true);
+    expect(match('/api/boards/Test/articles?over18=1')).toBe(true);
+    expect(match('/api/boards/Poll/articles?over18=1')).toBe(true);
+    expect(match('/api/boards/Test/articles/M.1798303652.A.D8E?over18=1')).toBe(true);
+
+    expect(match('/api/boards/Test/articles/M.1798303652.A.D8E/poll?long=1&waitMs=22000')).toBe(false);
+    expect(match('/api/boards/Test/articles/M.1798303652.A.D8E/poll/')).toBe(false);
+    expect(match('/api/boards/Test/articles?over18=1&refresh=1')).toBe(false);
+    expect(match('/api/boards/Test/articles?over18=1&refresh=1&_t=1700000000')).toBe(false);
+    expect(match('/api/boards/Test/articles/M.1798303652.A.D8E?_t=1700000000')).toBe(false);
+    expect(match('/api/boards/hot?refresh=1&_t=1700000000')).toBe(false);
+    expect(match('/api/health')).toBe(false);
+  });
+
+  it('preserves identical same-minute +1 pushes when hasAheadBbsTail is false, deduplicates while ahead, and resets once HTTP catches up', async () => {
+    mockNativeState.isNative = true;
+    const htmlWithOne = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opUser ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Test</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[測試] Dup</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 28 08:00:00 2026</span></div>
+        Body
+        <div class="push"><span class="push-tag">→ </span><span class="push-userid">alice</span><span class="push-content">: +1</span><span class="push-ipdatetime"> 12/28 08:01</span></div>
+      </div>
+      <div id="article-polling" data-pollurl="/poll/Test/M.1798303652.A.D8E.html?cacheKey=1-1&amp;offset=300&amp;offset-sig=s300" data-longpollurl="/v1/longpoll?id=dup1" data-offset="300"></div>
+    `;
+    const plusOneDiv =
+      '<div class="push"><span class="push-tag">→ </span><span class="push-userid">alice</span><span class="push-content">: +1</span><span class="push-ipdatetime"> 12/28 08:01</span></div>';
+    let round = 0;
+
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/')) {
+        return { status: 200, body: htmlWithOne, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll')) {
+        round++;
+        const size = 300 + round * 100;
+        return {
+          status: 200,
+          body: JSON.stringify({ size, sig: `s${size}`, cacheKey: '1-1' }),
+          url: opts.url,
+          lastModified: `Mon, 28 Dec 2026 00:0${round}:00 GMT`,
+        };
+      }
+      if (opts.url.includes('/poll/')) {
+        const size = 300 + round * 100;
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: `/poll/Test/M.1798303652.A.D8E.html?cacheKey=1-1&offset=${size}&offset-sig=s${size}`,
+            contentHtml: plusOneDiv,
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    const initial = await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(initial.pushes).toHaveLength(1);
+
+    // Round 1 (hasAheadBbsTail === false): second identical same-minute `+1` MUST be preserved!
+    const r1 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      longPoll: true,
+    });
+    expect(r1.status).toBe('updated');
+    expect(r1.totalPushes).toBe(2);
+
+    // Simulate BBS tail sync pulling 3rd `+1` ahead of HTTP (sets hasAheadBbsTail = true)
+    const afterR1 = await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    const withBbs3rd = appendPushesToArticleDetail(afterR1, [
+      {
+        floor: 3,
+        tag: '→',
+        userId: 'alice',
+        content: '+1',
+        segments: [{ type: 'text', text: '+1' }],
+        ipDatetime: '12/28 08:01',
+        isOp: false,
+        media: [],
+      },
+    ]);
+    syncCachedArticleDetail(withBbs3rd, true);
+
+    // Round 2: HTTP catches up to that 3rd `+1` -> deduplicated (idle), and hasAheadBbsTail resets!
+    const r2 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      longPoll: true,
+    });
+    expect(r2.status).toBe('idle');
+
+    // Round 3: brand-new 4th `+1` in the same minute -> preserved because HTTP has caught up!
+    const r3 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      longPoll: true,
+    });
+    expect(r3.status).toBe('updated');
+    expect(r3.totalPushes).toBe(4);
+  });
+
+  it('skips shrink-guard on Nest & after refetch, delays lastModified on delta failure, evicts hotFeed SWR on 404, and forwards web preview cap & sincePushCount', async () => {
+    // 1. Native Nest shrink-guard skip & delayed cursor on 500
+    mockNativeState.isNative = true;
+    const nestHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">op ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Test</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[測試] Nest</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 28 08:00:00 2026</span></div>
+        Body
+\x1eu1|1|12/28/2026 08:01||first
+      </div>
+      <div id="article-polling" data-pollurl="/poll/Test/M.1798303652.A.N01.html?cacheKey=1-1&amp;offset=400&amp;offset-sig=s400" data-longpollurl="/v1/longpoll?id=nest1" data-offset="400"></div>
+    `;
+    const lpHeaders: Array<Record<string, string> | undefined> = [];
+    let phase = 1;
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.123.html')) {
+        if (phase === 4) return { status: 404, body: '404', url: opts.url };
+        return { status: 200, body: nestHtml.replace(/N01/g, '123'), url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll')) {
+        lpHeaders.push(opts.headers);
+        if (phase === 3) throw new Error('The request timed out.');
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 600, sig: 's600', cacheKey: '1-1' }),
+          url: opts.url,
+          lastModified: 'Mon, 28 Dec 2026 00:10:00 GMT',
+        };
+      }
+      if (opts.url.includes('/poll/')) {
+        if (phase === 1) return { status: 500, body: 'err', url: opts.url };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/Test/M.1798303652.A.123.html?cacheKey=1-1&offset=600&offset-sig=s600',
+            contentHtml: '\x1eu1|1|12/28/2026 08:01||first\n\x1eu2|2|12/28/2026 08:02||second',
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.123' });
+
+    // Phase 1: delta 500 -> 'error' and Last-Modified NOT saved
+    expect(
+      await pollArticlePushesOnce({ board: 'Test', articleId: 'M.1798303652.A.123', longPoll: true }),
+    ).toEqual({ status: 'error' });
+
+    // Phase 2: delta succeeds, floor 1 deduped by floor, floor 2 added; previous 500 did NOT leak If-Modified-Since
+    phase = 2;
+    const p2 = await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.123',
+      longPoll: true,
+    });
+    expect(lpHeaders[1]?.['If-Modified-Since']).toBeUndefined();
+    expect(p2.status).toBe('updated');
+    expect(p2.pushes?.map((p) => p.floor)).toEqual([2]);
+
+    // Phase 3: Nest refresh with dormant longpoll does NOT resurrect floor 2
+    phase = 3;
+    const refreshed = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.123',
+      refresh: true,
+    });
+    expect(refreshed.pushes.map((p) => p.floor)).toEqual([1]);
+
+    // 2. hotFeed SWR eviction on evictHotFeed: true & 404 (and NOT on regular invalidateArticleCache)
+    const storageMap = new Map<string, string>();
+    const memStorage: Storage = {
+      get length() {
+        return storageMap.size;
+      },
+      clear: () => storageMap.clear(),
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, String(v));
+      },
+    };
+    const origStorageDesc = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', { value: memStorage, configurable: true });
+    try {
+      const savedAt = Date.now() - 60_000;
+      const swrPayload = {
+        savedAt,
+        data: {
+          mode: 'all',
+          articles: [
+            { id: 'M.1798303652.A.123', board: 'Test', title: 'Del' },
+            { id: 'M.1798303652.A.999', board: 'Test', title: 'Keep' },
+          ],
+          scannedBoards: ['Test'],
+          skippedOver18Boards: [],
+          failedBoards: [],
+          updatedAt: savedAt,
+        },
+      };
+      memStorage.setItem('minptt_swr_hotarticles_v2:unified:over18=1', JSON.stringify(swrPayload));
+      invalidateArticleCache('Test', 'M.1798303652.A.123');
+      expect(getStaleHotArticles('all', true)?.articles).toHaveLength(2);
+
+      phase = 4;
+      await expect(
+        fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.123', refresh: true }),
+      ).rejects.toThrow('文章不存在或已被刪除');
+      const after404Raw = JSON.parse(
+        memStorage.getItem('minptt_swr_hotarticles_v2:unified:over18=1') || '{}',
+      ) as { savedAt: number; data: { articles: Array<{ id: string }> } };
+      expect(after404Raw.savedAt).toBe(savedAt);
+      expect(after404Raw.data.articles.map((a) => a.id)).toEqual(['M.1798303652.A.999']);
+    } finally {
+      if (origStorageDesc) {
+        Object.defineProperty(window, 'localStorage', origStorageDesc);
+      }
+    }
+
+    // 3. Web mode forwards preview=1&maxBytes=49152 and sincePushCount
+    mockNativeState.isNative = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/poll?')) {
+        return new Response(JSON.stringify({ status: 'idle' }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'M.1798303652.A.999',
+          board: 'Test',
+          aid: null,
+          author: '',
+          authorId: '',
+          title: '',
+          category: null,
+          cleanTitle: '',
+          date: '',
+          url: '',
+          lines: [],
+          pushes: [],
+          media: [],
+          stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
+        }),
+        { status: 200 },
+      );
+    });
+    await fetchArticlePreviewDetail({ board: 'Test', articleId: 'M.1798303652.A.999', over18: true });
+    expect(String(fetchSpy.mock.calls[0][0])).toBe(
+      '/api/boards/Test/articles/M.1798303652.A.999?over18=1&preview=1&maxBytes=49152',
+    );
+    await pollArticlePushesOnce({
+      board: 'Test',
+      articleId: 'M.1798303652.A.999',
+      longPoll: true,
+      sincePushCount: 7,
+    });
+    expect(String(fetchSpy.mock.calls[1][0])).toContain('sincePushCount=7');
+  });
+
+  it('evicts nativePollingSessions in true LRU order (not FIFO) past 120 entries', async () => {
+    mockNativeState.isNative = true;
+    const lpPolled = new Set<string>();
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      const m = /M\.\d+\.A\.[0-9A-F]+/i.exec(opts.url);
+      const id = m?.[0] ?? 'unknown';
+      if (opts.url.includes('/bbs/Test/')) {
+        return {
+          status: 200,
+          body: SAMPLE_ARTICLE_HTML.replace(/M\.1798303652\.A\.D8E/g, id).replace('deadbeef', id),
+          url: opts.url,
+        };
+      }
+      if (opts.url.includes('/v1/longpoll')) {
+        const idMatch = /id=([^&]+)/.exec(opts.url);
+        if (idMatch) lpPolled.add(idMatch[1]);
+        return { status: 200, body: JSON.stringify({ size: 296, sig: 'abc' }), url: opts.url };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    const idFor = (i: number) => `M.${1798000000 + i}.A.${i.toString(16).toUpperCase().padStart(3, '0')}`;
+    for (let i = 0; i < 120; i++) {
+      await fetchArticleDetail({ board: 'Test', articleId: idFor(i) });
+    }
+    // Touch idFor(0) so idFor(1) becomes LRU
+    await pollArticlePushesOnce({ board: 'Test', articleId: idFor(0) });
+    // Insert 121st session -> evicts idFor(1), NOT idFor(0)
+    await fetchArticleDetail({ board: 'Test', articleId: idFor(120) });
+
+    lpPolled.clear();
+    await pollArticlePushesOnce({ board: 'Test', articleId: idFor(0) });
+    await pollArticlePushesOnce({ board: 'Test', articleId: idFor(1) });
+    expect(lpPolled.has(idFor(0))).toBe(true);
+    expect(lpPolled.has(idFor(1))).toBe(false);
+  });
+
+  it('clears native hydratedDetail and updates offset on refetch instead of resurrecting deleted classic pushes', async () => {
+    mockNativeState.isNative = true;
+    const html2 = SAMPLE_ARTICLE_HTML.replace(
+      'data-offset="296"',
+      'data-offset="500"',
+    )
+      .replace('offset=296', 'offset=500')
+      .replace(
+        'Hello body',
+        'Hello body<div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div><div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: gone</span><span class="push-ipdatetime"> 12/28 08:02</span></div>',
+      );
+    const html1 = SAMPLE_ARTICLE_HTML.replace(
+      'data-offset="296"',
+      'data-offset="380"',
+    )
+      .replace('offset=296', 'offset=380')
+      .replace(
+        'Hello body',
+        'Hello body<div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div>',
+      );
+    let phase = 1;
+    let htmlFetches = 0;
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/Test/M.1798303652.A.D8E.html')) {
+        htmlFetches++;
+        return { status: 200, body: phase === 1 ? html2 : html1, url: opts.url };
+      }
+      if (opts.url.includes('/v1/longpoll')) {
+        return {
+          status: 200,
+          body: JSON.stringify({ size: 380, sig: 's380', cacheKey: '2117-1' }),
+          url: opts.url,
+          lastModified: 'Mon, 28 Dec 2026 00:20:00 GMT',
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    const d1 = await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(d1.pushes).toHaveLength(2);
+    // Lowercased board + hex suffix reuses the exact same cached article entry
+    await fetchArticleDetail({ board: 'test', articleId: 'M.1798303652.A.d8e' });
+    expect(htmlFetches).toBe(1);
+
+    expect(
+      await pollArticlePushesOnce({ board: 'Test', articleId: 'M.1798303652.A.D8E' }),
+    ).toEqual({ status: 'refetch' });
+    // Session remains pending refetch until full reload
+    expect(
+      await pollArticlePushesOnce({ board: 'Test', articleId: 'M.1798303652.A.D8E', sincePushCount: 0 }),
+    ).toEqual({ status: 'refetch' });
+
+    phase = 2;
+    const d2 = await fetchArticleDetail({
+      board: 'Test',
+      articleId: 'M.1798303652.A.D8E',
+      refresh: true,
+    });
+    expect(d2.pushes.map((p) => p.userId)).toEqual(['u1']);
+    // After refetch, offset is 380 so longpoll size=380 is now idle (not a repeated refetch)
+    expect(
+      await pollArticlePushesOnce({ board: 'Test', articleId: 'M.1798303652.A.D8E', sincePushCount: 1 }),
+    ).toEqual({ status: 'idle' });
   });
 });
