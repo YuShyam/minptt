@@ -1246,3 +1246,196 @@ describe('RDR-5: ImageLightbox dismiss timer survives media.length / zoom intera
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
+  it('renders the segmented toggle in article <header> for both categorized and uncategorized articles', () => {
+    const categorized = makeArticle([], { category: '討論', title: '[討論] 有分類標題' });
+    const view = renderReader({ article: categorized });
+
+    const header = view.container.querySelector<HTMLElement>('article header')!;
+    expect(header).not.toBeNull();
+    expect(header.textContent).toContain('討論');
+
+    const toggle = header.querySelector<HTMLElement>('[data-testid="reader-mode-toggle"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('role')).toBe('group');
+    expect(toggle.getAttribute('aria-label')).toBe('閱讀模式切換');
+
+    const readingBtn = toggle.querySelector<HTMLButtonElement>('[data-testid="reader-mode-reading"]')!;
+    const boardBtn = toggle.querySelector<HTMLButtonElement>('[data-testid="reader-mode-board"]')!;
+    expect(readingBtn.textContent?.trim()).toBe('閱讀');
+    expect(boardBtn.textContent).toContain('看板');
+    expect(readingBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(boardBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(readingBtn.className).toContain('segment-active');
+    expect(boardBtn.className).not.toContain('segment-active');
+    expect(toggle.querySelector('[data-testid="reader-mode-ansi-dot"]')).toBeNull();
+
+    // Uncategorized article still renders the right-aligned header toggle cleanly
+    const uncategorized = makeArticle([], {
+      id: 'M.1798372887.A.NOCAT',
+      category: '',
+      title: '無分類文章標題',
+    });
+    view.rerender({ article: uncategorized });
+
+    const updatedHeader = view.container.querySelector<HTMLElement>('article header')!;
+    const updatedToggle = updatedHeader.querySelector<HTMLElement>('[data-testid="reader-mode-toggle"]');
+    expect(updatedToggle).not.toBeNull();
+    expect(updatedHeader.querySelector('span[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it('switches between Reading Mode and Board Mode via header toggle, resets zoom on exit, and removes duplicate exit button', () => {
+    const article = makeArticle([], { hasAnsiArt: false });
+    const view = renderReader({ article });
+
+    const readingBtn = () =>
+      view.container.querySelector<HTMLButtonElement>('[data-testid="reader-mode-reading"]')!;
+    const boardBtn = () =>
+      view.container.querySelector<HTMLButtonElement>('[data-testid="reader-mode-board"]')!;
+
+    // Initially Reading Mode; clicking already-active 閱讀 is a no-op
+    expect(view.container.querySelector('[data-testid="article-body"]')).not.toBeNull();
+    expect(view.container.querySelector('.ptt-board-mode-content')).toBeNull();
+    act(() => {
+      readingBtn().click();
+    });
+    expect(view.container.querySelector('[data-testid="article-body"]')).not.toBeNull();
+    expect(readingBtn().getAttribute('aria-pressed')).toBe('true');
+
+    // Click 看板 -> enters Board Mode
+    act(() => {
+      boardBtn().click();
+    });
+    expect(view.container.querySelector('.ptt-board-mode-content')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="article-body"]')).toBeNull();
+    expect(readingBtn().getAttribute('aria-pressed')).toBe('false');
+    expect(boardBtn().getAttribute('aria-pressed')).toBe('true');
+    expect(boardBtn().className).toContain('segment-active');
+    expect(readingBtn().className).not.toContain('segment-active');
+
+    // No redundant 純淨閱讀 exit button inside dark frame toolbar, while zoom toggle remains
+    expect(findButtonByText(view.container, '純淨閱讀')).toBeUndefined();
+    const zoomBtn = findButtonByText(view.container, '1x 放大')!;
+    expect(zoomBtn).toBeDefined();
+
+    // Clicking already-active 看板 is a no-op
+    act(() => {
+      boardBtn().click();
+    });
+    expect(view.container.querySelector('.ptt-board-mode-content')).not.toBeNull();
+
+    // Toggle 1x zoom on
+    act(() => {
+      zoomBtn.click();
+    });
+    expect(view.container.querySelector('.ptt-board-mode-zoomed')).not.toBeNull();
+    expect(findButtonByText(view.container, '適應寬度')).toBeDefined();
+
+    // Click 閱讀 -> returns to Reading Mode and resets zoom
+    act(() => {
+      readingBtn().click();
+    });
+    expect(view.container.querySelector('[data-testid="article-body"]')).not.toBeNull();
+    expect(view.container.querySelector('.ptt-board-mode-content')).toBeNull();
+    expect(readingBtn().getAttribute('aria-pressed')).toBe('true');
+    expect(boardBtn().getAttribute('aria-pressed')).toBe('false');
+
+    // Re-entering Board Mode starts unzoomed (reset confirmed)
+    act(() => {
+      boardBtn().click();
+    });
+    expect(view.container.querySelector('.ptt-board-mode-zoomed')).toBeNull();
+    expect(findButtonByText(view.container, '1x 放大')).toBeDefined();
+
+    // Verify strictly rem typography (zero text-[Npx] classes in Board Mode too)
+    const allClassNames = Array.from(view.container.querySelectorAll('[class]'))
+      .map((el) => el.getAttribute('class') ?? '')
+      .join(' ');
+    expect(allClassNames).not.toMatch(/text-\[\d+(?:\.\d+)?px\]/);
+  });
+
+  it('starts ANSI articles in Board Mode and shows subtle ANSI dot on 看板 without old bulky banner when switched to Reading Mode', () => {
+    const ansiArticle = makeArticle([], {
+      id: 'M.1798372998.A.ANSI',
+      hasAnsiArt: true,
+    });
+    const view = renderReader({ article: ansiArticle });
+
+    const readingBtn = () =>
+      view.container.querySelector<HTMLButtonElement>('[data-testid="reader-mode-reading"]')!;
+    const boardBtn = () =>
+      view.container.querySelector<HTMLButtonElement>('[data-testid="reader-mode-board"]')!;
+
+    // Auto-enabled in Board Mode: no indicator dot needed while already in Board Mode
+    expect(boardBtn().getAttribute('aria-pressed')).toBe('true');
+    expect(readingBtn().getAttribute('aria-pressed')).toBe('false');
+    expect(view.container.querySelector('.ptt-board-mode-content')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="reader-mode-ansi-dot"]')).toBeNull();
+
+    // Switch to Reading Mode: subtle ANSI dot appears inside 看板 button, old bulky banner does not render
+    act(() => {
+      readingBtn().click();
+    });
+    expect(readingBtn().getAttribute('aria-pressed')).toBe('true');
+    expect(boardBtn().getAttribute('aria-pressed')).toBe('false');
+    expect(view.container.querySelector('[data-testid="article-body"]')).not.toBeNull();
+
+    const ansiDot = boardBtn().querySelector<HTMLElement>('[data-testid="reader-mode-ansi-dot"]')!;
+    expect(ansiDot).not.toBeNull();
+    expect(ansiDot.getAttribute('title')).toBe('偵測到 80 欄 ANSI 排版，建議切換看板模式');
+    expect(view.container.textContent).not.toContain('偵測到 80 欄 ANSI 排版');
+    expect(findButtonByText(view.container, '切換看板模式')).toBeUndefined();
+
+    // Switching back to Board Mode hides the dot again
+    act(() => {
+      boardBtn().click();
+    });
+    expect(view.container.querySelector('[data-testid="reader-mode-ansi-dot"]')).toBeNull();
+  });
+
+  it('keeps the More Menu board-mode fallback item synced with header toggle', () => {
+    const article = makeArticle([], { hasAnsiArt: false });
+    const view = renderReader({ article });
+
+    const openMoreMenu = () => {
+      const moreBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="更多功能"]')!;
+      expect(moreBtn).not.toBeNull();
+      act(() => {
+        moreBtn.click();
+      });
+    };
+
+    // In Reading Mode, More Menu shows 切換看板模式（80 欄）
+    openMoreMenu();
+    const enterBoardMenuItem = findButtonByText(view.container, '切換看板模式（80 欄）')!;
+    expect(enterBoardMenuItem).toBeDefined();
+
+    // Clicking it switches to Board Mode and syncs header toggle
+    act(() => {
+      enterBoardMenuItem.click();
+    });
+    expect(view.container.querySelector('.ptt-board-mode-content')).not.toBeNull();
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="reader-mode-board"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Re-opening More Menu in Board Mode shows 切換閱讀模式
+    openMoreMenu();
+    const enterReadingMenuItem = findButtonByText(view.container, '切換閱讀模式')!;
+    expect(enterReadingMenuItem).toBeDefined();
+
+    // Clicking it switches back to Reading Mode and syncs header toggle
+    act(() => {
+      enterReadingMenuItem.click();
+    });
+    expect(view.container.querySelector('[data-testid="article-body"]')).not.toBeNull();
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="reader-mode-reading"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+});

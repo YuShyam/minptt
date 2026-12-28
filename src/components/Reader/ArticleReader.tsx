@@ -688,11 +688,9 @@ interface ArticleBodyProps {
   lines: ArticleLine[];
   articleUrl?: string;
   truncatedWarning?: string;
-  hasAnsiArt?: boolean;
   boardMode: boolean;
   boardModeZoomed: boolean;
   autoLoadImages: boolean;
-  onToggleBoardMode: () => void;
   onToggleBoardZoom: () => void;
   onOpenLightbox: (url: string) => void;
   onJumpToFloor?: (floor: number) => void;
@@ -702,11 +700,9 @@ const ArticleBody = React.memo(function ArticleBody({
   lines,
   articleUrl,
   truncatedWarning,
-  hasAnsiArt,
   boardMode,
   boardModeZoomed,
   autoLoadImages,
-  onToggleBoardMode,
   onToggleBoardZoom,
   onOpenLightbox,
   onJumpToFloor,
@@ -763,13 +759,6 @@ const ArticleBody = React.memo(function ArticleBody({
                   </>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={onToggleBoardMode}
-                className="inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-md bg-slate-800 px-2.5 py-1 font-medium text-slate-200 transition hover:bg-slate-700"
-              >
-                純淨閱讀
-              </button>
             </div>
           </div>
 
@@ -793,22 +782,6 @@ const ArticleBody = React.memo(function ArticleBody({
 
   return (
     <>
-      {hasAnsiArt && (
-        <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-            <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
-            <span className="truncate">偵測到 80 欄 ANSI 排版</span>
-          </span>
-          <button
-            type="button"
-            onClick={onToggleBoardMode}
-            className="inline-flex min-h-[2rem] shrink-0 items-center rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
-          >
-            切換看板模式
-          </button>
-        </div>
-      )}
-
       <div
         data-testid="article-body"
         className={`mt-5 break-words whitespace-pre-wrap ${ARTICLE_BODY_FONT_CLASS} text-[var(--text-primary)]`}
@@ -4938,11 +4911,60 @@ export function ArticleReader({
 
               {/* Article Header Card */}
               <header className="border-b border-[var(--border-subtle)] pb-4">
-                {article.category && (
-                  <span className="mb-2 inline-block rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
-                    {article.category}
-                  </span>
-                )}
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  {article.category ? (
+                    <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
+                      {article.category}
+                    </span>
+                  ) : (
+                    <span aria-hidden="true" />
+                  )}
+                  <div
+                    role="group"
+                    aria-label="閱讀模式切換"
+                    data-testid="reader-mode-toggle"
+                    className="no-touch-callout inline-flex shrink-0 select-none items-center rounded-lg bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium ring-1 ring-[var(--border-subtle)]/70"
+                  >
+                    <button
+                      type="button"
+                      data-testid="reader-mode-reading"
+                      aria-pressed={!boardMode}
+                      onClick={() => {
+                        if (boardMode) handleToggleBoardMode();
+                      }}
+                      className={`inline-flex min-h-[1.875rem] items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 transition ${
+                        !boardMode
+                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      閱讀
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="reader-mode-board"
+                      aria-pressed={boardMode}
+                      onClick={() => {
+                        if (!boardMode) handleToggleBoardMode();
+                      }}
+                      className={`inline-flex min-h-[1.875rem] items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 transition ${
+                        boardMode
+                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Monitor className="h-3 w-3 shrink-0" />
+                      <span>看板</span>
+                      {article.hasAnsiArt && !boardMode && (
+                        <span
+                          data-testid="reader-mode-ansi-dot"
+                          title="偵測到 80 欄 ANSI 排版，建議切換看板模式"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-strong)]"
+                        />
+                      )}
+                    </button>
+                  </div>
+                </div>
                 <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
                   {(() => {
                     const rawTitle = article.title || '(無標題)';
@@ -4986,11 +5008,9 @@ export function ArticleReader({
                 lines={article.lines}
                 articleUrl={article.url}
                 truncatedWarning={article.truncatedWarning}
-                hasAnsiArt={article.hasAnsiArt}
                 boardMode={boardMode}
                 boardModeZoomed={boardModeZoomed}
                 autoLoadImages={settings.autoLoadImages}
-                onToggleBoardMode={handleToggleBoardMode}
                 onToggleBoardZoom={handleToggleBoardZoom}
                 onOpenLightbox={openLightboxByUrl}
                 onJumpToFloor={handleJumpToFloor}
@@ -5715,7 +5735,7 @@ export function ArticleReader({
                 className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
               >
                 <Monitor className="h-4 w-4 shrink-0 text-emerald-400" />
-                {boardMode ? '切換純淨閱讀模式' : '看板模式（80 欄）'}
+                {boardMode ? '切換閱讀模式' : '切換看板模式（80 欄）'}
               </button>
               <button
                 type="button"

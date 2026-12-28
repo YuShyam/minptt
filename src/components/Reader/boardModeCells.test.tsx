@@ -757,7 +757,9 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     });
 
     // Both header and footer Live buttons reflect active state
-    const pressedLiveBtns = Array.from(container.querySelectorAll('button[aria-pressed="true"]'));
+    const pressedLiveBtns = Array.from(
+      container.querySelectorAll('button[aria-pressed="true"]'),
+    ).filter((btn) => btn.textContent?.includes('Live'));
     expect(pressedLiveBtns.length).toBe(2);
 
     // 1. User scrolled UP reading earlier floors -> new push arrives -> MUST NOT yank scroll!
