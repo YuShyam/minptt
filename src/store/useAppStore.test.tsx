@@ -45,7 +45,14 @@ vi.mock('@capacitor/core', () => ({
 
 import {
   AppStoreProvider,
+  clampFontScale,
   DEFAULT_FAVORITES,
+  DEFAULT_FONT_SCALE,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_STEP,
+  legacyFontSizeToScale,
+  scaleToLegacyFontSize,
   useAppStore,
   useFavoriteSyncState,
   type FavoriteSyncDelegate,
@@ -2730,17 +2737,17 @@ describe('useAppStore', () => {
         // Flattened: ['Gossiping'(0), 'Stock'(1), 'Option'(2), 'C_Chat'(3), 'NBA'(4)]
         // Top-level: ['Gossiping'(0), 'C_Chat'(1), 'NBA'(2)]
 
-        // Move 1: NBA (flat 4, top 2) -> C_Chat (flat 3, top 1) => must send bbsToIndex = 1!
+        // Move 1: NBA (top 2) -> C_Chat (top 1) => must send bbsToIndex = 1!
         act(() => {
-          mounted.store.reorderFavorite(4, 3);
+          mounted.store.reorderFavorite(2, 1);
         });
         expect(moveBoard).toHaveBeenCalledTimes(1);
         expect(moveBoard).toHaveBeenLastCalledWith('NBA', 1);
         expect(mounted.store.favorites).toEqual(['Gossiping', 'Stock', 'Option', 'NBA', 'C_Chat']);
 
-        // Move 2 (chained while Move 1 in flight): Gossiping (flat 0, top 0) -> NBA (flat 3, top 1) => bbsToIndex = 1!
+        // Move 2 (chained while Move 1 in flight): Gossiping (top 0) -> NBA (top 1) => bbsToIndex = 1!
         act(() => {
-          mounted.store.reorderFavorite(0, 3);
+          mounted.store.reorderFavorite(0, 1);
         });
 
         // Move 1 succeeds returning TOP-LEVEL-ONLY canonical array ['Gossiping', 'NBA', 'C_Chat']
@@ -2990,6 +2997,349 @@ describe('useAppStore', () => {
         }
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('fontScale, articleFontScale, listDensity & pushColorStyle settings', () => {
+    it('exports expected constants and clamps/maps font scale helpers accurately', () => {
+      expect(FONT_SCALE_MIN).toBe(75);
+      expect(FONT_SCALE_MAX).toBe(150);
+      expect(FONT_SCALE_STEP).toBe(5);
+      expect(DEFAULT_FONT_SCALE).toBe(100);
+
+      expect(clampFontScale(50)).toBe(75);
+      expect(clampFontScale(75)).toBe(75);
+      expect(clampFontScale(77)).toBe(75);
+      expect(clampFontScale(78)).toBe(80);
+      expect(clampFontScale(103)).toBe(105);
+      expect(clampFontScale(199)).toBe(150);
+      expect(clampFontScale(Number.NaN)).toBe(100);
+      expect(clampFontScale(Number.POSITIVE_INFINITY)).toBe(100);
+
+      expect(legacyFontSizeToScale('sm')).toBe(85);
+      expect(legacyFontSizeToScale('md')).toBe(100);
+      expect(legacyFontSizeToScale('lg')).toBe(115);
+      expect(legacyFontSizeToScale('xl')).toBe(130);
+
+      expect(scaleToLegacyFontSize(75)).toBe('sm');
+      expect(scaleToLegacyFontSize(92)).toBe('sm');
+      expect(scaleToLegacyFontSize(93)).toBe('md');
+      expect(scaleToLegacyFontSize(107)).toBe('md');
+      expect(scaleToLegacyFontSize(108)).toBe('lg');
+      expect(scaleToLegacyFontSize(122)).toBe('lg');
+      expect(scaleToLegacyFontSize(123)).toBe('xl');
+      expect(scaleToLegacyFontSize(150)).toBe('xl');
+    });
+
+    it('migrates legacy fontSize and compactList, clamps/validates persisted values, syncs CSS vars, and persists updates', () => {
+      // 1. Fresh defaults
+      const fresh = mountStore();
+      try {
+        expect(fresh.store.settings.fontScale).toBe(100);
+        expect(fresh.store.settings.fontSize).toBe('md');
+        expect(fresh.store.settings.articleFontScale).toBeNull();
+        expect(fresh.store.settings.pushColorStyle).toBe('modern');
+        expect(fresh.store.settings.listDensity).toBe('comfortable');
+        expect(fresh.store.settings.compactList).toBe(false);
+        expect(fresh.store.settings.hideHotThumbnailsInUltra).toBe(true);
+        expect(document.documentElement.style.getPropertyValue('--font-scale')).toBe('1');
+        expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1');
+        expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1');
+      } finally {
+        fresh.unmount();
+      }
+
+      // 2. Legacy fontSize & compactList migration
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ settings: { fontSize: 'lg', compactList: true } }),
+      );
+      const legacy = mountStore();
+      try {
+        expect(legacy.store.settings.fontScale).toBe(115);
+        expect(legacy.store.settings.fontSize).toBe('lg');
+        expect(legacy.store.settings.listDensity).toBe('compact');
+        expect(legacy.store.settings.compactList).toBe(true);
+        expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.15');
+        expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.15');
+      } finally {
+        legacy.unmount();
+      }
+
+      // 3. Explicit fontScale wins over mismatched legacy fontSize, clamps out-of-range, and listDensity wins over compactList
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          settings: {
+            fontScale: 162,
+            fontSize: 'sm',
+            articleFontScale: 92,
+            pushColorStyle: 'classic',
+            listDensity: 'ultra',
+            compactList: false,
+            hideHotThumbnailsInUltra: false,
+          },
+        }),
+      );
+      const explicit = mountStore();
+      try {
+        expect(explicit.store.settings.fontScale).toBe(150);
+        expect(explicit.store.settings.fontSize).toBe('xl');
+        expect(explicit.store.settings.articleFontScale).toBe(90);
+        expect(explicit.store.settings.pushColorStyle).toBe('classic');
+        expect(explicit.store.settings.listDensity).toBe('ultra');
+        expect(explicit.store.settings.compactList).toBe(true);
+        expect(explicit.store.settings.hideHotThumbnailsInUltra).toBe(false);
+        expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.5');
+        expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('0.9');
+
+        // updateSettings keeps fontScale/fontSize and listDensity/compactList synchronized
+        act(() => {
+          explicit.store.updateSettings({ fontScale: 88, articleFontScale: null });
+        });
+        expect(explicit.store.settings.fontScale).toBe(90);
+        expect(explicit.store.settings.fontSize).toBe('sm');
+        expect(explicit.store.settings.articleFontScale).toBeNull();
+        expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('0.9');
+
+        act(() => {
+          explicit.store.updateSettings({ compactList: false });
+        });
+        expect(explicit.store.settings.listDensity).toBe('comfortable');
+        expect(explicit.store.settings.compactList).toBe(false);
+
+        act(() => {
+          explicit.store.updateSettings({ listDensity: 'ultra', pushColorStyle: 'modern' });
+        });
+        expect(explicit.store.settings.listDensity).toBe('ultra');
+        expect(explicit.store.settings.compactList).toBe(true);
+        expect(explicit.store.settings.pushColorStyle).toBe('modern');
+      } finally {
+        explicit.unmount();
+      }
+
+      const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as {
+        settings?: Record<string, unknown>;
+      };
+      expect(persisted.settings?.fontScale).toBe(90);
+      expect(persisted.settings?.articleFontScale).toBeNull();
+      expect(persisted.settings?.listDensity).toBe('ultra');
+      expect(persisted.settings?.pushColorStyle).toBe('modern');
+    });
+  });
+
+  describe('favorite sync epoch/rollback guards & duplicate-board top-level reorder (#19)', () => {
+    it('prevents a stale-epoch toggle settlement (same seq after account switch/logout) from clearing the new epoch pending op', async () => {
+      let currentUser = 'alice';
+      const resolvers: Array<() => void> = [];
+      const rejectors: Array<(err: Error) => void> = [];
+      const addFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            resolvers.push(resolve);
+            rejectors.push(reject);
+          }),
+      );
+      const mounted = mountStore({
+        getSignedInUser: () => currentUser,
+        isConnected: () => true,
+        addFavoriteBoard,
+      });
+
+      try {
+        // Epoch 0: alice toggles Stock ON (seq 1)
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping']);
+        });
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+        });
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'Stock']);
+
+        // Logout & switch to bob (increments moveQueueEpochRef and clears favoriteOpSeqRef)
+        act(() => {
+          mounted.store.clearPttFavorites();
+        });
+        currentUser = 'bob';
+        act(() => {
+          mounted.store.syncPttFavorites('bob', ['NBA']);
+        });
+        // Epoch 1: bob ALSO toggles Stock ON (gets seq 1 again!)
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'Stock']);
+        expect(mounted.favoriteSyncState.phase).toBe('saving');
+
+        // Stale epoch-0 rejection from alice settles with same seq=1 -> MUST NOT clear bob's pending op or rollback bob's Stock!
+        await act(async () => {
+          rejectors[0]?.(new Error('stale alice failure'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'Stock']);
+        expect(mounted.favoriteSyncState.phase).toBe('saving');
+
+        // Background sync for bob without Stock MUST still preserve bob's in-flight pending Stock
+        act(() => {
+          mounted.store.syncPttFavorites('bob', ['NBA']);
+        });
+        expect(mounted.store.favorites).toEqual(['NBA', 'Stock']);
+
+        // Resolve bob's op cleanly
+        await act(async () => {
+          resolvers[1]?.();
+          await Promise.resolve();
+        });
+        expect(mounted.favoriteSyncState.phase).toBe('saved');
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('increments favoriteMutationVersionRef on toggleFavorite rollback so an older in-flight moveBoard canonical return cannot resurrect the rolled-back board', async () => {
+      let rejectAdd!: (err: Error) => void;
+      let resolveMove!: (boards: string[]) => void;
+      const addFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAdd = reject;
+          }),
+      );
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveMove = resolve;
+          }),
+      );
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        addFavoriteBoard,
+        moveBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat']);
+        });
+        // Add Stock optimistically (in flight), then reorder Gossiping -> 1 (captures version after add)
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+          mounted.store.reorderFavorite(0, 1);
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Gossiping', 'Stock']);
+
+        // Add rejects -> rolls back Stock and MUST bump favoriteMutationVersionRef
+        await act(async () => {
+          rejectAdd(new Error('add rejected'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Gossiping']);
+
+        // Move resolves with a stale canonical array still containing Stock -> must NOT overwrite rollback!
+        await act(async () => {
+          resolveMove(['C_Chat', 'Gossiping', 'Stock']);
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['C_Chat', 'Gossiping']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('surfaces an informative sync error and never mutates guestFavorites when signed in with pttFavorites === null', () => {
+      const addFavoriteBoard = vi.fn(async () => {});
+      const moveBoard = vi.fn(async () => []);
+      const onError = vi.fn();
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        addFavoriteBoard,
+        moveBoard,
+        onError,
+      });
+
+      try {
+        const guestBefore = [...mounted.store.guestFavorites];
+        act(() => {
+          mounted.store.toggleFavorite('MacShop');
+        });
+        expect(mounted.store.guestFavorites).toEqual(guestBefore);
+        expect(mounted.store.pttFavorites).toBeNull();
+        expect(addFavoriteBoard).not.toHaveBeenCalled();
+        expect(mounted.favoriteSyncState.phase).toBe('error');
+        expect(mounted.favoriteSyncState.message).toBe('尚未同步 PTT 我的最愛，請稍候再試');
+
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(mounted.store.guestFavorites).toEqual(guestBefore);
+        expect(moveBoard).not.toHaveBeenCalled();
+        expect(mounted.favoriteSyncState.phase).toBe('error');
+        expect(mounted.favoriteSyncState.action).toBe('move');
+        expect(mounted.favoriteSyncState.message).toBe('尚未同步 PTT 我的最愛，請稍候再試');
+
+        act(() => {
+          mounted.store.moveFavoriteToTop(guestBefore[3]);
+        });
+        expect(mounted.store.guestFavorites).toEqual(guestBefore);
+        expect(moveBoard).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledTimes(3);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('moves a duplicate board (in earlier folder and top-level) via moveFavoriteToTop and reorderFavorite strictly in top-level index space', async () => {
+      const moveBoard = vi.fn(async () => undefined);
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        moveBoard,
+      });
+      const dupTree: FavoriteTreeNode[] = [
+        {
+          kind: 'folder',
+          title: '常用',
+          items: [{ kind: 'board', board: 'Stock' }],
+        },
+        { kind: 'board', board: 'Gossiping' },
+        { kind: 'board', board: 'Stock' },
+        { kind: 'board', board: 'NBA' },
+      ];
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', [], dupTree);
+        });
+        // Flattened favorites puts Stock at index 0 because of 常用 folder, while top-level is [Gossiping(0), Stock(1), NBA(2)]
+        expect(mounted.store.favorites).toEqual(['Stock', 'Gossiping', 'NBA']);
+
+        act(() => {
+          mounted.store.moveFavoriteToTop('Stock');
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
+        expect(mounted.store.favoriteTree?.[0]).toEqual(dupTree[0]);
+        expect(moveBoard).toHaveBeenCalledWith('Stock', 0);
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        // Move top-level Stock (0) below NBA (2)
+        act(() => {
+          mounted.store.reorderFavorite(0, 2);
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['常用', 'Gossiping', 'NBA', 'Stock']);
+        expect(mounted.store.favoriteTree?.[0]).toEqual(dupTree[0]);
+        expect(moveBoard).toHaveBeenLastCalledWith('Stock', 2);
+      } finally {
+        mounted.unmount();
       }
     });
   });

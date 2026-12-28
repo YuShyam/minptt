@@ -12,6 +12,7 @@ import type {
   ArticleLine,
   ArticleSummary,
   BoardInfo,
+  FavoriteTreeNode,
   HotArticlesMode,
   PushItem,
 } from '../shared/types';
@@ -2491,7 +2492,15 @@ function MinPttAppShell() {
           syncPttFavorites(snap.username, cached, cachedTree ?? undefined);
         }
       },
-      removeFavoriteBoard: (board: string) => pttBbsSession.removeFavoriteBoard(board),
+      removeFavoriteBoard: async (board: string) => {
+        await pttBbsSession.removeFavoriteBoard(board);
+        const cached = pttBbsSession.getCachedFavorites();
+        const cachedTree = pttBbsSession.getCachedFavoriteTree();
+        const snap = pttBbsSession.getSnapshot();
+        if (cached && snap.isAuthenticated && snap.username) {
+          syncPttFavorites(snap.username, cached, cachedTree ?? undefined);
+        }
+      },
       moveBoard: (board: string, toIndex: number) =>
         pttBbsSession.moveFavoriteBoard(board, toIndex),
       onError: (message: string) => {
@@ -2504,20 +2513,58 @@ function MinPttAppShell() {
   }, [setFavoriteSyncDelegate, syncPttFavorites, showGlobalToast]);
 
   const refreshFavorites = useCallback(
-    async (opts: { force?: boolean } = {}): Promise<boolean> => {
+    async (opts: { force?: boolean; userInitiated?: boolean } = {}): Promise<boolean> => {
+      const resolveState = (s: ReturnType<typeof pttBbsSession.getSnapshot>) =>
+        s.isAuthenticated
+          ? 'connected'
+          : (s.accountState ?? (s.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
       const snap = pttBbsSession.getSnapshot();
-      const snapState = snap.isAuthenticated
-        ? 'connected'
-        : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
+      const snapState = resolveState(snap);
       if (snapState === 'logged_out') return false;
       const expectedLower = (snap.effectiveUsername || snap.username || '').trim().toLowerCase();
+      const notify = Boolean(opts.userInitiated);
 
       favSyncInFlightRef.current++;
       setSyncingFavorites(true);
       try {
-        if (snapState === 'offline_ready') {
+        if (snapState === 'reconnecting') {
+          const settled = await new Promise<ReturnType<typeof pttBbsSession.getSnapshot>>((resolve) => {
+            const current = pttBbsSession.getSnapshot();
+            if (resolveState(current) !== 'reconnecting') {
+              resolve(current);
+              return;
+            }
+            const timer = setTimeout(() => {
+              unsub();
+              resolve(pttBbsSession.getSnapshot());
+            }, 15_000);
+            const unsub = pttBbsSession.subscribe((next) => {
+              if (resolveState(next) !== 'reconnecting') {
+                clearTimeout(timer);
+                unsub();
+                resolve(next);
+              }
+            });
+          });
+          const settledState = resolveState(settled);
+          if (settledState === 'logged_out') return false;
+          if (settledState !== 'connected') {
+            if (notify) {
+              showGlobalToast(settled.lastError || '連線尚未完成，無法同步我的最愛', 'err');
+            }
+            return false;
+          }
+        } else if (snapState === 'offline_ready') {
           const ok = await pttBbsSession.reconnectNow();
-          if (!ok) return false;
+          if (!ok) {
+            if (notify) {
+              showGlobalToast(
+                pttBbsSession.getSnapshot().lastError || '重新連線失敗，無法同步我的最愛',
+                'err',
+              );
+            }
+            return false;
+          }
         }
         const result = await pttBbsSession.fetchFavoriteTree({ force: Boolean(opts.force) });
         const afterSnap = pttBbsSession.getSnapshot();
@@ -2528,8 +2575,30 @@ function MinPttAppShell() {
           return false;
         }
         syncPttFavorites(afterSnap.username, result.boards, result.tree);
+        if (notify) {
+          const countFolders = (nodes: readonly FavoriteTreeNode[]): number => {
+            let total = 0;
+            for (const node of nodes) {
+              if (node.kind === 'folder') {
+                total += 1 + countFolders(node.items);
+              }
+            }
+            return total;
+          };
+          const folderCount = countFolders(result.tree);
+          showGlobalToast(
+            folderCount > 0
+              ? `已同步 ${result.boards.length} 個看板與 ${folderCount} 個目錄`
+              : `已同步 ${result.boards.length} 個最愛看板`,
+            'ok',
+          );
+        }
         return true;
-      } catch {
+      } catch (err) {
+        if (notify) {
+          const reason = err instanceof Error && err.message ? err.message : '請稍後再試';
+          showGlobalToast(`同步我的最愛失敗：${reason}`, 'err');
+        }
         // Keep previous/cached favorites intact; never flash a jarring red banner on background sync
         return false;
       } finally {
@@ -2539,7 +2608,7 @@ function MinPttAppShell() {
         }
       }
     },
-    [syncPttFavorites],
+    [syncPttFavorites, showGlobalToast],
   );
 
   // Auto-sync PTT favorites once per authenticated session (both manual login & silent auto-login),
@@ -3038,7 +3107,7 @@ function MinPttAppShell() {
   const handleRefreshHotBoards = useCallback(() => loadHot(true), [loadHot]);
   const handleRefreshFavoritesForPanel = useCallback(
     async (opts?: { force?: boolean }) => {
-      await refreshFavorites(opts);
+      await refreshFavorites({ ...opts, userInitiated: true });
     },
     [refreshFavorites],
   );

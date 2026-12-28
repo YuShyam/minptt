@@ -424,8 +424,12 @@ describe('BoardsPanel PTT Favorite Folders UI', () => {
         expectHasClasses(childSubtitleEl, scaleCfg.subtitle.split(' '), 'child board subtitle');
         expectHasClasses(childBadgeEl, scaleCfg.badge.split(' '), 'child nuser badge');
 
-        // Zero px-hardcoded text sizes anywhere in folder tree HTML
+        // Zero px-hardcoded text sizes anywhere in folder tree HTML and uses --list-font-scale
         expect(view.container.innerHTML).not.toMatch(/text-\[\d+px\]/);
+        expect(folderTitleEl.className).toContain('var(--list-font-scale,1)');
+        expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe(
+          fontSize === 'sm' ? '0.85' : '1.3',
+        );
       } finally {
         view.unmount();
       }
@@ -592,6 +596,14 @@ describe('BoardsPanel PTT Favorite Folders UI', () => {
 
       // NBA's sibling shift MUST be -56px (54 + 2), NOT -320px (expanded folder gap)!
       expect(nbaRow.style.transform).toBe('translate3d(0, -56px, 0)');
+      // Intervening folder 投資理財 MUST also displace by -56px so it never overlaps the dragged board!
+      const investWrapper = investBtn.parentElement as HTMLElement;
+      expect(investWrapper.style.transform).toBe('translate3d(0, -56px, 0)');
+      // Trailing folder 科技開發 sits after NBA so it stays at 0px!
+      const techWrapper = view.container.querySelector<HTMLElement>(
+        '[data-folder-title="科技開發"]',
+      )!.parentElement as HTMLElement;
+      expect(techWrapper.style.transform).toBe('translate3d(0, 0px, 0)');
 
       // Release commits top-level move: Gossiping -> top-level index 1 (NOT flattened index 3)
       act(() => {
@@ -602,6 +614,151 @@ describe('BoardsPanel PTT Favorite Folders UI', () => {
     } finally {
       vi.useRealTimers();
       view.unmount();
+    }
+  });
+
+  it('reorders and moves-to-top a duplicate board (present in an earlier folder and top-level) using top-level index space without flatFavs mis-targeting', async () => {
+    vi.useFakeTimers();
+    const moveBoard = vi.fn(async () => undefined);
+    let latestStore!: ReturnType<typeof useAppStore>;
+    const dupTree: FavoriteTreeNode[] = [
+      {
+        kind: 'folder',
+        title: '常用',
+        items: [{ kind: 'board', board: 'Stock' }],
+      },
+      { kind: 'board', board: 'Gossiping' },
+      { kind: 'board', board: 'Stock' },
+      { kind: 'board', board: 'NBA' },
+    ];
+    const view = renderBoardsPanel({
+      tree: dupTree,
+      boards: ['Stock', 'Gossiping', 'NBA'],
+      favoriteSync: {
+        getAuthenticatedUser: () => 'james4141989',
+        isConnected: () => true,
+        moveBoard,
+      },
+      onStoreReady: (s) => {
+        latestStore = s;
+      },
+    });
+    try {
+      // Expand earlier folder so Stock also exists as a nested row in the DOM
+      const folderBtn = view.container.querySelector<HTMLButtonElement>('[data-folder-title="常用"]')!;
+      act(() => {
+        folderBtn.click();
+      });
+
+      const gossipRow = view.container.querySelector<HTMLElement>(
+        '[data-favorite-board="Gossiping"]:not([data-favorite-nested])',
+      )!;
+      const topStockRow = view.container.querySelector<HTMLElement>(
+        '[data-favorite-board="Stock"]:not([data-favorite-nested])',
+      )!;
+      const topNbaRow = view.container.querySelector<HTMLElement>(
+        '[data-favorite-board="NBA"]:not([data-favorite-nested])',
+      )!;
+      const makeRect = (top: number, height: number): DOMRect =>
+        ({
+          top,
+          bottom: top + height,
+          left: 0,
+          right: 300,
+          width: 300,
+          height,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      vi.spyOn(gossipRow, 'getBoundingClientRect').mockReturnValue(makeRect(200, 54));
+      vi.spyOn(topStockRow, 'getBoundingClientRect').mockReturnValue(makeRect(256, 54));
+      vi.spyOn(topNbaRow, 'getBoundingClientRect').mockReturnValue(makeRect(312, 54));
+
+      const dispatchPtr = (target: EventTarget, type: string, clientY: number) => {
+        const Ev = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+        target.dispatchEvent(
+          new Ev(type, { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY }),
+        );
+      };
+
+      // Drag Gossiping (top 0) below top-level Stock (top 1), even though Stock is flat index 0 inside 常用!
+      act(() => {
+        dispatchPtr(gossipRow, 'pointerdown', 220);
+        vi.advanceTimersByTime(FAV_LONG_PRESS_DELAY_MS);
+        dispatchPtr(window, 'pointermove', 290);
+        dispatchPtr(window, 'pointerup', 290);
+      });
+
+      expect(moveBoard).toHaveBeenCalledTimes(1);
+      expect(moveBoard).toHaveBeenLastCalledWith('Gossiping', 1);
+      expect(
+        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+      ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
+      // Folder copy of Stock remains untouched
+      expect(latestStore.favoriteTree?.[0]).toEqual(dupTree[0]);
+
+      // Advance past post-drag ghost-click suppression window (500ms) before next synthetic click
+      await act(async () => {
+        vi.advanceTimersByTime(550);
+        await Promise.resolve();
+      });
+
+      // Reset: move Gossiping back to top (top 1 -> 0) and then open context menu on top-level Stock (now top 1) -> click 移至最愛頂端
+      await act(async () => {
+        latestStore.moveFavoriteToTop('Gossiping');
+        await Promise.resolve();
+      });
+      const stockAfter = view.container.querySelector<HTMLElement>(
+        '[data-favorite-board="Stock"]:not([data-favorite-nested])',
+      )!;
+      act(() => {
+        stockAfter.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      const moveTopBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('移至最愛頂端'),
+      )!;
+      expect(moveTopBtn).toBeDefined();
+      await act(async () => {
+        moveTopBtn.click();
+        await Promise.resolve();
+      });
+      expect(
+        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+      ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
+      expect(moveBoard).toHaveBeenLastCalledWith('Stock', 0);
+    } finally {
+      vi.useRealTimers();
+      view.unmount();
+    }
+  });
+
+  it('applies py-1.5 padding to folder and nested child rows when listDensity is "ultra"', () => {
+    let latestStore!: ReturnType<typeof useAppStore>;
+    const ultraView = renderBoardsPanel({
+      onStoreReady: (s) => {
+        latestStore = s;
+      },
+    });
+    try {
+      act(() => {
+        latestStore.updateSettings({ listDensity: 'ultra' });
+      });
+      const investBtn = ultraView.container.querySelector<HTMLButtonElement>(
+        '[data-testid="fav-folder-1"]',
+      )!;
+      expectHasClasses(investBtn, ['py-1.5'], 'ultra folder button');
+      expect(investBtn.className).not.toContain('min-h-[2.75rem]');
+      act(() => {
+        investBtn.click();
+      });
+      const stockRow = ultraView.container.querySelector<HTMLElement>(
+        '[data-favorite-board="Stock"][data-favorite-nested="true"]',
+      )!;
+      expectHasClasses(stockRow, ['py-1.5'], 'ultra nested board row');
+      expect(stockRow.className).not.toContain('min-h-[3.5rem]');
+    } finally {
+      ultraView.unmount();
     }
   });
 });

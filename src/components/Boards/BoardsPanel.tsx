@@ -63,43 +63,21 @@ export interface BoardFontScaleConfig {
   hotSubtitleIndent: string;
 }
 
+const SCALED_BOARD_FONT_CLASSES: BoardFontScaleConfig = {
+  boardName: 'text-[length:calc(0.9375rem*var(--list-font-scale,1))] leading-snug',
+  subtitle: 'text-[length:calc(0.8125rem*var(--list-font-scale,1))] leading-snug',
+  badge: 'text-[length:calc(0.75rem*var(--list-font-scale,1))] leading-tight',
+  rank: 'w-5 text-[length:calc(0.75rem*var(--list-font-scale,1))] leading-tight',
+  rowPadding: 'py-2 min-h-[3.5rem]',
+  itemPadding: 'py-2.5 min-h-[3.75rem]',
+  hotSubtitleIndent: 'pl-6',
+};
+
 export const BOARD_FONT_SCALE_CLASSES: Record<FontSizeScale, BoardFontScaleConfig> = {
-  sm: {
-    boardName: 'text-[0.875rem] leading-snug',
-    subtitle: 'text-[0.75rem] leading-snug',
-    badge: 'text-[0.6875rem] leading-tight',
-    rank: 'w-5 text-[0.6875rem] leading-tight',
-    rowPadding: 'py-2 min-h-[3.25rem]',
-    itemPadding: 'py-2.5 min-h-[3.5rem]',
-    hotSubtitleIndent: 'pl-6',
-  },
-  md: {
-    boardName: 'text-[0.9375rem] leading-snug',
-    subtitle: 'text-[0.8125rem] leading-snug',
-    badge: 'text-[0.75rem] leading-tight',
-    rank: 'w-5 text-[0.75rem] leading-tight',
-    rowPadding: 'py-2 min-h-[3.5rem]',
-    itemPadding: 'py-2.5 min-h-[3.75rem]',
-    hotSubtitleIndent: 'pl-6',
-  },
-  lg: {
-    boardName: 'text-[1.0625rem] leading-snug',
-    subtitle: 'text-[0.875rem] leading-snug',
-    badge: 'text-[0.8125rem] leading-tight',
-    rank: 'w-6 text-[0.8125rem] leading-tight',
-    rowPadding: 'py-2.5 min-h-[3.875rem]',
-    itemPadding: 'py-3 min-h-[4.25rem]',
-    hotSubtitleIndent: 'pl-7',
-  },
-  xl: {
-    boardName: 'text-[1.1875rem] leading-snug',
-    subtitle: 'text-[0.9375rem] leading-normal',
-    badge: 'text-[0.875rem] leading-tight',
-    rank: 'w-7 text-[0.875rem] leading-tight',
-    rowPadding: 'py-3 min-h-[4.375rem]',
-    itemPadding: 'py-3.5 min-h-[4.75rem]',
-    hotSubtitleIndent: 'pl-8',
-  },
+  sm: SCALED_BOARD_FONT_CLASSES,
+  md: SCALED_BOARD_FONT_CLASSES,
+  lg: SCALED_BOARD_FONT_CLASSES,
+  xl: SCALED_BOARD_FONT_CLASSES,
 };
 
 export function getBoardFontScaleClasses(fontSize: FontSizeScale): BoardFontScaleConfig {
@@ -452,11 +430,11 @@ export function BoardsPanel({
   } = useAppStore();
   const hasFavoriteFolders = Boolean(favoriteTree?.some((node) => node.kind === 'folder'));
   const reorderableFavorites = useMemo(() => {
-    if (!hasFavoriteFolders || !favoriteTree) return favorites;
+    if (!favoriteTree) return favorites;
     return favoriteTree
       .filter((node): node is FavoriteBoardItem => node.kind === 'board')
       .map((node) => node.board);
-  }, [hasFavoriteFolders, favoriteTree, favorites]);
+  }, [favoriteTree, favorites]);
   const toggleFolderExpanded = useCallback((folderKey: string) => {
     setExpandedFolders((prev) => ({ ...prev, [folderKey]: !prev[folderKey] }));
   }, []);
@@ -469,6 +447,9 @@ export function BoardsPanel({
   }, [pttFavoritesOwner]);
   const favoriteSyncState = useFavoriteSyncState();
   const fontScale = getBoardFontScaleClasses(settings.fontSize);
+  const isUltraDensity = settings.listDensity === 'ultra';
+  const boardRowPadding = isUltraDensity ? 'py-1.5' : fontScale.rowPadding;
+  const boardItemPadding = isUltraDensity ? 'py-1.5' : fontScale.itemPadding;
   const bbs = useBbsSession();
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -479,8 +460,6 @@ export function BoardsPanel({
           : 'offline_ready'
         : 'logged_out'));
   const isSignedIn = accountState !== 'logged_out';
-  const favoritesRef = useRef(favorites);
-  favoritesRef.current = favorites;
   const reorderableFavoritesRef = useRef(reorderableFavorites);
   reorderableFavoritesRef.current = reorderableFavorites;
   const reorderFavoriteRef = useRef(reorderFavorite);
@@ -633,25 +612,7 @@ export function BoardsPanel({
 
       if (session.maxAbsDragDy >= FAV_DRAG_COMMIT_THRESHOLD_PX) {
         if (session.fromIndex !== session.toIndex) {
-          const reorderable = reorderableFavoritesRef.current;
-          const flatFavs = favoritesRef.current;
-          if (reorderable === flatFavs) {
-            reorderFavoriteRef.current(session.fromIndex, session.toIndex);
-          } else {
-            const fromBoard = reorderable[session.fromIndex];
-            const toBoard = reorderable[session.toIndex];
-            if (fromBoard && toBoard) {
-              const flatFrom = flatFavs.findIndex(
-                (b) => b.toLowerCase() === fromBoard.toLowerCase(),
-              );
-              const flatTo = flatFavs.findIndex(
-                (b) => b.toLowerCase() === toBoard.toLowerCase(),
-              );
-              if (flatFrom >= 0 && flatTo >= 0 && flatFrom !== flatTo) {
-                reorderFavoriteRef.current(flatFrom, flatTo);
-              }
-            }
-          }
+          reorderFavoriteRef.current(session.fromIndex, session.toIndex);
         }
       } else if (!session.fromBatchHandle) {
         setActionSheetBoard(session.board);
@@ -1622,7 +1583,7 @@ export function BoardsPanel({
                       <div
                         key={`fav-${board.name}`}
                         data-search-board={board.name}
-                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
+                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${boardRowPadding} ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1705,7 +1666,7 @@ export function BoardsPanel({
                       <div
                         key={`site-${board.name}`}
                         data-search-board={board.name}
-                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
+                        className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${boardRowPadding} ${
                           active
                             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                             : 'hover:bg-[var(--bg-hover)]'
@@ -1981,7 +1942,7 @@ export function BoardsPanel({
                 data-dragging={isDraggedRow ? 'true' : undefined}
                 style={rowTransformStyle}
                 {...rowPressHandlers}
-                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 motion-reduce:transition-none ${fontScale.rowPadding} ${
+                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 motion-reduce:transition-none ${boardRowPadding} ${
                   isDraggedRow
                     ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
                     : active && !batchReorderMode
@@ -2022,7 +1983,7 @@ export function BoardsPanel({
                       )}
                     </div>
                     <p
-                      className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
                     >
                       {info?.title || '自訂最愛看板'}
                     </p>
@@ -2060,7 +2021,7 @@ export function BoardsPanel({
                       )}
                     </div>
                     <p
-                      className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
                     >
                       {info?.title || '自訂最愛看板'}
                     </p>
@@ -2111,7 +2072,7 @@ export function BoardsPanel({
                 key={`nested-board-${pathKey}-${node.board}`}
                 data-favorite-board={node.board}
                 data-favorite-nested="true"
-                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition-colors ${fontScale.rowPadding} ${
+                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition-colors ${boardRowPadding} ${
                   active
                     ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                     : 'hover:bg-[var(--bg-hover)]'
@@ -2139,7 +2100,7 @@ export function BoardsPanel({
                     )}
                   </div>
                   <p
-                    className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                    className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
                   >
                     {info?.title || '自訂最愛看板'}
                   </p>
@@ -2164,12 +2125,47 @@ export function BoardsPanel({
             folder: FavoriteFolderItem,
             pathKey: string,
             stableFolderKey: string,
+            precedingTopBoards?: number,
           ): React.ReactNode => {
             const isExpanded = Boolean(expandedFolders[stableFolderKey]);
             const boardCount = countFavoriteFolderBoards(folder);
             const childTitleOrdinals = new Map<string, number>();
+            let folderShiftY = 0;
+            const isTopLevelFolder = precedingTopBoards !== undefined;
+            if (isTopLevelFolder && dragState !== null) {
+              if (
+                dragState.fromIndex < dragState.toIndex &&
+                precedingTopBoards > dragState.fromIndex &&
+                precedingTopBoards <= dragState.toIndex
+              ) {
+                folderShiftY = -dragState.draggedStride;
+              } else if (
+                dragState.fromIndex > dragState.toIndex &&
+                precedingTopBoards > dragState.toIndex &&
+                precedingTopBoards <= dragState.fromIndex
+              ) {
+                folderShiftY = dragState.draggedStride;
+              }
+            }
+            const folderTransformStyle: React.CSSProperties | undefined =
+              isTopLevelFolder && dragState !== null
+                ? {
+                    transform: `translate3d(0, ${folderShiftY}px, 0)`,
+                    transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    zIndex: 1,
+                    position: 'relative',
+                    WebkitTouchCallout: 'none',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                  }
+                : undefined;
             return (
-              <div key={`folder-${stableFolderKey}`} className="space-y-1">
+              <div
+                key={`folder-${stableFolderKey}`}
+                data-favorite-folder={folder.title}
+                style={folderTransformStyle}
+                className="space-y-1 motion-reduce:transition-none"
+              >
                 <button
                   type="button"
                   data-testid={`fav-folder-${pathKey}`}
@@ -2177,7 +2173,9 @@ export function BoardsPanel({
                   data-folder-key={stableFolderKey}
                   aria-expanded={isExpanded}
                   onClick={() => toggleFolderExpanded(stableFolderKey)}
-                  className={`no-touch-callout group flex min-h-[2.75rem] w-full select-none items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                  className={`no-touch-callout group flex w-full select-none items-center justify-between gap-2 rounded-xl px-2.5 text-left transition-colors ${
+                    isUltraDensity ? 'py-1.5' : 'min-h-[2.75rem] py-2'
+                  } ${
                     isExpanded
                       ? 'bg-[var(--bg-elevated)]/80 text-[var(--text-primary)]'
                       : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -2295,6 +2293,7 @@ export function BoardsPanel({
                       node,
                       String(treeIdx),
                       `${node.title}#${ord}`,
+                      topBoardCursor,
                     );
                   }
                   const idx = topBoardCursor++;
@@ -2335,7 +2334,7 @@ export function BoardsPanel({
                   <div
                     key={board.name}
                     data-hot-board={board.name}
-                    className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${fontScale.rowPadding} ${
+                    className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition ${boardRowPadding} ${
                       active
                         ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                         : 'hover:bg-[var(--bg-hover)]'
@@ -2368,7 +2367,7 @@ export function BoardsPanel({
                         )}
                       </div>
                       <p
-                        className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.hotSubtitleIndent} ${fontScale.subtitle}`}
+                        className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.hotSubtitleIndent} ${fontScale.subtitle}`}
                       >
                         {board.title}
                       </p>
@@ -2423,7 +2422,7 @@ export function BoardsPanel({
                 <div
                   key={`${bm.board}:${bm.id}`}
                   data-bookmark-item={`${bm.board}:${bm.id}`}
-                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${fontScale.itemPadding}`}
+                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${boardItemPadding}`}
                 >
                   <button
                     type="button"
@@ -2438,7 +2437,7 @@ export function BoardsPanel({
                       <span className="shrink-0 text-[var(--text-muted)]">· {bm.date}</span>
                     </div>
                     <p
-                      className={`mt-0.5 line-clamp-2 font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
+                      className={`${isUltraDensity ? 'mt-0 truncate' : 'mt-0.5 line-clamp-2'} font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
                     >
                       {bm.title}
                     </p>
@@ -2511,7 +2510,7 @@ export function BoardsPanel({
                 <div
                   key={`${item.board}:${item.id}`}
                   data-history-item={`${item.board}:${item.id}`}
-                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${fontScale.itemPadding}`}
+                  className={`no-touch-callout flex select-none items-start justify-between gap-2 rounded-xl px-3 transition hover:bg-[var(--bg-hover)] ${boardItemPadding}`}
                 >
                   <button
                     type="button"
@@ -2528,7 +2527,7 @@ export function BoardsPanel({
                       </span>
                     </div>
                     <p
-                      className={`mt-0.5 line-clamp-2 font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
+                      className={`${isUltraDensity ? 'mt-0 truncate' : 'mt-0.5 line-clamp-2'} font-medium text-[var(--text-primary)] ${fontScale.boardName}`}
                     >
                       {item.title}
                     </p>
@@ -2553,18 +2552,20 @@ export function BoardsPanel({
 
       {/* Long-Press / Right-Click Favorite Board Action Bottom Sheet */}
       {actionSheetBoard && (() => {
-        const boardIdx = favorites.findIndex(
-          (b) => b.toLowerCase() === actionSheetBoard.toLowerCase(),
+        const targetLower = actionSheetBoard.toLowerCase();
+        const reorderableIdx = reorderableFavorites.findIndex(
+          (b) => b.toLowerCase() === targetLower,
         );
-        if (boardIdx < 0) return null;
-        const boardName = favorites[boardIdx];
+        const boardIdx = favorites.findIndex((b) => b.toLowerCase() === targetLower);
+        if (favoriteTree ? reorderableIdx < 0 : boardIdx < 0) return null;
+        const boardName =
+          favoriteTree && reorderableIdx >= 0
+            ? reorderableFavorites[reorderableIdx]
+            : favorites[boardIdx];
         const info = hotMap.get(boardName.toLowerCase()) ?? getDirectoryBoard(boardName);
         const displayName = info?.name || boardName;
         const subtitle = info?.title || '自訂最愛看板';
-        const reorderableIdx = reorderableFavorites.findIndex(
-          (b) => b.toLowerCase() === boardName.toLowerCase(),
-        );
-        const showMoveToTop = hasFavoriteFolders ? reorderableIdx > 0 : boardIdx > 0;
+        const showMoveToTop = favoriteTree ? reorderableIdx > 0 : boardIdx > 0;
         const showBatchReorder = reorderableFavorites.length > 1;
 
         return (

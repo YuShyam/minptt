@@ -24,10 +24,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_FONT_SCALE,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_STEP,
   useAppStore,
   type AppTheme,
-  type FontSizeScale,
   type HotGroupSort,
+  type ListDensity,
+  type PushColorStyle,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -679,39 +684,255 @@ export function SettingsPanel({
               </button>
             ))}
           </div>
+          {/* Push Color Style */}
+          <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0">
+              <div className="text-[0.8125rem] font-semibold leading-snug">推文配色</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                選擇現代標籤樣式或經典 PTT BBS 原色
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="推文配色"
+              data-testid="settings-push-color-style"
+              className="mt-2.5 grid grid-cols-2 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium"
+            >
+              {(
+                [
+                  { id: 'modern', label: '現代' },
+                  { id: 'classic', label: 'PTT 原色' },
+                ] as Array<{ id: PushColorStyle; label: string }>
+              ).map((opt) => {
+                const active = settings.pushColorStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`settings-push-color-style-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ pushColorStyle: opt.id })}
+                    className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
-        {/* Font Size */}
-        <section>
-          <h3 className="mb-1 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            <Type className="h-3.5 w-3.5" />
-            介面與閱讀字體大小
-          </h3>
-          <p className="mb-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-            同步調整看板列表、文章列表與內文字體大小
-          </p>
-          <div className="grid grid-cols-4 gap-2">
-            {(
-              [
-                { id: 'sm', label: '小' },
-                { id: 'md', label: '適中' },
-                { id: 'lg', label: '偏大' },
-                { id: 'xl', label: '特大' },
-              ] as Array<{ id: FontSizeScale; label: string }>
-            ).map((f) => (
+        {/* Font Size (Continuous Scale + Optional Article Override + Live Preview) */}
+        <section className="space-y-2.5">
+          <div>
+            <h3 className="mb-1 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <Type className="h-3.5 w-3.5" />
+              介面與閱讀字體大小
+            </h3>
+            <p className="text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+              同步調整看板列表、文章列表與內文字體大小，並保留系統字體縮放設定
+            </p>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <div className="px-3.5 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="settings-font-scale-input"
+                  className="text-[0.8125rem] font-semibold leading-snug"
+                >
+                  整體字體縮放
+                </label>
+                <div className="flex items-center gap-2">
+                  {settings.fontScale !== DEFAULT_FONT_SCALE && (
+                    <button
+                      type="button"
+                      data-testid="settings-font-scale-reset"
+                      onClick={() => updateSettings({ fontScale: DEFAULT_FONT_SCALE })}
+                      className="rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-strong)] transition hover:bg-[var(--accent-soft)] active:scale-95"
+                    >
+                      重設
+                    </button>
+                  )}
+                  <span
+                    data-testid="settings-font-scale-value"
+                    className="font-mono-num min-w-[3rem] text-right text-xs font-bold text-[var(--accent-strong)]"
+                  >
+                    {settings.fontScale}%
+                  </span>
+                </div>
+              </div>
+              <input
+                id="settings-font-scale-input"
+                type="range"
+                min={FONT_SCALE_MIN}
+                max={FONT_SCALE_MAX}
+                step={FONT_SCALE_STEP}
+                value={settings.fontScale}
+                aria-label="整體字體縮放"
+                aria-valuetext={`${settings.fontScale}%`}
+                data-testid="settings-font-scale-slider"
+                onChange={(e) => updateSettings({ fontScale: Number(e.target.value) })}
+                className="mt-2.5 h-2 w-full cursor-pointer rounded-lg accent-[var(--accent)]"
+              />
+              <div className="font-mono-num mt-1.5 flex items-center justify-between text-[0.625rem] text-[var(--text-muted)]">
+                <span>75%</span>
+                <span>100%</span>
+                <span>125%</span>
+                <span>150%</span>
+              </div>
+            </div>
+
+            <div
+              onClick={() =>
+                updateSettings({
+                  articleFontScale:
+                    settings.articleFontScale === null ? settings.fontScale : null,
+                })
+              }
+              className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[0.8125rem] font-semibold leading-snug">
+                  文章內文字體獨立調整
+                </div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  開啟後可單獨調整文章內文與推文字體大小
+                </div>
+              </div>
               <button
-                key={f.id}
                 type="button"
-                onClick={() => updateSettings({ fontSize: f.id })}
-                className={`rounded-xl border py-2.5 text-xs font-semibold transition active:scale-[0.97] ${
-                  settings.fontSize === f.id
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                role="switch"
+                data-testid="settings-article-font-scale-toggle"
+                aria-checked={settings.articleFontScale !== null}
+                aria-label="文章內文字體獨立調整"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateSettings({
+                    articleFontScale:
+                      settings.articleFontScale === null ? settings.fontScale : null,
+                  });
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  settings.articleFontScale !== null
+                    ? 'bg-[var(--accent)]'
+                    : 'bg-[var(--switch-off)]'
                 }`}
               >
-                {f.label}
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    settings.articleFontScale !== null ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
               </button>
-            ))}
+            </div>
+
+            {settings.articleFontScale !== null && (
+              <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/40 px-3.5 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="settings-article-font-scale-input"
+                    className="text-[0.8125rem] font-semibold leading-snug"
+                  >
+                    文章內文與推文字體
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {settings.articleFontScale !== DEFAULT_FONT_SCALE && (
+                      <button
+                        type="button"
+                        data-testid="settings-article-font-scale-reset"
+                        onClick={() => updateSettings({ articleFontScale: DEFAULT_FONT_SCALE })}
+                        className="rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-strong)] transition hover:bg-[var(--accent-soft)] active:scale-95"
+                      >
+                        重設
+                      </button>
+                    )}
+                    <span
+                      data-testid="settings-article-font-scale-value"
+                      className="font-mono-num min-w-[3rem] text-right text-xs font-bold text-[var(--accent-strong)]"
+                    >
+                      {settings.articleFontScale}%
+                    </span>
+                  </div>
+                </div>
+                <input
+                  id="settings-article-font-scale-input"
+                  type="range"
+                  min={FONT_SCALE_MIN}
+                  max={FONT_SCALE_MAX}
+                  step={FONT_SCALE_STEP}
+                  value={settings.articleFontScale}
+                  aria-label="文章內文與推文字體"
+                  aria-valuetext={`${settings.articleFontScale}%`}
+                  data-testid="settings-article-font-scale-slider"
+                  onChange={(e) => updateSettings({ articleFontScale: Number(e.target.value) })}
+                  className="mt-2.5 h-2 w-full cursor-pointer rounded-lg accent-[var(--accent)]"
+                />
+                <div className="font-mono-num mt-1.5 flex items-center justify-between text-[0.625rem] text-[var(--text-muted)]">
+                  <span>75%</span>
+                  <span>100%</span>
+                  <span>125%</span>
+                  <span>150%</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Live Typography & Push Color Preview */}
+          <div
+            data-testid="settings-font-preview"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-3"
+          >
+            <div className="mb-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
+              即時預覽
+            </div>
+            <div className="pb-2">
+              <div
+                data-testid="settings-preview-list-title"
+                className="truncate text-[length:calc(0.90625rem*var(--list-font-scale,1))] font-medium leading-snug text-[var(--text-primary)]"
+              >
+                [情報] 即時字體大小預覽
+              </div>
+              <div
+                data-testid="settings-preview-list-meta"
+                className="font-mono-num mt-0.5 text-[length:calc(0.71875rem*var(--list-font-scale,1))] text-[var(--text-muted)]"
+              >
+                12/28 · MinPtt
+              </div>
+            </div>
+            <div className="border-t border-[var(--border-subtle)] pt-2">
+              <p
+                data-testid="settings-preview-article-body"
+                className="text-[length:calc(0.9375rem*var(--article-font-scale,1))] leading-relaxed text-[var(--text-primary)]"
+              >
+                文章內文會隨滑桿即時縮放，保留系統無障礙設定。
+              </p>
+              <div
+                data-testid="settings-preview-push-line"
+                data-push-color-style={settings.pushColorStyle}
+                className="mt-1.5 flex flex-wrap items-baseline gap-1 text-[length:calc(0.875rem*var(--article-font-scale,1))] leading-snug"
+              >
+                {settings.pushColorStyle === 'classic' ? (
+                  <>
+                    <span className="font-bold text-[var(--ansi-hl)]">推</span>
+                    <span className="font-semibold text-[var(--ansi-f3-hl)]">minptt</span>
+                    <span className="text-[var(--ansi-f3)]">: 推文配色也會同步預覽</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center justify-center rounded bg-emerald-500/12 px-1 py-0.5 text-[0.75em] font-bold leading-none text-emerald-400">
+                      推
+                    </span>
+                    <span className="font-semibold text-[var(--text-primary)]">minptt</span>
+                    <span className="text-[var(--text-secondary)]">: 推文配色也會同步預覽</span>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -722,19 +943,126 @@ export function SettingsPanel({
             閱讀與流量偏好
           </h3>
 
+          <div
+            onClick={() => updateSettings({ autoLoadImages: !settings.autoLoadImages })}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                自動展開文章與推文圖片
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                關閉後改為點擊才載入，可節省行動網路流量
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.autoLoadImages}
+              aria-label="自動展開文章與推文圖片"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateSettings({ autoLoadImages: !settings.autoLoadImages });
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                settings.autoLoadImages ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                  settings.autoLoadImages ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <div className="px-3.5 py-3">
+              <div className="min-w-0">
+                <div className="text-[0.8125rem] font-semibold leading-snug">列表密度</div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  調整列表列距，極致緊湊可在單一畫面瀏覽更多標題
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label="列表密度"
+                data-testid="settings-list-density"
+                className="mt-2.5 grid grid-cols-3 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium"
+              >
+                {(
+                  [
+                    { id: 'comfortable', label: '舒適' },
+                    { id: 'compact', label: '精簡' },
+                    { id: 'ultra', label: '極致緊湊' },
+                  ] as Array<{ id: ListDensity; label: string }>
+                ).map((opt) => {
+                  const active = settings.listDensity === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`settings-list-density-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => updateSettings({ listDensity: opt.id })}
+                      className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                        active
+                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {settings.listDensity === 'ultra' && (
+              <div
+                onClick={() =>
+                  updateSettings({
+                    hideHotThumbnailsInUltra: !settings.hideHotThumbnailsInUltra,
+                  })
+                }
+                className="flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/40 px-3.5 py-2.5 transition active:bg-[var(--bg-hover)]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[0.8125rem] font-semibold leading-snug">
+                    極致緊湊模式隱藏熱門縮圖
+                  </div>
+                  <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                    隱藏熱門文章右側縮圖，維持單行緊湊高度
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="settings-hide-hot-thumbs-ultra"
+                  aria-checked={settings.hideHotThumbnailsInUltra}
+                  aria-label="極致緊湊模式隱藏熱門縮圖"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateSettings({
+                      hideHotThumbnailsInUltra: !settings.hideHotThumbnailsInUltra,
+                    });
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    settings.hideHotThumbnailsInUltra
+                      ? 'bg-[var(--accent)]'
+                      : 'bg-[var(--switch-off)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      settings.hideHotThumbnailsInUltra ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+          </div>
+
           {[
-            {
-              title: '自動展開文章與推文圖片',
-              desc: '關閉後改為點擊才載入，可節省行動網路流量',
-              checked: settings.autoLoadImages,
-              onChange: (v: boolean) => updateSettings({ autoLoadImages: v }),
-            },
-            {
-              title: '精簡高密度列表',
-              desc: '縮小文章列距，在單一畫面瀏覽更多標題',
-              checked: settings.compactList,
-              onChange: (v: boolean) => updateSettings({ compactList: v }),
-            },
             {
               title: '文章列表反轉（新文章在下方）',
               desc: '經典 PTT 方向：最新文章顯示於列表底部，置底公告排在最下方',

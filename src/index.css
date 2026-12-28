@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+:root {
+  --font-scale: 1;
+  --list-font-scale: 1;
+  --article-font-scale: 1;
+}
+
 :root,
 [data-theme="dark"] {
   --bg-app: #0b0f17;

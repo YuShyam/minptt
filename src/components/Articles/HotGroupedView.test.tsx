@@ -766,4 +766,180 @@ describe('Hot Articles Grouped-by-Board View', () => {
     expect(popBtn2.getAttribute('aria-pressed')).toBe('true');
     view2.unmount();
   });
+
+  it('hides hot article thumbnails and skips hydration placeholder in ultra density when hideHotThumbnailsInUltra is enabled, and shows them when disabled', () => {
+    const thumbMap = {
+      'tech_job:M.1735000001.A.1': 'https://i.imgur.com/sample1.jpg',
+    };
+    mocks.hydrateHotThumbnails.mockImplementation((opts) => {
+      opts.onBatch(thumbMap);
+      return () => {};
+    });
+
+    const articles = [
+      makeHotArticle('Tech_Job', 1, { id: 'M.1735000001.A.1', hotScore: 300 }),
+    ];
+
+    let update!: ReturnType<typeof useAppStore>['updateSettings'];
+    function Controller() {
+      update = useAppStore().updateSettings;
+      return null;
+    }
+
+    // 1. Comfortable grouped view renders thumbnail
+    seedPersistedState({
+      favorites: ['Tech_Job'],
+      settings: { hotFeedLayout: 'by-board', autoLoadImages: true, listDensity: 'comfortable' },
+    });
+    const view = renderWithStore(
+      <>
+        <Controller />
+        <ArticleList {...makeDefaultListProps({ articles })} />
+      </>,
+    );
+    expect(view.container.querySelectorAll('img').length).toBe(1);
+
+    // 2. Switching to ultra (hideHotThumbnailsInUltra defaults to true) hides thumbnail & wrapper without min-h-[4.875rem]
+    act(() => {
+      update({ listDensity: 'ultra' });
+    });
+    expect(view.container.querySelectorAll('img').length).toBe(0);
+    const ultraBtn = view.container.querySelector<HTMLButtonElement>('button[data-density="ultra"]')!;
+    expect(ultraBtn.className).not.toContain('min-h-[4.875rem]');
+    expect(ultraBtn.querySelector('.w-16')).toBeNull();
+    expect(ultraBtn.querySelector('.w-14')).toBeNull();
+
+    // 3. Disabling hideHotThumbnailsInUltra restores thumbnail in ultra mode (compact h-10 w-14)
+    act(() => {
+      update({ hideHotThumbnailsInUltra: false });
+    });
+    expect(view.container.querySelectorAll('img').length).toBe(1);
+    expect(ultraBtn.querySelector('.w-14')).not.toBeNull();
+
+    // 4. Mixed layout in ultra with hideHotThumbnailsInUltra: true also omits thumbnail
+    act(() => {
+      update({ hotFeedLayout: 'mixed', hideHotThumbnailsInUltra: true });
+    });
+    expect(view.container.querySelectorAll('img').length).toBe(0);
+    view.unmount();
+
+    // 5. Fresh mount directly in ultra + hideHotThumbnailsInUltra: true skips hydrateHotThumbnails entirely
+    mocks.hydrateHotThumbnails.mockClear();
+    seedPersistedState({
+      favorites: ['Tech_Job'],
+      settings: { listDensity: 'ultra', hideHotThumbnailsInUltra: true, autoLoadImages: true },
+    });
+    const freshUltra = renderWithStore(<ArticleList {...makeDefaultListProps({ articles })} />);
+    expect(mocks.hydrateHotThumbnails).not.toHaveBeenCalled();
+    expect(freshUltra.container.querySelectorAll('img').length).toBe(0);
+    freshUltra.unmount();
+  });
+
+  it('SettingsPanel renders continuous font-scale sliders with live preview, pushColorStyle selector, and 3-tier listDensity with nested ultra thumbnail toggle', () => {
+    seedPersistedState({ favorites: ['Tech_Job'] });
+    const view = renderWithStore(<SettingsPanel open={true} />);
+
+    // 1. Font scale slider & reset button visibility
+    const slider = view.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-font-scale-slider"]',
+    )!;
+    expect(slider).not.toBeNull();
+    expect(slider.min).toBe('75');
+    expect(slider.max).toBe('150');
+    expect(slider.step).toBe('5');
+    expect(slider.value).toBe('100');
+    expect(view.container.querySelector('[data-testid="settings-font-scale-reset"]')).toBeNull();
+
+    // Update slider to 120%
+    const setRange = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setRange.call(slider, '120');
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(view.container.querySelector('[data-testid="settings-font-scale-value"]')?.textContent).toBe('120%');
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.2');
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.2');
+    expect(view.container.querySelector('[data-testid="settings-font-scale-reset"]')).not.toBeNull();
+
+    // 2. Independent article font scale toggle
+    expect(view.container.querySelector('[data-testid="settings-article-font-scale-slider"]')).toBeNull();
+    const articleToggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-article-font-scale-toggle"]',
+    )!;
+    act(() => {
+      articleToggle.click();
+    });
+    const articleSlider = view.container.querySelector<HTMLInputElement>(
+      '[data-testid="settings-article-font-scale-slider"]',
+    )!;
+    expect(articleSlider).not.toBeNull();
+    expect(articleSlider.value).toBe('120');
+
+    act(() => {
+      setRange.call(articleSlider, '140');
+      articleSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.4');
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.2');
+
+    // Toggle OFF re-links article font scale to fontScale
+    act(() => {
+      articleToggle.click();
+    });
+    expect(view.container.querySelector('[data-testid="settings-article-font-scale-slider"]')).toBeNull();
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.2');
+
+    // Reset main slider back to 100%
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="settings-font-scale-reset"]')!.click();
+    });
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1');
+
+    // 3. Push color style reflects in live preview
+    const previewPush = view.container.querySelector<HTMLElement>(
+      '[data-testid="settings-preview-push-line"]',
+    )!;
+    expect(previewPush.getAttribute('data-push-color-style')).toBe('modern');
+    expect(previewPush.innerHTML).toContain('text-emerald-400');
+
+    act(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-push-color-style-classic"]')!
+        .click();
+    });
+    expect(previewPush.getAttribute('data-push-color-style')).toBe('classic');
+    expect(previewPush.innerHTML).toContain('--ansi-hl');
+    expect(previewPush.innerHTML).toContain('--ansi-f3-hl');
+    expect(previewPush.innerHTML).toContain('--ansi-f3');
+
+    // 4. List density 3-segment control & nested ultra thumbnail toggle
+    const densityGroup = view.container.querySelector('[data-testid="settings-list-density"]')!;
+    expect(
+      Array.from(densityGroup.querySelectorAll('button')).map((b) => b.textContent?.trim()),
+    ).toEqual(['舒適', '精簡', '極致緊湊']);
+    expect(view.container.querySelector('[data-testid="settings-hide-hot-thumbs-ultra"]')).toBeNull();
+
+    act(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-list-density-ultra"]')!
+        .click();
+    });
+    const thumbToggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-hide-hot-thumbs-ultra"]',
+    )!;
+    expect(thumbToggle).not.toBeNull();
+    expect(thumbToggle.getAttribute('aria-checked')).toBe('true');
+
+    act(() => {
+      thumbToggle.click();
+    });
+    expect(thumbToggle.getAttribute('aria-checked')).toBe('false');
+
+    // Zero hardcoded px text sizes inside the font preview
+    expect(
+      view.container.querySelector('[data-testid="settings-font-preview"]')!.innerHTML,
+    ).not.toMatch(/text-\[\d+px\]/);
+
+    view.unmount();
+  });
 });

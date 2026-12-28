@@ -16,8 +16,45 @@ import {
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
+export type PushColorStyle = 'modern' | 'classic';
+export type ListDensity = 'comfortable' | 'compact' | 'ultra';
 export type HotFeedLayout = 'mixed' | 'by-board';
 export type HotGroupSort = 'hot' | 'favorites' | 'popularity';
+
+export const FONT_SCALE_MIN = 75;
+export const FONT_SCALE_MAX = 150;
+export const FONT_SCALE_STEP = 5;
+export const DEFAULT_FONT_SCALE = 100;
+
+export function clampFontScale(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_FONT_SCALE;
+  }
+  const clamped = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, value));
+  const stepped = Math.round(clamped / FONT_SCALE_STEP) * FONT_SCALE_STEP;
+  return Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, stepped));
+}
+
+export function legacyFontSizeToScale(size: FontSizeScale): number {
+  switch (size) {
+    case 'sm':
+      return 85;
+    case 'lg':
+      return 115;
+    case 'xl':
+      return 130;
+    case 'md':
+    default:
+      return 100;
+  }
+}
+
+export function scaleToLegacyFontSize(scale: number): FontSizeScale {
+  if (scale <= 92) return 'sm';
+  if (scale <= 107) return 'md';
+  if (scale <= 122) return 'lg';
+  return 'xl';
+}
 
 function detectPlatformAttr(): 'ios' | 'android' | 'web' {
   try {
@@ -64,6 +101,11 @@ export interface ReadingHistoryEntry {
 export interface AppSettings {
   theme: AppTheme;
   fontSize: FontSizeScale;
+  fontScale: number;
+  articleFontScale: number | null;
+  pushColorStyle: PushColorStyle;
+  listDensity: ListDensity;
+  hideHotThumbnailsInUltra: boolean;
   autoLoadImages: boolean;
   compactList: boolean;
   reverseArticleList: boolean;
@@ -161,6 +203,7 @@ interface PendingFavoriteOp {
   board: string;
   owner: string;
   seq: number;
+  epoch: number;
 }
 
 interface PendingMoveOp {
@@ -330,23 +373,33 @@ function getTopLevelBoardIndex(tree: readonly FavoriteTreeNode[], lower: string)
   return -1;
 }
 
+function moveTopLevelBoardByIndex(
+  tree: FavoriteTreeNode[],
+  fromTopIndex: number,
+  toTopIndex: number,
+): FavoriteTreeNode[] {
+  const topBoards = tree.filter((node): node is FavoriteBoardItem => node.kind === 'board');
+  if (topBoards.length <= 1 || fromTopIndex < 0 || fromTopIndex >= topBoards.length) {
+    return tree;
+  }
+  const clampedTo = Math.max(0, Math.min(topBoards.length - 1, toTopIndex));
+  if (fromTopIndex === clampedTo) return tree;
+  const reordered = [...topBoards];
+  const [moved] = reordered.splice(fromTopIndex, 1);
+  reordered.splice(clampedTo, 0, moved);
+  let cursor = 0;
+  return tree.map((node) => (node.kind === 'board' ? reordered[cursor++] : node));
+}
+
 function moveTopLevelBoardInTree(
   tree: FavoriteTreeNode[],
   board: string,
   toTopIndex: number,
 ): FavoriteTreeNode[] {
-  const topBoards = tree.filter((node): node is FavoriteBoardItem => node.kind === 'board');
-  if (topBoards.length <= 1) return tree;
   const lower = board.toLowerCase();
-  const curIdx = topBoards.findIndex((node) => node.board.toLowerCase() === lower);
+  const curIdx = getTopLevelBoardIndex(tree, lower);
   if (curIdx < 0) return tree;
-  const clampedTo = Math.max(0, Math.min(topBoards.length - 1, toTopIndex));
-  if (curIdx === clampedTo) return tree;
-  const reordered = [...topBoards];
-  const [moved] = reordered.splice(curIdx, 1);
-  reordered.splice(clampedTo, 0, moved);
-  let cursor = 0;
-  return tree.map((node) => (node.kind === 'board' ? reordered[cursor++] : node));
+  return moveTopLevelBoardByIndex(tree, curIdx, toTopIndex);
 }
 
 function reconcileTopLevelBoardsInTree(
@@ -482,6 +535,11 @@ const DEFAULT_STATE: PersistedState = {
   settings: {
     theme: 'dark',
     fontSize: 'md',
+    fontScale: DEFAULT_FONT_SCALE,
+    articleFontScale: null,
+    pushColorStyle: 'modern',
+    listDensity: 'comfortable',
+    hideHotThumbnailsInUltra: true,
     autoLoadImages: true,
     compactList: false,
     reverseArticleList: false,
@@ -515,6 +573,8 @@ function makeArticleKey(board: string, id: string): string {
 
 const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
 const VALID_FONT_SIZES = new Set<FontSizeScale>(['sm', 'md', 'lg', 'xl']);
+const VALID_PUSH_COLOR_STYLES = new Set<PushColorStyle>(['modern', 'classic']);
+const VALID_LIST_DENSITIES = new Set<ListDensity>(['comfortable', 'compact', 'ultra']);
 const VALID_HOT_FEED_LAYOUTS = new Set<HotFeedLayout>(['mixed', 'by-board']);
 const VALID_HOT_GROUP_SORTS = new Set<HotGroupSort>(['hot', 'favorites', 'popularity']);
 
@@ -658,6 +718,50 @@ function loadState(): PersistedState {
         ? (parsed.settings as Partial<Record<keyof AppSettings, unknown>>)
         : {};
 
+    const rawLegacyFontSize = VALID_FONT_SIZES.has(rawSettings.fontSize as FontSizeScale)
+      ? (rawSettings.fontSize as FontSizeScale)
+      : null;
+    let resolvedFontScale: number;
+    let resolvedFontSize: FontSizeScale;
+    if (typeof rawSettings.fontScale === 'number' && Number.isFinite(rawSettings.fontScale)) {
+      resolvedFontScale = clampFontScale(rawSettings.fontScale);
+      const derivedFontSize = scaleToLegacyFontSize(resolvedFontScale);
+      resolvedFontSize = rawLegacyFontSize === derivedFontSize ? rawLegacyFontSize : derivedFontSize;
+    } else if (rawLegacyFontSize !== null) {
+      resolvedFontScale = legacyFontSizeToScale(rawLegacyFontSize);
+      resolvedFontSize = rawLegacyFontSize;
+    } else {
+      resolvedFontScale = DEFAULT_FONT_SCALE;
+      resolvedFontSize = DEFAULT_STATE.settings.fontSize;
+    }
+
+    const resolvedArticleFontScale =
+      typeof rawSettings.articleFontScale === 'number' &&
+      Number.isFinite(rawSettings.articleFontScale)
+        ? clampFontScale(rawSettings.articleFontScale)
+        : null;
+
+    const resolvedPushColorStyle = VALID_PUSH_COLOR_STYLES.has(
+      rawSettings.pushColorStyle as PushColorStyle,
+    )
+      ? (rawSettings.pushColorStyle as PushColorStyle)
+      : DEFAULT_STATE.settings.pushColorStyle;
+
+    let resolvedListDensity: ListDensity;
+    if (VALID_LIST_DENSITIES.has(rawSettings.listDensity as ListDensity)) {
+      resolvedListDensity = rawSettings.listDensity as ListDensity;
+    } else if (rawSettings.compactList === true) {
+      resolvedListDensity = 'compact';
+    } else {
+      resolvedListDensity = DEFAULT_STATE.settings.listDensity;
+    }
+    const resolvedCompactList = resolvedListDensity !== 'comfortable';
+
+    const resolvedHideHotThumbnailsInUltra =
+      typeof rawSettings.hideHotThumbnailsInUltra === 'boolean'
+        ? rawSettings.hideHotThumbnailsInUltra
+        : DEFAULT_STATE.settings.hideHotThumbnailsInUltra;
+
     return {
       favorites: Array.isArray(parsed.favorites)
         ? dedupeCaseInsensitive(parsed.favorites)
@@ -675,17 +779,17 @@ function loadState(): PersistedState {
         theme: VALID_THEMES.has(rawSettings.theme as AppTheme)
           ? (rawSettings.theme as AppTheme)
           : DEFAULT_STATE.settings.theme,
-        fontSize: VALID_FONT_SIZES.has(rawSettings.fontSize as FontSizeScale)
-          ? (rawSettings.fontSize as FontSizeScale)
-          : DEFAULT_STATE.settings.fontSize,
+        fontSize: resolvedFontSize,
+        fontScale: resolvedFontScale,
+        articleFontScale: resolvedArticleFontScale,
+        pushColorStyle: resolvedPushColorStyle,
+        listDensity: resolvedListDensity,
+        hideHotThumbnailsInUltra: resolvedHideHotThumbnailsInUltra,
         autoLoadImages:
           typeof rawSettings.autoLoadImages === 'boolean'
             ? rawSettings.autoLoadImages
             : DEFAULT_STATE.settings.autoLoadImages,
-        compactList:
-          typeof rawSettings.compactList === 'boolean'
-            ? rawSettings.compactList
-            : DEFAULT_STATE.settings.compactList,
+        compactList: resolvedCompactList,
         reverseArticleList:
           typeof rawSettings.reverseArticleList === 'boolean'
             ? rawSettings.reverseArticleList
@@ -1097,6 +1201,17 @@ export function AppStoreProvider({
     }
   }, [state.settings.theme]);
 
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    const listScale = String(state.settings.fontScale / 100);
+    const articleScale = String(
+      (state.settings.articleFontScale ?? state.settings.fontScale) / 100,
+    );
+    rootStyle.setProperty('--font-scale', listScale);
+    rootStyle.setProperty('--list-font-scale', listScale);
+    rootStyle.setProperty('--article-font-scale', articleScale);
+  }, [state.settings.fontScale, state.settings.articleFontScale]);
+
   const isPttFavorites = state.pttFavorites !== null && state.pttFavoritesOwner !== null;
   const activeFavorites = useMemo(
     () => (isPttFavorites ? state.pttFavorites! : state.favorites),
@@ -1147,12 +1262,20 @@ export function AppStoreProvider({
       }
 
       const ownerLower = authUser.toLowerCase();
-      // Never promote guest defaults (cur.favorites) into pttFavorites before initial PTT sync completes.
+      // Never promote or mutate guest defaults (cur.favorites) before initial PTT sync completes.
       if (
         cur.pttFavorites === null ||
         !cur.pttFavoritesOwner ||
         cur.pttFavoritesOwner.toLowerCase() !== ownerLower
       ) {
+        const inferredAction: 'add' | 'remove' = cur.favorites.some(
+          (b) => b.toLowerCase() === lower,
+        )
+          ? 'remove'
+          : 'add';
+        const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+        markSyncError(inferredAction, msg);
+        delegate?.onError?.(msg, cleanBoard, inferredAction);
         return;
       }
       const curBase = cur.pttFavorites;
@@ -1193,6 +1316,7 @@ export function AppStoreProvider({
           board: targetBoard,
           owner: ownerLower,
           seq,
+          epoch: opEpoch,
         });
       }
 
@@ -1223,30 +1347,25 @@ export function AppStoreProvider({
 
       void remoteFn(targetBoard).then(
         () => {
-          if (opEpoch === moveQueueEpochRef.current) {
-            inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
-          }
+          if (opEpoch !== moveQueueEpochRef.current) return;
+          inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
           const activePending = pendingFavoriteOpsRef.current.get(lower);
-          if (activePending && activePending.seq === seq) {
+          if (activePending && activePending.seq === seq && activePending.epoch === opEpoch) {
             pendingFavoriteOpsRef.current.delete(lower);
           }
-          if (opEpoch === moveQueueEpochRef.current) {
-            if (favoriteOpSeqRef.current.get(lower) === seq) {
-              markSyncSavedIfIdle(action);
-            } else if (getActivePendingCount() > 0) {
-              updateInProgressSyncState();
-            }
+          if (favoriteOpSeqRef.current.get(lower) === seq) {
+            markSyncSavedIfIdle(action);
+          } else if (getActivePendingCount() > 0) {
+            updateInProgressSyncState();
           }
         },
         (err: unknown) => {
-          if (opEpoch === moveQueueEpochRef.current) {
-            inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
-          }
+          if (opEpoch !== moveQueueEpochRef.current) return;
+          inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
           const activePending = pendingFavoriteOpsRef.current.get(lower);
-          if (activePending && activePending.seq === seq) {
+          if (activePending && activePending.seq === seq && activePending.epoch === opEpoch) {
             pendingFavoriteOpsRef.current.delete(lower);
           }
-          if (opEpoch !== moveQueueEpochRef.current) return;
           // Ignore rollback if a newer toggle superseded this op
           if (favoriteOpSeqRef.current.get(lower) !== seq) {
             if (getActivePendingCount() > 0) {
@@ -1262,6 +1381,7 @@ export function AppStoreProvider({
             latest.pttFavoritesOwner &&
             latest.pttFavoritesOwner.toLowerCase() === ownerLower
           ) {
+            let rolledBack = false;
             if (action === 'add') {
               const rolledTree = removeTopLevelBoardFromTree(latest.pttFavoriteTree, targetBoard);
               const rolledPtt =
@@ -1273,6 +1393,7 @@ export function AppStoreProvider({
                 pttFavorites: rolledPtt,
                 pttFavoriteTree: rolledTree,
               });
+              rolledBack = true;
             } else if (latest.pttFavoriteTree !== null && existingTopTreeIdx >= 0) {
               if (!hasTopLevelBoard(latest.pttFavoriteTree, lower)) {
                 const restoredTree = restoreTopLevelBoardInTree(
@@ -1285,6 +1406,7 @@ export function AppStoreProvider({
                   pttFavorites: dedupeCaseInsensitive(flattenFavoriteBoards(restoredTree)),
                   pttFavoriteTree: restoredTree,
                 });
+                rolledBack = true;
               }
             } else if (!latest.pttFavorites.some((b) => b.toLowerCase() === lower)) {
               const restored = [...latest.pttFavorites];
@@ -1294,6 +1416,10 @@ export function AppStoreProvider({
                 ...latest,
                 pttFavorites: restored,
               });
+              rolledBack = true;
+            }
+            if (rolledBack) {
+              favoriteMutationVersionRef.current += 1;
             }
           }
 
@@ -1624,6 +1750,8 @@ export function AppStoreProvider({
   // Optimistically reorder favorites with 0ms UI lag. When signed in with synced PTT favorites
   // and a moveBoard delegate, serialize background PTT `(M)移動位置` writes in order, protect
   // in-flight reorders from overlapping syncs, and roll back cleanly on failure.
+  // When `pttFavoriteTree` is present, `fromIndex` and `toIndex` are strictly 0-based top-level
+  // board indices (matching `pttBbsSession.moveFavoriteBoard` and avoiding duplicate folder copies).
   const performReorder = useCallback(
     (fromIndex: number, toIndex: number) => {
       if (
@@ -1636,23 +1764,28 @@ export function AppStoreProvider({
 
       const cur = favSliceRef.current!;
       const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
-      const list = usePtt ? cur.pttFavorites! : cur.favorites;
-      if (
-        fromIndex < 0 ||
-        fromIndex >= list.length ||
-        toIndex < 0 ||
-        toIndex >= list.length
-      ) {
-        return;
-      }
-
-      const clampedToIndex = Math.max(0, Math.min(list.length - 1, toIndex));
-      const prevOrder = [...list];
-      const next = [...list];
-      const [movedBoard] = next.splice(fromIndex, 1);
-      next.splice(clampedToIndex, 0, movedBoard);
+      const delegate = favoriteSyncRef.current;
+      const authUser = resolveSignedInUser(delegate);
 
       if (!usePtt) {
+        if (authUser) {
+          const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+          markSyncError('move', msg);
+          delegate?.onError?.(msg, '', 'move');
+          return;
+        }
+        const list = cur.favorites;
+        if (
+          fromIndex < 0 ||
+          fromIndex >= list.length ||
+          toIndex < 0 ||
+          toIndex >= list.length
+        ) {
+          return;
+        }
+        const next = [...list];
+        const [movedBoard] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, movedBoard);
         commitFavSlice({
           ...cur,
           favorites: next,
@@ -1660,37 +1793,58 @@ export function AppStoreProvider({
         return;
       }
 
-      const delegate = favoriteSyncRef.current;
-      const authUser = resolveSignedInUser(delegate);
       const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
       // When a sync delegate is wired, never locally mutate cached PTT favorites if no user
       // (or a different user) is currently signed in.
       if (delegate !== null && (!authUser || authUser.toLowerCase() !== ownerLower)) {
+        if (authUser) {
+          const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+          markSyncError('move', msg);
+          delegate?.onError?.(msg, '', 'move');
+        }
         return;
       }
 
+      const prevOrder = [...cur.pttFavorites!];
       const prevTree = cur.pttFavoriteTree;
       let nextTree = prevTree;
-      let nextPtt = next;
-      let bbsFromIndex = fromIndex;
-      let bbsToIndex = clampedToIndex;
+      let nextPtt: string[];
+      let movedBoard: string;
+      const bbsFromIndex = fromIndex;
+      const bbsToIndex = toIndex;
 
       if (prevTree !== null) {
-        const movedLower = movedBoard.toLowerCase();
-        bbsFromIndex = getTopLevelBoardIndex(prevTree, movedLower);
-        if (bbsFromIndex < 0) {
-          // Folder-only board cannot be reordered at top level
+        const topBoards = prevTree.filter(
+          (node): node is FavoriteBoardItem => node.kind === 'board',
+        );
+        if (
+          fromIndex < 0 ||
+          fromIndex >= topBoards.length ||
+          toIndex < 0 ||
+          toIndex >= topBoards.length
+        ) {
           return;
         }
-        nextTree = syncTreeTopLevelOrderFromBoards(prevTree, next);
-        if (!nextTree || nextTree === prevTree) {
-          return;
-        }
-        bbsToIndex = getTopLevelBoardIndex(nextTree, movedLower);
-        if (bbsToIndex < 0 || bbsToIndex === bbsFromIndex) {
+        movedBoard = topBoards[fromIndex].board;
+        nextTree = moveTopLevelBoardByIndex(prevTree, fromIndex, toIndex);
+        if (nextTree === prevTree) {
           return;
         }
         nextPtt = dedupeCaseInsensitive(flattenFavoriteBoards(nextTree));
+      } else {
+        const list = cur.pttFavorites!;
+        if (
+          fromIndex < 0 ||
+          fromIndex >= list.length ||
+          toIndex < 0 ||
+          toIndex >= list.length
+        ) {
+          return;
+        }
+        const next = [...list];
+        [movedBoard] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, movedBoard);
+        nextPtt = next;
       }
 
       commitFavSlice({
@@ -1711,7 +1865,7 @@ export function AppStoreProvider({
         owner: ownerLower,
         board: movedBoard,
         fromIndex,
-        toIndex: clampedToIndex,
+        toIndex,
         bbsFromIndex,
         bbsToIndex,
         version,
@@ -1722,7 +1876,7 @@ export function AppStoreProvider({
       updateInProgressSyncState('move');
       pumpMoveQueue();
     },
-    [commitFavSlice, pumpMoveQueue, updateInProgressSyncState],
+    [commitFavSlice, markSyncError, pumpMoveQueue, updateInProgressSyncState],
   );
 
   const reorderFavorite = useCallback(
@@ -1734,20 +1888,31 @@ export function AppStoreProvider({
 
   const moveFavoriteToTop = useCallback(
     (board: string) => {
-      const lower = board.trim().toLowerCase();
+      const cleanBoard = board.trim();
+      const lower = cleanBoard.toLowerCase();
       if (!lower) return;
       const cur = favSliceRef.current!;
       const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const delegate = favoriteSyncRef.current;
+      const authUser = resolveSignedInUser(delegate);
+      if (!usePtt && authUser) {
+        const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+        markSyncError('move', msg);
+        delegate?.onError?.(msg, cleanBoard, 'move');
+        return;
+      }
       if (usePtt && cur.pttFavoriteTree !== null) {
         const topIdx = getTopLevelBoardIndex(cur.pttFavoriteTree, lower);
         if (topIdx <= 0) return;
+        performReorder(topIdx, 0);
+        return;
       }
       const list = usePtt ? cur.pttFavorites! : cur.favorites;
       const idx = list.findIndex((b) => b.toLowerCase() === lower);
       if (idx <= 0) return;
       performReorder(idx, 0);
     },
-    [performReorder],
+    [markSyncError, performReorder],
   );
 
   const isFavorite = useCallback(
@@ -1884,10 +2049,42 @@ export function AppStoreProvider({
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
+    setState((prev) => {
+      const next: AppSettings = { ...prev.settings, ...patch };
+      if (patch.fontScale !== undefined) {
+        const clamped = clampFontScale(patch.fontScale);
+        next.fontScale = clamped;
+        if (patch.fontSize === undefined) {
+          next.fontSize = scaleToLegacyFontSize(clamped);
+        }
+      } else if (patch.fontSize !== undefined && VALID_FONT_SIZES.has(patch.fontSize)) {
+        next.fontScale = legacyFontSizeToScale(patch.fontSize);
+      }
+      if (patch.articleFontScale !== undefined) {
+        next.articleFontScale =
+          patch.articleFontScale === null ? null : clampFontScale(patch.articleFontScale);
+      }
+      if (patch.pushColorStyle !== undefined) {
+        next.pushColorStyle = VALID_PUSH_COLOR_STYLES.has(patch.pushColorStyle)
+          ? patch.pushColorStyle
+          : prev.settings.pushColorStyle;
+      }
+      if (patch.listDensity !== undefined) {
+        const validDensity = VALID_LIST_DENSITIES.has(patch.listDensity)
+          ? patch.listDensity
+          : prev.settings.listDensity;
+        next.listDensity = validDensity;
+        next.compactList = validDensity !== 'comfortable';
+      } else if (patch.compactList !== undefined) {
+        const compact = Boolean(patch.compactList);
+        next.compactList = compact;
+        next.listDensity = compact ? 'compact' : 'comfortable';
+      }
+      if (patch.hideHotThumbnailsInUltra !== undefined) {
+        next.hideHotThumbnailsInUltra = Boolean(patch.hideHotThumbnailsInUltra);
+      }
+      return { ...prev, settings: next };
+    });
   }, []);
 
   const clearReadHistory = useCallback(() => {

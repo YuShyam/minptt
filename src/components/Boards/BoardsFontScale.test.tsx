@@ -132,30 +132,17 @@ const SAMPLE_HISTORY = {
 
 const FONT_SCALES: readonly FontSizeScale[] = ['sm', 'md', 'lg', 'xl'];
 
-const EXPECTED_SCALES: Record<
-  FontSizeScale,
-  { boardName: string[]; subtitle: string[]; badge: string[] }
-> = {
-  sm: {
-    boardName: ['text-[0.875rem]', 'leading-snug'],
-    subtitle: ['text-[0.75rem]', 'leading-snug'],
-    badge: ['text-[0.6875rem]'],
-  },
-  md: {
-    boardName: ['text-[0.9375rem]', 'leading-snug'],
-    subtitle: ['text-[0.8125rem]', 'leading-snug'],
-    badge: ['text-[0.75rem]'],
-  },
-  lg: {
-    boardName: ['text-[1.0625rem]', 'leading-snug'],
-    subtitle: ['text-[0.875rem]', 'leading-snug'],
-    badge: ['text-[0.8125rem]'],
-  },
-  xl: {
-    boardName: ['text-[1.1875rem]', 'leading-snug'],
-    subtitle: ['text-[0.9375rem]', 'leading-normal'],
-    badge: ['text-[0.875rem]'],
-  },
+const EXPECTED_SCALED = {
+  boardName: ['text-[length:calc(0.9375rem*var(--list-font-scale,1))]', 'leading-snug'],
+  subtitle: ['text-[length:calc(0.8125rem*var(--list-font-scale,1))]', 'leading-snug'],
+  badge: ['text-[length:calc(0.75rem*var(--list-font-scale,1))]'],
+};
+
+const EXPECTED_LEGACY_CSS_SCALE: Record<FontSizeScale, string> = {
+  sm: '0.85',
+  md: '1',
+  lg: '1.15',
+  xl: '1.3',
 };
 
 function expectHasClasses(el: Element | null, tokens: readonly string[], label: string): void {
@@ -168,7 +155,10 @@ function expectHasClasses(el: Element | null, tokens: readonly string[], label: 
   }
 }
 
-function seedState(fontSize: FontSizeScale) {
+function seedState(
+  fontSize: FontSizeScale,
+  extraSettings?: Record<string, unknown>,
+) {
   window.localStorage.setItem(
     'minptt_state_v1',
     JSON.stringify({
@@ -184,6 +174,7 @@ function seedState(fontSize: FontSizeScale) {
         pwaBannerDismissed: false,
         appendPostSignature: true,
         hotFeedLayout: 'by-board',
+        ...extraSettings,
       },
     }),
   );
@@ -192,9 +183,10 @@ function seedState(fontSize: FontSizeScale) {
 function renderPanel(options: {
   fontSize: FontSizeScale;
   activeTab?: BoardTab;
+  extraSettings?: Record<string, unknown>;
   children?: React.ReactNode;
 }) {
-  seedState(options.fontSize);
+  seedState(options.fontSize, options.extraSettings);
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -236,6 +228,9 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       configurable: true,
       writable: true,
     });
+    document.documentElement.style.removeProperty('--font-scale');
+    document.documentElement.style.removeProperty('--list-font-scale');
+    document.documentElement.style.removeProperty('--article-font-scale');
     vi.clearAllMocks();
   });
 
@@ -244,20 +239,23 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
     vi.useRealTimers();
   });
 
-  it('defines strictly rem-based classes with zero text-[Npx] tokens across sm, md, lg, and xl', () => {
+  it('defines strictly rem-based calc(..., var(--list-font-scale,1)) classes with zero text-[Npx] tokens and no double-scaling across sm, md, lg, and xl', () => {
+    const baseline = BOARD_FONT_SCALE_CLASSES.md;
     for (const scale of FONT_SCALES) {
       const cfg = BOARD_FONT_SCALE_CLASSES[scale];
       expect(getBoardFontScaleClasses(scale)).toBe(cfg);
+      expect(cfg).toBe(baseline);
 
-      for (const token of EXPECTED_SCALES[scale].boardName) {
+      for (const token of EXPECTED_SCALED.boardName) {
         expect(cfg.boardName).toContain(token);
       }
-      for (const token of EXPECTED_SCALES[scale].subtitle) {
+      for (const token of EXPECTED_SCALED.subtitle) {
         expect(cfg.subtitle).toContain(token);
       }
-      for (const token of EXPECTED_SCALES[scale].badge) {
+      for (const token of EXPECTED_SCALED.badge) {
         expect(cfg.badge).toContain(token);
       }
+      expect(cfg.rank).toContain('var(--list-font-scale,1)');
 
       const allValues = Object.values(cfg).join(' ');
       expect(allValues).not.toMatch(/text-\[\d+px\]/);
@@ -265,12 +263,19 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
     }
   });
 
-  describe.each(FONT_SCALES)('settings.fontSize = "%s"', (fontSize) => {
-    const expected = EXPECTED_SCALES[fontSize];
+  describe.each(FONT_SCALES)('legacy settings.fontSize = "%s"', (fontSize) => {
     const scaleCfg = BOARD_FONT_SCALE_CLASSES[fontSize];
+    const expectedCssScale = EXPECTED_LEGACY_CSS_SCALE[fontSize];
 
-    it('applies exact rem scale classes to Favorites rows (board name, subtitle, class pill, online badge) and preserves touch-callout protection', () => {
+    it('migrates legacy fontSize to --list-font-scale without double-scaling Favorites rows and preserves touch-callout protection', () => {
       const view = renderPanel({ fontSize, activeTab: 'favorites' });
+
+      expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe(
+        expectedCssScale,
+      );
+      expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe(
+        expectedCssScale,
+      );
 
       const mobileRow = view.container.querySelector('[data-favorite-board="MobileComm"]') as HTMLElement;
       expect(mobileRow).not.toBeNull();
@@ -287,15 +292,15 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       )!;
       const subtitleEl = mobileRow.querySelector('p');
 
-      expectHasClasses(nameEl, expected.boardName, 'favorite board name');
-      expectHasClasses(subtitleEl, expected.subtitle, 'favorite board subtitle');
-      expectHasClasses(classPill, [...expected.badge, 'shrink-0'], 'favorite class pill');
-      expectHasClasses(nuserBadge, [...expected.badge, 'shrink-0'], 'favorite nuser badge');
+      expectHasClasses(nameEl, EXPECTED_SCALED.boardName, 'favorite board name');
+      expectHasClasses(subtitleEl, EXPECTED_SCALED.subtitle, 'favorite board subtitle');
+      expectHasClasses(classPill, [...EXPECTED_SCALED.badge, 'shrink-0'], 'favorite class pill');
+      expectHasClasses(nuserBadge, [...EXPECTED_SCALED.badge, 'shrink-0'], 'favorite nuser badge');
 
       view.unmount();
     });
 
-    it('applies exact rem scale classes to Hot Boards rows (rank, board name, class pill, subtitle, online badge)', () => {
+    it('applies CSS-variable rem scale classes to Hot Boards rows (rank, board name, class pill, subtitle, online badge)', () => {
       const view = renderPanel({ fontSize, activeTab: 'hot' });
 
       const stockRow = view.container.querySelector('[data-hot-board="Stock"]') as HTMLElement;
@@ -317,15 +322,15 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       const subtitleEl = stockRow.querySelector('p');
 
       expectHasClasses(rankEl, [...scaleCfg.rank.split(' '), 'shrink-0'], 'hot rank');
-      expectHasClasses(nameEl, expected.boardName, 'hot board name');
-      expectHasClasses(subtitleEl, [...expected.subtitle, scaleCfg.hotSubtitleIndent], 'hot board subtitle');
-      expectHasClasses(classPill, [...expected.badge, 'shrink-0'], 'hot class pill');
-      expectHasClasses(nuserBadge, [...expected.badge, 'shrink-0'], 'hot nuser badge');
+      expectHasClasses(nameEl, EXPECTED_SCALED.boardName, 'hot board name');
+      expectHasClasses(subtitleEl, [...EXPECTED_SCALED.subtitle, scaleCfg.hotSubtitleIndent], 'hot board subtitle');
+      expectHasClasses(classPill, [...EXPECTED_SCALED.badge, 'shrink-0'], 'hot class pill');
+      expectHasClasses(nuserBadge, [...EXPECTED_SCALED.badge, 'shrink-0'], 'hot nuser badge');
 
       view.unmount();
     });
 
-    it('applies exact rem scale classes to Search Results (matched favorites, matched site boards, and quick-go row)', () => {
+    it('applies CSS-variable rem scale classes to Search Results (matched favorites, matched site boards, and quick-go row)', () => {
       const view = renderPanel({ fontSize, activeTab: 'favorites' });
 
       const searchInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
@@ -348,10 +353,10 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       )!;
       const favSub = matchedFavRow.querySelector('p');
 
-      expectHasClasses(favName, expected.boardName, 'search matched board name');
-      expectHasClasses(favSub, expected.subtitle, 'search matched subtitle');
-      expectHasClasses(favClass, [...expected.badge, 'shrink-0'], 'search matched class pill');
-      expectHasClasses(favNuser, [...expected.badge, 'shrink-0'], 'search matched nuser badge');
+      expectHasClasses(favName, EXPECTED_SCALED.boardName, 'search matched board name');
+      expectHasClasses(favSub, EXPECTED_SCALED.subtitle, 'search matched subtitle');
+      expectHasClasses(favClass, [...EXPECTED_SCALED.badge, 'shrink-0'], 'search matched class pill');
+      expectHasClasses(favNuser, [...EXPECTED_SCALED.badge, 'shrink-0'], 'search matched nuser badge');
 
       // 2. Search matching site board (non-favorite)
       act(() => setNativeInputValue(searchInput, 'Stock'));
@@ -361,8 +366,8 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
         (s) => s.textContent?.trim() === 'Stock',
       )!;
       const siteSub = matchedSiteRow.querySelector('p');
-      expectHasClasses(siteName, expected.boardName, 'search site board name');
-      expectHasClasses(siteSub, expected.subtitle, 'search site subtitle');
+      expectHasClasses(siteName, EXPECTED_SCALED.boardName, 'search site board name');
+      expectHasClasses(siteSub, EXPECTED_SCALED.subtitle, 'search site subtitle');
 
       // 3. Unlisted valid board name shows quick-go row with matching rem scale
       act(() => setNativeInputValue(searchInput, 'UnlistedBoard99'));
@@ -372,16 +377,16 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       const quickGoLabel = Array.from(quickGoBtn.querySelectorAll('span')).find(
         (s) => s.children.length === 0 && s.textContent?.includes('直接前往看板「UnlistedBoard99」'),
       )!;
-      expectHasClasses(quickGoLabel, expected.boardName, 'search quick-go label');
+      expectHasClasses(quickGoLabel, EXPECTED_SCALED.boardName, 'search quick-go label');
       const quickGoStatus = Array.from(quickGoBtn.querySelectorAll('span')).find((s) =>
         s.textContent?.includes('查詢全站') || s.textContent?.includes('Enter'),
       )!;
-      expectHasClasses(quickGoStatus, [...expected.badge, 'shrink-0'], 'search quick-go status badge');
+      expectHasClasses(quickGoStatus, [...EXPECTED_SCALED.badge, 'shrink-0'], 'search quick-go status badge');
 
       view.unmount();
     });
 
-    it('applies exact rem scale classes to Bookmarks rows (title & metadata)', () => {
+    it('applies CSS-variable rem scale classes to Bookmarks rows (title & metadata)', () => {
       const view = renderPanel({ fontSize, activeTab: 'bookmarks' });
 
       const bmRow = view.container.querySelector(
@@ -393,14 +398,14 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       const metaRow = bmRow.querySelector('button > div');
       const titleEl = bmRow.querySelector('button > p');
 
-      expectHasClasses(metaRow, expected.subtitle, 'bookmark metadata');
-      expectHasClasses(titleEl, expected.boardName, 'bookmark title');
+      expectHasClasses(metaRow, EXPECTED_SCALED.subtitle, 'bookmark metadata');
+      expectHasClasses(titleEl, EXPECTED_SCALED.boardName, 'bookmark title');
       expect(titleEl?.textContent).toContain(SAMPLE_BOOKMARK.title);
 
       view.unmount();
     });
 
-    it('applies exact rem scale classes to History rows (title & metadata)', () => {
+    it('applies CSS-variable rem scale classes to History rows (title & metadata)', () => {
       const view = renderPanel({ fontSize, activeTab: 'history' });
 
       const historyRow = view.container.querySelector(
@@ -412,19 +417,19 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       const metaRow = historyRow.querySelector('button > div');
       const titleEl = historyRow.querySelector('button > p');
 
-      expectHasClasses(metaRow, expected.subtitle, 'history metadata');
-      expectHasClasses(titleEl, expected.boardName, 'history title');
+      expectHasClasses(metaRow, EXPECTED_SCALED.subtitle, 'history metadata');
+      expectHasClasses(titleEl, EXPECTED_SCALED.boardName, 'history title');
       expect(titleEl?.textContent).toContain(SAMPLE_HISTORY.title);
 
       view.unmount();
     });
   });
 
-  it('reactively updates row classes when settings.fontSize changes and preserves batch-reorder & action sheet scaling', () => {
-    let setFont: ((size: FontSizeScale) => void) | null = null;
+  it('reactively updates --list-font-scale and --article-font-scale (linked vs unlinked) without double-scaling batch-reorder or action sheet', () => {
+    let update: ReturnType<typeof useAppStore>['updateSettings'] | null = null;
     function FontController() {
       const { updateSettings } = useAppStore();
-      setFont = (size) => updateSettings({ fontSize: size });
+      update = updateSettings;
       return null;
     }
 
@@ -437,23 +442,41 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       )!;
     };
 
-    expectHasClasses(getGossipName(), EXPECTED_SCALES.sm.boardName, 'initial sm');
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('0.85');
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('0.85');
+    expectHasClasses(getGossipName(), EXPECTED_SCALED.boardName, 'initial sm');
 
+    // Legacy fontSize update updates both linked CSS variables
     act(() => {
-      setFont?.('xl');
+      update?.({ fontSize: 'xl' });
     });
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.3');
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.3');
+    expectHasClasses(getGossipName(), EXPECTED_SCALED.boardName, 'updated xl');
 
-    expectHasClasses(getGossipName(), EXPECTED_SCALES.xl.boardName, 'updated xl');
+    // Unlink articleFontScale and update continuous fontScale independently
+    act(() => {
+      update?.({ fontScale: 120, articleFontScale: 95 });
+    });
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.2');
+    expect(document.documentElement.style.getPropertyValue('--font-scale')).toBe('1.2');
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('0.95');
 
-    // Open long-press / context-menu action sheet and verify xl scale in header + batch reorder mode
+    // Re-link articleFontScale (null) -> tracks fontScale again
+    act(() => {
+      update?.({ articleFontScale: null });
+    });
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.2');
+
+    // Open long-press / context-menu action sheet and verify CSS-variable scale in header + batch reorder mode
     const favRow = view.container.querySelector('[data-favorite-board="Gossiping"]') as HTMLElement;
     act(() => {
       favRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
     const dialog = view.container.querySelector('[role="dialog"][aria-label="看板快捷選單"]')!;
     expect(dialog).not.toBeNull();
-    expectHasClasses(dialog.querySelector('h2'), EXPECTED_SCALES.xl.boardName, 'action sheet title');
-    expectHasClasses(dialog.querySelector('p'), EXPECTED_SCALES.xl.subtitle, 'action sheet subtitle');
+    expectHasClasses(dialog.querySelector('h2'), EXPECTED_SCALED.boardName, 'action sheet title');
+    expectHasClasses(dialog.querySelector('p'), EXPECTED_SCALED.subtitle, 'action sheet subtitle');
 
     const batchBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('批次拖曳排序'),
@@ -462,11 +485,34 @@ describe('BoardsPanel font scaling (BOARD_FONT_SCALE_CLASSES)', () => {
       batchBtn.click();
     });
 
-    // In batch reorder mode, board name & subtitle still keep xl rem scale classes
-    expectHasClasses(getGossipName(), EXPECTED_SCALES.xl.boardName, 'batch reorder board name');
+    // In batch reorder mode, board name & subtitle still keep CSS-variable rem scale classes
+    expectHasClasses(getGossipName(), EXPECTED_SCALED.boardName, 'batch reorder board name');
     const batchSub = view.container.querySelector('[data-favorite-board="Gossiping"] p');
-    expectHasClasses(batchSub, EXPECTED_SCALES.xl.subtitle, 'batch reorder subtitle');
+    expectHasClasses(batchSub, EXPECTED_SCALED.subtitle, 'batch reorder subtitle');
 
     view.unmount();
+  });
+
+  it('applies tighter py-1.5 padding in ultra density for favorite and hot rows while keeping comfortable/compact unchanged', () => {
+    const ultraFav = renderPanel({
+      fontSize: 'md',
+      activeTab: 'favorites',
+      extraSettings: { listDensity: 'ultra' },
+    });
+    const mobileRow = ultraFav.container.querySelector('[data-favorite-board="MobileComm"]')!;
+    expectHasClasses(mobileRow, ['py-1.5'], 'ultra favorite row');
+    expect(mobileRow.className).not.toContain('min-h-[3.5rem]');
+    expect(mobileRow.querySelector('p')?.className).toContain('truncate');
+    ultraFav.unmount();
+
+    const ultraHot = renderPanel({
+      fontSize: 'md',
+      activeTab: 'hot',
+      extraSettings: { listDensity: 'ultra' },
+    });
+    const stockRow = ultraHot.container.querySelector('[data-hot-board="Stock"]')!;
+    expectHasClasses(stockRow, ['py-1.5'], 'ultra hot row');
+    expect(stockRow.className).not.toContain('min-h-[3.5rem]');
+    ultraHot.unmount();
   });
 });

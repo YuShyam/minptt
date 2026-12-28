@@ -36,7 +36,12 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { useAppStore, type FontSizeScale, type HotFeedLayout } from '../../store/useAppStore';
+import {
+  useAppStore,
+  type FontSizeScale,
+  type HotFeedLayout,
+  type ListDensity,
+} from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
@@ -130,67 +135,27 @@ interface ArticleFontScaleConfig {
   groupToggle: string;
 }
 
+const SCALED_ARTICLE_FONT_CLASSES: ArticleFontScaleConfig = {
+  pushBadge: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
+  reBadge: 'text-[length:calc(0.625rem*var(--list-font-scale,1))]',
+  categoryBadge: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
+  meta: 'text-[length:calc(0.71875rem*var(--list-font-scale,1))]',
+  boardBadge: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
+  pinnedBadge: 'text-[length:calc(0.65625rem*var(--list-font-scale,1))]',
+  pinnedTitle: 'text-[length:calc(0.8125rem*var(--list-font-scale,1))]',
+  pinnedMeta: 'text-[length:calc(0.71875rem*var(--list-font-scale,1))]',
+  pinnedPadding: 'py-2',
+  groupHeaderTitle: 'text-[length:calc(0.9375rem*var(--list-font-scale,1))]',
+  groupHeaderSubtitle: 'text-[length:calc(0.78125rem*var(--list-font-scale,1))]',
+  groupHeaderAction: 'text-[length:calc(0.75rem*var(--list-font-scale,1))]',
+  groupToggle: 'text-[length:calc(0.75rem*var(--list-font-scale,1))]',
+};
+
 const ARTICLE_FONT_SCALE_CLASSES: Record<FontSizeScale, ArticleFontScaleConfig> = {
-  sm: {
-    pushBadge: 'text-[0.6875rem]',
-    reBadge: 'text-[0.625rem]',
-    categoryBadge: 'text-[0.6875rem]',
-    meta: 'text-[0.6875rem]',
-    boardBadge: 'text-[0.65625rem]',
-    pinnedBadge: 'text-[0.625rem]',
-    pinnedTitle: 'text-[0.75rem]',
-    pinnedMeta: 'text-[0.6875rem]',
-    pinnedPadding: 'py-1.5',
-    groupHeaderTitle: 'text-[0.875rem]',
-    groupHeaderSubtitle: 'text-[0.75rem]',
-    groupHeaderAction: 'text-[0.75rem]',
-    groupToggle: 'text-[0.75rem]',
-  },
-  md: {
-    pushBadge: 'text-[0.6875rem]',
-    reBadge: 'text-[0.625rem]',
-    categoryBadge: 'text-[0.6875rem]',
-    meta: 'text-[0.71875rem]',
-    boardBadge: 'text-[0.6875rem]',
-    pinnedBadge: 'text-[0.65625rem]',
-    pinnedTitle: 'text-[0.8125rem]',
-    pinnedMeta: 'text-[0.71875rem]',
-    pinnedPadding: 'py-2',
-    groupHeaderTitle: 'text-[0.9375rem]',
-    groupHeaderSubtitle: 'text-[0.78125rem]',
-    groupHeaderAction: 'text-[0.75rem]',
-    groupToggle: 'text-[0.75rem]',
-  },
-  lg: {
-    pushBadge: 'text-[0.75rem]',
-    reBadge: 'text-[0.6875rem]',
-    categoryBadge: 'text-[0.75rem]',
-    meta: 'text-[0.78125rem]',
-    boardBadge: 'text-[0.75rem]',
-    pinnedBadge: 'text-[0.71875rem]',
-    pinnedTitle: 'text-[0.90625rem]',
-    pinnedMeta: 'text-[0.78125rem]',
-    pinnedPadding: 'py-2.5',
-    groupHeaderTitle: 'text-[1.03125rem]',
-    groupHeaderSubtitle: 'text-[0.84375rem]',
-    groupHeaderAction: 'text-[0.8125rem]',
-    groupToggle: 'text-[0.8125rem]',
-  },
-  xl: {
-    pushBadge: 'text-[0.8125rem]',
-    reBadge: 'text-[0.75rem]',
-    categoryBadge: 'text-[0.8125rem]',
-    meta: 'text-[0.84375rem]',
-    boardBadge: 'text-[0.78125rem]',
-    pinnedBadge: 'text-[0.75rem]',
-    pinnedTitle: 'text-[1rem]',
-    pinnedMeta: 'text-[0.84375rem]',
-    pinnedPadding: 'py-2.5',
-    groupHeaderTitle: 'text-[1.125rem]',
-    groupHeaderSubtitle: 'text-[0.90625rem]',
-    groupHeaderAction: 'text-[0.875rem]',
-    groupToggle: 'text-[0.875rem]',
-  },
+  sm: SCALED_ARTICLE_FONT_CLASSES,
+  md: SCALED_ARTICLE_FONT_CLASSES,
+  lg: SCALED_ARTICLE_FONT_CLASSES,
+  xl: SCALED_ARTICLE_FONT_CLASSES,
 };
 
 function getArticleFontScale(fontSize: FontSizeScale): ArticleFontScaleConfig {
@@ -344,7 +309,7 @@ interface ArticleRowProps {
   isHotFeed: boolean;
   showBoardBadge?: boolean;
   disableContentVisibility?: boolean;
-  compactList: boolean;
+  listDensity: ListDensity;
   fontSize: FontSizeScale;
   thumbKey: string;
   thumbUrl?: string;
@@ -362,7 +327,7 @@ const ArticleRow = React.memo(function ArticleRow({
   isHotFeed,
   showBoardBadge = true,
   disableContentVisibility = false,
-  compactList,
+  listDensity,
   fontSize,
   thumbKey,
   thumbUrl,
@@ -376,6 +341,8 @@ const ArticleRow = React.memo(function ArticleRow({
     : art.title;
   const hotItem = isHotFeed ? (art as HotArticleItem) : null;
   const fontScale = getArticleFontScale(fontSize);
+  const isUltra = listDensity === 'ultra';
+  const isCompact = listDensity === 'compact';
   const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
   const [thumbLoaded, setThumbLoaded] = useState(false);
   const thumbImgRef = useRef<HTMLImageElement | null>(null);
@@ -393,20 +360,31 @@ const ArticleRow = React.memo(function ArticleRow({
     <button
       type="button"
       disabled={art.isDeleted}
+      data-density={listDensity}
       {...pressHandlers}
       style={{
         ...(disableContentVisibility
           ? undefined
           : {
               contentVisibility: 'auto',
-              containIntrinsicSize: isHotFeed ? 'auto 78px' : compactList ? 'auto 58px' : 'auto 74px',
+              containIntrinsicSize: isUltra
+                ? thumbUrl
+                  ? 'auto 52px'
+                  : 'auto 42px'
+                : isHotFeed
+                  ? 'auto 78px'
+                  : isCompact
+                    ? 'auto 58px'
+                    : 'auto 74px',
             }),
         WebkitTouchCallout: 'none',
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`group no-touch-callout flex w-full select-none items-start gap-2.5 px-3 text-left transition ${
-        isHotFeed ? 'min-h-[4.875rem] py-2' : compactList ? 'py-2' : 'py-3'
+      className={`group no-touch-callout flex w-full select-none items-start text-left transition ${
+        isUltra
+          ? 'gap-2 px-2.5 py-1'
+          : `gap-2.5 px-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
       } ${
         art.isDeleted
           ? 'cursor-default opacity-45'
@@ -416,12 +394,11 @@ const ArticleRow = React.memo(function ArticleRow({
       }`}
     >
       {/* Push Count Pill */}
-      <div className="mt-0.5 flex w-10 shrink-0 justify-center">
+      <div className={`mt-0.5 flex shrink-0 justify-center ${isUltra ? 'w-8' : 'w-10'}`}>
         <span
-          className={`font-mono-num inline-flex min-w-[34px] items-center justify-center rounded-md px-1 py-0.5 leading-tight ${fontScale.pushBadge} ${getPushBadgeStyle(
-            art.pushRaw,
-            art.pushScore,
-          )}`}
+          className={`font-mono-num inline-flex items-center justify-center rounded-md leading-tight ${
+            isUltra ? 'min-w-[1.75rem] px-0.5 py-0' : 'min-w-[34px] px-1 py-0.5'
+          } ${fontScale.pushBadge} ${getPushBadgeStyle(art.pushRaw, art.pushScore)}`}
         >
           {art.pushRaw || '·'}
         </span>
@@ -430,22 +407,14 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Title + Meta */}
       <div className="min-w-0 flex-1">
         <div
-          className={`leading-snug ${isHotFeed ? 'line-clamp-2' : ''} ${
-            compactList
-              ? fontSize === 'xl'
-                ? 'text-[0.96875rem]'
-                : fontSize === 'lg'
-                  ? 'text-[0.90625rem]'
-                  : fontSize === 'sm'
-                    ? 'text-[0.8125rem]'
-                    : 'text-[0.84375rem]'
-              : fontSize === 'xl'
-                ? 'text-[1.0625rem]'
-                : fontSize === 'lg'
-                  ? 'text-[0.96875rem]'
-                  : fontSize === 'sm'
-                    ? 'text-[0.84375rem]'
-                    : 'text-[0.90625rem]'
+          className={`${
+            isUltra
+              ? 'truncate leading-tight'
+              : `leading-snug ${isHotFeed ? 'line-clamp-2' : ''}`
+          } ${
+            isCompact || isUltra
+              ? 'text-[length:calc(0.84375rem*var(--list-font-scale,1))]'
+              : 'text-[length:calc(0.90625rem*var(--list-font-scale,1))]'
           } ${
             read && !selected
               ? 'font-normal text-[var(--text-secondary)]'
@@ -454,26 +423,36 @@ const ArticleRow = React.memo(function ArticleRow({
         >
           {art.isReply && (
             <span
-              className={`mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 py-0.5 align-middle font-semibold text-[var(--text-muted)] ${fontScale.reBadge}`}
+              className={`mr-1 inline-block rounded bg-[var(--bg-elevated)] px-1 align-middle font-semibold text-[var(--text-muted)] ${
+                isUltra ? 'py-0' : 'py-0.5'
+              } ${fontScale.reBadge}`}
             >
               Re
             </span>
           )}
           {art.category && (
             <span
-              className={`mr-1.5 inline-block rounded bg-[var(--accent-soft)] px-1.5 py-0.5 align-middle font-semibold text-[var(--accent-strong)] ${fontScale.categoryBadge}`}
+              className={`inline-block rounded bg-[var(--accent-soft)] align-middle font-semibold text-[var(--accent-strong)] ${
+                isUltra ? 'mr-1 px-1 py-0' : 'mr-1.5 px-1.5 py-0.5'
+              } ${fontScale.categoryBadge}`}
             >
               {art.category}
             </span>
           )}
-          <span className="align-middle break-words">{titleWithoutCat}</span>
+          <span className={`align-middle ${isUltra ? '' : 'break-words'}`}>{titleWithoutCat}</span>
         </div>
 
-        <div className={`mt-1 flex items-center gap-1.5 text-[var(--text-muted)] ${fontScale.meta}`}>
+        <div
+          className={`flex items-center text-[var(--text-muted)] ${
+            isUltra ? 'mt-0.5 gap-1 leading-tight' : 'mt-1 gap-1.5'
+          } ${fontScale.meta}`}
+        >
           {isHotFeed && showBoardBadge && (
             <span
               data-testid="article-row-board-badge"
-              className={`shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-semibold text-[var(--accent-strong)] ${fontScale.boardBadge}`}
+              className={`shrink-0 rounded bg-[var(--bg-elevated)] font-semibold text-[var(--accent-strong)] ${
+                isUltra ? 'px-1 py-0' : 'px-1.5 py-0.5'
+              } ${fontScale.boardBadge}`}
             >
               {art.board}
             </span>
@@ -502,7 +481,9 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Right-side thumbnail preview for Hot Articles */}
       {thumbUrl && (
         <div
-          className={`mt-0.5 h-12 w-16 shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
+          className={`mt-0.5 shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
+            isUltra ? 'h-10 w-14' : 'h-12 w-16'
+          } ${
             thumbLoaded
               ? 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-100'
               : 'opacity-0'
@@ -539,7 +520,7 @@ interface HotGroupedSectionProps {
   selectedArticleKey: string | null;
   isRead: (board: string, id: string) => boolean;
   isBookmarked: (board: string, id: string) => boolean;
-  compactList: boolean;
+  listDensity: ListDensity;
   fontSize: FontSizeScale;
   autoLoadImages: boolean;
   hotThumbs: Record<string, string>;
@@ -562,7 +543,7 @@ function areHotGroupedSectionPropsEqual(
     prev.selectedArticleKey !== next.selectedArticleKey ||
     prev.isRead !== next.isRead ||
     prev.isBookmarked !== next.isBookmarked ||
-    prev.compactList !== next.compactList ||
+    prev.listDensity !== next.listDensity ||
     prev.fontSize !== next.fontSize ||
     prev.autoLoadImages !== next.autoLoadImages ||
     prev.onOpenBoard !== next.onOpenBoard ||
@@ -598,7 +579,7 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
   selectedArticleKey,
   isRead,
   isBookmarked,
-  compactList,
+  listDensity,
   fontSize,
   autoLoadImages,
   hotThumbs,
@@ -611,6 +592,7 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
   onThumbError,
 }: HotGroupedSectionProps) {
   const fontScale = getArticleFontScale(fontSize);
+  const isUltra = listDensity === 'ultra';
   const shownArticles = isExpanded
     ? group.articles
     : group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT);
@@ -621,7 +603,11 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
       data-testid={`hot-board-section-${group.board}`}
       className="no-touch-callout select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 px-3.5 py-2">
+      <div
+        className={`flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 ${
+          isUltra ? 'px-2.5 py-1' : 'px-3.5 py-2'
+        }`}
+      >
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <h2
             className={`shrink-0 font-bold tracking-tight text-[var(--text-primary)] ${fontScale.groupHeaderTitle}`}
@@ -637,7 +623,9 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
         <button
           type="button"
           onClick={() => onOpenBoard(group.board)}
-          className={`inline-flex min-h-[2.25rem] shrink-0 items-center whitespace-nowrap rounded-lg px-2 py-1 font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)] ${fontScale.groupHeaderAction}`}
+          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-2 font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)] ${
+            isUltra ? 'min-h-[1.75rem] py-0.5' : 'min-h-[2.25rem] py-1'
+          } ${fontScale.groupHeaderAction}`}
         >
           進入看板 →
         </button>
@@ -662,7 +650,7 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
               bookmarked={bookmarked}
               isHotFeed={true}
               showBoardBadge={false}
-              compactList={compactList}
+              listDensity={listDensity}
               fontSize={fontSize}
               thumbKey={thumbKey}
               thumbUrl={thumbUrl}
@@ -679,7 +667,9 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
         <button
           type="button"
           onClick={() => onToggleExpand(group.key)}
-          className={`flex min-h-[2.5rem] w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 py-2 font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${fontScale.groupToggle}`}
+          className={`flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+            isUltra ? 'min-h-[2rem] py-1' : 'min-h-[2.5rem] py-2'
+          } ${fontScale.groupToggle}`}
         >
           <span>{isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}</span>
           <ChevronDown
@@ -696,6 +686,7 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
 const PinnedArticleRow = React.memo(function PinnedArticleRow({
   article: art,
   selected,
+  listDensity,
   fontSize,
   onSelect,
   onOpenActions,
@@ -703,30 +694,35 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
 }: {
   article: ArticleSummary;
   selected: boolean;
+  listDensity: ListDensity;
   fontSize: FontSizeScale;
   onSelect: (article: ArticleSummary) => void;
   onOpenActions: (article: ArticleSummary, source: 'touch' | 'contextmenu') => void;
   onLongPressTouchEnd: () => void;
 }) {
   const fontScale = getArticleFontScale(fontSize);
+  const isUltra = listDensity === 'ultra';
   const pressHandlers = useRowLongPress(art, onSelect, onOpenActions, onLongPressTouchEnd);
 
   return (
     <button
       type="button"
       disabled={art.isDeleted}
+      data-density={listDensity}
       {...pressHandlers}
       style={{
         WebkitTouchCallout: 'none',
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`no-touch-callout flex w-full select-none items-center gap-2.5 px-3.5 text-left transition hover:bg-[var(--bg-hover)] ${fontScale.pinnedPadding} ${
-        selected ? 'bg-[var(--bg-active)]' : ''
-      }`}
+      className={`no-touch-callout flex w-full select-none items-center text-left transition hover:bg-[var(--bg-hover)] ${
+        isUltra ? 'gap-2 px-2.5 py-1' : `gap-2.5 px-3.5 ${fontScale.pinnedPadding}`
+      } ${selected ? 'bg-[var(--bg-active)]' : ''}`}
     >
       <span
-        className={`shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-bold text-amber-400 ${fontScale.pinnedBadge}`}
+        className={`shrink-0 rounded bg-amber-500/15 font-bold text-amber-400 ${
+          isUltra ? 'px-1 py-0' : 'px-1.5 py-0.5'
+        } ${fontScale.pinnedBadge}`}
       >
         置底
       </span>
@@ -2055,9 +2051,13 @@ export function ArticleList({
   const topVisibleHotArticlesRef = useRef<ArticleSummary[]>([]);
   topVisibleHotArticlesRef.current = isHotFeed ? displayedHotArticles.slice(0, 14) : [];
 
+  const showHotThumbnails =
+    settings.autoLoadImages &&
+    !(settings.listDensity === 'ultra' && settings.hideHotThumbnailsInUltra);
+
   // Politely hydrate right-side image thumbnails for the currently visible top Hot Articles (48KB capped on native)
   useEffect(() => {
-    if (!isHotFeed || !settings.autoLoadImages || !topVisibleHotKey) return;
+    if (!isHotFeed || !showHotThumbnails || !topVisibleHotKey) return;
     return hydrateHotThumbnails({
       articles: topVisibleHotArticlesRef.current,
       over18: settings.over18Confirmed,
@@ -2076,7 +2076,7 @@ export function ArticleList({
         });
       },
     });
-  }, [isHotFeed, topVisibleHotKey, settings.autoLoadImages, settings.over18Confirmed]);
+  }, [isHotFeed, topVisibleHotKey, showHotThumbnails, settings.over18Confirmed]);
 
   const parsedSearchJump = useMemo(
     () =>
@@ -2724,6 +2724,7 @@ export function ArticleList({
                     key={`${art.board}:${art.id}`}
                     article={art}
                     selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    listDensity={settings.listDensity}
                     fontSize={settings.fontSize}
                     onSelect={handleSelectRow}
                     onOpenActions={handleOpenActions}
@@ -2766,7 +2767,11 @@ export function ArticleList({
         {/* Article Rows (Mixed Flat List or Grouped-by-Board Sections) */}
         {!requiresOver18 && visibleArticles.length > 0 && (
           isGroupedHotView ? (
-            <div className="no-touch-callout select-none space-y-3.5 px-3 py-3">
+            <div
+              className={`no-touch-callout select-none ${
+                settings.listDensity === 'ultra' ? 'space-y-2 px-2.5 py-2' : 'space-y-3.5 px-3 py-3'
+              }`}
+            >
               {hotBoardGroups.map((group) => (
                 <HotGroupedSection
                   key={group.key}
@@ -2780,9 +2785,9 @@ export function ArticleList({
                   }
                   isRead={isRead}
                   isBookmarked={isBookmarked}
-                  compactList={settings.compactList}
+                  listDensity={settings.listDensity}
                   fontSize={settings.fontSize}
-                  autoLoadImages={settings.autoLoadImages}
+                  autoLoadImages={showHotThumbnails}
                   hotThumbs={hotThumbs}
                   brokenThumbs={brokenThumbs}
                   onOpenBoard={handleOpenHotGroupBoard}
@@ -2806,7 +2811,7 @@ export function ArticleList({
                 const bookmarked = isBookmarked(art.board, art.id);
                 const thumbKey = isHotFeed ? getThumbCacheKey(art.board, art.id) : '';
                 const thumbUrl =
-                  isHotFeed && settings.autoLoadImages && !brokenThumbs[thumbKey]
+                  isHotFeed && showHotThumbnails && !brokenThumbs[thumbKey]
                     ? hotThumbs[thumbKey]
                     : undefined;
 
@@ -2819,7 +2824,7 @@ export function ArticleList({
                     bookmarked={bookmarked}
                     isHotFeed={isHotFeed}
                     disableContentVisibility={isReversedBoardList}
-                    compactList={settings.compactList}
+                    listDensity={settings.listDensity}
                     fontSize={settings.fontSize}
                     thumbKey={thumbKey}
                     thumbUrl={thumbUrl}
@@ -2913,6 +2918,7 @@ export function ArticleList({
                     key={`${art.board}:${art.id}`}
                     article={art}
                     selected={selectedArticleKey === `${art.board}:${art.id}`}
+                    listDensity={settings.listDensity}
                     fontSize={settings.fontSize}
                     onSelect={handleSelectRow}
                     onOpenActions={handleOpenActions}

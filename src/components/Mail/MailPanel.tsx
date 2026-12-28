@@ -17,7 +17,6 @@ import {
 import type { MailDetail, MailSummary } from '../../../shared/types';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
-import { useAppStore } from '../../store/useAppStore';
 import { openExternalUrl } from '../../native/pttNative';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -95,7 +94,6 @@ export function MailPanel({
   onConsumePrefill,
 }: MailPanelProps) {
   const bbs = useBbsSession();
-  const { settings } = useAppStore();
   const accountState = bbs.isAuthenticated
     ? 'connected'
     : (bbs.accountState ??
@@ -730,17 +728,7 @@ export function MailPanel({
                       </span>
                     </div>
                   </header>
-                  <div
-                    className={`mt-4 space-y-0.5 leading-relaxed text-[var(--text-primary)] ${
-                      settings.fontSize === 'xl'
-                        ? 'text-[1.1875rem]'
-                        : settings.fontSize === 'lg'
-                          ? 'text-[1.0625rem]'
-                          : settings.fontSize === 'sm'
-                            ? 'text-[0.875rem]'
-                            : 'text-[0.9375rem]'
-                    }`}
-                  >
+                  <div className="mt-4 space-y-0.5 text-[length:calc(0.9375rem*var(--article-font-scale,1))] leading-relaxed text-[var(--text-primary)]">
                     {mailDetail.lines.map((line, i) => (
                       <React.Fragment key={i}>{renderMailLine(line)}</React.Fragment>
                     ))}
@@ -988,15 +976,7 @@ export function MailPanel({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div
-                            className={`truncate leading-snug ${
-                              settings.fontSize === 'xl'
-                                ? 'text-[1.0625rem]'
-                                : settings.fontSize === 'lg'
-                                  ? 'text-[0.96875rem]'
-                                  : settings.fontSize === 'sm'
-                                    ? 'text-[0.84375rem]'
-                                    : 'text-[0.90625rem]'
-                            } ${
+                            className={`truncate text-[length:calc(0.90625rem*var(--list-font-scale,1))] leading-snug ${
                               mail.isUnread
                                 ? 'font-bold text-[var(--text-primary)]'
                                 : 'font-medium text-[var(--text-secondary)]'

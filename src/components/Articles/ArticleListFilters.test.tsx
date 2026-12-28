@@ -421,7 +421,7 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
     view.unmount();
   });
 
-  it('scales PinnedArticleRow, ArticleRow metadata, and HotGroupedSection headers with settings.fontSize', () => {
+  it('scales PinnedArticleRow, ArticleRow, and HotGroupedSection via --list-font-scale without double-scaling or px text sizes', () => {
     window.localStorage.setItem(
       'minptt_state_v1',
       JSON.stringify({
@@ -438,8 +438,11 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
       }),
     );
 
-    // 1. Regular board: PinnedArticleRow & ArticleRow metadata scale to xl rem classes
+    // 1. Regular board: legacy xl migrates to 1.3 and rows stay anchored at md baseline * var(--list-font-scale,1)
     const boardView = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1.3');
+    expect(document.documentElement.style.getPropertyValue('--article-font-scale')).toBe('1.3');
+
     const pinnedToggle = boardView.container.querySelector(
       '[data-testid="pinned-articles-section"] button',
     ) as HTMLButtonElement;
@@ -449,17 +452,20 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
       '[data-testid="pinned-articles-section"] button',
     );
     const pinnedRow = pinnedButtons[1] as HTMLButtonElement;
-    expect(pinnedRow.innerHTML).toContain('text-[1rem]');
-    expect(pinnedRow.innerHTML).toContain('text-[0.84375rem]');
+    expect(pinnedRow.innerHTML).toContain('text-[length:calc(0.8125rem*var(--list-font-scale,1))]');
+    expect(pinnedRow.innerHTML).toContain('text-[length:calc(0.71875rem*var(--list-font-scale,1))]');
+    expect(pinnedRow.innerHTML).not.toMatch(/text-\[\d+px\]/);
 
     const firstRow = boardView.container.querySelector(
       '[data-testid="article-list-items"] button',
     ) as HTMLButtonElement;
-    expect(firstRow.innerHTML).toContain('text-[0.84375rem]');
-    expect(firstRow.innerHTML).toContain('text-[0.8125rem]');
+    expect(firstRow.innerHTML).toContain('text-[length:calc(0.90625rem*var(--list-font-scale,1))]');
+    expect(firstRow.innerHTML).toContain('text-[length:calc(0.71875rem*var(--list-font-scale,1))]');
+    expect(firstRow.innerHTML).toContain('text-[length:calc(0.6875rem*var(--list-font-scale,1))]');
+    expect(firstRow.innerHTML).not.toMatch(/text-\[\d+px\]/);
     boardView.unmount();
 
-    // 2. Hot Grouped view: HotGroupedSection header scales to xl rem classes
+    // 2. Hot Grouped view: HotGroupedSection header scales via --list-font-scale
     const hotItem: HotArticleItem = {
       ...makeArticle({ board: 'Stock', id: 'M.1735000010.A.STK', title: '[標的] 台積電' }),
       hotScore: 250,
@@ -491,8 +497,64 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
       '[data-testid="hot-board-section-Stock"]',
     ) as HTMLElement;
     expect(stockSection).not.toBeNull();
-    expect(stockSection.querySelector('h2')?.className).toContain('text-[1.125rem]');
-    expect(stockSection.innerHTML).toContain('text-[0.90625rem]');
+    expect(stockSection.querySelector('h2')?.className).toContain(
+      'text-[length:calc(0.9375rem*var(--list-font-scale,1))]',
+    );
+    expect(stockSection.innerHTML).toContain(
+      'text-[length:calc(0.78125rem*var(--list-font-scale,1))]',
+    );
+    expect(stockSection.innerHTML).not.toMatch(/text-\[\d+px\]/);
     hotView.unmount();
+  });
+
+  it('renders single-line truncated ultra-compact rows when listDensity is "ultra" and preserves comfortable/compact padding', () => {
+    // 1. Comfortable (default) -> py-3
+    const comfortView = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    const comfortRow = comfortView.container.querySelector(
+      '[data-testid="article-list-items"] button',
+    ) as HTMLButtonElement;
+    expect(comfortRow.getAttribute('data-density')).toBe('comfortable');
+    expect(comfortRow.className.split(/\s+/)).toContain('py-3');
+    comfortView.unmount();
+
+    // 2. Compact -> py-2
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { listDensity: 'compact' } }),
+    );
+    const compactView = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    const compactRow = compactView.container.querySelector(
+      '[data-testid="article-list-items"] button',
+    ) as HTMLButtonElement;
+    expect(compactRow.getAttribute('data-density')).toBe('compact');
+    expect(compactRow.className.split(/\s+/)).toContain('py-2');
+    compactView.unmount();
+
+    // 3. Ultra -> py-1, compact push pill, single-line truncated title with leading-tight, and compact pinned row
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { listDensity: 'ultra' } }),
+    );
+    const ultraView = renderWithStore(<ArticleList {...makeDefaultProps()} />);
+    const ultraRow = ultraView.container.querySelector(
+      '[data-testid="article-list-items"] button',
+    ) as HTMLButtonElement;
+    expect(ultraRow.getAttribute('data-density')).toBe('ultra');
+    expect(ultraRow.className.split(/\s+/)).toContain('py-1');
+    expect(ultraRow.className).not.toContain('min-h-[4.875rem]');
+    expect(ultraRow.innerHTML).toContain('truncate');
+    expect(ultraRow.innerHTML).toContain('leading-tight');
+    expect(ultraRow.innerHTML).toContain('text-[length:calc(0.84375rem*var(--list-font-scale,1))]');
+
+    const pinnedToggle = ultraView.container.querySelector(
+      '[data-testid="pinned-articles-section"] button',
+    ) as HTMLButtonElement;
+    act(() => pinnedToggle.click());
+    const ultraPinnedRow = ultraView.container.querySelectorAll(
+      '[data-testid="pinned-articles-section"] button',
+    )[1] as HTMLButtonElement;
+    expect(ultraPinnedRow.getAttribute('data-density')).toBe('ultra');
+    expect(ultraPinnedRow.className.split(/\s+/)).toContain('py-1');
+    ultraView.unmount();
   });
 });
