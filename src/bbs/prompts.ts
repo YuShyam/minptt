@@ -206,6 +206,71 @@ export function isTmpbufOverwritePrompt(lines: string[]): boolean {
   return getNonDraftRecoveryLines(lines).some((line) => TMPBUF_OVERWRITE_RE.test(line));
 }
 
+export interface MailboxQuotaPrompt {
+  /** `warn` = `chkmailbox()` (`MAILBOX_LIMIT_WARN` or initial notice before `m_read()`); `tidy` = `chkmailbox_tidy_limit()` (`>= MAILBOX_LIMIT_TIDY`, server refuses exit). */
+  kind: 'warn' | 'tidy';
+  count: number | null;
+  limit: number | null;
+}
+
+const MAILBOX_TIDY_LIMIT_RE = /您保存信件數目\s*(\d+)?\s*遠超出上限\s*(\d+)?/;
+const MAILBOX_WARN_LIMIT_RE = /您保存信件數目\s*(\d+)?\s*超出上限\s*(\d+)?/;
+const MAIL_INBOX_TITLE_COL_RE = /信\s*件\s*標\s*題/;
+
+/**
+ * Matches `mbbsd/mail.c:1198` (`chkmailbox`) and `mbbsd/mail.c:1207` (`chkmailbox_tidy_limit`)
+ * `vmsgf()` banners strictly on row 23 (`b_lines`) so mail subjects / board rows 3..22 can never
+ * spoof a mailbox quota lockout.
+ */
+export function detectMailboxQuotaPrompt(
+  lines: readonly string[],
+): MailboxQuotaPrompt | null {
+  const row23 = lines[23] ?? '';
+  if (!row23 || !row23.includes('您保存信件數目')) return null;
+  const tidyMatch = MAILBOX_TIDY_LIMIT_RE.exec(row23);
+  if (tidyMatch) {
+    return {
+      kind: 'tidy',
+      count: tidyMatch[1] ? Number(tidyMatch[1]) : null,
+      limit: tidyMatch[2] ? Number(tidyMatch[2]) : null,
+    };
+  }
+  const warnMatch = MAILBOX_WARN_LIMIT_RE.exec(row23);
+  if (warnMatch) {
+    return {
+      kind: 'warn',
+      count: warnMatch[1] ? Number(warnMatch[1]) : null,
+      limit: warnMatch[2] ? Number(warnMatch[2]) : null,
+    };
+  }
+  return null;
+}
+
+/**
+ * Matches the real `m_read()` mailbox list screen (`mbbsd/mail.c:2160,2169`) anchored strictly to
+ * header rows 0 and 2, excluding the `【電子郵件】` / `【私人信件區】` submenu and main/board chrome.
+ */
+export function isMailInboxScreen(lines: readonly string[]): boolean {
+  const row0 = lines[0] ?? '';
+  const row2 = lines[2] ?? '';
+  if (
+    row0.includes('【電子郵件】') ||
+    row0.includes('【私人信件區】') ||
+    row0.includes('【主功能表】') ||
+    row0.includes('【板主:')
+  ) {
+    return false;
+  }
+  if (row0.includes('【郵件選單】') || row0.includes('信件列表')) {
+    return true;
+  }
+  return (
+    row2.includes('編號') &&
+    (row2.includes('作  者') || row2.includes('作者')) &&
+    MAIL_INBOX_TITLE_COL_RE.test(row2)
+  );
+}
+
 const VEDIT_CAPTION_RE = /編輯\s*(?:文章|Markdown)/;
 const VEDIT_MODE_BOX_RE = /[║│]\s*(?:插入|取代)\s*[│|]/;
 const VEDIT_POS_RE = /\d+\s*:\s*\d+\s*$/;
@@ -254,7 +319,12 @@ function hasVeditStatusBar(lines: string[]): boolean {
 }
 
 export function isMainMenuScreen(lines: string[]): boolean {
-  if (hasBoardListChrome(lines) || hasArticleReaderChrome(lines) || hasVeditStatusBar(lines)) {
+  if (
+    hasBoardListChrome(lines) ||
+    hasArticleReaderChrome(lines) ||
+    hasVeditStatusBar(lines) ||
+    isMailInboxScreen(lines)
+  ) {
     return false;
   }
   const line0 = lines[0] ?? '';

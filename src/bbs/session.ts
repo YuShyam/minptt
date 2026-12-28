@@ -38,6 +38,7 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectMailboxQuotaPrompt,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
   extractBbsCooldownSeconds,
@@ -62,6 +63,7 @@ import {
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
   isLegacyPushTypePrompt,
+  isMailInboxScreen,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isModernUnfinishedEditRecoveryPrompt,
@@ -101,6 +103,7 @@ import {
   stripVeditAnsiEscapes,
   type ArticleViewerPageInfo,
   type FavoriteScreenEntry,
+  type MailboxQuotaPrompt,
   type ParsedFavoritesScreen,
   type PttLoginBlockInfo,
 } from './prompts';
@@ -3002,8 +3005,20 @@ export class PttBbsSession {
     let sentWrongAttempt = false;
     let sentSkipRecover = false;
     let sentSkipNewFav = false;
+    let mailboxQuotaWarning: MailboxQuotaPrompt | null = null;
+    let sentDismissMailboxWarn = false;
+    let sentExitMailboxInbox = false;
     let nextTmpbufSlot = 0;
     let pending2faError: string | null = null;
+
+    const formatMailboxQuotaRatio = (prompt: MailboxQuotaPrompt | null): string =>
+      prompt && prompt.count !== null && prompt.limit !== null
+        ? `（${prompt.count}/${prompt.limit} 封）`
+        : '';
+    const formatMailboxQuotaTidyError = (prompt: MailboxQuotaPrompt): string =>
+      `站內信箱遠超出上限${formatMailboxQuotaRatio(prompt)}，PTT 強制要求先整理並刪除部分信件後才能進入主選單，請先至 term.ptt.cc 整理後再登入`;
+    const formatMailboxQuotaStuckError = (prompt: MailboxQuotaPrompt | null): string =>
+      `站內信箱超出上限${formatMailboxQuotaRatio(prompt)}，無法自動略過信箱檢查，請先至 term.ptt.cc 整理信件後再登入`;
 
     const isRestoreBackupHeader = (l: readonly string[]): boolean => {
       const row0 = l[0] ?? '';
@@ -3065,9 +3080,6 @@ export class PttBbsSession {
       if (t.includes('閒置帳號')) {
         return '此帳號目前為閒置帳號，請先至 term.ptt.cc 完成解鎖後再登入';
       }
-      if (t.includes('您保存信件數目') && t.includes('超出上限')) {
-        return '站內信箱超出上限，請先至 term.ptt.cc 整理信件後再登入';
-      }
       if (t.includes('接受這份使用者條款')) {
         return 'PTT 需要先確認最新版使用者條款，請先至 term.ptt.cc 完成後再登入';
       }
@@ -3111,7 +3123,7 @@ export class PttBbsSession {
     };
 
     try {
-      for (let step = 0; step < 15; step++) {
+      for (let step = 0; step < 20; step++) {
         this.assertAuthEpoch(epoch);
         let text: string;
         try {
@@ -3130,6 +3142,18 @@ export class PttBbsSession {
               // rendered by show_file() on rows 3..20 cannot spoof 【主功能表】 or 任意鍵.
               if (isRestoreBackupHeader(l)) {
                 return false;
+              }
+              // Inspect row-23 mailbox quota vmsg and m_read() inbox BEFORE whole-screen login
+              // checks so `MAILBOX_LIMIT_WARN` is recorded before generic 任意鍵 dismissal and
+              // mail subjects on rows 3..22 can never spoof 【主功能表】/任意鍵/密碼不對.
+              const mailboxQuota = detectMailboxQuotaPrompt(l);
+              if (mailboxQuota) {
+                return (
+                  mailboxQuota.kind === 'tidy' || sentExitMailboxInbox || !sentDismissMailboxWarn
+                );
+              }
+              if (isMailInboxScreen(l)) {
+                return Boolean(mailboxQuotaWarning) && !sentExitMailboxInbox;
               }
               return (
                 t.includes('【主功能表】') ||
@@ -3282,6 +3306,76 @@ export class PttBbsSession {
           continue;
         }
         if (isRestoreBackupHeader(curLines)) {
+          await this.delay(150);
+          continue;
+        }
+
+        // Handle check_mailbox_quota() (`mbbsd/mbbsd.c:1119-1127`) BEFORE whole-screen login
+        // checks so `MAILBOX_LIMIT_WARN` is dismissed and exited via one-shot `q` from `m_read()`,
+        // while `>= MAILBOX_LIMIT_TIDY` (`遠超出上限`) aborts cleanly without looping, and mail
+        // subjects on rows 3..22 can never spoof `【主功能表】` or `密碼不對`.
+        const abortMailboxQuota = (msg: string): never => {
+          const targetUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          this.teardownTransportOnly();
+          this.setStatus('error', '登入需要進一步驗證', msg, targetUser);
+          throw new Error(msg);
+        };
+        const curMailboxQuota = detectMailboxQuotaPrompt(curLines);
+        if (curMailboxQuota) {
+          if (curMailboxQuota.kind === 'tidy' || sentExitMailboxInbox) {
+            abortMailboxQuota(
+              curMailboxQuota.kind === 'tidy'
+                ? formatMailboxQuotaTidyError(curMailboxQuota)
+                : formatMailboxQuotaStuckError(curMailboxQuota),
+            );
+          }
+          mailboxQuotaWarning = curMailboxQuota;
+          if (!sentDismissMailboxWarn) {
+            const beforeRev = this.screenRevision;
+            this.sendRaw(' ');
+            sentDismissMailboxWarn = true;
+            await this.waitForLines(
+              (l) =>
+                this.screenRevision !== beforeRev &&
+                (isMailInboxScreen(l) ||
+                  isMainMenuScreen(l) ||
+                  detectMailboxQuotaPrompt(l)?.kind !== 'warn'),
+              3_500,
+            ).catch(catchRecoveryTimeout);
+            this.assertAuthEpoch(epoch);
+            continue;
+          }
+          await this.delay(150);
+          continue;
+        }
+        if (isMailInboxScreen(curLines)) {
+          if (mailboxQuotaWarning && !sentExitMailboxInbox) {
+            const beforeRev = this.screenRevision;
+            this.sendRaw('q');
+            sentExitMailboxInbox = true;
+            await this.waitForLines(
+              (l) =>
+                this.screenRevision !== beforeRev &&
+                (Boolean(detectMailboxQuotaPrompt(l)) || !isMailInboxScreen(l)),
+              4_000,
+            ).catch(catchRecoveryTimeout);
+            this.assertAuthEpoch(epoch);
+            const afterExitLines = this.getScreenLines();
+            const afterExitQuota = detectMailboxQuotaPrompt(afterExitLines);
+            if (afterExitQuota) {
+              abortMailboxQuota(
+                afterExitQuota.kind === 'tidy'
+                  ? formatMailboxQuotaTidyError(afterExitQuota)
+                  : formatMailboxQuotaStuckError(afterExitQuota),
+              );
+            }
+            if (isMailInboxScreen(afterExitLines)) {
+              abortMailboxQuota(formatMailboxQuotaStuckError(mailboxQuotaWarning));
+            }
+            continue;
+          }
           await this.delay(150);
           continue;
         }
@@ -3457,6 +3551,8 @@ export class PttBbsSession {
       if (
         !isRestoreBackupHeader(finalLines) &&
         !isAnyRecoveryPrompt(finalLines, finalText) &&
+        !isMailInboxScreen(finalLines) &&
+        !detectMailboxQuotaPrompt(finalLines) &&
         (finalText.includes('【主功能表】') || finalText.includes('(F)avorite'))
       ) {
         this.decoder.setEncoding('utf-8');
@@ -3530,6 +3626,7 @@ export class PttBbsSession {
 
   private async ensureMainMenu(): Promise<void> {
     const startEpoch = this.authEpoch;
+    let mailboxQuotaBlocks = 0;
     for (let i = 0; i < 12; i++) {
       if (startEpoch !== this.authEpoch || !this.isTransportOpen()) {
         throw new Error('與 PTT 的連線已中斷');
@@ -3540,6 +3637,7 @@ export class PttBbsSession {
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
       const row23 = lines[23] ?? '';
+      const mailboxQuota = detectMailboxQuotaPrompt(lines);
 
       if (isEditorScreen(lines)) {
         this.sendRaw(`${KEY_CTRL_X}a\r`, startEpoch);
@@ -3610,6 +3708,16 @@ export class PttBbsSession {
         } else {
           this.sendRaw('\r', startEpoch);
         }
+      } else if (mailboxQuota) {
+        // pttbbs `menu_cmd_left` (`mbbsd/menu.c:622`) blocks leaving the MAIL submenu whenever
+        // `chkmailbox()` is non-zero; dismiss the vmsg once and fail fast instead of spinning.
+        mailboxQuotaBlocks++;
+        this.sendRaw(' ', startEpoch);
+        await this.waitForScreenUpdate(snap, 700);
+        if (mailboxQuota.kind === 'tidy' || mailboxQuotaBlocks >= 2) {
+          throw new Error('站內信箱超出上限，PTT 限制目前無法離開電子郵件選單，請先刪除部分信件後再試');
+        }
+        continue;
       } else if (isArticleReaderScreen(lines) || isPagerScreen(lines)) {
         this.sendRaw('q', startEpoch);
       } else if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
@@ -8069,13 +8177,38 @@ export class PttBbsSession {
   }
 
   private async enterMailInbox(): Promise<boolean> {
-    await this.ensureMainMenu();
-    this.sendRaw('m\r');
-    await this.waitForCondition(
-      (t) => t.includes('【電子郵件】') || t.includes('(R)ead') || t.includes('讀取信件'),
-      6_000,
-      '進入電子郵件',
-    );
+    let alreadyInMailSubmenu = false;
+    try {
+      await this.ensureMainMenu();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const curLines = this.getScreenLines();
+      if (msg.includes('無法離開電子郵件選單')) {
+        if (isMailInboxScreen(curLines)) {
+          await this.delay(100);
+          return true;
+        }
+        const curText = curLines.join('\n');
+        if (
+          curText.includes('(R)ead') &&
+          (curText.includes('【電子郵件】') || curText.includes('【私人信件區】'))
+        ) {
+          alreadyInMailSubmenu = true;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+    if (!alreadyInMailSubmenu) {
+      this.sendRaw('m\r');
+      await this.waitForCondition(
+        (t) => t.includes('【電子郵件】') || t.includes('(R)ead') || t.includes('讀取信件'),
+        6_000,
+        '進入電子郵件',
+      );
+    }
     const isEmptyInboxBanner = (lines: string[]): boolean => {
       const bottom = getBottomPromptText(lines);
       return bottom.includes('您沒有來信') || bottom.includes('沒有任何信件');

@@ -10124,5 +10124,157 @@ describe('PttBbsSession protocol state machine', () => {
       ]);
       wsSession.disconnect(false);
     });
+
+    it('skips MAILBOX_LIMIT_WARN via pressanykey + one-shot q despite spoofed mail subjects and preceding bad-login prompt (#49)', async () => {
+      let stage: 'user' | 'pass' | 'bad_login' | 'warn' | 'inbox' | 'main' = 'user';
+      let qCount = 0;
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'user' && text.includes(',')) {
+          stage = 'pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'pass') {
+          stage = 'bad_login';
+          ws.emitScreen({ 20: '您要刪除以上錯誤嘗試的記錄嗎? [y/N]' });
+        } else if (stage === 'bad_login' && text === 'n\r') {
+          stage = 'warn';
+          ws.emitScreen({
+            23: ' 您保存信件數目 205 超出上限 200, 請整理                [按任意鍵繼續]',
+          });
+        } else if (stage === 'warn' && text === ' ') {
+          stage = 'inbox';
+          // Packet 1: transient clear; Packet 2: m_read() inbox with spoofed subject
+          ws.emitScreen({});
+          setTimeout(() => {
+            ws.emitScreen({
+              0: '【郵件選單】                                         批踢踢實業坊',
+              2: '  編號   日 期 作  者       信  件  標  題                 (容量:205/200篇)',
+              5: '     1   12/28 alice        □ 【主功能表】 (F)avorite 請按任意鍵繼續',
+              22: '     2   12/28 bob          □ 密碼不對 您保存信件數目 999 遠超出上限 200',
+              23: ' 郵件選單  (r)讀信 (d)刪除 (q)離開',
+            });
+          }, 15);
+        } else if (stage === 'inbox' && text === 'q') {
+          qCount++;
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const s = new PttBbsSession();
+      const loginP = s.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+      expect(s.getSnapshot().isAuthenticated).toBe(true);
+      expect(s.getSnapshot().username).toBe('demo');
+      expect(qCount).toBe(1);
+      s.disconnect(false);
+    });
+
+    it('aborts cleanly on MAILBOX_LIMIT_TIDY (遠超出上限) with exact count/limit and never loops sending q (#49)', async () => {
+      let stage: 'user' | 'pass' | 'warn' | 'inbox' | 'tidy' = 'user';
+      let qCount = 0;
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'user' && text.includes(',')) {
+          stage = 'pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'pass') {
+          stage = 'warn';
+          ws.emitScreen({
+            23: ' 您保存信件數目 500 超出上限 200, 請整理                [按任意鍵繼續]',
+          });
+        } else if (stage === 'warn' && text === ' ') {
+          stage = 'inbox';
+          ws.emitScreen({
+            0: '【郵件選單】                                         批踢踢實業坊',
+            2: '  編號   日 期 作  者       信  件  標  題                 (容量:500/200篇)',
+            23: ' 郵件選單  (r)讀信 (d)刪除 (q)離開',
+          });
+        } else if (stage === 'inbox' && text === 'q') {
+          qCount++;
+          stage = 'tidy';
+          ws.emitScreen({
+            0: '【郵件選單】                                         批踢踢實業坊',
+            2: '  編號   日 期 作  者       信  件  標  題                 (容量:500/200篇)',
+            23: ' 您保存信件數目 500 遠超出上限 200, 請整理              [按任意鍵繼續]',
+          });
+        }
+      });
+      cleanup = env.restore;
+
+      const s = new PttBbsSession();
+      const loginP = s.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await expect(loginP).rejects.toThrow(/遠超出上限（500\/200 封）/);
+      expect(s.getSnapshot().isAuthenticated).toBe(false);
+      expect(s.getSnapshot().status).toBe('error');
+      expect(qCount).toBe(1);
+    });
+
+    it('fails fast when MAIL submenu chkmailbox() blocks leaving and still allows enterMailInbox() to re-enter directly (#49)', async () => {
+      let stage: 'user' | 'pass' | 'main' | 'mail_menu' | 'mail_menu_warn' | 'inbox' = 'user';
+      let leftAttempts = 0;
+
+      const INBOX_SCREEN: Record<number, string> = {
+        0: '【郵件選單】                                         批踢踢實業坊',
+        2: '  編號   日 期 作  者       信  件  標  題                 (容量:205/200篇)',
+        3: '●    1   12/28 alice        □ 測試信件',
+        23: ' 郵件選單  (r)讀信 (d)刪除 (q)離開',
+      };
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'user' && text.includes(',')) {
+          stage = 'pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else if (stage === 'main' && text === 'm\r') {
+          stage = 'mail_menu';
+          ws.emitScreen(MAIL_MENU_SCREEN);
+        } else if (stage === 'mail_menu' && text === 'r\r') {
+          stage = 'inbox';
+          ws.emitScreen(INBOX_SCREEN);
+        } else if (stage === 'inbox' && text === '$') {
+          ws.emitScreen(INBOX_SCREEN);
+        } else if (stage === 'inbox' && (text === 'q' || text.includes('\x1b[D'))) {
+          stage = 'mail_menu';
+          ws.emitScreen(MAIL_MENU_SCREEN);
+        } else if (stage === 'mail_menu' && text.includes('\x1b[D')) {
+          leftAttempts++;
+          stage = 'mail_menu_warn';
+          ws.emitScreen({
+            ...MAIL_MENU_SCREEN,
+            23: ' 您保存信件數目 205 超出上限 200, 請整理                [按任意鍵繼續]',
+          });
+        } else if (stage === 'mail_menu_warn' && text === ' ') {
+          stage = 'mail_menu';
+          ws.emitScreen(MAIL_MENU_SCREEN);
+        }
+      });
+      cleanup = env.restore;
+
+      const s = new PttBbsSession();
+      const loginP = s.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+      const first = await s.fetchMailList(1);
+      expect(first.length).toBe(1);
+      // Stopped at 2 quota blocks instead of spinning all 12 ensureMainMenu iterations
+      expect(leftAttempts).toBe(2);
+
+      // Subsequent fetchFavorites surfaces the clear mailbox-quota error
+      await expect(s.fetchFavorites({ force: true })).rejects.toThrow(/無法離開電子郵件選單/);
+
+      // Re-reading mail still works directly from 【電子郵件】 submenu so user can tidy mail
+      const second = await s.fetchMailList(1);
+      expect(second.length).toBe(1);
+      s.disconnect(false);
+    });
   });
 });

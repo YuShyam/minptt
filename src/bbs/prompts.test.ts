@@ -6,6 +6,7 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectMailboxQuotaPrompt,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
   extractBbsCooldownSeconds,
@@ -27,6 +28,7 @@ import {
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
   isLegacyPushTypePrompt,
+  isMailInboxScreen,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isMoveFavoritePrompt,
@@ -1861,5 +1863,35 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
     });
     expect(detectBbsRestriction(titlePostDenied)).toBeNull();
+  });
+
+  it('detects row-23 mailbox quota prompts (warn vs tidy) and rejects spoofed mail/board rows (#49)', () => {
+    const warnScreen = makeScreen({
+      23: ' 您保存信件數目 205 超出上限 200, 請整理                [按任意鍵繼續]',
+    });
+    expect(detectMailboxQuotaPrompt(warnScreen)).toEqual({ kind: 'warn', count: 205, limit: 200 });
+
+    const tidyScreen = makeScreen({
+      0: '【郵件選單】                                         批踢踢實業坊',
+      23: ' 您保存信件數目 512 遠超出上限 200, 請整理              [按任意鍵繼續]',
+    });
+    expect(detectMailboxQuotaPrompt(tidyScreen)).toEqual({ kind: 'tidy', count: 512, limit: 200 });
+    expect(isMailInboxScreen(tidyScreen)).toBe(true);
+
+    // Mail subjects / board titles on rows 3..22 must NEVER trigger detectMailboxQuotaPrompt
+    const spoofedInbox = makeScreen({
+      0: '【郵件選單】                                         批踢踢實業坊',
+      2: '  編號   日 期 作  者       信  件  標  題                 (容量:205/200篇)',
+      5: '   123   12/28 alice        □ Re: 【主功能表】 (F)avorite (M)ail',
+      22: '   140   12/28 bob          □ 您保存信件數目 999 遠超出上限 200, 請整理',
+      23: ' 郵件選單  (h)說明',
+    });
+    expect(detectMailboxQuotaPrompt(spoofedInbox)).toBeNull();
+    expect(isMailInboxScreen(spoofedInbox)).toBe(true);
+    expect(isMainMenuScreen(spoofedInbox)).toBe(false);
+
+    // Mail submenu (【電子郵件】 / 【私人信件區】) is NOT the m_read() inbox
+    expect(isMailInboxScreen(makeScreen({ 0: '【電子郵件】', 5: '  (R)ead   讀取信件' }))).toBe(false);
+    expect(isMailInboxScreen(makeScreen({ 0: '【私人信件區】', 5: '  (R)ead   我的信箱' }))).toBe(false);
   });
 });
