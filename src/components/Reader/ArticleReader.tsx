@@ -85,6 +85,7 @@ import {
 } from '../../lib/demoMode';
 import { copyTextNative, openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
+import { LoadingProgressBar, ProgressiveLoadingCard } from '../Layout/LoadingState';
 import {
   getPushContentColorClass,
   getPushTagColorClass,
@@ -464,8 +465,33 @@ export function reconcileOptimisticPushes(
   };
 }
 
+export interface ArticlePreviewMeta {
+  board: string;
+  id: string;
+  title?: string;
+  category?: string;
+  author?: string;
+  date?: string;
+}
+
+function stripCategoryPrefix(rawTitle: string, category?: string | null): string {
+  if (!category) return rawTitle;
+  const escaped = category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stripped = rawTitle.replace(
+    new RegExp(`^((?:(?:Re|Fw|R):\\s*)?)\\[${escaped}\\]\\s*`, 'i'),
+    '$1',
+  );
+  return stripped.trim() || rawTitle;
+}
+
+const READER_SKELETON_PARAGRAPH_1 = ['94%', '100%', '86%', '58%'] as const;
+const READER_SKELETON_PARAGRAPH_2 = ['98%', '82%', '46%'] as const;
+const READER_SKELETON_PUSHES = ['76%', '56%', '88%', '64%'] as const;
+
 interface ArticleReaderProps {
   article: ArticleDetail | null;
+  /** Optional known summary metadata shown immediately while fetching full article HTML. */
+  preview?: ArticlePreviewMeta | null;
   loading: boolean;
   error: string | null;
   requiresOver18?: boolean;
@@ -3145,6 +3171,7 @@ const QuickPushBar = React.memo(
 
 export function ArticleReader({
   article,
+  preview,
   loading,
   error,
   requiresOver18 = false,
@@ -5616,15 +5643,8 @@ export function ArticleReader({
       <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
         {/* Sticky Top Reader Bar */}
         <div className="pt-safe relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
-          {/* Zero-shift hairline indeterminate progress bar during in-place refresh */}
-          {loading && article && (
-            <div
-              aria-label="載入文章中"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
-            >
-              <div className="minptt-indeterminate h-full w-2/5 rounded-full bg-[var(--accent)]" />
-            </div>
-          )}
+          {/* Zero-shift hairline indeterminate progress bar during initial load & in-place refresh */}
+          {!requiresOver18 && loading && <LoadingProgressBar label="載入文章中" />}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {showBackButton && (
               <button
@@ -5670,6 +5690,23 @@ export function ArticleReader({
                   className="h-8 flex-1"
                 />
               </>
+            )}
+            {!article && !requiresOver18 && (loading || error) && (
+              preview?.board ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectBoard?.(preview.board)}
+                  title={`前往 ${preview.board} 看板`}
+                  className="inline-flex min-h-[2.125rem] shrink-0 items-center rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)]"
+                >
+                  {preview.board}
+                </button>
+              ) : loading ? (
+                <div
+                  aria-hidden="true"
+                  className="minptt-skeleton h-[2.125rem] w-24 rounded-lg"
+                />
+              ) : null
             )}
           </div>
 
@@ -5771,13 +5808,111 @@ export function ArticleReader({
           )}
 
           {!requiresOver18 && loading && !article && (
-            <div className="mx-auto max-w-3xl space-y-4 p-5">
-              <div className="h-7 w-4/5 animate-pulse rounded-lg bg-[var(--bg-elevated)]" />
-              <div className="h-4 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
-              <div className="mt-6 space-y-2.5">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <div key={i} className="h-4 w-full animate-pulse rounded bg-[var(--bg-elevated)]" />
-                ))}
+            <div className="mx-auto max-w-3xl px-4 pt-5 pb-8 sm:px-6 sm:pb-10">
+              {preview?.title ? (
+                <header
+                  data-testid="reader-loading-preview"
+                  className="border-b border-[var(--border-subtle)] pb-4"
+                >
+                  <div className="mb-2 flex min-h-[1.875rem] items-center">
+                    {preview.category && (
+                      <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
+                        {preview.category}
+                      </span>
+                    )}
+                  </div>
+                  <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
+                    {stripCategoryPrefix(preview.title, preview.category)}
+                  </h1>
+                  {(preview.author || preview.date) && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                      {preview.author ? (
+                        <span className="inline-flex min-h-[2.125rem] items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]">
+                          <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
+                          <span>{preview.author}</span>
+                        </span>
+                      ) : (
+                        <span aria-hidden="true" />
+                      )}
+                      {preview.date && (
+                        <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
+                          {preview.date}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </header>
+              ) : (
+                <div
+                  aria-hidden="true"
+                  data-testid="reader-loading-header-skeleton"
+                  className="border-b border-[var(--border-subtle)] pb-4"
+                >
+                  <div className="mb-2.5 flex min-h-[1.875rem] items-center">
+                    <div className="minptt-skeleton h-5 w-12 rounded-md" />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="minptt-skeleton h-6 w-[86%] rounded-lg" />
+                    <div className="minptt-skeleton h-6 w-[52%] rounded-lg" />
+                  </div>
+                  <div className="mt-3.5 flex items-center justify-between gap-2">
+                    <div className="minptt-skeleton h-8 w-28 rounded-lg" />
+                    <div className="minptt-skeleton h-3.5 w-14 rounded" />
+                  </div>
+                </div>
+              )}
+
+              <div className="relative mt-6 min-h-[26rem]">
+                <div
+                  aria-hidden="true"
+                  className="minptt-skeleton-fade space-y-6 select-none"
+                >
+                  <div className="space-y-3">
+                    {READER_SKELETON_PARAGRAPH_1.map((width, i) => (
+                      <div
+                        key={`p1-${i}`}
+                        style={{ width }}
+                        className="minptt-skeleton h-[0.875rem] rounded-md"
+                      />
+                    ))}
+                  </div>
+                  <div className="space-y-3">
+                    {READER_SKELETON_PARAGRAPH_2.map((width, i) => (
+                      <div
+                        key={`p2-${i}`}
+                        style={{ width }}
+                        className="minptt-skeleton h-[0.875rem] rounded-md"
+                      />
+                    ))}
+                  </div>
+                  <div className="space-y-4 border-t border-[var(--border-subtle)]/70 pt-5">
+                    <div className="minptt-skeleton h-3 w-16 rounded" />
+                    {READER_SKELETON_PUSHES.map((width, i) => (
+                      <div key={`push-${i}`} className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="minptt-skeleton h-4 w-5 rounded" />
+                          <div className="minptt-skeleton h-3 w-20 rounded" />
+                          <div className="minptt-skeleton ml-auto h-3 w-16 rounded" />
+                        </div>
+                        <div
+                          style={{ width }}
+                          className="minptt-skeleton h-[0.8125rem] rounded-md"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pointer-events-none absolute inset-x-0 top-14 z-10 flex justify-center px-2 sm:top-20">
+                  <ProgressiveLoadingCard
+                    active
+                    testId="reader-loading-status"
+                    resetKey={preview ? `${preview.board}:${preview.id}` : ''}
+                    label="載入文章中…"
+                    onRetry={onRefresh}
+                    onBack={showBackButton ? onBack : undefined}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -5932,16 +6067,7 @@ export function ArticleReader({
                   </div>
                 </div>
                 <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                  {(() => {
-                    const rawTitle = article.title || '(無標題)';
-                    if (!article.category) return rawTitle;
-                    const escaped = article.category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    const stripped = rawTitle.replace(
-                      new RegExp(`^((?:(?:Re|Fw|R):\\s*)?)\\[${escaped}\\]\\s*`, 'i'),
-                      '$1',
-                    );
-                    return stripped.trim() || rawTitle;
-                  })()}
+                  {stripCategoryPrefix(article.title || '(無標題)', article.category)}
                 </h1>
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">

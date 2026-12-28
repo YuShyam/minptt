@@ -75,7 +75,10 @@ import {
   getArticleLinePlainText,
 } from './lib/articleEditUtils';
 import type { MailComposePrefill } from './components/Mail/MailPanel';
-import type { OptimisticPushEntry } from './components/Reader/ArticleReader';
+import type {
+  ArticlePreviewMeta,
+  OptimisticPushEntry,
+} from './components/Reader/ArticleReader';
 import type {
   EditedArticleInfo,
   PostComposerTarget,
@@ -2477,6 +2480,48 @@ function MinPttAppShell() {
     [commitRemainingRecentlyPushed, getFreshRecentlyPushed, settings.over18Confirmed],
   );
 
+  const selectedArticlePreview = useMemo<ArticlePreviewMeta | null>(() => {
+    if (!selectedArticle) return null;
+    const boardLower = selectedArticle.board.toLowerCase();
+    const key = `${boardLower}:${selectedArticle.id}`;
+    const remembered = articleMetaMapRef.current.get(key);
+    const fromList =
+      articles.find(
+        (a) => a.board.toLowerCase() === boardLower && a.id === selectedArticle.id,
+      ) ??
+      pinnedArticles.find(
+        (a) => a.board.toLowerCase() === boardLower && a.id === selectedArticle.id,
+      );
+    const fromBookmark = bookmarks.find(
+      (b) => b.board.toLowerCase() === boardLower && b.id === selectedArticle.id,
+    );
+    const fromHistory = history.find(
+      (h) => h.board.toLowerCase() === boardLower && h.id === selectedArticle.id,
+    );
+    const rawTitle =
+      [remembered?.title, fromList?.title, fromBookmark?.title, fromHistory?.title]
+        .find((t) => isMeaningfulArticleTitle(t))
+        ?.trim() || undefined;
+    const catMatch = rawTitle?.match(/^(?:(?:Re|Fw|R):\s*)?\[([^\]]+)\]\s*(.*)$/i);
+    const category = fromList?.category?.trim() || catMatch?.[1]?.trim() || undefined;
+    const author =
+      [remembered?.author, fromList?.author, fromBookmark?.author, fromHistory?.author]
+        .find((a) => a && a.trim() && a.trim() !== '-')
+        ?.trim() || undefined;
+    const date =
+      [remembered?.date, fromList?.date, fromBookmark?.date, fromHistory?.date]
+        .find((d) => d && d.trim())
+        ?.trim() || undefined;
+    return {
+      board: fromList?.board || selectedArticle.board,
+      id: selectedArticle.id,
+      ...(rawTitle ? { title: rawTitle } : {}),
+      ...(category ? { category } : {}),
+      ...(author ? { author } : {}),
+      ...(date ? { date } : {}),
+    };
+  }, [selectedArticle, articles, pinnedArticles, bookmarks, history]);
+
   const isSelectedArticleNest = Boolean(
     selectedArticle &&
       articleDetail &&
@@ -4621,6 +4666,7 @@ function MinPttAppShell() {
               <Suspense fallback={<LazyPanelFallback />}>
                 <ArticleReader
                   article={articleDetail}
+                  preview={selectedArticlePreview}
                   loading={loadingArticle}
                   error={articleError}
                   requiresOver18={articleRequiresOver18}

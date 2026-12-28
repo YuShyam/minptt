@@ -56,12 +56,24 @@ import {
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
+import { LoadingProgressBar, ProgressiveLoadingCard } from '../Layout/LoadingState';
 import { ReportContentModal } from '../Moderation/ReportContentModal';
 import type { ReportContentTarget } from '../../lib/legalLinks';
 
 export const LONG_PRESS_DELAY_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 const HOT_GROUP_INITIAL_LIMIT = 4;
+const LIST_SKELETON_ROWS: ReadonlyArray<readonly [string, string]> = [
+  ['84%', '34%'],
+  ['66%', '28%'],
+  ['92%', '40%'],
+  ['74%', '30%'],
+  ['88%', '26%'],
+  ['60%', '36%'],
+  ['80%', '32%'],
+  ['70%', '28%'],
+  ['86%', '34%'],
+];
 
 export function resolveDeletableArticleAid(
   article: Pick<ArticleSummary, 'id' | 'aid' | 'author' | 'isDeleted'>,
@@ -2701,14 +2713,9 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Zero-shift hairline indeterminate progress bar while refreshing existing list in background */}
-        {loading && articles.length > 0 && (
-          <div
-            aria-label="正在更新列表"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-[var(--accent-soft)]"
-          >
-            <div className="minptt-indeterminate h-full w-2/5 rounded-full bg-[var(--accent)]" />
-          </div>
+        {/* Zero-shift hairline indeterminate progress bar during initial load & background refresh */}
+        {!requiresOver18 && loading && (
+          <LoadingProgressBar label={articles.length > 0 ? '正在更新列表' : '載入文章列表中'} />
         )}
       </div>
 
@@ -2874,16 +2881,38 @@ export function ArticleList({
 
         {/* Loading Skeleton */}
         {!requiresOver18 && loading && articles.length === 0 && (
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {Array.from({ length: 12 }).map((_, i) => (
-              <div key={i} className="flex items-center gap-3 px-3.5 py-3">
-                <div className="h-6 w-10 animate-pulse rounded-md bg-[var(--bg-elevated)]" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-4 w-4/5 animate-pulse rounded bg-[var(--bg-elevated)]" />
-                  <div className="h-3 w-1/3 animate-pulse rounded bg-[var(--bg-elevated)]" />
+          <div className="relative min-h-[26rem]">
+            <div
+              aria-hidden="true"
+              className="minptt-skeleton-fade divide-y divide-[var(--border-subtle)] select-none"
+            >
+              {LIST_SKELETON_ROWS.map(([titleWidth, metaWidth], i) => (
+                <div key={i} className="flex items-center gap-3 px-3.5 py-3">
+                  <div className="minptt-skeleton h-6 w-10 shrink-0 rounded-md" />
+                  <div className="flex-1 space-y-2">
+                    <div
+                      style={{ width: titleWidth }}
+                      className="minptt-skeleton h-4 rounded"
+                    />
+                    <div
+                      style={{ width: metaWidth }}
+                      className="minptt-skeleton h-3 rounded"
+                    />
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+            <div className="pointer-events-none absolute inset-x-0 top-24 z-10 flex justify-center px-4">
+              <ProgressiveLoadingCard
+                active
+                testId="article-list-loading-status"
+                resetKey={isHotFeed ? `${board}:${effectiveHotMode}` : `${board}:${activeQuery}`}
+                label={isHotFeed ? '載入熱門文章中…' : '載入看板文章中…'}
+                onRetry={handleBoardRefresh}
+                onBack={showBackButton && !isHotFeed ? onOpenBoardsDrawer : undefined}
+                backLabel="返回看板"
+              />
+            </div>
           </div>
         )}
 

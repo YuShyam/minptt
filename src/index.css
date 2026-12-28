@@ -28,6 +28,9 @@
   --accent-fg: #020617;
   --switch-off: rgba(100, 116, 139, 0.55);
   --swipe-edge-shadow: -1px 0 0 rgba(148, 163, 184, 0.14), -12px 0 28px rgba(0, 0, 0, 0.45);
+  --skeleton-base: #151d2b;
+  --skeleton-highlight: rgba(148, 163, 184, 0.14);
+  --loading-card-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
   --ansi-f0: #64748b;
   --ansi-f1: #e06c75;
   --ansi-f2: #34b86a;
@@ -77,6 +80,9 @@
   --accent-fg: #020617;
   --switch-off: rgba(107, 114, 128, 0.55);
   --swipe-edge-shadow: -1px 0 0 rgba(255, 255, 255, 0.14), -12px 0 28px rgba(0, 0, 0, 0.72);
+  --skeleton-base: #111318;
+  --skeleton-highlight: rgba(255, 255, 255, 0.085);
+  --loading-card-shadow: 0 10px 30px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --ansi-f0: #71717a;
   --ansi-f1: #e06c75;
   --ansi-f2: #34b86a;
@@ -126,6 +132,9 @@
   --accent-fg: #ffffff;
   --switch-off: #cbd5e1;
   --swipe-edge-shadow: -1px 0 0 rgba(15, 23, 42, 0.08), -10px 0 24px rgba(15, 23, 42, 0.16);
+  --skeleton-base: #e5eaf1;
+  --skeleton-highlight: rgba(255, 255, 255, 0.8);
+  --loading-card-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
   --ansi-f0: #475569;
   --ansi-f1: #b91c1c;
   --ansi-f2: #15803d;
@@ -573,6 +582,26 @@
   }
 }
 
+@keyframes minptt-shimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes minptt-status-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 @keyframes minptt-tab-slide-left {
   from {
     opacity: 0.2;
@@ -608,6 +637,48 @@
   will-change: transform;
 }
 
+.minptt-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--skeleton-base);
+}
+
+.minptt-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--skeleton-highlight) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: minptt-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+.minptt-skeleton-fade {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 44%,
+    rgba(0, 0, 0, 0.32) 78%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 44%,
+    rgba(0, 0, 0, 0.32) 78%,
+    transparent 100%
+  );
+}
+
+.minptt-status-enter {
+  animation: minptt-status-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) 140ms backwards;
+}
+
 .animate-tab-slide-left {
   animation: minptt-tab-slide-left 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
@@ -624,8 +695,14 @@
   .minptt-sheet-up,
   .minptt-fade-in,
   .minptt-indeterminate,
+  .minptt-status-enter,
   .animate-tab-slide-left,
   .animate-tab-slide-right {
     animation: none;
+  }
+
+  .minptt-skeleton::after {
+    animation: none;
+    opacity: 0;
   }
 }

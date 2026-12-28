@@ -1439,12 +1439,20 @@ export function MailPanel({
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span>{!isAuthenticated ? '等待自動重連並讀取信件…' : '讀取信件內容中…'}</span>
                   </div>
-                  <div className="h-6 w-3/4 animate-pulse rounded bg-[var(--bg-elevated)]" />
-                  <div className="h-4 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
-                  <div className="mt-5 space-y-2">
-                    {Array.from({ length: 8 }).map((_, i) => (
-                      <div key={i} className="h-4 w-full animate-pulse rounded bg-[var(--bg-elevated)]" />
-                    ))}
+                  <div aria-hidden="true" className="minptt-skeleton-fade space-y-3 select-none">
+                    <div className="minptt-skeleton h-6 w-[76%] rounded-lg" />
+                    <div className="minptt-skeleton h-4 w-[44%] rounded" />
+                    <div className="mt-5 space-y-2.5">
+                      {(['92%', '100%', '84%', '62%', '96%', '78%', '52%'] as const).map(
+                        (width, i) => (
+                          <div
+                            key={i}
+                            style={{ width }}
+                            className="minptt-skeleton h-[0.875rem] rounded-md"
+                          />
+                        ),
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : detailError ? (
