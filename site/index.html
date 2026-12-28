@@ -1625,7 +1625,7 @@
           <div class="feat" style="--c:var(--indigo)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg></div>
             <h3><span lang="zh-TW">手機、iPhone Duo、平板與大螢幕自適應</span><span lang="en">Phone, iPhone Duo, Tablet &amp; Desktop Ready</span></h3>
-            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：原生串接 iOS 27.1+ <code>UIVerticalBarEdge</code>，在 <a href="#iphone-duo">iPhone Duo</a> 合蓋外螢幕自動將導覽列收至右側共享垂直列、展開立即切換雙欄並列閱讀；iPad 與桌面瀏覽器亦透過選配自架 Web PWA 享受完整雙欄體驗（詳見 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">架構與自架部署指南</a>）。</span><span lang="en">One adaptive interface across every screen: bridges native iOS 27.1+ <code>UIVerticalBarEdge</code> so <a href="#iphone-duo">iPhone Duo</a> docks navigation into the right-edge shared vertical bar when closed and expands smoothly into a 2-pane split when unfolded — alongside iPad, tablets, and the optional self-hosted desktop Web PWA (see the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>).</span></p>
+            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：手機單手俐落瀏覽；在 <a href="#iphone-duo">iPhone Duo</a> 合蓋時自動將選單收進右側邊欄、展開即切換為雙欄並列閱讀；iPad 與桌面瀏覽器亦透過選配自架 Web PWA 享受完整雙欄體驗（詳見 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">架構與自架部署指南</a>）。</span><span lang="en">One adaptive interface across every screen: effortless one-handed browsing on phones, a right-side menu when <a href="#iphone-duo">iPhone Duo</a> is closed and spacious side-by-side reading when unfolded — alongside iPad, tablets, and the optional self-hosted desktop Web PWA (see the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>).</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
@@ -1910,17 +1910,17 @@
     <section id="iphone-duo">
       <div class="wrap">
         <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">iPhone Duo 原生摺疊適配</span><span lang="en">Native iPhone Duo Support</span></div>
-          <h2><span lang="zh-TW">合蓋右側垂直選單，展開雙欄無縫閱讀</span><span lang="en">Right-Edge Vertical Bar Closed, 2-Pane Split Unfolded</span></h2>
+          <div class="eyebrow"><span lang="zh-TW">為 iPhone Duo 量身打造</span><span lang="en">Designed for iPhone Duo</span></div>
+          <h2><span lang="zh-TW">合上順手單手滑，展開直接雙欄看</span><span lang="en">One-Handed When Closed, Two-Pane When Open</span></h2>
           <p class="sub">
-            <span lang="zh-TW">原生橋接 iOS 27.1+ <code>UIVerticalBarEdge</code>、<code>UIView.ReservedRegion</code> 與 <code>horizontalSizeClass</code>：合蓋外螢幕直接整合進系統右側 84pt 共享垂直列（避開垂直狀態列與鏡頭遮蔽區），完整釋放垂直閱讀高度；展開大螢幕瞬間切換為雙欄並列清單與文章閱讀，依真實 1:1 比例於 iOS 27.3 iPhone Duo Simulator 實機擷取。</span>
-            <span lang="en">Bridges native iOS 27.1+ <code>UIVerticalBarEdge</code>, <code>UIView.ReservedRegion</code>, and <code>horizontalSizeClass</code>: when closed, navigation integrates cleanly inside the right-edge 84pt shared vertical bar below the system status cluster to preserve full vertical reading height; when unfolded, MinPtt transitions seamlessly into a 2-pane master-detail reader. Captured live from the iOS 27.3 iPhone Duo Simulator at 1:1 physical scale.</span>
+            <span lang="zh-TW">貼合 iPhone Duo 的使用習慣：合蓋時將導覽選單自然收進右側，保留完整的上下閱讀空間；展開後自動切換為左列右文雙欄介面，一邊挑文章、一邊看推文，開合之間流暢無縫。</span>
+            <span lang="en">Tailored to how iPhone Duo naturally feels in your hand. Folded shut, navigation tucks neatly along the right edge for effortless thumb reach and more room to read. Unfolded, MinPtt opens smoothly into a spacious side-by-side list and reader.</span>
           </p>
           <div class="chips" style="justify-content:center;">
-            <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">右側共享垂直導覽列</span><span lang="en">Shared Vertical Bar</span></span>
-            <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">開合動態切換雙欄</span><span lang="en">Live Fold / Unfold 2-Pane</span></span>
-            <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">避開狀態列與圓角遮蔽</span><span lang="en">Occlusion &amp; Bezel Aware</span></span>
-            <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">iOS 27.3 實機驗證</span><span lang="en">Verified on iOS 27.3</span></span>
+            <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">右側垂直選單</span><span lang="en">Right-Side Menu</span></span>
+            <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">開合無縫切換</span><span lang="en">Seamless Fold &amp; Unfold</span></span>
+            <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">雙欄並列閱讀</span><span lang="en">Side-by-Side Reading</span></span>
+            <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">深淺主題隨切</span><span lang="en">Dark &amp; Light Themes</span></span>
           </div>
           <div class="duo-toolbar">
             <div class="duo-toggle" role="group" aria-label="iPhone Duo 截圖主題切換">
@@ -1949,9 +1949,9 @@
               </div>
             </div>
             <figcaption>
-              <strong><span lang="zh-TW">合蓋外螢幕 · 466×678 pt</span><span lang="en">Closed Outer Display · 466×678 pt</span></strong>
-              <span lang="zh-TW">導覽列收至右側垂直列，釋放完整縱向閱讀空間</span>
-              <span lang="en">Right-edge vertical rail preserves full vertical height</span>
+              <strong><span lang="zh-TW">合蓋外螢幕</span><span lang="en">Outer Display</span></strong>
+              <span lang="zh-TW">選單收進右側，單手拇指輕鬆切換，畫面更寬敞</span>
+              <span lang="en">Navigation stays along the right edge for effortless one-handed browsing</span>
             </figcaption>
           </figure>
 
@@ -1969,9 +1969,9 @@
               </div>
             </div>
             <figcaption>
-              <strong><span lang="zh-TW">展開大螢幕 · 951×669 pt</span><span lang="en">Unfolded Inner Display · 951×669 pt</span></strong>
-              <span lang="zh-TW">文章列表與內文雙欄並列，右側共享垂直列一手切換分頁</span>
-              <span lang="en">Side-by-side article list &amp; reader paired with the trailing vertical bar</span>
+              <strong><span lang="zh-TW">展開大螢幕</span><span lang="en">Unfolded Display</span></strong>
+              <span lang="zh-TW">左邊看列表、右邊讀文章與推文，切換自如</span>
+              <span lang="en">Browse lists on the left while reading articles and pushes on the right</span>
             </figcaption>
           </figure>
         </div>
