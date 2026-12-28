@@ -134,22 +134,76 @@ export function detectPttLoginBlock(text: string): PttLoginBlockInfo | null {
   return null;
 }
 
+const UNFINISHED_RECOVERY_ROWS = [0, 1, 2, 21, 22, 23] as const;
+
+function getNonDraftRecoveryLines(lines: readonly string[]): readonly string[] {
+  if (lines.length <= 4) return lines;
+  return UNFINISHED_RECOVERY_ROWS.map((r) => lines[r] ?? '');
+}
+
+function lineMatchesUnfinishedEditRecovery(line: string): boolean {
+  if (!line) return false;
+  return (
+    (line.includes('尚未完成') || line.includes('編輯暫存檔') || line.includes('文章暫存檔')) &&
+    (line.includes('寫入暫存檔') ||
+      line.includes('(Q)算了') ||
+      line.includes('繼續編輯') ||
+      line.includes('[Y/n]') ||
+      line.includes('[y/N]') ||
+      line.includes('(Y/N)'))
+  );
+}
+
 /**
- * Matches PTT's post-login unfinished draft / editor temp-file recovery prompt
- * (e.g. `mbbsd/edit.c` `您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S]` or legacy
- * `要繼續編輯嗎? [Y/n]`) so login can handle it safely instead of stalling.
+ * Matches PTT's post-login unfinished draft / editor temp-file recovery prompt:
+ * - Current `mbbsd/edit.c:1681`: `getdata(1, 0, "您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S] ")`
+ *   (row 1, above `show_file(bakfile, 4, 15)` on rows 4..18)
+ * - Legacy bottom-line prompt on rows 21..23 (e.g. `要繼續編輯嗎? [Y/n]`)
+ *
+ * On full multi-line terminal screens, strictly ignores draft-preview rows 3..20 so raw
+ * `bakfile` / `buf.*` content can never spoof the prompt.
  */
 export function isUnfinishedEditRecoveryPrompt(text: string): boolean {
   if (!text) return false;
-  return (
-    (text.includes('尚未完成') || text.includes('編輯暫存檔') || text.includes('文章暫存檔')) &&
-    (text.includes('寫入暫存檔') ||
-      text.includes('(Q)算了') ||
-      text.includes('繼續編輯') ||
-      text.includes('[Y/n]') ||
-      text.includes('[y/N]') ||
-      text.includes('(Y/N)'))
+  const lines = text.split('\n');
+  if (lines.length > 4 && ((lines[0] ?? '').includes('【主功能表】') || hasBoardListChrome(lines))) {
+    return false;
+  }
+  return getNonDraftRecoveryLines(lines).some(lineMatchesUnfinishedEditRecovery);
+}
+
+/**
+ * Matches the modern `(S)寫入暫存檔` recovery prompt variant (`mbbsd/edit.c:1681`) strictly on
+ * non-draft rows (0..2, 21..23), distinguishing it from legacy `要繼續編輯嗎? [Y/n]` prompts.
+ */
+export function isModernUnfinishedEditRecoveryPrompt(lines: string[]): boolean {
+  if (lines.length > 4 && ((lines[0] ?? '').includes('【主功能表】') || hasBoardListChrome(lines))) {
+    return false;
+  }
+  return getNonDraftRecoveryLines(lines).some(
+    (line) =>
+      lineMatchesUnfinishedEditRecovery(line) &&
+      (line.includes('寫入暫存檔') || line.includes('(S)')),
   );
+}
+
+const TMPBUF_SELECT_RE = /^\s*請選擇暫存檔\s*\(\s*0\s*-\s*9\s*\)/;
+const TMPBUF_OVERWRITE_RE = /選定暫存檔已有下列內容.*確定要覆蓋掉它|^\s*確定要覆蓋掉它/;
+
+/**
+ * Matches `mbbsd/edit.c:1544` `ask_tmpbuf(2)` prompt (`請選擇暫存檔 (0-9)[0]: `) strictly on
+ * non-draft rows (0..2, 21..23) so `show_file()` draft rows 3..20 cannot spoof it.
+ */
+export function isTmpbufSelectPrompt(lines: string[]): boolean {
+  return getNonDraftRecoveryLines(lines).some((line) => TMPBUF_SELECT_RE.test(line));
+}
+
+/**
+ * Matches `mbbsd/edit.c:1692` overwrite confirmation (`選定暫存檔已有下列內容，確定要覆蓋掉它？ [y/N]`)
+ * strictly on non-draft rows (0..2, 21..23) so `show_file(buf, 3, 18)` cannot spoof it.
+ */
+export function isTmpbufOverwritePrompt(lines: string[]): boolean {
+  return getNonDraftRecoveryLines(lines).some((line) => TMPBUF_OVERWRITE_RE.test(line));
 }
 
 const VEDIT_CAPTION_RE = /編輯\s*(?:文章|Markdown)/;
@@ -793,6 +847,16 @@ export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | n
     const reason = reasonMatch?.[1]?.replace(/\[?按?任意鍵.*$/, '').trim();
     return reason ? `無法留言：${reason}` : '無法留言';
   }
+  // pttbbs mbbsd/bbs.c:1110-1113 calls vmsgf("無法發文: %s", reason) on row 23 before clear(),
+  // leaving board chrome visible on rows 0..2; `bottom` is already strictly row 23 in that case.
+  if (/無法發文\s*[:：]/.test(bottom)) {
+    const reasonMatch = /無法發文\s*[:：]\s*([^\r\n]+)/.exec(bottom);
+    const reason = reasonMatch?.[1]?.replace(/\[?請?按?任意鍵.*$/, '').trim();
+    if (reason === '未達看板要求權限') {
+      return '權限不足，尚未達本板發文門檻';
+    }
+    return reason ? `無法發文：${reason}` : '無法發文';
+  }
   if (bottom.includes('未達看板發文限制')) {
     const reasonMatch = /未達看板發文限制\s*[:：]\s*([^\r\n]+)/.exec(bottom);
     const reason = reasonMatch?.[1]?.replace(/\[?按?任意鍵.*$/, '').trim();
@@ -1014,11 +1078,27 @@ export function isEditTitleConfirmPrompt(lines: string[]): boolean {
 
 /**
  * Detects PTT edit-title / edit-body rejection banners strictly on row 23 when board chrome
- * is present (or rows 22..23 otherwise), never scanning article titles on rows 3..21.
+ * is present (or rows 22..23 otherwise), plus full-screen `edit_post` prepare/save-race
+ * messages (`mbbsd/bbs.c:1671-1675, 1700-1714, 1746-1761`) when `!isBoardOrReader` or row 23
+ * holds `任意鍵` (`pressanykey()`). Never scans article titles when the board footer is active.
  */
 export function detectEditRejection(lines: string[]): string | null {
-  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
-  const promptLine = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines) || hasVeditStatusBar(lines)) return null;
+  const isBoardOrReader = hasBoardListChrome(lines) || hasArticleReaderChrome(lines);
+  const row23 = lines[23] ?? '';
+  const promptLine = hasBoardListChrome(lines) ? row23 : getBottomPromptText(lines);
+  const inspectText = !isBoardOrReader || row23.includes('任意鍵') ? lines.join('\n') : promptLine;
+
+  if (inspectText.includes('系統錯誤，無法準備編輯檔案')) {
+    return '系統錯誤，無法準備編輯檔案，請稍後再試';
+  }
+  if (
+    inspectText.includes('檔案全被其他人修改過') ||
+    inspectText.includes('新內容已存入您的暫存檔') ||
+    inspectText.includes('無法寫入')
+  ) {
+    return '文章已被其他人修改或無法寫入，新內容已存入您的暫存檔，請重新編輯';
+  }
 
   if (
     promptLine.includes('禁止修改') ||
@@ -1279,35 +1359,80 @@ export function findLatestRegularBoardArticle(
   };
 }
 
+const POST_INFO_TOP_RE = /^┌─+/;
+const POST_INFO_BODY_RE = /^│/;
+const POST_INFO_BOTTOM_RE = /^└─+/;
+const POST_INFO_AID_LINE_RE =
+  /^│\s*文章代碼\s*\(AID\)\s*[:：]\s*(#[0-9A-Za-z\-_]{8})(?=$|[^0-9A-Za-z\-_])/;
+const POST_INFO_URL_LINE_RE =
+  /^│\s*(?:文章網址\s*[:：]\s*)?https?:\/\/www\.ptt2?\.cc\/bbs\/[A-Za-z0-9_.-]+\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)\.html(?=$|[\s│])/i;
+const POST_INFO_NON_RATING_LINE_RE = /^│\s*(?:文章代碼|文章網址)/;
+
 /**
- * Parses `#AID` and `M./G.` articleId from PTT's `Q` (`view_postinfo`) overlay dialog.
+ * Extracts column-0 `│ ...` interior rows from PTT's `Q` (`view_postinfo`) dialog
+ * (`mbbsd/bbs.c:4194-4297`), accepting either a contiguous column-0 `┌─...` / `│...` / `└─...`
+ * block or column-0 `│...` rows when row 23 displays the official `文章資訊` footer.
+ * Board article titles start around column 28+ and can never forge column-0 box borders.
+ */
+function getPostInfoBoxBodyLines(lines: string[]): string[] {
+  if (isMainMenuScreen(lines) || hasArticleReaderChrome(lines) || hasVeditStatusBar(lines)) {
+    return [];
+  }
+  const limit = Math.min(lines.length, 23);
+  for (let r = 0; r < limit; r++) {
+    if (!POST_INFO_TOP_RE.test(lines[r] ?? '')) continue;
+    const body: string[] = [];
+    let end = r + 1;
+    while (end < limit && POST_INFO_BODY_RE.test(lines[end] ?? '')) {
+      body.push(lines[end] ?? '');
+      end++;
+    }
+    if (body.length > 0 && end < limit && POST_INFO_BOTTOM_RE.test(lines[end] ?? '')) {
+      return body;
+    }
+    r = end - 1;
+  }
+  if ((lines[23] ?? '').includes('文章資訊')) {
+    const body: string[] = [];
+    for (let r = 0; r < limit; r++) {
+      const line = lines[r] ?? '';
+      if (POST_INFO_BODY_RE.test(line)) {
+        body.push(line);
+      }
+    }
+    return body;
+  }
+  return [];
+}
+
+/**
+ * Parses `#AID` and `M./G.` articleId strictly from PTT's `Q` (`view_postinfo`) overlay box.
  */
 export function parseArticleInfoFromScreen(
   lines: string[],
 ): { aid: string; articleId: string } | null {
-  const full = lines.join('\n');
+  const boxLines = getPostInfoBoxBodyLines(lines);
+  if (boxLines.length === 0) return null;
 
-  const aidMatch =
-    /(?:文章代碼\s*\(AID\)\s*[:：]\s*|┌[\s\S]*?│[^\n]*?)(#[0-9A-Za-z\-_]{8})(?=$|[^0-9A-Za-z\-_])/.exec(
-      full,
-    );
-  if (aidMatch) {
-    const aid = aidMatch[1];
-    const articleId = aidToArticleId(aid);
-    if (articleId) {
-      return { aid, articleId };
+  for (const line of boxLines) {
+    const aidMatch = POST_INFO_AID_LINE_RE.exec(line);
+    if (aidMatch) {
+      const aid = aidMatch[1];
+      const articleId = aidToArticleId(aid);
+      if (articleId) {
+        return { aid, articleId };
+      }
     }
   }
 
-  const urlMatch =
-    /https?:\/\/www\.ptt2?\.cc\/bbs\/[A-Za-z0-9_.-]+\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)\.html/i.exec(
-      full,
-    );
-  if (urlMatch) {
-    const articleId = urlMatch[1].toUpperCase();
-    const aid = articleIdToAid(articleId);
-    if (aid) {
-      return { aid, articleId };
+  for (const line of boxLines) {
+    const urlMatch = POST_INFO_URL_LINE_RE.exec(line);
+    if (urlMatch) {
+      const articleId = urlMatch[1].toUpperCase();
+      const aid = articleIdToAid(articleId);
+      if (aid) {
+        return { aid, articleId };
+      }
     }
   }
 
@@ -1316,24 +1441,30 @@ export function parseArticleInfoFromScreen(
 
 /**
  * Matches PTT's `Q` (`view_postinfo`) overlay box without false-matching board article titles
- * that merely contain the substring `文章代碼`.
+ * that contain `文章代碼`, `┌`, or `│`.
  */
 export function isPostInfoOverlayScreen(lines: string[]): boolean {
-  if (isMainMenuScreen(lines)) return false;
+  if (isMainMenuScreen(lines) || hasArticleReaderChrome(lines) || hasVeditStatusBar(lines)) {
+    return false;
+  }
   const row23 = lines[23] ?? '';
   if (row23.includes('文章資訊')) return true;
-  return lines.some((line) => line.includes('│') && line.includes('文章代碼'));
+  return getPostInfoBoxBodyLines(lines).some(
+    (line) => line.includes('文章代碼') || line.includes('文章網址'),
+  );
 }
 
 /**
  * Parses `Q` (`view_postinfo`) rating/comment counts:
  * e.g. `│ 價值:0 Ptt幣  留言:12  推:5  噓:2  轉錄:0`
- * Strictly requires the `│` dialog box border so board article titles can never false-match.
+ * Strictly scans column-0 `│` interior rows of a real `view_postinfo` box (skipping `文章代碼`
+ * title lines and `文章網址` lines) so article titles can never false-match.
  */
 export function parsePostInfoRating(lines: string[]): ArticleRatingInfo | null {
-  if (isMainMenuScreen(lines)) return null;
-  for (const line of lines) {
-    if (!line.includes('│') || !line.includes('推') || !line.includes('噓')) continue;
+  const boxLines = getPostInfoBoxBodyLines(lines);
+  for (const line of boxLines) {
+    if (POST_INFO_NON_RATING_LINE_RE.test(line)) continue;
+    if (!line.includes('推') || !line.includes('噓')) continue;
     const upMatch = /推\s*[:：]\s*(\d+)/.exec(line);
     const downMatch = /噓\s*[:：]\s*(\d+)/.exec(line);
     if (!upMatch || !downMatch) continue;
@@ -1676,11 +1807,11 @@ const FAV_CURSOR_SRC =
 const FAV_GLYPH_SRC = '[ˇ●☆◎★◆◇‧·!+*]';
 const FAV_TAG_FOLLOW_SRC =
   '(?=(?:[A-Za-z0-9_.-]{2,}|MyFavFolder|我的最愛目錄|\\[目錄\\]|目錄|\\[分隔線\\]|分隔線|[-_=─━═]{3,})(?:\\s|$))';
-// Matches optional tight flags attached to index/count (`3X`, `3XD`, `3)D`, `3-D`, `3ˇ`) and/or
-// spaced unread markers, hidden `X`, and `D` (`NBRD_TAG` in pttbbs `mbbsd/board.c`).
+// Matches optional tight flags attached to index/count (`3X`, `3XD`, `3)D`, `3-D`, `3)ˇ`, `3-ˇ`,
+// `3ˇ`) and/or spaced unread markers, hidden `X`, and `D` (`NBRD_TAG` in pttbbs `mbbsd/board.c`).
 // Captures: (1) tight 'D', (2) spaced 'D'.
 const FAV_GAP_SRC =
-  `(?:(?:[Xx)\\-](D)?|${FAV_GLYPH_SRC}+)\\s+(?:${FAV_GLYPH_SRC}\\s+)*` +
+  `(?:(?:[Xx)\\-](?:(D)|${FAV_GLYPH_SRC}+)?|${FAV_GLYPH_SRC}+)\\s+(?:${FAV_GLYPH_SRC}\\s+)*` +
   `|\\s+(?:${FAV_GLYPH_SRC}\\s+)*(?:(?:[Xx]?(D)|[Xx])\\s+${FAV_TAG_FOLLOW_SRC})?)`;
 
 // Groups: (1) cursor, (2) 1-based index, (3) tight 'D', (4) spaced 'D', (5) token, (6) rest

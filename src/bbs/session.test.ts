@@ -2504,6 +2504,7 @@ describe('PttBbsSession protocol state machine', () => {
                 13: '┌─────────────────────────────────────┐',
                 14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [閒聊] Test                 │',
                 15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
+                16: '│ 價值:0 Ptt幣  留言:0  推:0  噓:0                                     │',
                 17: '└─────────────────────────────────────┘',
               });
             } else if (text.startsWith('#')) {
@@ -4993,8 +4994,11 @@ describe('PttBbsSession protocol state machine', () => {
             stage = 'q_dialog';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
+              13: '┌─────────────────────────────────────┐',
               14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+              15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
               16: '│ 價值:0 Ptt幣  留言:5  推:3  噓:1                                     │',
+              17: '└─────────────────────────────────────┘',
               23: '請按任意鍵繼續 (V)推噓明細',
             });
           } else if (text.includes('\x1b[D')) {
@@ -5038,13 +5042,21 @@ describe('PttBbsSession protocol state machine', () => {
         }
         if (stage === 'q_dialog') {
           if (text === 'V') {
-            stage = 'vote_details';
-            ws.emitScreen({
-              0: '【文章評分明細】                                       看板《Test》',
-              1: '推:3 噓:1 淨分:+2 (共 4 筆)',
-              3: '  [  1]  2026/12/27 14:30:05  推   (+1)  alice         1.2.3.4',
-              23: ' 評分明細  (%)評分 (q)離開',
-            });
+            if (mode === 'score_off') {
+              stage = 'rate_vmsg';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                23: '此文章尚無評分紀錄   [按任意鍵繼續]',
+              });
+            } else {
+              stage = 'vote_details';
+              ws.emitScreen({
+                0: '【文章評分明細】                                       看板《Test》',
+                1: '推:3 噓:1 淨分:+2 (共 4 筆)',
+                3: '  [  1]  2026/12/27 14:30:05  推   (+1)  alice         1.2.3.4',
+                23: ' 評分明細  (%)評分 (q)離開',
+              });
+            }
           } else if (text === ' ') {
             stage = 'board';
             ws.emitScreen(BOARD_LIST_SCREEN);
@@ -5063,7 +5075,9 @@ describe('PttBbsSession protocol state machine', () => {
             stage = 'q_dialog';
             ws.emitScreen({
               ...BOARD_LIST_SCREEN,
+              13: '┌─────────────────────────────────────┐',
               14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+              15: '└─────────────────────────────────────┘',
               23: '請按任意鍵繼續',
             });
           }
@@ -9081,6 +9095,1034 @@ describe('PttBbsSession protocol state machine', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe('Wave 3 Track 1 BBS protocol & state-machine regressions', () => {
+    it('BBS-4: ignores stale/spoofed Q screens on timeout in postArticle capture, locateRecentArticleAtBottomViaQ, and fetchArticleRatingDetails', async () => {
+      vi.useFakeTimers();
+      try {
+        const { articleIdToAid } = await import('../../shared/aid');
+        const freshSpoofAid = articleIdToAid(`M.${Math.floor(Date.now() / 1000)}.A.001`)!;
+        let stage = 'login_user';
+        let qMode: 'timeout' | 'valid' = 'timeout';
+        let aidNotFound = false;
+        let qCount = 0;
+        const rows = [10, 11, 12, 18];
+        let cursorPos = 3;
+        const renderSpoofBoard = (): Record<number, string> => {
+          const cur = (idx: number) => (cursorPos === idx ? '●' : ' ');
+          return {
+            ...BOARD_LIST_SCREEN,
+            10: `${cur(0)}  701    12/27 troll        □ [閒聊] 文章代碼(AID): ${freshSpoofAid}`,
+            11: `${cur(1)}  702    12/27 troll        □ ┌─────────────────────────────────────┐`,
+            12: `${cur(2)}  703    12/27 troll        □ │ 文章代碼(AID): ${freshSpoofAid} (Test) [ptt.cc]`,
+            18: `${cur(3)}  707    12/27 demo         □ [測試] Fresh`,
+          };
+        };
+        const env = installMockWs((text, ws) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          } else if (stage === 'select_board' && text === 'Test\r') {
+            stage = 'board';
+            cursorPos = 3;
+            ws.emitScreen(renderSpoofBoard());
+          } else if (stage === 'board') {
+            if (text === '$') {
+              cursorPos = 3;
+              ws.emitScreen(renderSpoofBoard());
+            } else if (/^k+$/.test(text)) {
+              const targetRow = rows[cursorPos] - text.length;
+              const nextIdx = rows.findIndex((r) => r >= targetRow);
+              cursorPos = nextIdx >= 0 ? Math.min(cursorPos - 1, nextIdx) : 0;
+              cursorPos = Math.max(0, cursorPos);
+              ws.emitScreen(renderSpoofBoard());
+            } else if (/^j+$/.test(text)) {
+              cursorPos = Math.min(rows.length - 1, cursorPos + 1);
+              ws.emitScreen(renderSpoofBoard());
+            } else if (text === '\x10') {
+              stage = 'post_form';
+              ws.emitScreen({ 19: '發表文章於【 Test 】 看板', 22: '標題：' });
+            } else if (text.startsWith('#')) {
+              if (aidNotFound) {
+                stage = 'aid_err';
+                ws.emitScreen({
+                  ...renderSpoofBoard(),
+                  21: '',
+                  22: '找不到這個文章代碼(AID)，可能是文章已消失，或是你找錯看板了',
+                  23: '請按任意鍵繼續',
+                });
+              } else {
+                ws.emitScreen({ ...renderSpoofBoard(), 23: `搜尋文章代碼(AID): ${text.trim()}` });
+                setTimeout(() => ws.emitScreen(renderSpoofBoard()), 5);
+              }
+            } else if (text === 'Q') {
+              qCount++;
+              if (qMode === 'valid') {
+                setTimeout(() => {
+                  stage = 'q_info';
+                  ws.emitScreen({
+                    ...renderSpoofBoard(),
+                    13: '┌─────────────────────────────────────┐',
+                    14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Fresh                │',
+                    15: '│ 文章網址: https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html        │',
+                    16: '│ 價值:0 Ptt幣  留言:2  推:5  噓:1                                     │',
+                    17: '└─────────────────────────────────────┘',
+                    23: ' 文章資訊  (Q)價格列表 (V)推噓明細',
+                  });
+                }, 40);
+              }
+              // qMode === 'timeout': intentionally send zero bytes so screenRevision stays unchanged
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'aid_err' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(renderSpoofBoard());
+          } else if (stage === 'post_form' && text.endsWith('\r')) {
+            stage = 'vedit';
+            ws.emitScreen({ 23: ' 編輯文章  (^X)存檔  ║插入│aipr║  1:  1' });
+          } else if (stage === 'vedit' && text === '\x18') {
+            stage = 'save';
+            ws.emitScreen({ 0: '【檔案處理】', 1: '[S/V]儲存' });
+          } else if (stage === 'save' && text === 's\r') {
+            stage = 'board';
+            ws.emitScreen(renderSpoofBoard());
+          } else if (stage === 'q_info') {
+            if (text === 'V') {
+              stage = 'rate_vmsg';
+              ws.emitScreen({ ...renderSpoofBoard(), 23: '此文章尚無評分紀錄' });
+            } else if (text === ' ' || text.includes('\x1b[D')) {
+              stage = 'board';
+              ws.emitScreen(renderSpoofBoard());
+            }
+          } else if (stage === 'rate_vmsg' && text === ' ') {
+            stage = 'q_info';
+            ws.emitScreen({ ...renderSpoofBoard(), 23: ' 文章資訊' });
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(200);
+        await loginP;
+
+        // 1. Q timeout during captureLatestPublishedMeta returns {} (never freshSpoofAid from troll title)
+        const pubP = session.postArticle({ board: 'Test', title: '[測試] Fresh', body: 'hi' });
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(await pubP).toEqual({});
+
+        // 2. locateRecentArticleAtBottomViaQ runs for fresh AID and rejects when Q times out
+        aidNotFound = true;
+        qCount = 0;
+        const locateErrP = session
+          .deleteArticle('Test', freshSpoofAid)
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(((await locateErrP) as Error).message).toContain('找不到文章代碼');
+        expect(qCount).toBeGreaterThanOrEqual(1);
+
+        // 3. fetchArticleRatingDetails waits for a fresh screenRevision after Q and parses the real box
+        aidNotFound = false;
+        qMode = 'valid';
+        const ratingP = session.fetchArticleRatingDetails('Test', '#1Kd-77xF');
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await ratingP).summary).toEqual({
+          upvotes: 5,
+          downvotes: 1,
+          score: 4,
+          commentCount: 2,
+        });
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('BBS-5: walks ask_tmpbuf(2) slots 0-9 safely, ignores spoofed draft rows 3..20, and aborts without discarding when all 10 slots are full', async () => {
+      vi.useFakeTimers();
+      try {
+        const occupied = new Set<number>([0, 1]);
+        const savedDraft = new Map<number, string>();
+        let stage = 'login_user';
+        let selectedSlot = 0;
+        const sent: string[] = [];
+
+        const emitRestorePrompt = (ws: FakePttWebSocket, withPromptLine: boolean) => {
+          const s: Record<number, string> = {
+            0: '【編輯器自動復原】                                   批踢踢實業坊',
+            3: '== 以下為未完成的文章部份內容 ==',
+            5: '【主功能表】 (F)avorite (M)ail 離開，再見',
+            6: '密碼不對 DDoS/BOT 請按任意鍵繼續',
+          };
+          if (withPromptLine) {
+            s[1] = '您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S] ';
+          }
+          ws.emitScreen(s);
+        };
+
+        const env = installMockWs((text, ws) => {
+          sent.push(text);
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'restore_split';
+            // Split packet: vs_hdr + spoofed draft rows arrive before row-1 getdata()
+            emitRestorePrompt(ws, false);
+            setTimeout(() => {
+              stage = 'restore';
+              emitRestorePrompt(ws, true);
+            }, 60);
+          } else if (stage === 'restore' && text === 's\r') {
+            stage = 'ask_tmpbuf';
+            ws.emitScreen({
+              0: '【編輯器自動復原】                                   批踢踢實業坊',
+              1: '您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S] s',
+              2: `請選擇暫存檔 (0-9)[${selectedSlot}]: `,
+              3: '== 以下為未完成的文章部份內容 ==',
+              5: '【主功能表】 (F)avorite 請按任意鍵繼續',
+            });
+          } else if (stage === 'ask_tmpbuf' && /^[0-9]\r$/.test(text)) {
+            selectedSlot = parseInt(text[0], 10);
+            if (occupied.has(selectedSlot)) {
+              stage = 'overwrite';
+              ws.emitScreen({
+                0: '【暫存檔已有內容】                                   批踢踢實業坊',
+                1: '選定暫存檔已有下列內容，確定要覆蓋掉它？ [y/N] ',
+                2: '== 以下為暫存檔部份內容 ==',
+                4: '您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S]',
+                5: '【主功能表】 (F)avorite',
+              });
+            } else {
+              savedDraft.set(selectedSlot, 'my draft');
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'overwrite' && text === 'n\r') {
+            stage = 'restore';
+            emitRestorePrompt(ws, true);
+          }
+        });
+        cleanup = env.restore;
+
+        // 1. Slots 0 & 1 occupied, slot 2 free -> saves into slot 2 without overwriting or stalling
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(3_000);
+        await loginP;
+        expect(session.getSnapshot().isAuthenticated).toBe(true);
+        expect(savedDraft.get(2)).toBe('my draft');
+        expect(sent).not.toContain('q\r');
+        expect(sent).not.toContain('y\r');
+        expect(sent.filter((c) => /^[0-9]\r$/.test(c))).toEqual(['0\r', '1\r', '2\r']);
+        session.disconnect(false);
+
+        // 2. All 10 slots 0..9 occupied -> aborts cleanly with clear message, never sends q\r or y\r
+        for (let i = 0; i <= 9; i++) occupied.add(i);
+        savedDraft.clear();
+        sent.length = 0;
+        stage = 'login_user';
+        selectedSlot = 0;
+        const fullSession = new PttBbsSession();
+        const fullErrP = fullSession
+          .login('demo', 'secret', { remember: false })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(((await fullErrP) as Error).message).toContain('暫存檔 0-9');
+        expect(sent).not.toContain('q\r');
+        expect(sent).not.toContain('y\r');
+        expect(sent.filter((c) => /^[0-9]\r$/.test(c))).toEqual([
+          '0\r',
+          '1\r',
+          '2\r',
+          '3\r',
+          '4\r',
+          '5\r',
+          '6\r',
+          '7\r',
+          '8\r',
+          '9\r',
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('BBS-6: preserves DDoS/BOT cooldown + 60s hard guard and 帳號系統維護中 when socket closes during post-password settle', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let mode: 'ddos' | 'maint' = 'ddos';
+        let connectCount = 0;
+
+        const env = installMockWs((text, ws) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            if (mode === 'ddos') {
+              ws.emitScreen({
+                10: '[PTT DDoS/BOT 偵測系統] 疑似不當連續登入，暫停連線，約 20 分鐘後恢復',
+              });
+            } else {
+              ws.emitScreen({ 10: '帳號系統維護中，暫時無法登入，請稍後再試' });
+            }
+            // Close inside waitForScreenUpdate's 65ms settle window
+            setTimeout(() => ws.close(), 10);
+          }
+        });
+        const storage = new Map<string, string>([['minptt_analytics_opt_out', '1']]);
+        (globalThis as unknown as { window: { localStorage: Storage } }).window.localStorage = {
+          getItem: (k: string) => (storage.has(k) ? storage.get(k)! : null),
+          setItem: (k: string, v: string) => {
+            storage.set(k, String(v));
+          },
+          removeItem: (k: string) => {
+            storage.delete(k);
+          },
+          clear: () => {
+            storage.clear();
+          },
+          key: () => null,
+          length: 0,
+        };
+        const OrigMockWs = globalThis.WebSocket;
+        globalThis.WebSocket = class extends OrigMockWs {
+          constructor(url: string | URL) {
+            super(url);
+            connectCount++;
+          }
+        } as typeof WebSocket;
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const errP = session
+          .login('blockeduser', 'secret', { remember: false })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(200);
+        const err = (await errP) as Error;
+        expect(err.message).toContain('20 分鐘');
+        expect(session.getSnapshot().status).toBe('error');
+
+        const persisted = storage.get('minptt_bbs_login_cooldown_v2') ?? '';
+        expect(persisted).toContain('blockeduser');
+        expect(persisted).toContain('ddos_bot');
+
+        // Immediate manual retry hits the 60s DDOS_HARD_GUARD_MS without opening a new socket
+        const countBeforeRetry = connectCount;
+        await expect(
+          session.login('blockeduser', 'secret', { remember: false }),
+        ).rejects.toThrow(/秒/);
+        expect(connectCount).toBe(countBeforeRetry);
+
+        // 帳號系統維護中 + rapid close surfaces maintenance error instead of generic close
+        mode = 'maint';
+        stage = 'login_user';
+        const maintErrP = session
+          .login('otheruser', 'secret', { remember: false })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(((await maintErrP) as Error).message).toContain('帳號系統維護中');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('BBS-7, BBS-8 & BBS-9: editArticle surfaces save-race without T, deletes last line before ~ cleanly, and re-verifies shifted AID before T', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let scenario:
+          | 'race_save'
+          | 'prep_error'
+          | 'eof_with_header'
+          | 'eof_single_line'
+          | 'aid_shift_recover'
+          | 'aid_shift_fail' = 'race_save';
+        let editLines: string[] = [];
+        let cursorLine = 0;
+        let cursorCol = 0;
+        let savedBody: string[] = [];
+        let currentAid = '#1Kd-77xF';
+        let retitledAid: string | null = null;
+        const sent: string[] = [];
+
+        const emitVedit = (ws: FakePttWebSocket) => {
+          const chunks = ['\x1b[2J'];
+          for (let r = 0; r < 23; r++) {
+            chunks.push(`\x1b[${r + 1};1H${r < editLines.length ? editLines[r] : '~'}`);
+          }
+          chunks.push(
+            `\x1b[24;1H 編輯文章  (^X)存檔║插入│aipr║${String(cursorLine + 1).padStart(3, ' ')}:${String(cursorCol + 1).padStart(3, ' ')}`,
+          );
+          chunks.push(`\x1b[${cursorLine + 1};${cursorCol + 1}H`);
+          const bytes = new TextEncoder().encode(chunks.join(''));
+          ws.onmessage?.({
+            data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+          });
+        };
+
+        const env = installMockWs((text, ws) => {
+          sent.push(text);
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          } else if (stage === 'select_board' && text === 'Test\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'board') {
+            if (text.startsWith('#')) {
+              if (scenario !== 'aid_shift_fail' || currentAid === '#1Kd-77xF') {
+                currentAid = text.trim();
+              }
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: `搜尋文章代碼(AID): ${text.trim()}` });
+              setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 5);
+            } else if (text === 'Q') {
+              stage = 'q_info';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                13: '┌─────────────────────────────────────┐',
+                14: `│ 文章代碼(AID): ${currentAid} (Test) [ptt.cc] [測試] Post              │`,
+                15: '└─────────────────────────────────────┘',
+                23: ' 文章資訊',
+              });
+            } else if (text === 'E') {
+              if (scenario === 'prep_error') {
+                stage = 'anykey';
+                ws.emitScreen({
+                  ...BOARD_LIST_SCREEN,
+                  23: '系統錯誤，無法準備編輯檔案。請至SYSOP報告   [按任意鍵繼續]',
+                });
+                return;
+              }
+              stage = 'vedit';
+              if (scenario === 'eof_with_header') {
+                editLines = [
+                  '作者: demo () 看板: Test',
+                  '標題: [測試] NoNL',
+                  '時間: Sun Dec 27 16:00:00 2026',
+                  'OldLastLine',
+                ];
+              } else if (scenario === 'eof_single_line') {
+                editLines = ['OnlyLine'];
+              } else {
+                editLines = [
+                  '作者: demo () 看板: Test',
+                  '標題: [測試] Old',
+                  '時間: Sun Dec 27 16:00:00 2026',
+                  '',
+                  'Old',
+                  '--',
+                  '※ 發信站: 批踢踢實業坊(ptt.cc)',
+                ];
+              }
+              cursorLine = 0;
+              cursorCol = 0;
+              emitVedit(ws);
+            } else if (text === 'T') {
+              retitledAid = currentAid;
+              stage = 'edit_title';
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: '標題：[測試] Old' });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'q_info' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'anykey' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'vedit') {
+            if (text === '\x1b[B') {
+              cursorLine++;
+              cursorCol = 0;
+              emitVedit(ws);
+            } else if (text === '\x05') {
+              cursorCol = (editLines[cursorLine] ?? '').length;
+              emitVedit(ws);
+            } else if (text === '\x01') {
+              cursorCol = 0;
+              emitVedit(ws);
+            } else if (/^\x19+$/.test(text)) {
+              // Exact mbbsd/edit.c:4442-4464 do_delete_current_line semantics
+              for (let i = 0; i < text.length; i++) {
+                cursorCol = 0;
+                if (cursorLine === editLines.length - 1) {
+                  if (cursorLine === 0) {
+                    editLines[0] = '';
+                  } else {
+                    editLines.pop();
+                    cursorLine--;
+                  }
+                } else {
+                  editLines.splice(cursorLine, 1);
+                }
+              }
+              emitVedit(ws);
+            } else if (text === '\x18') {
+              stage = 'save_menu';
+              ws.emitScreen({ 0: '【檔案處理】', 1: '[S/V]儲存' });
+            } else if (text.endsWith('\r')) {
+              const payload = text.slice(0, -1);
+              const line = editLines[cursorLine] ?? '';
+              const before = line.slice(0, cursorCol);
+              const after = line.slice(cursorCol);
+              editLines[cursorLine] = before + payload;
+              editLines.splice(cursorLine + 1, 0, after);
+              cursorLine++;
+              cursorCol = 0;
+              emitVedit(ws);
+            }
+          } else if (stage === 'save_menu' && text === 's\r') {
+            if (scenario === 'race_save') {
+              stage = 'anykey';
+              ws.emitScreen({
+                0: '【板主:SYSOP】 測試板                                     看板《Test》',
+                2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+                6: '檔案全被其他人修改過，無法寫入。',
+                7: '新內容已存入您的暫存檔[0]。 請重新編輯。',
+                23: '請按任意鍵繼續',
+              });
+            } else {
+              savedBody = [...editLines];
+              if (scenario === 'aid_shift_recover' || scenario === 'aid_shift_fail') {
+                currentAid = '#1Shift001';
+              }
+              stage = 'board';
+              ws.emitScreen(BOARD_LIST_SCREEN);
+            }
+          } else if (stage === 'edit_title') {
+            if (text === '\x19') {
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: '標題：' });
+            } else if (text.endsWith('\r')) {
+              stage = 'edit_confirm';
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: '確定(Y/N)?[n]' });
+            }
+          } else if (stage === 'edit_confirm' && text === 'y\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        // BBS-7: concurrent-edit rejection aborts before T and is NOT EditPartialError
+        sent.length = 0;
+        const raceErrP = session
+          .editArticle({ board: 'Test', aid: '#1Kd-77xF', body: 'New', title: '[測試] New' })
+          .catch((e) => e as unknown);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const raceErr = await raceErrP;
+        expect(isEditPartialError(raceErr)).toBe(false);
+        expect((raceErr as Error).message).toContain('暫存檔');
+        expect(sent).not.toContain('T');
+
+        // BBS-7: prepare error surfaces exact message
+        scenario = 'prep_error';
+        const prepErrP = session
+          .editArticleBody({ board: 'Test', aid: '#1Kd-77xF', body: 'New' })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(((await prepErrP) as Error).message).toContain('無法準備編輯檔案');
+
+        // BBS-8: last non-empty line before ~ with prev != NULL (時間: header preserved!)
+        scenario = 'eof_with_header';
+        const eofHdrP = session.editArticleBody({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'FreshBody',
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await eofHdrP;
+        expect(savedBody).toEqual([
+          '作者: demo () 看板: Test',
+          '標題: [測試] NoNL',
+          '時間: Sun Dec 27 16:00:00 2026',
+          'FreshBody',
+          '',
+        ]);
+
+        // BBS-8: headerless single line (prev == NULL cleared to '' in place)
+        scenario = 'eof_single_line';
+        const eofSoloP = session.editArticleBody({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'Replaced',
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await eofSoloP;
+        expect(savedBody).toEqual(['Replaced', '']);
+
+        // BBS-9: shifted cursor after E triggers re-jump & re-verify before T
+        scenario = 'aid_shift_recover';
+        currentAid = '#1Kd-77xF';
+        retitledAid = null;
+        sent.length = 0;
+        const shiftOkP = session.editArticle({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'Body2',
+          title: '[測試] Title2',
+        });
+        await vi.advanceTimersByTimeAsync(8_000);
+        await shiftOkP;
+        expect(sent.filter((c) => c === '#1Kd-77xF\r')).toHaveLength(2);
+        expect(retitledAid).toBe('#1Kd-77xF');
+
+        // BBS-9: persistent mismatch after re-jump throws EditPartialError without sending T
+        scenario = 'aid_shift_fail';
+        currentAid = '#1Kd-77xF';
+        retitledAid = null;
+        sent.length = 0;
+        const shiftFailP = session
+          .editArticle({
+            board: 'Test',
+            aid: '#1Kd-77xF',
+            body: 'Body3',
+            title: '[測試] Title3',
+          })
+          .catch((e) => e as unknown);
+        await vi.advanceTimersByTimeAsync(8_000);
+        const shiftFailErr = await shiftFailP;
+        expect(isEditPartialError(shiftFailErr)).toBe(true);
+        expect((shiftFailErr as EditPartialError).bodyUpdated).toBe(true);
+        expect((shiftFailErr as EditPartialError).titleUpdated).toBe(false);
+        expect(sent).not.toContain('T');
+
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('BBS-10, BBS-13 & BBS-15: real m_read inbox & empty 您沒有來信, UF_LEGACY_RECOMMEND Q->V->% fallback, and row-23 無法發文', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let mailMode: 'real' | 'empty' | 'tricky_subject' = 'real';
+        let rateMode:
+          | 'legacy_voted'
+          | 'legacy_voted_multiline'
+          | 'score_off_history'
+          | 'score_off_no_v' = 'legacy_voted';
+        let dollarBeforeInbox = false;
+        const realMailSubmenu: Record<number, string> = {
+          0: '【私人信件區】                                       批踢踢實業坊',
+          5: '  (R)ead   讀取信件',
+          23: ' 電子郵件',
+        };
+        const realInbox = (subject: string): Record<number, string> => ({
+          0: '【郵件選單】                                         批踢踢實業坊',
+          2: '  編號    日 期  作 者          信  件  標  題',
+          3: `●    1    12/27 alice          □ ${subject}`,
+          23: ' 信件列表  (r)回信 (d)刪除 (←)離開',
+        });
+
+        const env = installMockWs((text, ws) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'm\r') {
+            stage = 'mail_menu';
+            ws.emitScreen(realMailSubmenu);
+          } else if (stage === 'mail_menu') {
+            if (text === '$') {
+              dollarBeforeInbox = true;
+            } else if (text === 'r\r') {
+              // Echo submenu first (bumps revision while keeping 【私人信件區】 + (R)ead)
+              ws.emitScreen({ ...realMailSubmenu, 22: 'r' });
+              setTimeout(() => {
+                if (mailMode === 'empty') {
+                  stage = 'mail_empty';
+                  ws.emitScreen({ ...realMailSubmenu, 23: ' 您沒有來信   [按任意鍵繼續]' });
+                } else {
+                  stage = 'inbox';
+                  ws.emitScreen(
+                    realInbox(mailMode === 'tricky_subject' ? '您沒有來信 測試' : 'Real inbox mail'),
+                  );
+                }
+              }, 50);
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'mail_empty' && text === ' ') {
+            stage = 'mail_menu';
+            ws.emitScreen(realMailSubmenu);
+          } else if (stage === 'inbox') {
+            if (text === '$') {
+              ws.emitScreen(
+                realInbox(mailMode === 'tricky_subject' ? '您沒有來信 測試' : 'Real inbox mail'),
+              );
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          } else if (stage === 'select_board' && text === 'Test\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'board') {
+            if (text === '\x10') {
+              stage = 'anykey';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                23: ' 無法發文: 尚未通過身分認證                           [按任意鍵繼續]',
+              });
+            } else if (text.startsWith('#')) {
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: `搜尋文章代碼(AID): ${text.trim()}` });
+              setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 5);
+            } else if (text === '%') {
+              stage = 'comment';
+              ws.emitScreen(
+                rateMode === 'legacy_voted_multiline'
+                  ? {
+                      20: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+                      23: ' 留言 1/15  (^X)送出 (Enter)換行 (^C)放棄',
+                    }
+                  : {
+                      ...BOARD_LIST_SCREEN,
+                      22: '請輸入留言 (Tab/Ctrl-I 改為多行)',
+                      23: 'demo: ',
+                    },
+              );
+            } else if (text === 'Q') {
+              stage = 'q_info';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                13: '┌─────────────────────────────────────┐',
+                14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+                15: '└─────────────────────────────────────┘',
+                23:
+                  rateMode === 'score_off_no_v'
+                    ? ' 文章資訊  (Q)價格列表'
+                    : ' 文章資訊  (Q)價格列表 (V)推噓明細',
+              });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'anykey' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'comment' && text === '\x03') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'q_info') {
+            if (text === 'V') {
+              stage = 'vote_details';
+              ws.emitScreen({
+                0: '【文章評分明細】                                       看板《Test》',
+                1: '推:1 噓:0 淨分:+1 (共 1 筆)',
+                23: ' 評分明細  (%)評分 (q)離開',
+              });
+            } else if (text === ' ' || text.includes('\x1b[D')) {
+              stage = 'board';
+              ws.emitScreen(BOARD_LIST_SCREEN);
+            }
+          } else if (stage === 'vote_details') {
+            if (text === '%') {
+              if (rateMode === 'score_off_history') {
+                stage = 'vote_vmsg';
+                ws.emitScreen({
+                  0: '【文章評分明細】                                       看板《Test》',
+                  23: ' 本板未開放評分   [按任意鍵繼續]',
+                });
+              } else {
+                stage = 'vote_prompt';
+                ws.emitScreen({
+                  0: '【文章評分明細】                                       看板《Test》',
+                  23: '您覺得這篇文章 1.值得推薦(推) 2.不喜歡(噓) 0.取消評分 [1]? ',
+                });
+              }
+            } else if (text === 'q' || text.includes('\x1b[D')) {
+              stage = 'q_info';
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: ' 文章資訊' });
+            }
+          } else if (stage === 'vote_prompt' && text === '0') {
+            stage = 'vote_vmsg';
+            ws.emitScreen({
+              0: '【文章評分明細】                                       看板《Test》',
+              23: '已取消評分',
+            });
+          } else if (stage === 'vote_vmsg' && text === ' ') {
+            stage = 'vote_details';
+            ws.emitScreen({
+              0: '【文章評分明細】                                       看板《Test》',
+              23: ' 評分明細  (%)評分 (q)離開',
+            });
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(200);
+        await loginP;
+
+        // BBS-10: does not treat submenu 【私人信件區】+(R)ead as inbox; reads real 【郵件選單】
+        const mailP = session.fetchMailList(1);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect((await mailP).map((m) => m.title)).toEqual(['Real inbox mail']);
+        expect(dollarBeforeInbox).toBe(false);
+
+        // BBS-10: subject containing 您沒有來信 is NOT misclassified as empty
+        mailMode = 'tricky_subject';
+        const trickyP = session.fetchMailList(1);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect((await trickyP).map((m) => m.title)).toEqual(['您沒有來信 測試']);
+
+        // BBS-10: empty mailbox vmsg 您沒有來信 returns [] without sending $
+        mailMode = 'empty';
+        const emptyP = session.fetchMailList(1);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await emptyP).toEqual([]);
+        expect(dollarBeforeInbox).toBe(false);
+
+        // BBS-13: UF_LEGACY_RECOMMEND already voted falls back via Ctrl-C -> Q -> V -> % (single & multiline)
+        rateMode = 'legacy_voted';
+        const rateOkP = session.rateArticle('Test', '#1Kd-77xF', 0);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(await rateOkP).toEqual({ message: '已取消評分', vote: 0 });
+
+        rateMode = 'legacy_voted_multiline';
+        const rateMultiP = session.rateArticle('Test', '#1Kd-77xF', 0);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(await rateMultiP).toEqual({ message: '已取消評分', vote: 0 });
+
+        // BBS-13: BRD_SCORE OFF with historical votes rejects with 本板未開放評分
+        rateMode = 'score_off_history';
+        const rateOffHistP = session.rateArticle('Test', '#1Kd-77xF', 1).catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(((await rateOffHistP) as Error).message).toBe('本板未開放評分');
+
+        // BBS-13: BRD_SCORE OFF without (V) on 文章資訊 rejects immediately
+        rateMode = 'score_off_no_v';
+        const rateOffNoVP = session.rateArticle('Test', '#1Kd-77xF', 1).catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(((await rateOffNoVP) as Error).message).toBe('本板未開放評分');
+
+        // BBS-15: row-23 無法發文: with board chrome surfaces immediately (no 6s timeout)
+        const postErrP = session
+          .postArticle({ board: 'Test', title: '[測試] Hi', body: 'Body' })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(((await postErrP) as Error).message).toBe('無法發文：尚未通過身分認證');
+
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('APP-1, UI-8 & UI-9: reconnectNow preserves 2FA/kick prompt, connectNative emits connecting before IPC awaits, and moveFavoriteBoard splices across folders', async () => {
+      // APP-1 & UI-8 (native mode)
+      const nativeEnv = installMockWs(() => {});
+      const nativeStorage = new Map<string, string>([
+        ['minptt_analytics_opt_out', '1'],
+        ['minptt_bbs_saved_user', 'alice'],
+      ]);
+      (globalThis as unknown as { window: { localStorage: Storage } }).window.localStorage = {
+        getItem: (k: string) => (nativeStorage.has(k) ? nativeStorage.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          nativeStorage.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          nativeStorage.delete(k);
+        },
+        clear: () => {
+          nativeStorage.clear();
+        },
+        key: () => null,
+        length: 0,
+      };
+      nativeBridge.isNative = true;
+      nativeBridge.listeners.clear();
+      nativeBridge.vaultAccounts = [{ username: 'alice', password: 'pw' }];
+      nativeBridge.activeUsername = 'alice';
+      nativeBridge.loadCredentials.mockReset().mockResolvedValue({
+        username: 'alice',
+        password: 'pw',
+      });
+      nativeBridge.listSavedAccounts.mockReset().mockResolvedValue({
+        accounts: ['alice'],
+        activeUsername: 'alice',
+      });
+      nativeBridge.clearCredentials.mockReset().mockResolvedValue(undefined);
+      nativeBridge.wsClose.mockReset().mockResolvedValue(undefined);
+      nativeBridge.wsConnect.mockReset().mockImplementation(async () => {
+        queueMicrotask(() => {
+          for (const fn of Array.from(nativeBridge.listeners.get('wsOpen') ?? [])) fn({});
+        });
+      });
+      cleanup = nativeEnv.restore;
+      const nativeSession = new PttBbsSession();
+
+      for (const promptStatus of ['needs_2fa', 'needs_kick_confirm'] as const) {
+        (nativeSession as unknown as {
+          setStatus: (s: string, m: string) => void;
+        }).setStatus(promptStatus, 'waiting');
+        nativeBridge.loadCredentials.mockClear();
+        expect(await nativeSession.reconnectNow()).toBe(false);
+        expect(nativeBridge.loadCredentials).not.toHaveBeenCalled();
+        expect(nativeSession.getSnapshot().status).toBe(promptStatus);
+      }
+
+      let resolveWsClose!: () => void;
+      const pendingClose = new Promise<void>((resolve) => {
+        resolveWsClose = resolve;
+      });
+      nativeBridge.wsClose.mockImplementation(() => pendingClose);
+      const connectP = nativeSession.connect({ forceReconnect: true });
+      // Synchronously transitions to 'connecting' before wsClose resolves
+      expect(nativeSession.getSnapshot().status).toBe('connecting');
+      resolveWsClose();
+      await connectP;
+      nativeBridge.wsClose.mockResolvedValue(undefined);
+      nativeSession.disconnect(false);
+      nativeEnv.restore();
+      nativeBridge.isNative = false;
+      cleanup = null;
+
+      // UI-9: [A, Folder, B] moving A (top 0) to B (top 1) -> [Folder, B, A] (not [B, Folder, A])
+      type FavNode =
+        | { kind: 'board'; board: string }
+        | { kind: 'folder'; title: string; items: string[] };
+      const rootItems: FavNode[] = [
+        { kind: 'board', board: 'BoardA' },
+        { kind: 'folder', title: 'FolderF', items: ['Sub1'] },
+        { kind: 'board', board: 'BoardB' },
+      ];
+      let stage = 'login_user';
+      let cursorIdx = 0;
+      let inFolder = false;
+      const renderFav = (movePrompt = false): Record<number, string> => {
+        const s: Record<number, string> = {
+          0: '【看板列表】                     批踢踢實業坊',
+          2: '   編號   看  板       類別   中   文   敘   述',
+          23: ' 我的最愛  (a)增加看板 (d)刪除 (M)移動位置      (←)回上層 (h)說明',
+        };
+        if (inFolder) {
+          s[3] = '●    1 ˇ Sub1         綜合 ◎子板';
+        } else {
+          rootItems.forEach((item, i) => {
+            const cur = i === cursorIdx ? '●' : ' ';
+            const num = String(i + 1).padStart(3, ' ');
+            s[3 + i] =
+              item.kind === 'board'
+                ? `${cur}  ${num} ˇ ${item.board.padEnd(12, ' ')} 綜合 ◎說明`
+                : `${cur}  ${num}   MyFavFolder  目錄 Σ${item.title}`;
+          });
+        }
+        if (movePrompt) s[22] = '請輸入新次序:';
+        return s;
+      };
+      const wsEnv = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else if (stage === 'main' && text === 'f\r') {
+          stage = 'fav';
+          cursorIdx = 0;
+          inFolder = false;
+          ws.emitScreen(renderFav());
+        } else if (stage === 'fav') {
+          if (/^\d+\r$/.test(text)) {
+            cursorIdx = parseInt(text.trim(), 10) - 1;
+            ws.emitScreen(renderFav());
+          } else if (text === '\r' && rootItems[cursorIdx]?.kind === 'folder') {
+            inFolder = true;
+            ws.emitScreen(renderFav());
+          } else if (text === 'M') {
+            stage = 'move_prompt';
+            ws.emitScreen(renderFav(true));
+          } else if (text === '\x1b[D' || text === 'q') {
+            if (inFolder) {
+              inFolder = false;
+              ws.emitScreen(renderFav());
+            } else {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else {
+            ws.emitScreen(renderFav());
+          }
+        } else if (stage === 'move_prompt' && /^\d+\r$/.test(text)) {
+          const destIdx = parseInt(text.trim(), 10) - 1;
+          const [moved] = rootItems.splice(cursorIdx, 1);
+          rootItems.splice(destIdx, 0, moved);
+          stage = 'fav';
+          ws.emitScreen(renderFav());
+        }
+      });
+      cleanup = wsEnv.restore;
+
+      const wsSession = new PttBbsSession();
+      const loginP = wsSession.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 10));
+      wsEnv.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginP;
+
+      await wsSession.fetchFavoriteTree({ force: true });
+      await wsSession.moveFavoriteBoard('BoardA', 1);
+      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.title))).toEqual([
+        'FolderF',
+        'BoardB',
+        'BoardA',
+      ]);
+      expect(wsSession.getCachedFavorites()).toEqual(['Sub1', 'BoardB', 'BoardA']);
+
+      // Moving BoardB (top 0) stays [FolderF, BoardB, BoardA]; moving BoardA (top 1) to 0 -> [FolderF, BoardA, BoardB]
+      await wsSession.moveFavoriteBoard('BoardA', 0);
+      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.title))).toEqual([
+        'FolderF',
+        'BoardA',
+        'BoardB',
+      ]);
+      wsSession.disconnect(false);
     });
   });
 });

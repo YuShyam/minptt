@@ -64,6 +64,7 @@ import {
   isLegacyPushTypePrompt,
   isMainMenuScreen,
   isModRemovalFormScreen,
+  isModernUnfinishedEditRecoveryPrompt,
   isMoveFavoritePrompt,
   isMyCommentsListScreen,
   isNewCommentDiscardConfirmPrompt,
@@ -81,6 +82,8 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isTmpbufOverwritePrompt,
+  isTmpbufSelectPrompt,
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
@@ -252,6 +255,7 @@ const KEY_PAGE_UP = '\x1b[5~';
 const KEY_PAGE_DOWN = '\x1b[6~';
 const KEY_CTRL_A = '\x01';
 const KEY_CTRL_C = '\x03';
+const KEY_CTRL_E = '\x05';
 const KEY_CTRL_L = '\x0c';
 const KEY_CTRL_P = '\x10';
 const KEY_CTRL_X = '\x18';
@@ -332,6 +336,35 @@ function reconcileTopLevelFavoriteTreeBoards(
   }
 
   return nextTree;
+}
+
+/**
+ * Mirrors pttbbs `(M)移動位置` inside `cachedFavoriteTree` by splicing the moved top-level
+ * board node from its old tree index to the destination board's tree index (e.g. moving `A`
+ * past folder `F` to `B` in `[A, F, B]` yields `[F, B, A]`, rather than pinning `F` at index 1).
+ */
+function moveTopLevelFavoriteTreeBoard(
+  tree: readonly FavoriteTreeNode[],
+  prevTopBoards: readonly string[],
+  nextTopBoards: readonly string[],
+  movedBoard: string,
+  destBoard: string,
+): FavoriteTreeNode[] {
+  const nextTree = reconcileTopLevelFavoriteTreeBoards(tree, prevTopBoards);
+  const movedLower = movedBoard.toLowerCase();
+  const destLower = destBoard.toLowerCase();
+  const fromTreeIdx = nextTree.findIndex(
+    (node) => node.kind === 'board' && node.board.toLowerCase() === movedLower,
+  );
+  const toTreeIdx = nextTree.findIndex(
+    (node) => node.kind === 'board' && node.board.toLowerCase() === destLower,
+  );
+  if (fromTreeIdx >= 0 && toTreeIdx >= 0 && fromTreeIdx !== toTreeIdx) {
+    const [movedNode] = nextTree.splice(fromTreeIdx, 1);
+    nextTree.splice(toTreeIdx, 0, movedNode);
+    return nextTree;
+  }
+  return reconcileTopLevelFavoriteTreeBoards(tree, nextTopBoards);
 }
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
@@ -1761,6 +1794,7 @@ export class PttBbsSession {
    */
   async reconnectNow(): Promise<boolean> {
     if (this.authenticated && this.isTransportOpen()) return true;
+    if (this.getInteractiveAuthPromptError() !== null) return false;
     if (!isNativeApp()) return false;
     this.autoLoginSuppressed = false;
     return this.tryAutoLogin(false);
@@ -1962,8 +1996,13 @@ export class PttBbsSession {
   }
 
   private async connectNative(epoch: number, errorOwner?: string | null): Promise<void> {
+    this.assertAuthEpoch(epoch);
     this.teardownTransportOnly();
     const connId = ++this.nativeConnId;
+    this.setStatus(
+      'connecting',
+      this.autoLoginPromise ? '正在自動重連 PTT…' : '正在連線至 PTT...',
+    );
     await this.clearNativeListeners();
     await PttNative.wsClose().catch(() => {});
     this.assertAuthEpoch(epoch);
@@ -1972,10 +2011,6 @@ export class PttBbsSession {
     }
     this.screen.reset();
     this.decoder.reset();
-    this.setStatus(
-      'connecting',
-      this.autoLoginPromise ? '正在自動重連 PTT…' : '正在連線至 PTT...',
-    );
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -2382,11 +2417,13 @@ export class PttBbsSession {
     revBefore: number;
     curRow: number;
     expectedAnchor: string | null;
+    deletedLineText?: string;
     quietMs: number;
     anchorSettleMs: number;
     maxWaitMs: number;
   }): Promise<{ updated: boolean; anchorMatched: boolean }> {
-    const { revBefore, curRow, expectedAnchor, quietMs, anchorSettleMs, maxWaitMs } = opts;
+    const { revBefore, curRow, expectedAnchor, deletedLineText, quietMs, anchorSettleMs, maxWaitMs } =
+      opts;
     if (!this.isTransportOpen()) {
       return Promise.reject(new Error('與 PTT 的連線已中斷'));
     }
@@ -2395,12 +2432,32 @@ export class PttBbsSession {
       let updated = this.screenRevision !== revBefore;
       let anchorMatched = false;
       let quietTimer: ReturnType<typeof setTimeout> | null = null;
+      const isEofTildeAnchor = expectedAnchor !== null && expectedAnchor.trim() === '~';
 
       const checkAnchor = (): boolean => {
         if (expectedAnchor === null) return false;
         const lines = this.getScreenLines();
         const actualRow = this.getEditorCursorRow(lines, curRow);
-        return (lines[actualRow] ?? '') === expectedAnchor;
+        if ((lines[actualRow] ?? '') === expectedAnchor) return true;
+        if (isEofTildeAnchor) {
+          // pttbbs mbbsd/edit.c:4442-4464 (do_delete_current_line): when currline->next == NULL,
+          // deleting clears the lone line in place (prev == NULL), moves cursor up to prev
+          // (curr_window_line > 0), or scrolls top_of_win back to prev (curr_window_line == 0).
+          if (isVeditEofTilde(lines, actualRow)) return true;
+          if (curRow > 0 && actualRow === curRow - 1 && isVeditEofTilde(lines, curRow)) {
+            return true;
+          }
+          if (actualRow === curRow && curRow <= 21 && isVeditEofTilde(lines, curRow + 1)) {
+            const nowText = lines[actualRow] ?? '';
+            if (
+              nowText.trim() === '' ||
+              (curRow === 0 && deletedLineText !== undefined && nowText !== deletedLineText)
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
       };
 
       const removeWaiter = () => {
@@ -2698,7 +2755,26 @@ export class PttBbsSession {
       } catch (err) {
         this.assertAuthEpoch(epoch);
         const snapText = this.screen.getPlainText();
-        if (!snapText.includes('密碼不對') && !snapText.includes('密碼錯誤次數過多')) {
+        const postPassChanged = this.screenRevision !== beforePassRev || snapText !== beforePass;
+        const snapBlock = postPassChanged ? detectPttLoginBlock(snapText) : null;
+        if (snapBlock && (snapBlock.kind === 'ddos_bot' || snapBlock.kind === 'rate_limit')) {
+          this.username = null;
+          this.pendingRememberCreds = null;
+          this.recordLoginBlockCooldown(snapBlock, cleanId);
+          this.teardownTransportOnly();
+          this.setStatus(
+            'error',
+            snapBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+            snapBlock.message,
+            cleanId,
+          );
+          throw new Error(snapBlock.message);
+        }
+        if (
+          !snapText.includes('密碼不對') &&
+          !snapText.includes('密碼錯誤次數過多') &&
+          !(postPassChanged && (snapText.includes('帳號系統維護中') || Boolean(snapBlock)))
+        ) {
           throw err;
         }
       }
@@ -2926,7 +3002,35 @@ export class PttBbsSession {
     let sentWrongAttempt = false;
     let sentSkipRecover = false;
     let sentSkipNewFav = false;
+    let nextTmpbufSlot = 0;
     let pending2faError: string | null = null;
+
+    const isRestoreBackupHeader = (l: readonly string[]): boolean => {
+      const row0 = l[0] ?? '';
+      return row0.includes('編輯器自動復原') || row0.includes('暫存檔已有內容');
+    };
+    const isAnyRecoveryPrompt = (l: string[], t: string): boolean =>
+      isTmpbufOverwritePrompt(l) ||
+      isTmpbufSelectPrompt(l) ||
+      isUnfinishedEditRecoveryPrompt(t);
+    const TMPBUF_FULL_MSG =
+      'PTT 有未完成的文章草稿，且暫存檔 0-9 皆已有內容，請先至 term.ptt.cc 整理暫存檔後再登入（已保留原草稿與暫存檔）';
+    const TMPBUF_SAVE_FAIL_MSG =
+      '無法將未完成的文章草稿寫入暫存檔，請先至 term.ptt.cc 處理後再登入（已保留原草稿與暫存檔）';
+    const abortRecovery = (msg: string): never => {
+      const targetUser = loginUser || this.username;
+      this.username = null;
+      this.pendingRememberCreds = null;
+      this.teardownTransportOnly();
+      this.setStatus('error', '登入需要進一步驗證', msg, targetUser);
+      throw new Error(msg);
+    };
+    const catchRecoveryTimeout = (err: unknown): null => {
+      if (!this.isTransportOpen() || epoch !== this.authEpoch) {
+        throw err;
+      }
+      return null;
+    };
 
     const isStaleMaxDuplicatePrompt = (t: string): boolean =>
       sentDuplicate &&
@@ -3012,25 +3116,41 @@ export class PttBbsSession {
         let text: string;
         try {
           text = await this.waitForCondition(
-            (t) =>
-              t.includes('【主功能表】') ||
-              t.includes('(F)avorite') ||
-              t.includes('密碼不對') ||
-              isPasswordLockedText(t) ||
-              Boolean(getSystemUnavailableMessage(t)) ||
-              Boolean(getInteractiveAccountPromptMessage(t)) ||
-              isBig5RevertedLoginPrompt(t) ||
-              Boolean(detectPttLoginBlock(t)) ||
-              (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
-              (!submitted2fa && is2faChallengeText(t)) ||
-              (submitted2fa && isFresh2faError(t)) ||
-              (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
-              (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(t)) ||
-              isNewFavPromptText(t) ||
-              t.includes('請按任意鍵繼續') ||
-              t.includes('任意鍵') ||
-              isPagerScreen(this.getScreenLines()) ||
-              (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
+            (t) => {
+              const l = this.getScreenLines();
+              if (
+                isTmpbufOverwritePrompt(l) ||
+                isTmpbufSelectPrompt(l) ||
+                isModernUnfinishedEditRecoveryPrompt(l) ||
+                (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(t))
+              ) {
+                return true;
+              }
+              // Hold while restore_backup's vs_hdr arrived before getdata() so raw draft text
+              // rendered by show_file() on rows 3..20 cannot spoof 【主功能表】 or 任意鍵.
+              if (isRestoreBackupHeader(l)) {
+                return false;
+              }
+              return (
+                t.includes('【主功能表】') ||
+                t.includes('(F)avorite') ||
+                t.includes('密碼不對') ||
+                isPasswordLockedText(t) ||
+                Boolean(getSystemUnavailableMessage(t)) ||
+                Boolean(getInteractiveAccountPromptMessage(t)) ||
+                isBig5RevertedLoginPrompt(t) ||
+                Boolean(detectPttLoginBlock(t)) ||
+                (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
+                (!submitted2fa && is2faChallengeText(t)) ||
+                (submitted2fa && isFresh2faError(t)) ||
+                (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
+                isNewFavPromptText(t) ||
+                t.includes('請按任意鍵繼續') ||
+                t.includes('任意鍵') ||
+                isPagerScreen(l) ||
+                (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t))
+              );
+            },
             sentDuplicate ? 20_000 : 9_000,
             '完成登入驗證',
           );
@@ -3044,6 +3164,127 @@ export class PttBbsSession {
           throw err;
         }
         this.assertAuthEpoch(epoch);
+
+        // Handle restore_backup / ask_tmpbuf(2) BEFORE whole-screen login checks so raw draft
+        // text rendered by show_file() on rows 3..20 can never spoof 【主功能表】/任意鍵/密碼不對.
+        const curLines = this.getScreenLines();
+        if (
+          isTmpbufOverwritePrompt(curLines) ||
+          isTmpbufSelectPrompt(curLines) ||
+          isModernUnfinishedEditRecoveryPrompt(curLines)
+        ) {
+          let tmpbufStalls = 0;
+          let exitedRecovery = false;
+          for (let rStep = 0; rStep < 45; rStep++) {
+            this.assertAuthEpoch(epoch);
+            const rLines = this.getScreenLines();
+            if (isTmpbufOverwritePrompt(rLines)) {
+              const beforeRev = this.screenRevision;
+              this.sendRaw('n\r');
+              nextTmpbufSlot++;
+              await this.waitForLines(
+                (l) =>
+                  this.screenRevision !== beforeRev &&
+                  (isTmpbufSelectPrompt(l) ||
+                    isUnfinishedEditRecoveryPrompt(l.join('\n')) ||
+                    (!isTmpbufOverwritePrompt(l) && !isRestoreBackupHeader(l))),
+                nextTmpbufSlot > 9 ? 1_000 : 4_000,
+              ).catch(catchRecoveryTimeout);
+              this.assertAuthEpoch(epoch);
+              const afterNoLines = this.getScreenLines();
+              if (
+                nextTmpbufSlot > 9 &&
+                (isAnyRecoveryPrompt(afterNoLines, this.screen.getPlainText()) ||
+                  isRestoreBackupHeader(afterNoLines))
+              ) {
+                abortRecovery(TMPBUF_FULL_MSG);
+              }
+              tmpbufStalls = 0;
+              continue;
+            }
+            if (isTmpbufSelectPrompt(rLines)) {
+              if (nextTmpbufSlot > 9) {
+                abortRecovery(TMPBUF_FULL_MSG);
+              }
+              const beforeRev = this.screenRevision;
+              this.sendRaw(`${nextTmpbufSlot}\r`);
+              const afterSlot = await this.waitForLines(
+                (l) =>
+                  this.screenRevision !== beforeRev &&
+                  (isTmpbufOverwritePrompt(l) ||
+                    (!isTmpbufSelectPrompt(l) && !isRestoreBackupHeader(l)) ||
+                    (!isTmpbufSelectPrompt(l) && isUnfinishedEditRecoveryPrompt(l.join('\n')))),
+                2_500,
+              ).catch(catchRecoveryTimeout);
+              this.assertAuthEpoch(epoch);
+              if (afterSlot === null && isTmpbufSelectPrompt(this.getScreenLines())) {
+                tmpbufStalls++;
+                nextTmpbufSlot++;
+                if (tmpbufStalls >= 3 || nextTmpbufSlot > 9) {
+                  abortRecovery(TMPBUF_SAVE_FAIL_MSG);
+                }
+              } else {
+                tmpbufStalls = 0;
+              }
+              continue;
+            }
+            if (isModernUnfinishedEditRecoveryPrompt(rLines)) {
+              if (nextTmpbufSlot > 9) {
+                abortRecovery(TMPBUF_FULL_MSG);
+              }
+              const beforeRev = this.screenRevision;
+              this.sendRaw('s\r');
+              const afterS = await this.waitForLines(
+                (l) =>
+                  this.screenRevision !== beforeRev &&
+                  (isTmpbufSelectPrompt(l) ||
+                    isTmpbufOverwritePrompt(l) ||
+                    (!isUnfinishedEditRecoveryPrompt(l.join('\n')) && !isRestoreBackupHeader(l))),
+                4_000,
+              ).catch(catchRecoveryTimeout);
+              this.assertAuthEpoch(epoch);
+              if (afterS === null && isModernUnfinishedEditRecoveryPrompt(this.getScreenLines())) {
+                abortRecovery(TMPBUF_SAVE_FAIL_MSG);
+              }
+              tmpbufStalls = 0;
+              continue;
+            }
+            if (isRestoreBackupHeader(rLines)) {
+              const beforeRev = this.screenRevision;
+              const afterHdr = await this.waitForLines(
+                (l) =>
+                  this.screenRevision !== beforeRev &&
+                  (!isRestoreBackupHeader(l) ||
+                    isTmpbufOverwritePrompt(l) ||
+                    isTmpbufSelectPrompt(l) ||
+                    isUnfinishedEditRecoveryPrompt(l.join('\n'))),
+                3_000,
+              ).catch(catchRecoveryTimeout);
+              this.assertAuthEpoch(epoch);
+              if (afterHdr === null && isRestoreBackupHeader(this.getScreenLines())) {
+                abortRecovery(TMPBUF_SAVE_FAIL_MSG);
+              }
+              continue;
+            }
+            exitedRecovery = true;
+            break;
+          }
+          if (!exitedRecovery) {
+            abortRecovery(TMPBUF_FULL_MSG);
+          }
+          continue;
+        }
+        if (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(text)) {
+          const beforeRev = this.screenRevision;
+          this.sendRaw('n\r');
+          sentSkipRecover = true;
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
+        }
+        if (isRestoreBackupHeader(curLines)) {
+          await this.delay(150);
+          continue;
+        }
 
         if (isPasswordLockedText(text)) {
           const lockedUser = loginUser || this.username;
@@ -3183,13 +3424,6 @@ export class PttBbsSession {
           await this.waitForScreenUpdate(text, 2_000, beforeRev);
           continue;
         }
-        if (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(text)) {
-          const beforeRev = this.screenRevision;
-          this.sendRaw(text.includes('寫入暫存檔') || text.includes('(S)') ? 's\r' : 'n\r');
-          sentSkipRecover = true;
-          await this.waitForScreenUpdate(text, 2_000, beforeRev);
-          continue;
-        }
         if (isNewFavPromptText(text)) {
           const beforeRev = this.screenRevision;
           this.sendRaw('n\r');
@@ -3219,7 +3453,12 @@ export class PttBbsSession {
       }
 
       const finalText = this.screen.getPlainText();
-      if (finalText.includes('【主功能表】') || finalText.includes('(F)avorite')) {
+      const finalLines = this.getScreenLines();
+      if (
+        !isRestoreBackupHeader(finalLines) &&
+        !isAnyRecoveryPrompt(finalLines, finalText) &&
+        (finalText.includes('【主功能表】') || finalText.includes('(F)avorite'))
+      ) {
         this.decoder.setEncoding('utf-8');
         this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
         return;
@@ -4523,7 +4762,23 @@ export class PttBbsSession {
         nextBoards.splice(clampedToBoardIndex, 0, movedBoard);
 
         if (this.isEpochActive(opEpoch)) {
-          this.syncTopLevelBoardsIntoCache(nextBoards);
+          if (
+            this.isSameUser(this.cachedFavoritesOwner, this.username) &&
+            this.cachedFavoriteTree !== null
+          ) {
+            const nextTree = moveTopLevelFavoriteTreeBoard(
+              this.cachedFavoriteTree,
+              boards,
+              nextBoards,
+              movedBoard,
+              destEntry.board!,
+            );
+            this.cachedFavoriteTree = nextTree;
+            this.cachedFavorites = flattenFavoriteBoards(nextTree);
+            this.cachedFavoritesOwner = this.username;
+          } else {
+            this.syncTopLevelBoardsIntoCache(nextBoards);
+          }
           this.setStatus('logged_in', `已調整最愛看板「${movedBoard}」順序`);
         }
         void trackBbsAction('favorites_sync', 'ok');
@@ -4738,9 +4993,12 @@ export class PttBbsSession {
       const infoLines = await this.waitForLines(
         (l) => this.screenRevision !== beforeQRev && parseArticleInfoFromScreen(l) !== null,
         Math.min(800, Math.max(150, remaining())),
-      ).catch(() => this.getScreenLines());
+      ).catch(() => null);
 
-      const parsed = parseArticleInfoFromScreen(infoLines);
+      const parsed =
+        infoLines !== null && this.screenRevision !== beforeQRev
+          ? parseArticleInfoFromScreen(infoLines)
+          : null;
       if (parsed) {
         const qSnap = this.screen.getPlainText();
         this.sendRaw(' ');
@@ -4751,7 +5009,7 @@ export class PttBbsSession {
       }
 
       // Dismiss any partial Q overlay before leaving board
-      if (!isBoardListScreen(this.getScreenLines())) {
+      if (this.screenRevision !== beforeQRev && !isBoardListScreen(this.getScreenLines())) {
         this.sendRaw(' ');
       }
       return {};
@@ -5081,28 +5339,46 @@ export class PttBbsSession {
           },
           Math.min(800, Math.max(120, remaining())),
         ).catch(() => this.getScreenLines());
+        const landedRow = listRegularBoardArticles(this.getScreenLines()).rows.find(
+          (r) => r.articleNum === liveRow.articleNum,
+        );
+        if (!landedRow?.isCursor) continue;
       }
 
       if (remaining() < 200) break;
       const beforeQRev = this.screenRevision;
       this.sendRaw('Q');
-      let qLines = await this.waitForLines(
+      let qLines: string[] | null = await this.waitForLines(
         (l) =>
           this.screenRevision !== beforeQRev &&
           (Boolean(parseArticleInfoFromScreen(l)) || isPostInfoOverlayScreen(l)),
         Math.min(1_000, Math.max(150, remaining())),
-      ).catch(() => this.getScreenLines());
-      let parsed = parseArticleInfoFromScreen(qLines);
-      if (!parsed && isPostInfoOverlayScreen(qLines) && remaining() > 150) {
+      ).catch(() => null);
+      let parsed =
+        qLines !== null && this.screenRevision !== beforeQRev
+          ? parseArticleInfoFromScreen(qLines)
+          : null;
+      if (
+        !parsed &&
+        qLines !== null &&
+        this.screenRevision !== beforeQRev &&
+        isPostInfoOverlayScreen(qLines) &&
+        remaining() > 150
+      ) {
         qLines = await this.waitForLines(
-          (l) => Boolean(parseArticleInfoFromScreen(l)),
+          (l) => this.screenRevision !== beforeQRev && Boolean(parseArticleInfoFromScreen(l)),
           Math.min(400, remaining()),
-        ).catch(() => this.getScreenLines());
-        parsed = parseArticleInfoFromScreen(qLines);
+        ).catch(() => null);
+        if (qLines !== null && this.screenRevision !== beforeQRev) {
+          parsed = parseArticleInfoFromScreen(qLines);
+        }
       }
 
       const nowLines = this.getScreenLines();
-      if (Boolean(parsed) || isPostInfoOverlayScreen(nowLines) || !isBoardListScreen(nowLines)) {
+      if (
+        this.screenRevision !== beforeQRev &&
+        (Boolean(parsed) || isPostInfoOverlayScreen(nowLines) || !isBoardListScreen(nowLines))
+      ) {
         const beforeDismissRev = this.screenRevision;
         this.sendRaw(' ');
         await this.waitForLines(
@@ -6028,6 +6304,21 @@ export class PttBbsSession {
       : 0;
     let totalDeleted = 0;
     let noResponseRounds = 0;
+    let steppedUpOntoPrevAtEof = false;
+
+    const didStepUpOntoPrevAtEof = (beforeRow: number, beforeIsLastLine: boolean): boolean => {
+      if (!beforeIsLastLine) return false;
+      const afterLines = this.getScreenLines();
+      if (!isEditorScreen(afterLines)) return false;
+      const afterRow = this.getEditorCursorRow(afterLines, beforeRow);
+      return (
+        (afterRow < beforeRow && isVeditEofTilde(afterLines, afterRow + 1)) ||
+        (beforeRow === 0 &&
+          afterRow === 0 &&
+          (afterLines[0] ?? '').trim() !== '' &&
+          isVeditEofTilde(afterLines, 1))
+      );
+    };
 
     while (totalDeleted < MAX_EDIT_DELETE_LINES) {
       const curLines = this.getScreenLines();
@@ -6047,16 +6338,17 @@ export class PttBbsSession {
           // Delete 1 known in-body quoted origin/push boundary line at a time
           const snapBeforeDel = this.screen.getPlainText();
           const revBeforeDel = this.screenRevision;
+          const deletedLineText = curLines[curRow] ?? '';
+          const deletingLastLineBeforeEof = curRow <= 21 && isVeditEofTilde(curLines, curRow + 1);
           const nextRowText = curRow + 1 <= 22 ? (curLines[curRow + 1] ?? '') : null;
           const expectedAnchor =
-            nextRowText !== null && nextRowText !== (curLines[curRow] ?? '')
-              ? nextRowText
-              : null;
+            nextRowText !== null && nextRowText !== deletedLineText ? nextRowText : null;
           this.sendRaw(KEY_CTRL_Y);
           const ack = await this.waitForVeditDeleteAck({
             revBefore: revBeforeDel,
             curRow,
             expectedAnchor,
+            deletedLineText,
             quietMs: 110,
             anchorSettleMs: 40,
             maxWaitMs: 2_000,
@@ -6071,6 +6363,10 @@ export class PttBbsSession {
             noResponseRounds = 0;
             remainingSkipBoundaries--;
             totalDeleted += 1;
+            if (didStepUpOntoPrevAtEof(curRow, deletingLastLineBeforeEof)) {
+              steppedUpOntoPrevAtEof = true;
+              break;
+            }
           }
           continue;
         }
@@ -6140,11 +6436,15 @@ export class PttBbsSession {
 
       const snapBeforeDel = this.screen.getPlainText();
       const revBeforeDel = this.screenRevision;
+      const deletedLineText = curLines[curRow] ?? '';
+      const deletingLastLineBeforeEof =
+        batch === 1 && curRow <= 21 && isVeditEofTilde(curLines, curRow + 1);
       this.sendRaw(KEY_CTRL_Y.repeat(batch));
       const ack = await this.waitForVeditDeleteAck({
         revBefore: revBeforeDel,
         curRow,
         expectedAnchor,
+        deletedLineText,
         quietMs: 110,
         anchorSettleMs: 40,
         maxWaitMs: 2_000,
@@ -6161,11 +6461,16 @@ export class PttBbsSession {
         }
         noResponseRounds = 0;
         totalDeleted += batch;
+        if (didStepUpOntoPrevAtEof(curRow, deletingLastLineBeforeEof)) {
+          steppedUpOntoPrevAtEof = true;
+          break;
+        }
       }
     }
 
     // Mandatory post-delete boundary check: NEVER insert unless cursor is verified at the real
-    // protected origin boundary, EOF tilde, or trailing empty line immediately above EOF tildes.
+    // protected origin boundary, EOF tilde, trailing empty line immediately above EOF tildes,
+    // or `prev` directly above EOF tildes after deleting the final non-empty line.
     const preInsertLines = this.getScreenLines();
     if (!isEditorScreen(preInsertLines)) {
       throw new Error('編輯文章時意外離開編輯器，已取消修改');
@@ -6174,7 +6479,10 @@ export class PttBbsSession {
     const reachedBoundary =
       (remainingSkipBoundaries === 0 && isVeditOriginBoundary(preInsertLines, preInsertRow)) ||
       isVeditEofTilde(preInsertLines, preInsertRow) ||
-      (remainingSkipBoundaries === 0 && isVeditEmptyEofLine(preInsertLines, preInsertRow));
+      (remainingSkipBoundaries === 0 && isVeditEmptyEofLine(preInsertLines, preInsertRow)) ||
+      (remainingSkipBoundaries === 0 &&
+        steppedUpOntoPrevAtEof &&
+        isVeditEofTilde(preInsertLines, preInsertRow + 1));
     if (!reachedBoundary) {
       throw new Error(
         totalDeleted >= MAX_EDIT_DELETE_LINES
@@ -6183,14 +6491,9 @@ export class PttBbsSession {
       );
     }
 
-    // Guarantee column 0, insert mode (插入), and auto-indent OFF (`i`, not `I`) before typing.
+    // Guarantee insert mode (插入) and auto-indent OFF (`i`, not `I`) before splitting/typing.
     // Per upstream pttbbs `mbbsd/edit.c` `edit_msg()`, row 23 renders `║插入│aipr║` where:
     //   pos 0: `A`/`a` = ansimode, pos 1: `I`/`i` = indent_mode (toggled via ESC + 'I').
-    if (this.screen.getCursor().col > 0) {
-      const snap = this.screen.getPlainText();
-      this.sendRaw(KEY_CTRL_A);
-      await this.waitForScreenUpdate(snap, 400);
-    }
     if ((this.getScreenLines()[23] ?? '').includes('取代')) {
       const snap = this.screen.getPlainText();
       this.sendRaw(KEY_INSERT);
@@ -6199,6 +6502,37 @@ export class PttBbsSession {
     if (/[║│]\s*(?:插入|取代)\s*[│|][Aa]I[Pp][Rr]?[║│]/.test(this.getScreenLines()[23] ?? '')) {
       const snap = this.screen.getPlainText();
       this.sendRaw(KEY_ESC_INDENT);
+      await this.waitForScreenUpdate(snap, 400);
+    }
+    if (steppedUpOntoPrevAtEof) {
+      // do_delete_current_line (mbbsd/edit.c:4442-4464) moved cursor up onto `prev` (with
+      // currpnt = 0). Jump to end of `prev` (Ctrl-E) and press Enter to open a clean blank
+      // line below without overwriting or splitting `prev`.
+      const prevRow = this.getEditorCursorRow(this.getScreenLines(), preInsertRow);
+      const prevLine = this.getScreenLines()[prevRow] ?? '';
+      if (prevLine.length > 0) {
+        this.sendRaw(KEY_CTRL_E);
+      }
+      const beforeSplitRev = this.screenRevision;
+      this.sendRaw('\r');
+      const afterSplit = await this.waitForLines(
+        (l) => {
+          if (!isEditorScreen(l)) return true;
+          if (this.screenRevision === beforeSplitRev) return false;
+          return this.getEditorCursorRow(l, prevRow) >= prevRow + 1;
+        },
+        1_500,
+      ).catch(() => this.getScreenLines());
+      if (
+        !isEditorScreen(afterSplit) ||
+        this.getEditorCursorRow(afterSplit, prevRow) < prevRow + 1
+      ) {
+        throw new Error('無法於內文起點建立新行，已取消編輯以保護標頭');
+      }
+    }
+    if (this.screen.getCursor().col > 0) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(KEY_CTRL_A);
       await this.waitForScreenUpdate(snap, 400);
     }
 
@@ -6414,6 +6748,20 @@ export class PttBbsSession {
             await this.enterBoard(cleanBoard);
             const reNormalizedAid = await this.jumpToAid(cleanBoard, normalizedAid);
             await this.verifyArticleAidViaQ(cleanBoard, reNormalizedAid);
+          } else {
+            try {
+              await this.verifyArticleAidViaQ(cleanBoard, normalizedAid);
+            } catch (verifyErr) {
+              const msg = verifyErr instanceof Error ? verifyErr.message : '';
+              if (!msg.includes('無法確認')) {
+                throw verifyErr;
+              }
+              if (!isBoardListScreen(this.getScreenLines())) {
+                await this.enterBoard(cleanBoard);
+              }
+              const reNormalizedAid = await this.jumpToAid(cleanBoard, normalizedAid);
+              await this.verifyArticleAidViaQ(cleanBoard, reNormalizedAid);
+            }
           }
           await this.performEditArticleTitleOnBoard(cleanTitle!);
           void trackBbsAction('edit_title', 'ok');
@@ -6971,64 +7319,108 @@ export class PttBbsSession {
           return result;
         }
 
-        if (
+        const fromCommentFallback =
           isNewCommentSingleLinePrompt(afterPercent) ||
-          isNewCommentMultilinePrompt(afterPercent)
-        ) {
-          // BRD_SCORE is OFF on this board: `%` fell back directly to comment() -> cancel immediately!
-          this.sendRaw(KEY_CTRL_C);
-          await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
-          throw new Error('本板未開放評分');
-        }
-
-        if (isLegacyCompatVotePrompt(afterPercent)) {
-          // User has UF_LEGACY_RECOMMEND enabled: cancel `3.只留言` and vote via Q -> V -> %!
+          isNewCommentMultilinePrompt(afterPercent);
+        if (fromCommentFallback || isLegacyCompatVotePrompt(afterPercent)) {
+          // `%` enters comment() both when BRD_SCORE is OFF and when a UF_LEGACY_RECOMMEND user
+          // already voted (mbbsd/bbs.c:2909-2916, 3423-3424). Cancel and probe Q -> V -> % so
+          // legacy already-voted users can still change/cancel their rating while BRD_SCORE OFF
+          // still throws 本板未開放評分 cleanly.
           this.sendRaw(KEY_CTRL_C);
           await this.waitForLines((l) => isBoardListScreen(l), 2_500).catch(() => {});
+          if (fromCommentFallback && !isBoardListScreen(this.getScreenLines())) {
+            throw new Error('本板未開放評分');
+          }
 
+          const beforeQRev = this.screenRevision;
           this.sendRaw('Q');
-          await this.waitForLines(
+          const qLines = await this.waitForLines(
             (l) =>
-              Boolean(parsePostInfoRating(l)) ||
-              Boolean(parseArticleInfoFromScreen(l)) ||
-              isPostInfoOverlayScreen(l) ||
-              Boolean(detectBbsRestriction(l)),
+              this.screenRevision !== beforeQRev &&
+              (Boolean(parsePostInfoRating(l)) ||
+                Boolean(parseArticleInfoFromScreen(l)) ||
+                isPostInfoOverlayScreen(l) ||
+                Boolean(detectBbsRestriction(l))),
             5_000,
             '開啟文章資訊',
           );
+          const qRestriction = detectBbsRestriction(qLines);
+          if (qRestriction) {
+            this.sendRaw(' ');
+            throw new Error(qRestriction);
+          }
+          const qRow23 = qLines[23] ?? '';
+          if (
+            fromCommentFallback &&
+            qRow23.includes('文章資訊') &&
+            !qRow23.includes('(V)') &&
+            !qRow23.includes('推噓明細')
+          ) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(snap, 1_200);
+            throw new Error('本板未開放評分');
+          }
 
+          const beforeVRev = this.screenRevision;
           this.sendRaw('V');
           const afterV = await this.waitForLines(
             (l) => {
+              if (this.screenRevision === beforeVRev) return false;
               const row23 = l[23] ?? '';
               return (
                 isVoteDetailsScreen(l) ||
                 row23.includes('此文章尚無評分紀錄') ||
+                row23.includes('無法取得評分資料') ||
                 Boolean(detectBbsRestriction(l)) ||
                 isBoardListScreen(l)
               );
             },
             4_500,
             '開啟評分明細',
-          );
+          ).catch((err) => {
+            if (fromCommentFallback && this.isTransportOpen()) {
+              return this.getScreenLines();
+            }
+            throw err;
+          });
 
           const vRestriction = detectBbsRestriction(afterV);
           if (vRestriction) {
             this.sendRaw(' ');
             throw new Error(vRestriction);
           }
-          if ((afterV[23] ?? '').includes('此文章尚無評分紀錄')) {
+          const afterVRow23 = afterV[23] ?? '';
+          if (afterVRow23.includes('此文章尚無評分紀錄')) {
             this.sendRaw(' ');
             await this.delay(100);
-            throw new Error('此文章尚無評分紀錄，無法於傳統模式明細頁評分');
+            throw new Error(
+              fromCommentFallback
+                ? '本板未開放評分'
+                : '此文章尚無評分紀錄，無法於傳統模式明細頁評分',
+            );
+          }
+          if (afterVRow23.includes('無法取得評分資料')) {
+            this.sendRaw(' ');
+            await this.delay(100);
+            throw new Error(fromCommentFallback ? '本板未開放評分' : '無法取得評分資料');
           }
           if (!isVoteDetailsScreen(afterV)) {
+            if (!isBoardListScreen(this.getScreenLines())) {
+              const snap = this.screen.getPlainText();
+              this.sendRaw(' ');
+              await this.waitForScreenUpdate(snap, 1_200);
+            }
             throw new Error('本板未開放評分');
           }
 
+          const beforeVotePromptRev = this.screenRevision;
           this.sendRaw('%');
           const votePromptLines = await this.waitForLines(
-            (l) => isIndependentRatingPrompt(l) || Boolean(detectBbsRestriction(l)),
+            (l) =>
+              this.screenRevision !== beforeVotePromptRev &&
+              (isIndependentRatingPrompt(l) || Boolean(detectBbsRestriction(l))),
             4_500,
             '開啟評分選項',
           );
@@ -7046,10 +7438,12 @@ export class PttBbsSession {
             this.sendRaw('q');
             await this.waitForScreenUpdate(snap, 1_500);
           }
+          const afterExitVLines = this.getScreenLines();
           if (
-            !isBoardListScreen(this.getScreenLines()) &&
-            (Boolean(parseArticleInfoFromScreen(this.getScreenLines())) ||
-              Boolean(parsePostInfoRating(this.getScreenLines())))
+            !isBoardListScreen(afterExitVLines) &&
+            (Boolean(parseArticleInfoFromScreen(afterExitVLines)) ||
+              Boolean(parsePostInfoRating(afterExitVLines)) ||
+              isPostInfoOverlayScreen(afterExitVLines))
           ) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
@@ -7097,13 +7491,15 @@ export class PttBbsSession {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
 
+        const beforeQRev = this.screenRevision;
         this.sendRaw('Q');
         const qLines = await this.waitForLines(
           (l) =>
-            Boolean(parsePostInfoRating(l)) ||
-            Boolean(parseArticleInfoFromScreen(l)) ||
-            isPostInfoOverlayScreen(l) ||
-            Boolean(detectBbsRestriction(l)),
+            this.screenRevision !== beforeQRev &&
+            (Boolean(parsePostInfoRating(l)) ||
+              Boolean(parseArticleInfoFromScreen(l)) ||
+              isPostInfoOverlayScreen(l) ||
+              Boolean(detectBbsRestriction(l))),
           5_000,
           '讀取文章資訊',
         );
@@ -7680,16 +8076,33 @@ export class PttBbsSession {
       6_000,
       '進入電子郵件',
     );
+    const isEmptyInboxBanner = (lines: string[]): boolean => {
+      const bottom = getBottomPromptText(lines);
+      return bottom.includes('您沒有來信') || bottom.includes('沒有任何信件');
+    };
+    const beforeInboxRev = this.screenRevision;
     this.sendRaw('r\r');
-    const inboxScreen = await this.waitForCondition(
-      (t) =>
-        t.includes('【私人信件區】') ||
-        t.includes('信 件 標 題') ||
-        t.includes('沒有任何信件'),
+    await this.waitForCondition(
+      (t) => {
+        if (this.screenRevision === beforeInboxRev) return false;
+        const lines = this.getScreenLines();
+        if (isEmptyInboxBanner(lines)) return true;
+        // Real pttbbs Mail submenu draws `【私人信件區】` with `(R)ead` (mbbsd/menu.c:993,1312);
+        // never accept the submenu itself as the `m_read()` inbox (mbbsd/mail.c:2160,2169,2812).
+        const isMailSubmenu =
+          t.includes('(R)ead') && (t.includes('【私人信件區】') || t.includes('【電子郵件】'));
+        if (isMailSubmenu) return false;
+        return (
+          t.includes('【郵件選單】') ||
+          t.includes('信  件  標  題') ||
+          t.includes('信件列表') ||
+          t.includes('信 件 標 題')
+        );
+      },
       6_000,
       '讀取信件列表',
     );
-    if (inboxScreen.includes('沒有任何信件')) {
+    if (isEmptyInboxBanner(this.getScreenLines())) {
       this.sendRaw(' ');
       await this.delay(120);
       await this.ensureMainMenu().catch(() => {});

@@ -40,6 +40,7 @@ import {
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
+  isModernUnfinishedEditRecoveryPrompt,
   isPostInfoOverlayScreen,
   isPostTitlePrompt,
   isPushConfirmPrompt,
@@ -47,6 +48,8 @@ import {
   isReplyAdoptTitlePrompt,
   isReplyDestPrompt,
   isReplyQuotePrompt,
+  isTmpbufOverwritePrompt,
+  isTmpbufSelectPrompt,
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
@@ -1529,7 +1532,9 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
   it('parses #AID ending in "-" and ptt2.cc URLs, returns null for missing preferredAuthor, and counts quoted boundaries', () => {
     // `#1Kd-77x-` ends with `-` (non-word char where \b would fail before space / │ / EOL)
     const trailingDashQ = makeScreen({
+      13: '┌─────────────────────────────────────┐',
       14: '│ 文章代碼(AID): #1Kd-77x- (Test) [ptt2.cc] [測試] Dash AID │',
+      15: '└─────────────────────────────────────┘',
     });
     const parsedDash = parseArticleInfoFromScreen(trailingDashQ);
     expect(parsedDash?.aid).toBe('#1Kd-77x-');
@@ -1537,7 +1542,9 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
 
     // ptt2.cc URL fallback when AID header is absent
     const ptt2UrlOnly = makeScreen({
+      14: '┌─────────────────────────────────────┐',
       15: '│ 文章網址: https://www.ptt2.cc/bbs/Test/M.1419434423.A.DF0.html │',
+      16: '└─────────────────────────────────────┘',
     });
     expect(parseArticleInfoFromScreen(ptt2UrlOnly)).toEqual({
       aid: '#1Kcjcttm',
@@ -1679,5 +1686,180 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       { kind: 'folder', folderTitle: '未編號目錄', isCursor: false, isTagged: true },
       { kind: 'folder', folderTitle: '未讀非游標', isCursor: false, isTagged: undefined },
     ]);
+  });
+
+  it('locks Wave 3 regressions: anchored Q box (BBS-4), non-draft recovery prompts (BBS-5), edit rejections (BBS-7), hidden unread favs (BBS-11), and row-23 無法發文 (BBS-15)', () => {
+    // BBS-4: Board titles (col 28+) cannot spoof Q parsers, nor can split ┌/│ across board rows or non-contiguous boxes
+    const spoofedBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      3: '   701    12/27 troll        □ ┌─────────────────────────────────────┐',
+      4: '   702    12/27 troll        □ │ 文章代碼(AID): #1AAAAAAA (Test) [ptt.cc]',
+      5: '   703    12/27 troll        □ └─────────────────────────────────────┘',
+      6: '   704    12/27 troll        □ [閒聊] 文章代碼(AID): #1AAAAAAA',
+      7: '   705    12/27 troll        □ │ 價值:0 Ptt幣  留言:9  推:99  噓:1',
+      8: '   706    12/27 troll        □ https://www.ptt.cc/bbs/Test/M.1419764167.A.ECF.html',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(isPostInfoOverlayScreen(spoofedBoard)).toBe(false);
+    expect(parseArticleInfoFromScreen(spoofedBoard)).toBeNull();
+    expect(parsePostInfoRating(spoofedBoard)).toBeNull();
+
+    // Even when row 23 flips to 文章資訊 during a partial Q draw, indented titles still do not parse
+    const partialSpoof = [...spoofedBoard];
+    partialSpoof[23] = ' 文章資訊  (Q)價格列表 (V)推噓明細';
+    expect(isPostInfoOverlayScreen(partialSpoof)).toBe(true);
+    expect(parseArticleInfoFromScreen(partialSpoof)).toBeNull();
+    expect(parsePostInfoRating(partialSpoof)).toBeNull();
+
+    // Non-contiguous col-0 box (blank row between │ and └) without 文章資訊 footer is rejected
+    const gappedBox = makeScreen({
+      13: '┌─────────────────────────────────────┐',
+      14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+      16: '└─────────────────────────────────────┘',
+    });
+    expect(parseArticleInfoFromScreen(gappedBox)).toBeNull();
+    expect(isPostInfoOverlayScreen(gappedBox)).toBe(false);
+
+    // A title containing 推:99 噓:1 on the │ 文章代碼(AID): line must not spoof parsePostInfoRating
+    const titleRatingSpoof = makeScreen({
+      13: '┌─────────────────────────────────────┐',
+      14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [閒聊] 推:99 噓:1           │',
+      15: '│ 價值:0 Ptt幣  留言:2  推:1  噓:0  轉錄:0                             │',
+      16: '└─────────────────────────────────────┘',
+    });
+    expect(parsePostInfoRating(titleRatingSpoof)).toEqual({
+      upvotes: 1,
+      downvotes: 0,
+      score: 1,
+      commentCount: 2,
+    });
+
+    // Legacy !CONFIG_RATING bottom border variant still parses
+    const legacyQBox = makeScreen({
+      13: '┌─────────────────────────────────────┐',
+      14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+      15: '└──────────────────────── [再按 Q 切換價格列表]  ─┘',
+    });
+    expect(isPostInfoOverlayScreen(legacyQBox)).toBe(true);
+    expect(parseArticleInfoFromScreen(legacyQBox)?.aid).toBe('#1Kd-77xF');
+
+    // BBS-5: Draft rows 3..20 cannot spoof recovery, ask_tmpbuf, or overwrite prompts
+    const draftSpoof = makeScreen({
+      0: '【系統公告】',
+      6: '您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S]',
+      7: '請選擇暫存檔 (0-9)[0]: ',
+      8: '選定暫存檔已有下列內容，確定要覆蓋掉它？ [y/N]',
+      23: '請按任意鍵繼續',
+    });
+    expect(isUnfinishedEditRecoveryPrompt(draftSpoof.join('\n'))).toBe(false);
+    expect(isModernUnfinishedEditRecoveryPrompt(draftSpoof)).toBe(false);
+    expect(isTmpbufSelectPrompt(draftSpoof)).toBe(false);
+    expect(isTmpbufOverwritePrompt(draftSpoof)).toBe(false);
+
+    // Real mbbsd/edit.c:1681 row 1, ask_tmpbuf(2) row 2, overwrite row 1, and legacy row 22 match
+    const realRestore = makeScreen({
+      0: '【編輯器自動復原】                                   批踢踢實業坊',
+      1: '您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S] ',
+      3: '== 以下為未完成的文章部份內容 ==',
+    });
+    expect(isUnfinishedEditRecoveryPrompt(realRestore.join('\n'))).toBe(true);
+    expect(isModernUnfinishedEditRecoveryPrompt(realRestore)).toBe(true);
+
+    const realAskTmpbuf = [...realRestore];
+    realAskTmpbuf[2] = '請選擇暫存檔 (0-9)[0]: ';
+    expect(isTmpbufSelectPrompt(realAskTmpbuf)).toBe(true);
+
+    const realOverwrite = makeScreen({
+      0: '【暫存檔已有內容】                                   批踢踢實業坊',
+      1: '選定暫存檔已有下列內容，確定要覆蓋掉它？ [y/N] ',
+      2: '== 以下為暫存檔部份內容 ==',
+    });
+    expect(isTmpbufOverwritePrompt(realOverwrite)).toBe(true);
+
+    const legacyRestore = makeScreen({ 22: '您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]' });
+    expect(isUnfinishedEditRecoveryPrompt(legacyRestore.join('\n'))).toBe(true);
+    expect(isModernUnfinishedEditRecoveryPrompt(legacyRestore)).toBe(false);
+
+    // BBS-7: edit_post prepare & concurrent-edit rejections on full screen or pressanykey()
+    const raceAfterSave = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      6: '檔案全被其他人修改過，無法寫入。',
+      7: '新內容已存入您的暫存檔[0]。 請重新編輯。',
+      23: '                                                    請按任意鍵繼續',
+    });
+    expect(detectEditRejection(raceAfterSave)).toContain('暫存檔');
+    expect(
+      detectEditRejection(
+        makeScreen({ 4: '新內容已存入您的暫存檔[0]。 請重新編輯。', 23: '請按任意鍵繼續' }),
+      ),
+    ).toContain('暫存檔');
+    expect(
+      detectEditRejection(
+        makeScreen({
+          0: '【板主:SYSOP】 測試板                                     看板《Test》',
+          23: '系統錯誤，無法準備編輯檔案。請至SYSOP報告   [按任意鍵繼續]',
+        }),
+      ),
+    ).toContain('無法準備編輯檔案');
+    // Normal board footer & active vedit quoting the same words must NOT trigger
+    const boardQuotingRace = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      10: '   701    12/27 alice        □ [問題] 檔案全被其他人修改過 無法寫入',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(detectEditRejection(boardQuotingRace)).toBeNull();
+    const veditQuotingRace = makeScreen({
+      4: '檔案全被其他人修改過，無法寫入。',
+      23: ' 編輯文章  (^X)存檔  ║插入│aipr║  5:  1',
+    });
+    expect(detectEditRejection(veditQuotingRace)).toBeNull();
+
+    // BBS-11: Unread hidden boards `3)ˇ` and `3-ˇ` in both numbered and article-count modes
+    const hiddenNumbered = makeScreen({
+      2: '   編號   看  板       類別   中   文   敘   述',
+      3: '     3)ˇ SecretRead   隱藏 ◎可讀隱藏板',
+      4: '     4-ˇ SecretFull   隱藏 ◎全隱藏板',
+      5: '●    5)ˇ CursorHidden 隱藏 ◎游標隱藏板',
+      6: '     6)D TaggedHidden 隱藏 ◎標記隱藏板',
+    });
+    const parsedHiddenNum = parseFavoritesScreen(hiddenNumbered);
+    expect(parsedHiddenNum.boards).toEqual([
+      'SecretRead',
+      'SecretFull',
+      'CursorHidden',
+      'TaggedHidden',
+    ]);
+    expect(parsedHiddenNum.cursorEntry).toMatchObject({ index: 5, board: 'CursorHidden', isCursor: true });
+    expect(parsedHiddenNum.entries[3]?.isTagged).toBe(true);
+    expect(parsedHiddenNum.entries[0]?.isTagged).toBeUndefined();
+
+    const hiddenCount = makeScreen({
+      2: '   總數   看  板       類別   中   文   敘   述',
+      3: '   123)ˇ SecretRead   隱藏 ◎可讀隱藏板',
+      4: '   456-ˇ SecretFull   隱藏 ◎全隱藏板',
+    });
+    expect(parseFavoritesScreen(hiddenCount).boards).toEqual(['SecretRead', 'SecretFull']);
+
+    // BBS-15: Row-23 `無法發文:` detected even while board chrome remains on rows 0..2
+    const postDeniedBoard = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      10: '●  707    12/27 demo         □ [測試] Hello',
+      23: ' 無法發文: 尚未通過身分認證                           [按任意鍵繼續]',
+    });
+    expect(detectBbsRestriction(postDeniedBoard)).toBe('無法發文：尚未通過身分認證');
+    const postDeniedPerm = [...postDeniedBoard];
+    postDeniedPerm[23] = ' 無法發文: 未達看板要求權限                           [按任意鍵繼續]';
+    expect(detectBbsRestriction(postDeniedPerm)).toContain('權限不足');
+    // Board title on rows 3..22 containing `無法發文:` must NOT trigger when board footer is active
+    const titlePostDenied = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      10: '   701    12/27 alice        □ [問題] 無法發文: 為什麼',
+      22: '    ★  !   1/19 mod          □ [公告] 無法發文: 請看置底',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(detectBbsRestriction(titlePostDenied)).toBeNull();
   });
 });
