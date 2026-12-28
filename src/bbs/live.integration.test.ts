@@ -571,6 +571,122 @@ describe.skipIf(!RUN_LIVE || !creds)(
     );
 
     it(
+      'adds and removes native favorite separators (mid-list L and bottom L+M) and restores exact favoriteTree',
+      async () =>
+        runGuarded('favorites-separator', async () => {
+          const initial = await session!.fetchFavoriteTree({ force: true });
+          const countKind = (
+            nodes: typeof initial.tree,
+            kind: 'folder' | 'separator',
+          ): number => nodes.filter((n) => n.kind === kind).length;
+          const initFolders = countKind(initial.tree, 'folder');
+          const initSeps = countKind(initial.tree, 'separator');
+          console.log(
+            `[live-e2e] Initial favoriteTree: boards=${initial.boards.length}, topNodes=${initial.tree.length}, folders=${initFolders}, separators=${initSeps}`,
+          );
+
+          const isConnected = () =>
+            !pttBlockedError &&
+            !circuitBreaker.isBlocked &&
+            session!.getSnapshot().isAuthenticated;
+
+          const firstBoardIdx = initial.tree.findIndex((n) => n.kind === 'board');
+          const firstBoard =
+            firstBoardIdx >= 0 && initial.tree[firstBoardIdx].kind === 'board'
+              ? initial.tree[firstBoardIdx].board
+              : null;
+
+          // 1. Mid-list insert right after the first top-level board (single 'L' keystroke when not last)
+          if (firstBoard) {
+            let pendingMidOrdinal: number | null = null;
+            let pendingMidExpected: { prevBoard: string | null; nextBoard: string | null } | undefined;
+            try {
+              const afterMid = await session!.addFavoriteSeparator(firstBoard, 'after');
+              pendingMidOrdinal = initial.tree
+                .slice(0, firstBoardIdx + 1)
+                .filter((n) => n.kind === 'separator').length;
+              let nextBoardAfter: string | null = null;
+              for (let i = firstBoardIdx + 1; i < initial.tree.length; i++) {
+                const n = initial.tree[i];
+                if (n.kind === 'board') {
+                  nextBoardAfter = n.board;
+                  break;
+                }
+              }
+              pendingMidExpected = { prevBoard: firstBoard, nextBoard: nextBoardAfter };
+              expect(countKind(afterMid.tree, 'separator')).toBe(initSeps + 1);
+              expect(afterMid.tree[firstBoardIdx + 1]?.kind).toBe('separator');
+
+              const verifiedMid = await session!.fetchFavoriteTree({ force: true });
+              expect(countKind(verifiedMid.tree, 'separator')).toBe(initSeps + 1);
+              expect(verifiedMid.tree[firstBoardIdx + 1]?.kind).toBe('separator');
+
+              await session!.removeFavoriteSeparator(pendingMidOrdinal, pendingMidExpected);
+              pendingMidOrdinal = null;
+              console.log('[live-e2e] Mid-list separator add -> persist verify -> remove PASSED');
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (msg.includes('已達上限')) {
+                console.log('[live-e2e] Skipped separator round-trip: PTT separator quota full');
+                return;
+              }
+              throw err;
+            } finally {
+              if (pendingMidOrdinal !== null && isConnected()) {
+                await session!
+                  .removeFavoriteSeparator(pendingMidOrdinal, pendingMidExpected)
+                  .catch(() => {});
+              }
+            }
+          }
+
+          // 2. Append at very bottom (tests 'L' + 'M' when last entry is not a separator)
+          let pendingEndOrdinal: number | null = null;
+          let pendingEndPrevBoard: string | null = null;
+          for (let i = initial.tree.length - 1; i >= 0; i--) {
+            const n = initial.tree[i];
+            if (n.kind === 'board') {
+              pendingEndPrevBoard = n.board;
+              break;
+            }
+          }
+          try {
+            const afterEnd = await session!.addFavoriteSeparator(null, 'after');
+            pendingEndOrdinal = initSeps;
+            expect(countKind(afterEnd.tree, 'separator')).toBe(initSeps + 1);
+            expect(afterEnd.tree[afterEnd.tree.length - 1]?.kind).toBe('separator');
+
+            const verifiedEnd = await session!.fetchFavoriteTree({ force: true });
+            expect(countKind(verifiedEnd.tree, 'separator')).toBe(initSeps + 1);
+            expect(verifiedEnd.tree[verifiedEnd.tree.length - 1]?.kind).toBe('separator');
+
+            await session!.removeFavoriteSeparator(pendingEndOrdinal, {
+              prevBoard: pendingEndPrevBoard,
+              nextBoard: null,
+            });
+            pendingEndOrdinal = null;
+            console.log('[live-e2e] Bottom separator append -> persist verify -> remove PASSED');
+          } finally {
+            if (pendingEndOrdinal !== null && isConnected()) {
+              await session!
+                .removeFavoriteSeparator(pendingEndOrdinal, {
+                  prevBoard: pendingEndPrevBoard,
+                  nextBoard: null,
+                })
+                .catch(() => {});
+            }
+          }
+
+          // 3. Confirm exact restoration of user's real favoriteTree
+          const restored = await session!.fetchFavoriteTree({ force: true });
+          expect(restored.boards).toEqual(initial.boards);
+          expect(restored.tree).toEqual(initial.tree);
+          console.log('[live-e2e] Exact favoriteTree restoration verified');
+        }),
+      120_000,
+    );
+
+    it(
       'generates a rich live unified Hot Feed across multiple active favorite boards from real synced PTT favorites',
       async () =>
         runGuarded('hot-feed', async () => {

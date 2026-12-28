@@ -3474,6 +3474,12 @@ function MinPttAppShell() {
       },
       moveBoard: (board: string, toIndex: number) =>
         pttBbsSession.moveFavoriteBoard(board, toIndex),
+      addFavoriteSeparator: (anchorBoard: string | null, position: 'before' | 'after') =>
+        pttBbsSession.addFavoriteSeparator(anchorBoard, position),
+      removeFavoriteSeparator: (
+        separatorOrdinal: number,
+        expected?: { prevBoard?: string | null; nextBoard?: string | null },
+      ) => pttBbsSession.removeFavoriteSeparator(separatorOrdinal, expected),
       getCachedFavoriteTree: () => pttBbsSession.getCachedFavoriteTree(),
       onError: (message: string) => {
         showGlobalToast(message, 'err');

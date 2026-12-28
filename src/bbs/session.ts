@@ -393,20 +393,26 @@ const MAX_FAV_FOLDER_DEPTH = 3;
 const MAX_FAV_FOLDERS_SCAN = 16;
 
 function cloneFavoriteTree(nodes: readonly FavoriteTreeNode[]): FavoriteTreeNode[] {
-  return nodes.map((node) =>
-    node.kind === 'folder'
-      ? {
-          kind: 'folder',
-          title: node.title,
-          ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
-          items: cloneFavoriteTree(node.items),
-        }
-      : {
-          kind: 'board',
-          board: node.board,
-          ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
-        },
-  );
+  return nodes.map((node) => {
+    if (node.kind === 'folder') {
+      return {
+        kind: 'folder',
+        title: node.title,
+        ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
+        items: cloneFavoriteTree(node.items),
+      };
+    }
+    if (node.kind === 'separator') {
+      return node.pttIndex !== undefined
+        ? { kind: 'separator', pttIndex: node.pttIndex }
+        : { kind: 'separator' };
+    }
+    return {
+      kind: 'board',
+      board: node.board,
+      ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
+    };
+  });
 }
 
 function favoriteTreeContainsBoard(
@@ -443,7 +449,7 @@ function reconcileTopLevelFavoriteTreeBoards(
   let boardCursor = 0;
 
   for (const node of tree) {
-    if (node.kind === 'folder') {
+    if (node.kind === 'folder' || node.kind === 'separator') {
       nextTree.push(cloneFavoriteTree([node])[0]);
     } else if (boardCursor < canonicalTopBoards.length) {
       nextTree.push({
@@ -490,6 +496,66 @@ function moveTopLevelFavoriteTreeBoard(
     return nextTree;
   }
   return reconcileTopLevelFavoriteTreeBoards(tree, nextTopBoards);
+}
+
+/**
+ * Converts flat top-level PTT `orderedEntries` (boards, folders, separators) into a
+ * `FavoriteTreeNode[]` while preserving previously fetched subfolder `items` matched by
+ * folder title + ordinal so separator mutations never trigger redundant subfolder scans.
+ */
+function buildTopLevelFavoriteTreeFromEntries(
+  orderedEntries: readonly FavoriteScreenEntry[],
+  prevTree: readonly FavoriteTreeNode[] | null,
+): FavoriteTreeNode[] {
+  const prevFoldersByTitle = new Map<string, FavoriteTreeNode[][]>();
+  if (prevTree) {
+    for (const node of prevTree) {
+      if (node.kind !== 'folder') continue;
+      const list = prevFoldersByTitle.get(node.title) ?? [];
+      list.push(cloneFavoriteTree(node.items));
+      prevFoldersByTitle.set(node.title, list);
+    }
+  }
+  const nodes: FavoriteTreeNode[] = [];
+  for (const entry of orderedEntries) {
+    const pttIndex = nodes.length + 1;
+    if (entry.kind === 'board' && entry.board) {
+      nodes.push({ kind: 'board', board: entry.board, pttIndex });
+    } else if (entry.kind === 'folder') {
+      const title = entry.folderTitle || '我的最愛目錄';
+      const queued = prevFoldersByTitle.get(title);
+      const items = queued && queued.length > 0 ? queued.shift()! : [];
+      nodes.push({ kind: 'folder', title, pttIndex, items });
+    } else if (entry.kind === 'separator') {
+      nodes.push({ kind: 'separator', pttIndex });
+    }
+  }
+  return nodes;
+}
+
+function reindexTopLevelFavoriteTree(nodes: readonly FavoriteTreeNode[]): FavoriteTreeNode[] {
+  return nodes.map((node, idx) => ({ ...cloneFavoriteTree([node])[0], pttIndex: idx + 1 }));
+}
+
+function findNeighborFavoriteBoards(
+  entries: readonly FavoriteScreenEntry[],
+  index: number,
+): { prevBoard: string | null; nextBoard: string | null } {
+  let prevBoard: string | null = null;
+  for (let i = index - 1; i >= 0; i--) {
+    if (entries[i].kind === 'board' && entries[i].board) {
+      prevBoard = entries[i].board;
+      break;
+    }
+  }
+  let nextBoard: string | null = null;
+  for (let i = index + 1; i < entries.length; i++) {
+    if (entries[i].kind === 'board' && entries[i].board) {
+      nextBoard = entries[i].board;
+      break;
+    }
+  }
+  return { prevBoard, nextBoard };
 }
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
@@ -3980,7 +4046,7 @@ export class PttBbsSession {
           } else if (isNewBoard) {
             orderedEntries.push(entry);
           }
-        } else if (entry.kind === 'folder') {
+        } else if (entry.kind === 'folder' || entry.kind === 'separator') {
           if (entry.index !== null) {
             if (!seenOrderedIndices.has(entry.index)) {
               seenOrderedIndices.add(entry.index);
@@ -4259,6 +4325,12 @@ export class PttBbsSession {
         };
         nodes.push(folderNode);
         folderTargets.push({ entry, node: folderNode });
+      } else if (entry.kind === 'separator') {
+        nodes.push(
+          entry.index !== null
+            ? { kind: 'separator', pttIndex: entry.index }
+            : { kind: 'separator' },
+        );
       }
     }
 
@@ -5013,6 +5085,372 @@ export class PttBbsSession {
               this.sendRaw(' ', opEpoch);
               await this.delay(150).catch(() => {});
             }
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+        }
+        void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Insert a native PTT separator (`FAVT_LINE`, key `'L'` in `mbbsd/board.c` `fav_cmd_add_line_or_link`)
+   * into the user's top-level `【我的最愛】` right before or after `anchorBoard` (or at the start/end
+   * when `anchorBoard` is `null`).
+   * - `pttbbs` inserts `'L'` at the highlighted cursor row (pushing it down by 1). Appending after the
+   *   very last non-separator row inserts at `N` and moves the new separator to `N + 1` via `'M'`.
+   * - Exits via `←` (`ensureMainMenu`) so `pttbbs` flushes `.fav` to disk and returns the updated tree.
+   */
+  async addFavoriteSeparator(
+    anchorBoard: string | null = null,
+    position: 'before' | 'after' = 'after',
+  ): Promise<{ boards: string[]; tree: FavoriteTreeNode[] }> {
+    const cleanAnchor = anchorBoard?.trim() || null;
+    const anchorLower = cleanAnchor ? cleanAnchor.toLowerCase() : null;
+
+    return this.runQueuedOp('正在我的最愛新增分隔線...', async (opEpoch) => {
+      try {
+        const initial = await this.enterFavorites();
+        const { orderedEntries } = await this.scanAllFavorites(initial);
+        const total = orderedEntries.length;
+
+        let targetInsertIndex: number;
+        if (anchorLower === null) {
+          targetInsertIndex = position === 'before' ? 0 : total;
+        } else {
+          const anchorIdx = orderedEntries.findIndex(
+            (e) => e.kind === 'board' && e.board?.toLowerCase() === anchorLower,
+          );
+          if (anchorIdx < 0) {
+            throw new Error(`在 PTT 我的最愛中找不到看板「${cleanAnchor}」`);
+          }
+          targetInsertIndex = position === 'before' ? anchorIdx : anchorIdx + 1;
+        }
+
+        const triggerInsertSeparator = async (
+          expectedPttIndex: number,
+          wasAlreadySeparator: boolean,
+        ): Promise<void> => {
+          const beforeInsert = this.screen.getPlainText();
+          this.sendRaw('L');
+          const afterLines = await this.waitForLines(
+            (l) => {
+              const nowText = this.screen.getPlainText();
+              if (nowText === beforeInsert) {
+                return false;
+              }
+              const row23 = l[23] ?? '';
+              if (
+                row23.includes('新增失敗') ||
+                row23.includes('達最大值') ||
+                row23.includes('已滿') ||
+                row23.includes('任意鍵')
+              ) {
+                return true;
+              }
+              if (!isFavoritesScreen(l)) return false;
+              const parsed = parseFavoritesScreen(l);
+              const atSlot = parsed.entries.find((e) => e.index === expectedPttIndex);
+              if (wasAlreadySeparator) {
+                const atNext = parsed.entries.find((e) => e.index === expectedPttIndex + 1);
+                if (atNext) return atSlot?.kind === 'separator' && atNext.kind === 'separator';
+                return atSlot?.kind === 'separator';
+              }
+              if (atSlot) return atSlot.kind === 'separator';
+              return parsed.entries.length > 0;
+            },
+            4_000,
+          ).catch(() => this.getScreenLines());
+
+          const row23 = afterLines[23] ?? '';
+          const isLimitOrVmsg =
+            !isFavoritesScreen(afterLines) &&
+            (row23.includes('新增失敗') ||
+              row23.includes('達最大值') ||
+              row23.includes('已滿') ||
+              row23.includes('任意鍵'));
+          if (isLimitOrVmsg) {
+            if (row23.includes('任意鍵')) {
+              const snap = this.screen.getPlainText();
+              this.sendRaw(' ');
+              await this.waitForLines((l) => isFavoritesScreen(l), 1_500).catch(() =>
+                this.waitForScreenUpdate(snap, 500),
+              );
+            }
+            throw new Error('無法新增分隔線：PTT 分隔線或我的最愛數量已達上限');
+          }
+          if (!isFavoritesScreen(afterLines)) {
+            throw new Error(
+              `新增分隔線後未返回看板列表（${formatScreenDebugSnippet(afterLines)}）`,
+            );
+          }
+          const atSlot = parseFavoritesScreen(afterLines).entries.find(
+            (e) => e.index === expectedPttIndex,
+          );
+          if (!atSlot || atSlot.kind !== 'separator') {
+            throw new Error('PTT 未套用分隔線新增，請重新整理後再試');
+          }
+          await this.delay(60);
+        };
+
+        if (total === 0) {
+          await triggerInsertSeparator(1, false);
+        } else if (targetInsertIndex < total) {
+          const targetRow = orderedEntries[targetInsertIndex];
+          if (targetRow.index === null) {
+            throw new Error('PTT 我的最愛目前處於文章數模式，請先切回編號模式再新增分隔線');
+          }
+          const targetPttIndex = targetRow.index;
+          const targetKind = targetRow.kind;
+          const focused = await this.focusFavoriteRow(
+            targetPttIndex,
+            (e) => e.index === targetPttIndex && e.kind === targetKind,
+          );
+          if (!focused) {
+            throw new Error('無法安全定位目標位置，已取消新增分隔線');
+          }
+          await triggerInsertSeparator(targetPttIndex, targetKind === 'separator');
+        } else {
+          // Append after the last entry (`N`): insert at `N`, then move the new separator to `N + 1`
+          // when the previous last entry is not itself a separator.
+          const lastRow = orderedEntries[total - 1];
+          if (lastRow.index === null) {
+            throw new Error('PTT 我的最愛目前處於文章數模式，請先切回編號模式再新增分隔線');
+          }
+          const lastPttIndex = lastRow.index;
+          const lastKind = lastRow.kind;
+          const focused = await this.focusFavoriteRow(
+            lastPttIndex,
+            (e) => e.index === lastPttIndex && e.kind === lastKind,
+          );
+          if (!focused) {
+            throw new Error('無法安全定位最後一列，已取消新增分隔線');
+          }
+          await triggerInsertSeparator(lastPttIndex, lastKind === 'separator');
+
+          if (lastKind !== 'separator') {
+            const destPttIndex = lastPttIndex + 1;
+            const sepFocused = await this.focusFavoriteRow(
+              lastPttIndex,
+              (e) => e.index === lastPttIndex && e.kind === 'separator',
+            );
+            if (!sepFocused) {
+              throw new Error('已新增分隔線，但無法移至最底端，請重新整理後確認');
+            }
+            const verifiedCursor = parseFavoritesScreen(this.getScreenLines()).cursorEntry;
+            if (
+              !verifiedCursor ||
+              verifiedCursor.kind !== 'separator' ||
+              verifiedCursor.index !== lastPttIndex
+            ) {
+              throw new Error('已新增分隔線，但游標驗證失敗，未移動位置');
+            }
+            this.sendRaw('M');
+            const promptLines = await this.waitForLines(
+              (l) => isMoveFavoritePrompt(l) || (l[23] ?? '').includes('任意鍵'),
+              4_000,
+            ).catch(() => this.getScreenLines());
+            if (!isMoveFavoritePrompt(promptLines)) {
+              if ((promptLines[23] ?? '').includes('任意鍵')) {
+                this.sendRaw(' ');
+                await this.delay(150);
+              }
+              throw new Error('已新增分隔線，但無法移至最底端');
+            }
+            const beforeMove = this.screen.getPlainText();
+            const isMoved = (lines: string[]): boolean => {
+              if (!isFavoritesScreen(lines)) return false;
+              const parsed = parseFavoritesScreen(lines);
+              const atDest = parsed.entries.find((e) => e.index === destPttIndex);
+              if (atDest) return atDest.kind === 'separator';
+              const atSrc = parsed.entries.find((e) => e.index === lastPttIndex);
+              if (atSrc) return atSrc.kind !== 'separator';
+              return this.screen.getPlainText() !== beforeMove;
+            };
+            this.sendRaw(`${destPttIndex}\r`);
+            const afterMoveLines = await this.waitForLines(
+              (l) =>
+                (l[23] ?? '').includes('輸入範圍有誤') ||
+                (l[23] ?? '').includes('任意鍵') ||
+                isMoved(l),
+              5_000,
+            ).catch(() => this.getScreenLines());
+            if (
+              (afterMoveLines[23] ?? '').includes('輸入範圍有誤') ||
+              (afterMoveLines[23] ?? '').includes('任意鍵')
+            ) {
+              this.sendRaw(' ');
+              await this.delay(150);
+              throw new Error('已新增分隔線，但 PTT 拒絕移至最底端');
+            }
+            if (isMoveFavoritePrompt(afterMoveLines)) {
+              await this.cancelMoveFavoritePrompt();
+              throw new Error('已新增分隔線，但移動至最底端逾時');
+            }
+            if (!isMoved(afterMoveLines)) {
+              throw new Error('已新增分隔線，但未能確認移至最底端');
+            }
+            await this.delay(60);
+          }
+        }
+
+        const prevTree = this.isSameUser(this.cachedFavoritesOwner, this.username)
+          ? this.cachedFavoriteTree
+          : null;
+        const baseTree = buildTopLevelFavoriteTreeFromEntries(orderedEntries, prevTree);
+        baseTree.splice(targetInsertIndex, 0, { kind: 'separator' });
+        const nextTree = reindexTopLevelFavoriteTree(baseTree);
+        const nextBoards = flattenFavoriteBoards(nextTree);
+
+        // Exit Favorites to Main Menu (`←`) so pttbbs flushes `.fav` cleanly to disk
+        await this.ensureMainMenu();
+
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+          this.cachedFavorites = [...nextBoards];
+          this.cachedFavoritesOwner = this.username;
+          this.setStatus('logged_in', '已在我的最愛新增分隔線');
+        }
+        void trackBbsAction('favorites_sync', 'ok');
+        return { boards: [...nextBoards], tree: cloneFavoriteTree(nextTree) };
+      } catch (err) {
+        if (this.isEpochActive(opEpoch)) {
+          const errLines = this.getScreenLines();
+          if (isMoveFavoritePrompt(errLines)) {
+            await this.cancelMoveFavoritePrompt().catch(() => {});
+          } else if ((errLines[23] ?? '').includes('任意鍵')) {
+            this.sendRaw(' ', opEpoch);
+            await this.delay(150).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+        }
+        void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Safely remove the `separatorOrdinal`-th (0-based) top-level separator (`FAVT_LINE`) from the
+   * user's PTT `【我的最愛】` via `d` + `y\r` (`mbbsd/board.c` `fav_cmd_toggle_or_del`).
+   * - Verifies optional neighbor board fingerprints and double-checks `cursorEntry.kind === 'separator'`
+   *   and exact `index` both before pressing `d` and before confirming `y\r` so a board or folder
+   *   can never be deleted.
+   */
+  async removeFavoriteSeparator(
+    separatorOrdinal: number,
+    expected?: { prevBoard?: string | null; nextBoard?: string | null },
+  ): Promise<{ boards: string[]; tree: FavoriteTreeNode[] }> {
+    if (!Number.isInteger(separatorOrdinal) || separatorOrdinal < 0) {
+      throw new Error('無效的分隔線位置');
+    }
+
+    return this.runQueuedOp('正在移除我的最愛分隔線...', async (opEpoch) => {
+      try {
+        const initial = await this.enterFavorites();
+        const { orderedEntries } = await this.scanAllFavorites(initial);
+        const separators: Array<{ orderedIdx: number; entry: FavoriteScreenEntry }> = [];
+        for (let i = 0; i < orderedEntries.length; i++) {
+          if (orderedEntries[i].kind === 'separator') {
+            separators.push({ orderedIdx: i, entry: orderedEntries[i] });
+          }
+        }
+        const target = separators[separatorOrdinal];
+        if (!target) {
+          throw new Error('找不到指定的分隔線，請重新整理我的最愛後再試');
+        }
+        if (expected) {
+          const { prevBoard, nextBoard } = findNeighborFavoriteBoards(
+            orderedEntries,
+            target.orderedIdx,
+          );
+          if (
+            expected.prevBoard !== undefined &&
+            (prevBoard?.toLowerCase() ?? null) !== (expected.prevBoard?.trim().toLowerCase() || null)
+          ) {
+            throw new Error('我的最愛順序已變更，已取消移除分隔線，請重新整理後再試');
+          }
+          if (
+            expected.nextBoard !== undefined &&
+            (nextBoard?.toLowerCase() ?? null) !== (expected.nextBoard?.trim().toLowerCase() || null)
+          ) {
+            throw new Error('我的最愛順序已變更，已取消移除分隔線，請重新整理後再試');
+          }
+        }
+        if (target.entry.index === null) {
+          throw new Error('PTT 我的最愛目前處於文章數模式，請先切回編號模式再移除分隔線');
+        }
+        const targetPttIndex = target.entry.index;
+        const focused = await this.focusFavoriteRow(
+          targetPttIndex,
+          (e) => e.kind === 'separator' && e.index === targetPttIndex,
+        );
+        if (!focused) {
+          throw new Error('無法安全定位該分隔線，已取消移除');
+        }
+
+        const preCursor = parseFavoritesScreen(this.getScreenLines()).cursorEntry;
+        if (!preCursor || preCursor.kind !== 'separator' || preCursor.index !== targetPttIndex) {
+          throw new Error('無法安全定位該分隔線，已取消移除');
+        }
+
+        this.sendRaw('d');
+        const promptLines = await this.waitForLines(
+          (l) => isFavoriteDeleteConfirmPrompt(l),
+          4_000,
+        ).catch(() => {
+          const snap = this.getScreenLines();
+          throw new Error(`無法開啟刪除分隔線確認畫面（${formatScreenDebugSnippet(snap)}）`);
+        });
+
+        const confirmCursor = parseFavoritesScreen(promptLines).cursorEntry;
+        if (
+          !confirmCursor ||
+          confirmCursor.kind !== 'separator' ||
+          confirmCursor.index !== targetPttIndex
+        ) {
+          this.sendRaw('n\r');
+          await this.waitForLines((l) => isFavoritesScreen(l), 2_000).catch(() => {});
+          throw new Error('刪除確認時游標位置異常，已取消移除分隔線');
+        }
+
+        const beforeConfirm = this.screen.getPlainText();
+        this.sendRaw('y\r');
+        await this.waitForLines(
+          (l) => isFavoritesScreen(l) && this.screen.getPlainText() !== beforeConfirm,
+          4_000,
+        );
+        await this.delay(60);
+
+        const prevTree = this.isSameUser(this.cachedFavoritesOwner, this.username)
+          ? this.cachedFavoriteTree
+          : null;
+        const baseTree = buildTopLevelFavoriteTreeFromEntries(orderedEntries, prevTree);
+        baseTree.splice(target.orderedIdx, 1);
+        const nextTree = reindexTopLevelFavoriteTree(baseTree);
+        const nextBoards = flattenFavoriteBoards(nextTree);
+
+        // Exit Favorites to Main Menu (`←`) so pttbbs flushes `.fav` cleanly to disk
+        await this.ensureMainMenu();
+
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+          this.cachedFavorites = [...nextBoards];
+          this.cachedFavoritesOwner = this.username;
+          this.setStatus('logged_in', '已移除我的最愛分隔線');
+        }
+        void trackBbsAction('favorites_sync', 'ok');
+        return { boards: [...nextBoards], tree: cloneFavoriteTree(nextTree) };
+      } catch (err) {
+        if (this.isEpochActive(opEpoch)) {
+          if (isFavoriteDeleteConfirmPrompt(this.getScreenLines())) {
+            this.sendRaw('n\r', opEpoch);
+            await this.delay(150).catch(() => {});
           }
           if (this.isEpochActive(opEpoch)) {
             await this.ensureMainMenu().catch(() => {});

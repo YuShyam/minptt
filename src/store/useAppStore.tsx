@@ -172,6 +172,14 @@ export interface FavoriteSyncDelegate {
   addFavoriteBoard?: (board: string) => Promise<void>;
   removeFavoriteBoard?: (board: string) => Promise<void>;
   moveBoard?: (board: string, toIndex: number) => Promise<string[] | void>;
+  addFavoriteSeparator?: (
+    anchorBoard: string | null,
+    position: 'before' | 'after',
+  ) => Promise<{ boards: string[]; tree: FavoriteTreeNode[] }>;
+  removeFavoriteSeparator?: (
+    separatorOrdinal: number,
+    expected?: { prevBoard?: string | null; nextBoard?: string | null },
+  ) => Promise<{ boards: string[]; tree: FavoriteTreeNode[] }>;
   /** Returns the latest session-cached favorite tree (preserving spliced folder order after moves). */
   getCachedFavoriteTree?: () => FavoriteTreeNode[] | null;
   onError?: (message: string, board: string, action: 'add' | 'remove' | 'move') => void;
@@ -268,6 +276,8 @@ function sanitizeFavoriteTree(raw: unknown, depth = 0): FavoriteTreeNode[] | nul
           ? { kind: 'folder', title, pttIndex, items }
           : { kind: 'folder', title, items },
       );
+    } else if (rec.kind === 'separator') {
+      out.push(pttIndex !== undefined ? { kind: 'separator', pttIndex } : { kind: 'separator' });
     }
   }
   if (raw.length > 0 && out.length === 0) return null;
@@ -479,7 +489,7 @@ function reconcileTopLevelBoardsInTree(
   }
 
   const keptNodes = prevTree.filter(
-    (node) => node.kind === 'folder' || desiredTopSet.has(node.board.toLowerCase()),
+    (node) => node.kind !== 'board' || desiredTopSet.has(node.board.toLowerCase()),
   );
   let cursor = 0;
   const rebuilt = keptNodes.map((node) => {
@@ -971,6 +981,11 @@ interface AppStoreValue extends PersistedState {
   setFavoriteSyncDelegate: (delegate: FavoriteSyncDelegate | null) => void;
   reorderFavorite: (fromIndex: number, toIndex: number) => void;
   moveFavoriteToTop: (board: string) => void;
+  addFavoriteSeparator: (
+    anchorBoard: string | null,
+    position?: 'before' | 'after',
+  ) => Promise<boolean>;
+  removeFavoriteSeparator: (separatorOrdinal: number) => Promise<boolean>;
   isFavorite: (board: string) => boolean;
   toggleBookmark: (item: Omit<BookmarkedArticle, 'savedAt'>) => void;
   isBookmarked: (board: string, id: string) => boolean;
@@ -1053,6 +1068,7 @@ export function AppStoreProvider({
   const pendingMoveOpsRef = useRef<PendingMoveOp[]>([]);
   const runningMoveEpochRef = useRef<number | null>(null);
   const inFlightToggleCountRef = useRef(0);
+  const separatorOpInFlightRef = useRef(false);
   const lastSyncActionRef = useRef<'add' | 'remove' | 'move' | undefined>(undefined);
   const favoriteSyncResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectionUnsubRef = useRef<(() => void) | null>(null);
@@ -1611,18 +1627,20 @@ export function AppStoreProvider({
         favoriteMutationVersionRef.current += 1;
         pendingMoveOpsRef.current = [];
         inFlightToggleCountRef.current = 0;
+        separatorOpInFlightRef.current = false;
         lastSyncActionRef.current = undefined;
         if (mountedRef.current) {
           setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
         }
       }
 
-      // Do not clobber an in-flight drag reorder with an overlapping background sync
+      // Do not clobber an in-flight drag reorder or separator mutation with an overlapping background sync
       const hasInFlightMoveForOwner =
         sameOwner &&
-        pendingMoveOpsRef.current.some(
-          (op) => op.epoch === moveQueueEpochRef.current && op.owner === ownerLower,
-        );
+        (separatorOpInFlightRef.current ||
+          pendingMoveOpsRef.current.some(
+            (op) => op.epoch === moveQueueEpochRef.current && op.owner === ownerLower,
+          ));
       if (hasInFlightMoveForOwner) {
         return;
       }
@@ -1657,6 +1675,7 @@ export function AppStoreProvider({
   const clearPttFavorites = useCallback(() => {
     clearFavoriteSyncResetTimer();
     pendingFavoriteOpsRef.current.clear();
+    separatorOpInFlightRef.current = false;
     favoriteOpSeqRef.current.clear();
     pendingMoveOpsRef.current = [];
     inFlightToggleCountRef.current = 0;
@@ -1954,6 +1973,12 @@ export function AppStoreProvider({
       }
 
       const ownerLower = cur.pttFavoritesOwner!.toLowerCase();
+      if (separatorOpInFlightRef.current) {
+        const msg = '正在同步分隔線變更，請稍候再調整排序';
+        markSyncError('move', msg);
+        delegate?.onError?.(msg, '', 'move');
+        return;
+      }
       // When a sync delegate is wired, never locally mutate cached PTT favorites if no user
       // (or a different user) is currently signed in.
       if (delegate !== null && (!authUser || authUser.toLowerCase() !== ownerLower)) {
@@ -2073,6 +2098,272 @@ export function AppStoreProvider({
       performReorder(idx, 0);
     },
     [markSyncError, performReorder],
+  );
+
+  const addFavoriteSeparator = useCallback(
+    async (
+      anchorBoard: string | null,
+      position: 'before' | 'after' = 'after',
+    ): Promise<boolean> => {
+      const cur = favSliceRef.current!;
+      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const delegate = favoriteSyncRef.current;
+      const authUser = resolveSignedInUser(delegate);
+
+      if (!usePtt) {
+        const msg = authUser
+          ? '尚未同步 PTT 我的最愛，請稍候再試'
+          : '請先登入 PTT 帳號以同步我的最愛分隔線';
+        markSyncError('add', msg);
+        delegate?.onError?.(msg, '', 'add');
+        return false;
+      }
+      const ownerName = cur.pttFavoritesOwner!;
+      const ownerLower = ownerName.toLowerCase();
+      if (delegate !== null && (!authUser || authUser.toLowerCase() !== ownerLower)) {
+        const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+        markSyncError('add', msg);
+        delegate?.onError?.(msg, '', 'add');
+        return false;
+      }
+      if (
+        separatorOpInFlightRef.current ||
+        pendingMoveOpsRef.current.length > 0 ||
+        pendingFavoriteOpsRef.current.size > 0
+      ) {
+        const msg = '請稍候目前最愛變更儲存完成再調整分隔線';
+        markSyncError('add', msg);
+        delegate?.onError?.(msg, '', 'add');
+        return false;
+      }
+
+      const prevPtt = [...cur.pttFavorites!];
+      const prevTree = cur.pttFavoriteTree;
+      const baseTree: FavoriteTreeNode[] =
+        prevTree !== null
+          ? [...prevTree]
+          : prevPtt.map((board) => ({ kind: 'board' as const, board }));
+
+      const cleanAnchor = anchorBoard?.trim() || null;
+      let insertIdx: number;
+      if (cleanAnchor === null) {
+        insertIdx = position === 'before' ? 0 : baseTree.length;
+      } else {
+        const anchorLower = cleanAnchor.toLowerCase();
+        const foundIdx = baseTree.findIndex(
+          (node) => node.kind === 'board' && node.board.toLowerCase() === anchorLower,
+        );
+        if (foundIdx < 0) {
+          const msg = '找不到目標看板，請重新整理後再試';
+          markSyncError('add', msg);
+          delegate?.onError?.(msg, cleanAnchor, 'add');
+          return false;
+        }
+        insertIdx = position === 'before' ? foundIdx : foundIdx + 1;
+      }
+
+      const nextTree = [...baseTree];
+      nextTree.splice(insertIdx, 0, { kind: 'separator' });
+      const version = ++favoriteMutationVersionRef.current;
+      const opEpoch = moveQueueEpochRef.current;
+      commitFavSlice({
+        ...cur,
+        pttFavorites: prevPtt,
+        pttFavoriteTree: nextTree,
+      });
+
+      const remoteFn = delegate?.addFavoriteSeparator;
+      if (!authUser || !remoteFn) {
+        return true;
+      }
+
+      separatorOpInFlightRef.current = true;
+      inFlightToggleCountRef.current += 1;
+      updateInProgressSyncState('add');
+      let errorMsg: string | null = null;
+      try {
+        const result = await remoteFn(cleanAnchor, position);
+        if (opEpoch === moveQueueEpochRef.current && mountedRef.current) {
+          const latest = favSliceRef.current!;
+          if (latest.pttFavoritesOwner?.toLowerCase() === ownerLower) {
+            const sanitized = sanitizeFavoriteTree(result.tree);
+            const mergedBoards = sanitized
+              ? dedupeCaseInsensitive(flattenFavoriteBoards(sanitized))
+              : dedupeCaseInsensitive(result.boards);
+            commitFavSlice({
+              ...latest,
+              pttFavorites: mergedBoards,
+              pttFavoritesOwner: authUser,
+              pttFavoriteTree: sanitized,
+            });
+          }
+        }
+        return true;
+      } catch (err) {
+        errorMsg = err instanceof Error && err.message ? err.message : '新增分隔線失敗';
+        if (opEpoch === moveQueueEpochRef.current && mountedRef.current) {
+          const latest = favSliceRef.current!;
+          if (
+            latest.pttFavoritesOwner?.toLowerCase() === ownerLower &&
+            favoriteMutationVersionRef.current === version
+          ) {
+            commitFavSlice({
+              ...latest,
+              pttFavorites: prevPtt,
+              pttFavoriteTree: prevTree,
+            });
+          }
+        }
+        return false;
+      } finally {
+        if (opEpoch === moveQueueEpochRef.current) {
+          separatorOpInFlightRef.current = false;
+          inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
+          if (mountedRef.current) {
+            if (errorMsg !== null) {
+              markSyncError('add', errorMsg);
+              delegate?.onError?.(errorMsg, cleanAnchor ?? '', 'add');
+            } else {
+              markSyncSavedIfIdle('add');
+            }
+          }
+        }
+      }
+    },
+    [commitFavSlice, markSyncError, markSyncSavedIfIdle, updateInProgressSyncState],
+  );
+
+  const removeFavoriteSeparator = useCallback(
+    async (separatorOrdinal: number): Promise<boolean> => {
+      if (!Number.isInteger(separatorOrdinal) || separatorOrdinal < 0) return false;
+      const cur = favSliceRef.current!;
+      const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      const delegate = favoriteSyncRef.current;
+      const authUser = resolveSignedInUser(delegate);
+
+      if (!usePtt || cur.pttFavoriteTree === null) {
+        return false;
+      }
+      const ownerName = cur.pttFavoritesOwner!;
+      const ownerLower = ownerName.toLowerCase();
+      if (delegate !== null && (!authUser || authUser.toLowerCase() !== ownerLower)) {
+        const msg = '尚未同步 PTT 我的最愛，請稍候再試';
+        markSyncError('remove', msg);
+        delegate?.onError?.(msg, '', 'remove');
+        return false;
+      }
+      if (
+        separatorOpInFlightRef.current ||
+        pendingMoveOpsRef.current.length > 0 ||
+        pendingFavoriteOpsRef.current.size > 0
+      ) {
+        const msg = '請稍候目前最愛變更儲存完成再調整分隔線';
+        markSyncError('remove', msg);
+        delegate?.onError?.(msg, '', 'remove');
+        return false;
+      }
+
+      const prevPtt = [...cur.pttFavorites!];
+      const prevTree = cur.pttFavoriteTree;
+      let seen = 0;
+      let targetTreeIdx = -1;
+      for (let i = 0; i < prevTree.length; i++) {
+        if (prevTree[i].kind === 'separator') {
+          if (seen === separatorOrdinal) {
+            targetTreeIdx = i;
+            break;
+          }
+          seen += 1;
+        }
+      }
+      if (targetTreeIdx < 0) return false;
+
+      let prevBoard: string | null = null;
+      for (let i = targetTreeIdx - 1; i >= 0; i--) {
+        const node = prevTree[i];
+        if (node.kind === 'board') {
+          prevBoard = node.board;
+          break;
+        }
+      }
+      let nextBoard: string | null = null;
+      for (let i = targetTreeIdx + 1; i < prevTree.length; i++) {
+        const node = prevTree[i];
+        if (node.kind === 'board') {
+          nextBoard = node.board;
+          break;
+        }
+      }
+
+      const nextTree = [...prevTree];
+      nextTree.splice(targetTreeIdx, 1);
+      const version = ++favoriteMutationVersionRef.current;
+      const opEpoch = moveQueueEpochRef.current;
+      commitFavSlice({
+        ...cur,
+        pttFavorites: prevPtt,
+        pttFavoriteTree: nextTree,
+      });
+
+      const remoteFn = delegate?.removeFavoriteSeparator;
+      if (!authUser || !remoteFn) {
+        return true;
+      }
+
+      separatorOpInFlightRef.current = true;
+      inFlightToggleCountRef.current += 1;
+      updateInProgressSyncState('remove');
+      let errorMsg: string | null = null;
+      try {
+        const result = await remoteFn(separatorOrdinal, { prevBoard, nextBoard });
+        if (opEpoch === moveQueueEpochRef.current && mountedRef.current) {
+          const latest = favSliceRef.current!;
+          if (latest.pttFavoritesOwner?.toLowerCase() === ownerLower) {
+            const sanitized = sanitizeFavoriteTree(result.tree);
+            const mergedBoards = sanitized
+              ? dedupeCaseInsensitive(flattenFavoriteBoards(sanitized))
+              : dedupeCaseInsensitive(result.boards);
+            commitFavSlice({
+              ...latest,
+              pttFavorites: mergedBoards,
+              pttFavoritesOwner: authUser,
+              pttFavoriteTree: sanitized,
+            });
+          }
+        }
+        return true;
+      } catch (err) {
+        errorMsg = err instanceof Error && err.message ? err.message : '移除分隔線失敗';
+        if (opEpoch === moveQueueEpochRef.current && mountedRef.current) {
+          const latest = favSliceRef.current!;
+          if (
+            latest.pttFavoritesOwner?.toLowerCase() === ownerLower &&
+            favoriteMutationVersionRef.current === version
+          ) {
+            commitFavSlice({
+              ...latest,
+              pttFavorites: prevPtt,
+              pttFavoriteTree: prevTree,
+            });
+          }
+        }
+        return false;
+      } finally {
+        if (opEpoch === moveQueueEpochRef.current) {
+          separatorOpInFlightRef.current = false;
+          inFlightToggleCountRef.current = Math.max(0, inFlightToggleCountRef.current - 1);
+          if (mountedRef.current) {
+            if (errorMsg !== null) {
+              markSyncError('remove', errorMsg);
+              delegate?.onError?.(errorMsg, '', 'remove');
+            } else {
+              markSyncSavedIfIdle('remove');
+            }
+          }
+        }
+      }
+    },
+    [commitFavSlice, markSyncError, markSyncSavedIfIdle, updateInProgressSyncState],
   );
 
   const isFavorite = useCallback(
@@ -2358,6 +2649,8 @@ export function AppStoreProvider({
       setFavoriteSyncDelegate,
       reorderFavorite,
       moveFavoriteToTop,
+      addFavoriteSeparator,
+      removeFavoriteSeparator,
       isFavorite,
       toggleBookmark,
       isBookmarked,
@@ -2393,6 +2686,8 @@ export function AppStoreProvider({
       setFavoriteSyncDelegate,
       reorderFavorite,
       moveFavoriteToTop,
+      addFavoriteSeparator,
+      removeFavoriteSeparator,
       isFavorite,
       toggleBookmark,
       isBookmarked,

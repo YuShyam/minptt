@@ -6905,6 +6905,7 @@ describe('PttBbsSession protocol state machine', () => {
             { kind: 'board', board: 'Bank_Service', pttIndex: 3 },
           ],
         },
+        { kind: 'separator', pttIndex: 3 },
         { kind: 'folder', title: '空資料夾', pttIndex: 4, items: [] },
         { kind: 'board', board: 'NBA', pttIndex: 5 },
         {
@@ -10111,7 +10112,7 @@ describe('PttBbsSession protocol state machine', () => {
 
       await wsSession.fetchFavoriteTree({ force: true });
       await wsSession.moveFavoriteBoard('BoardA', 1);
-      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.title))).toEqual([
+      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.kind === 'folder' ? n.title : 'separator'))).toEqual([
         'FolderF',
         'BoardB',
         'BoardA',
@@ -10120,7 +10121,7 @@ describe('PttBbsSession protocol state machine', () => {
 
       // Moving BoardB (top 0) stays [FolderF, BoardB, BoardA]; moving BoardA (top 1) to 0 -> [FolderF, BoardA, BoardB]
       await wsSession.moveFavoriteBoard('BoardA', 0);
-      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.title))).toEqual([
+      expect(wsSession.getCachedFavoriteTree()?.map((n) => (n.kind === 'board' ? n.board : n.kind === 'folder' ? n.title : 'separator'))).toEqual([
         'FolderF',
         'BoardA',
         'BoardB',
@@ -11380,6 +11381,237 @@ describe('PttBbsSession protocol state machine', () => {
         s.disconnect(false);
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('PTT Favorites native separators (FAVT_LINE)', () => {
+    it('adds separators before/after boards (including append-at-bottom via L + M), handles limit vmsg, preserves folder items, and safely removes separators with fingerprint & cursor guards', async () => {
+      type MockItem =
+        | { kind: 'board'; board: string }
+        | { kind: 'separator' }
+        | { kind: 'folder'; title: string; items: MockItem[] };
+
+      const root: MockItem[] = [
+        { kind: 'board', board: 'Android' },
+        { kind: 'folder', title: '遊戲', items: [{ kind: 'board', board: 'KOF' }] },
+        { kind: 'board', board: 'Windows' },
+      ];
+      let cursorIdx = 0;
+      let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'fav_move' | 'fav_del' | 'fav_vmsg' =
+        'login_user';
+      let simulateLimit = false;
+      let driftCursorOnDelete = false;
+      let moveSrcIdx = 0;
+      let moveBuf = '';
+      const sent: string[] = [];
+
+      const renderFav = (extra: Record<number, string> = {}) => {
+        const s: Record<number, string> = {
+          0: '【看板列表】                                  批踢踢實業坊',
+          2: '  編號    看  板       類別 敘  述                                   人氣 版主',
+          23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置 (L)加分隔線  (←)離開',
+        };
+        root.slice(0, 20).forEach((item, idx) => {
+          const cur = idx === cursorIdx ? '●' : ' ';
+          const num = String(idx + 1).padStart(5, ' ');
+          if (item.kind === 'board') {
+            s[3 + idx] = `${cur}${num} ˇ ${item.board.padEnd(12, ' ')} 綜合 ◎說明`;
+          } else if (item.kind === 'separator') {
+            s[3 + idx] = `${cur}${num}   ------------      ------------------------------------------`;
+          } else {
+            s[3 + idx] = `${cur}${num}   MyFavFolder  目錄 Σ${item.title}`;
+          }
+        });
+        return { ...s, ...extra };
+      };
+
+      const env = installMockWs((text, ws) => {
+        sent.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'f\r') {
+          stage = 'fav';
+          cursorIdx = 0;
+          ws.emitScreen(renderFav());
+          return;
+        }
+        if (stage === 'fav_vmsg' && text === ' ') {
+          stage = 'fav';
+          ws.emitScreen(renderFav());
+          return;
+        }
+        if (stage === 'fav_move') {
+          moveBuf += text;
+          if (moveBuf.includes('\r')) {
+            const dest = parseInt(moveBuf.replace(/\r/g, '').trim(), 10) - 1;
+            moveBuf = '';
+            stage = 'fav';
+            if (Number.isInteger(dest) && dest >= 0 && dest < root.length) {
+              const [moved] = root.splice(moveSrcIdx, 1);
+              root.splice(dest, 0, moved);
+              cursorIdx = dest;
+            }
+            ws.emitScreen(renderFav());
+          }
+          return;
+        }
+        if (stage === 'fav_del') {
+          stage = 'fav';
+          if (text.startsWith('y') && cursorIdx >= 0 && cursorIdx < root.length) {
+            root.splice(cursorIdx, 1);
+            cursorIdx = Math.max(0, Math.min(cursorIdx, root.length - 1));
+          }
+          ws.emitScreen(renderFav());
+          return;
+        }
+        if (stage === 'fav') {
+          if (text === '\x1b[D') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+            return;
+          }
+          if (text === '\x1b[1~' || text === '\x1b[H') {
+            cursorIdx = 0;
+            ws.emitScreen(renderFav());
+            return;
+          }
+          const jump = /^(\d+)\r$/.exec(text);
+          if (jump) {
+            cursorIdx = Math.max(0, Math.min(root.length - 1, parseInt(jump[1], 10) - 1));
+            ws.emitScreen(renderFav());
+            return;
+          }
+          if (text === '\r' && root[cursorIdx]?.kind === 'folder') {
+            const folder = root[cursorIdx] as Extract<MockItem, { kind: 'folder' }>;
+            ws.emitScreen({
+              0: '【看板列表】                                  批踢踢實業坊',
+              2: '  編號    看  板       類別 敘  述                                   人氣 版主',
+              3: `●    1 ˇ ${(folder.items[0] as Extract<MockItem, { kind: 'board' }>).board.padEnd(12, ' ')} 格鬥 ◎說明`,
+              23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+            });
+            return;
+          }
+          if (text === 'L') {
+            if (simulateLimit) {
+              stage = 'fav_vmsg';
+              ws.emitScreen(renderFav({ 23: '新增失敗，分隔線/總最愛 數量達最大值。 [按任意鍵繼續]' }));
+              return;
+            }
+            // Mirrors pttbbs fav_cmd_add_line_or_link: inserts at cursorIdx, pushing cursorIdx down
+            root.splice(cursorIdx, 0, { kind: 'separator' });
+            ws.emitScreen(renderFav());
+            return;
+          }
+          if (text === 'M') {
+            stage = 'fav_move';
+            moveSrcIdx = cursorIdx;
+            moveBuf = '';
+            ws.emitScreen(renderFav({ 22: '請輸入新次序:' }));
+            return;
+          }
+          if (text === 'd') {
+            stage = 'fav_del';
+            if (driftCursorOnDelete) {
+              cursorIdx = 0; // simulate cursor drifting onto Android board
+            }
+            ws.emitScreen(renderFav({ 23: '你確定刪除嗎? [N/y]' }));
+            return;
+          }
+        }
+      });
+
+      const session = new PttBbsSession();
+      try {
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await new Promise((r) => setTimeout(r, 15));
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await loginP;
+
+        // Seed cached tree with subfolder contents (Android, [遊戲: KOF], Windows)
+        await session.fetchFavoriteTree();
+        expect(stage).toBe('main');
+
+        // 1. Insert BEFORE Windows (#3) -> focuses #3 and sends 'L' (no 'M' needed)
+        const r1 = await session.addFavoriteSeparator('Windows', 'before');
+        expect(stage).toBe('main');
+        expect(r1.tree.map((n) => (n.kind === 'board' ? n.board : n.kind))).toEqual([
+          'Android',
+          'folder',
+          'separator',
+          'Windows',
+        ]);
+        expect(r1.tree[1].kind === 'folder' ? r1.tree[1].items : []).toEqual([
+          { kind: 'board', board: 'KOF', pttIndex: 1 },
+        ]);
+        expect(sent).toContain('L');
+        expect(sent).not.toContain('M');
+
+        // 2. Append AFTER last entry Windows (#4) -> inserts at #4, then moves to #5 via 'M'
+        sent.length = 0;
+        const r2 = await session.addFavoriteSeparator('Windows', 'after');
+        expect(stage).toBe('main');
+        expect(r2.tree.map((n) => (n.kind === 'board' ? n.board : n.kind))).toEqual([
+          'Android',
+          'folder',
+          'separator',
+          'Windows',
+          'separator',
+        ]);
+        expect(sent).toContain('L');
+        expect(sent).toContain('M');
+
+        // 3. Limit vmsg is dismissed cleanly and throws actionable message without mutating root
+        simulateLimit = true;
+        await expect(session.addFavoriteSeparator('Android', 'after')).rejects.toThrow('已達上限');
+        expect(stage).toBe('main');
+        simulateLimit = false;
+
+        // 4. Neighbor fingerprint mismatch aborts remove without sending 'd'
+        sent.length = 0;
+        await expect(
+          session.removeFavoriteSeparator(0, { prevBoard: 'WrongBoard', nextBoard: 'Windows' }),
+        ).rejects.toThrow('順序已變更');
+        expect(sent).not.toContain('d');
+        expect(stage).toBe('main');
+
+        // 5. Cursor drift onto a board during delete confirmation sends 'n\r' and spares Android
+        driftCursorOnDelete = true;
+        sent.length = 0;
+        await expect(
+          session.removeFavoriteSeparator(0, { prevBoard: 'Android', nextBoard: 'Windows' }),
+        ).rejects.toThrow('游標位置異常');
+        expect(sent).toContain('n\r');
+        expect(sent).not.toContain('y\r');
+        expect(root[0]).toEqual({ kind: 'board', board: 'Android' });
+        driftCursorOnDelete = false;
+
+        // 6. Valid removal deletes the 1st separator (ordinal 0) and preserves folder items
+        const r3 = await session.removeFavoriteSeparator(0, {
+          prevBoard: 'Android',
+          nextBoard: 'Windows',
+        });
+        expect(stage).toBe('main');
+        expect(r3.tree.map((n) => (n.kind === 'board' ? n.board : n.kind))).toEqual([
+          'Android',
+          'folder',
+          'Windows',
+          'separator',
+        ]);
+        expect(r3.tree[1].kind === 'folder' ? r3.tree[1].items : []).toEqual([
+          { kind: 'board', board: 'KOF', pttIndex: 1 },
+        ]);
+      } finally {
+        session.disconnect(false);
+        env.restore();
       }
     });
   });

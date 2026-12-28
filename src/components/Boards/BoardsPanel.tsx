@@ -14,8 +14,10 @@ import {
   FolderOpen,
   GripVertical,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
+  SeparatorHorizontal,
   Star,
   Trash2,
   X,
@@ -31,6 +33,7 @@ import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
+import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import {
   useAppStore,
@@ -350,7 +353,7 @@ function countFavoriteFolderBoards(folder: FavoriteFolderItem): number {
   for (const item of folder.items) {
     if (item.kind === 'board') {
       count += 1;
-    } else {
+    } else if (item.kind === 'folder') {
       count += countFavoriteFolderBoards(item);
     }
   }
@@ -394,6 +397,7 @@ export function BoardsPanel({
   const [batchReorderMode, setBatchReorderMode] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [actionSheetBoard, setActionSheetBoard] = useState<string | null>(null);
+  const [actionSheetSeparator, setActionSheetSeparator] = useState<number | null>(null);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [dragState, setDragState] = useState<ActiveDragVisualState | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
@@ -403,6 +407,11 @@ export function BoardsPanel({
   const favListRef = useRef<HTMLDivElement | null>(null);
   const favRowElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const pendingHoldRef = useRef<PendingHoldSession | null>(null);
+  const separatorHoldTimerRef = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    x: number;
+    y: number;
+  } | null>(null);
   const activeDragRef = useRef<ActiveDragSession | null>(null);
   const windowListenersCleanupRef = useRef<(() => void) | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
@@ -426,12 +435,20 @@ export function BoardsPanel({
     toggleFavorite,
     reorderFavorite,
     moveFavoriteToTop,
+    addFavoriteSeparator,
+    removeFavoriteSeparator,
     isFavorite,
     toggleBookmark,
     removeHistoryItem,
     clearHistory,
   } = useAppStore();
   const hasFavoriteFolders = Boolean(favoriteTree?.some((node) => node.kind === 'folder'));
+  const favoriteSeparatorCount = useMemo(
+    () => (favoriteTree ? favoriteTree.filter((node) => node.kind === 'separator').length : 0),
+    [favoriteTree],
+  );
+  const hasFavoriteSeparators = favoriteSeparatorCount > 0;
+  const hasFavoriteStructure = hasFavoriteFolders || hasFavoriteSeparators;
   const reorderableFavorites = useMemo(() => {
     if (!favoriteTree) return favorites;
     return favoriteTree
@@ -463,6 +480,9 @@ export function BoardsPanel({
           : 'offline_ready'
         : 'logged_out'));
   const isSignedIn = accountState !== 'logged_out';
+  const canManageSeparators = isSignedIn && isPttFavorites && !isDemoMode();
+  const separatorBusy =
+    favoriteSyncState.phase === 'saving' || favoriteSyncState.phase === 'waiting_reconnect';
   const reorderableFavoritesRef = useRef(reorderableFavorites);
   reorderableFavoritesRef.current = reorderableFavorites;
   const reorderFavoriteRef = useRef(reorderFavorite);
@@ -964,13 +984,31 @@ export function BoardsPanel({
     }
   }, [actionSheetBoard, isDragging]);
 
+  const clearSeparatorHold = useCallback(() => {
+    if (separatorHoldTimerRef.current) {
+      clearTimeout(separatorHoldTimerRef.current.timer);
+      separatorHoldTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearSeparatorHold, [clearSeparatorHold]);
+
   const closeActionSheet = useCallback(() => {
     setActionSheetBoard(null);
+  }, []);
+
+  const closeSeparatorSheet = useCallback(() => {
+    setActionSheetSeparator(null);
   }, []);
 
   const boardActionSwipe = useSheetSwipeDismiss({
     enabled: isVisible && actionSheetBoard !== null,
     onClose: closeActionSheet,
+  });
+
+  const separatorActionSwipe = useSheetSwipeDismiss({
+    enabled: isVisible && actionSheetSeparator !== null,
+    onClose: closeSeparatorSheet,
   });
 
   // Android hardware / gesture Back button LIFO handlers:
@@ -982,15 +1020,26 @@ export function BoardsPanel({
   useBackHandler(isVisible && actionSheetBoard !== null, () => {
     setActionSheetBoard(null);
   });
+  useBackHandler(isVisible && actionSheetSeparator !== null, () => {
+    setActionSheetSeparator(null);
+  });
 
   // Escape dismisses active drag, Action Sheet, or Batch-Reorder Mode
   useEffect(() => {
-    if (!isVisible || (!isDragging && actionSheetBoard === null && !batchReorderMode)) return;
+    if (
+      !isVisible ||
+      (!isDragging && actionSheetBoard === null && actionSheetSeparator === null && !batchReorderMode)
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (activeDragRef.current) {
         e.preventDefault();
         cancelAllDrag();
+      } else if (actionSheetSeparator !== null) {
+        e.preventDefault();
+        setActionSheetSeparator(null);
       } else if (actionSheetBoard !== null) {
         e.preventDefault();
         setActionSheetBoard(null);
@@ -1001,7 +1050,7 @@ export function BoardsPanel({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isVisible, isDragging, actionSheetBoard, batchReorderMode, cancelAllDrag]);
+  }, [isVisible, isDragging, actionSheetBoard, actionSheetSeparator, batchReorderMode, cancelAllDrag]);
 
   const handleCombinedRefresh = useCallback(async () => {
     if (tab === 'favorites') {
@@ -1261,12 +1310,34 @@ export function BoardsPanel({
   };
 
   useEffect(() => {
-    if (tab !== 'favorites' || isBoardSearchMode || reorderableFavorites.length === 0) {
+    if (
+      tab !== 'favorites' ||
+      isBoardSearchMode ||
+      (reorderableFavorites.length === 0 && !hasFavoriteSeparators)
+    ) {
       cancelAllDrag();
+      clearSeparatorHold();
       setBatchReorderMode(false);
       setActionSheetBoard(null);
+      setActionSheetSeparator(null);
     }
-  }, [tab, isBoardSearchMode, reorderableFavorites.length, cancelAllDrag]);
+  }, [
+    tab,
+    isBoardSearchMode,
+    reorderableFavorites.length,
+    hasFavoriteSeparators,
+    cancelAllDrag,
+    clearSeparatorHold,
+  ]);
+
+  useEffect(() => {
+    if (
+      actionSheetSeparator !== null &&
+      (!canManageSeparators || actionSheetSeparator >= favoriteSeparatorCount)
+    ) {
+      setActionSheetSeparator(null);
+    }
+  }, [actionSheetSeparator, canManageSeparators, favoriteSeparatorCount]);
 
   useEffect(() => {
     if (actionSheetBoard === null) return;
@@ -1407,7 +1478,7 @@ export function BoardsPanel({
             {tab === 'favorites' &&
               !isBoardSearchMode &&
               batchReorderMode &&
-              reorderableFavorites.length > 0 && (
+              (reorderableFavorites.length > 0 || hasFavoriteSeparators) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2105,6 +2176,166 @@ export function BoardsPanel({
             );
           };
 
+          const renderFavoriteSeparatorNode = (
+            pathKey: string,
+            options?: { ordinal: number; precedingTopBoards: number },
+          ): React.ReactNode => {
+            const isTopLevel = options !== undefined;
+            if (!isTopLevel) {
+              return (
+                <div
+                  key={`nested-sep-${pathKey}`}
+                  role="separator"
+                  data-favorite-separator="true"
+                  data-favorite-nested="true"
+                  className="no-touch-callout flex select-none items-center gap-2 px-2 py-2"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-px flex-1 bg-gradient-to-r from-transparent via-[var(--border-strong)]/45 to-[var(--border-strong)]/70"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="h-1 w-1 shrink-0 rounded-full bg-[var(--border-strong)]/80"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="h-px flex-1 bg-gradient-to-l from-transparent via-[var(--border-strong)]/45 to-[var(--border-strong)]/70"
+                  />
+                </div>
+              );
+            }
+
+            const { ordinal, precedingTopBoards } = options;
+            let sepShiftY = 0;
+            if (dragState !== null) {
+              if (
+                dragState.fromIndex < dragState.toIndex &&
+                precedingTopBoards > dragState.fromIndex &&
+                precedingTopBoards <= dragState.toIndex
+              ) {
+                sepShiftY = -dragState.draggedStride;
+              } else if (
+                dragState.fromIndex > dragState.toIndex &&
+                precedingTopBoards > dragState.toIndex &&
+                precedingTopBoards <= dragState.fromIndex
+              ) {
+                sepShiftY = dragState.draggedStride;
+              }
+            }
+            const sepTransformStyle: React.CSSProperties | undefined =
+              dragState !== null
+                ? {
+                    transform: `translate3d(0, ${sepShiftY}px, 0)`,
+                    transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    zIndex: 1,
+                    position: 'relative',
+                    WebkitTouchCallout: 'none',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                  }
+                : undefined;
+
+            const interactive = canManageSeparators && !batchReorderMode;
+            return (
+              <div
+                key={`top-sep-${pathKey}-${ordinal}`}
+                role="separator"
+                aria-label="分隔線"
+                data-favorite-separator="true"
+                data-separator-ordinal={ordinal}
+                data-testid={`fav-separator-${ordinal}`}
+                style={sepTransformStyle}
+                onContextMenu={
+                  interactive
+                    ? (e) => {
+                        e.preventDefault();
+                        clearSeparatorHold();
+                        setActionSheetSeparator(ordinal);
+                      }
+                    : undefined
+                }
+                onTouchStart={
+                  interactive
+                    ? (e) => {
+                        const t = e.touches[0];
+                        if (!t) return;
+                        clearSeparatorHold();
+                        separatorHoldTimerRef.current = {
+                          x: t.clientX,
+                          y: t.clientY,
+                          timer: setTimeout(() => {
+                            separatorHoldTimerRef.current = null;
+                            tryVibrate(12);
+                            setActionSheetSeparator(ordinal);
+                          }, FAV_LONG_PRESS_DELAY_MS),
+                        };
+                      }
+                    : undefined
+                }
+                onTouchMove={
+                  interactive
+                    ? (e) => {
+                        const hold = separatorHoldTimerRef.current;
+                        const t = e.touches[0];
+                        if (!hold || !t) return;
+                        if (
+                          Math.abs(t.clientX - hold.x) > FAV_HOLD_CANCEL_MOVE_PX ||
+                          Math.abs(t.clientY - hold.y) > FAV_HOLD_CANCEL_MOVE_PX
+                        ) {
+                          clearSeparatorHold();
+                        }
+                      }
+                    : undefined
+                }
+                onTouchEnd={interactive ? clearSeparatorHold : undefined}
+                onTouchCancel={interactive ? clearSeparatorHold : undefined}
+                className={`group no-touch-callout relative flex select-none items-center rounded-xl px-2.5 transition-colors motion-reduce:transition-none ${
+                  isUltraDensity ? 'min-h-[1.75rem] py-1.5' : 'min-h-[2rem] py-2'
+                } ${interactive ? 'hover:bg-[var(--bg-hover)]/60' : ''}`}
+              >
+                <div
+                  className={`flex min-w-0 flex-1 items-center gap-2.5 px-1 ${
+                    batchReorderMode && canManageSeparators ? 'pl-9' : ''
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-px flex-1 bg-gradient-to-r from-transparent via-[var(--border-strong)]/65 to-[var(--border-strong)]/90"
+                  />
+                  <span className="shrink-0 text-[0.625rem] font-medium tracking-[0.18em] text-[var(--text-muted)]/75 transition-colors group-hover:text-[var(--text-secondary)]">
+                    分隔線
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="h-px flex-1 bg-gradient-to-l from-transparent via-[var(--border-strong)]/65 to-[var(--border-strong)]/90"
+                  />
+                </div>
+                {canManageSeparators && (
+                  <button
+                    type="button"
+                    disabled={separatorBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      clearSeparatorHold();
+                      void removeFavoriteSeparator(ordinal);
+                    }}
+                    title="移除分隔線"
+                    aria-label="移除分隔線"
+                    data-testid={`fav-separator-remove-${ordinal}`}
+                    className={`flex shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-40 ${
+                      batchReorderMode
+                        ? 'ml-1 h-8 w-10 md:h-7 md:w-8'
+                        : 'hidden h-6 w-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 md:absolute md:right-1.5 md:flex'
+                    }`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          };
+
           const renderNestedTreeNode = (
             node: FavoriteTreeNode,
             pathKey: string,
@@ -2112,6 +2343,9 @@ export function BoardsPanel({
           ): React.ReactNode => {
             if (node.kind === 'folder') {
               return renderFavoriteFolderNode(node, pathKey, stableFolderKey ?? `${node.title}#0`);
+            }
+            if (node.kind === 'separator') {
+              return renderFavoriteSeparatorNode(pathKey);
             }
             const info = hotMap.get(node.board.toLowerCase()) ?? getDirectoryBoard(node.board);
             const displayName = info?.name || node.board;
@@ -2287,15 +2521,18 @@ export function BoardsPanel({
           };
 
           let topBoardCursor = 0;
+          let topSeparatorCursor = 0;
           const topFolderTitleOrdinals = new Map<string, number>();
 
           return (
             <div ref={favListRef} className="no-touch-callout relative select-none space-y-0.5">
-              {batchReorderMode && reorderableFavorites.length > 0 && (
+              {batchReorderMode && (reorderableFavorites.length > 0 || hasFavoriteSeparators) && (
                 <div className="px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
                   {hasFavoriteFolders
                     ? '拖曳左側把手調整頂層看板順序，或點右側 × 移出最愛（自訂目錄會保留於 PTT 中）'
-                    : '拖曳左側把手調整順序，或點右側 × 移出最愛'}
+                    : hasFavoriteSeparators
+                      ? '拖曳左側把手調整順序，或點右側 × 移出看板與分隔線'
+                      : '拖曳左側把手調整順序，或點右側 × 移出最愛'}
                 </div>
               )}
               {dragState && (
@@ -2310,7 +2547,7 @@ export function BoardsPanel({
                   className="pointer-events-none absolute inset-x-0 z-0 rounded-xl border border-dashed border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 motion-reduce:transition-none"
                 />
               )}
-              {favorites.length === 0 && !hasFavoriteFolders ? (
+              {favorites.length === 0 && !hasFavoriteStructure ? (
                 syncingFavorites && !isPttFavorites ? (
                   <div className="space-y-2 p-2">
                     {Array.from({ length: 6 }).map((_, i) => (
@@ -2333,9 +2570,12 @@ export function BoardsPanel({
                     </p>
                   </div>
                 )
-              ) : hasFavoriteFolders && !batchReorderMode && favoriteTree ? (
+              ) : ((hasFavoriteStructure && !batchReorderMode) ||
+                  (hasFavoriteSeparators && batchReorderMode)) &&
+                favoriteTree ? (
                 favoriteTree.map((node, treeIdx) => {
                   if (node.kind === 'folder') {
+                    if (batchReorderMode) return null;
                     const ord = topFolderTitleOrdinals.get(node.title) ?? 0;
                     topFolderTitleOrdinals.set(node.title, ord + 1);
                     return renderFavoriteFolderNode(
@@ -2344,6 +2584,13 @@ export function BoardsPanel({
                       `${node.title}#${ord}`,
                       topBoardCursor,
                     );
+                  }
+                  if (node.kind === 'separator') {
+                    const ordinal = topSeparatorCursor++;
+                    return renderFavoriteSeparatorNode(String(treeIdx), {
+                      ordinal,
+                      precedingTopBoards: topBoardCursor,
+                    });
                   }
                   const idx = topBoardCursor++;
                   return renderTopLevelFavoriteBoardRow(
@@ -2354,6 +2601,20 @@ export function BoardsPanel({
                 })
               ) : (
                 reorderableFavorites.map((name, idx) => renderTopLevelFavoriteBoardRow(name, idx))
+              )}
+              {batchReorderMode && canManageSeparators && (
+                <div className="px-1 pt-2">
+                  <button
+                    type="button"
+                    disabled={separatorBusy}
+                    data-testid="fav-batch-add-separator"
+                    onClick={() => void addFavoriteSeparator(null, 'after')}
+                    className="flex min-h-[2.375rem] w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)]/65 bg-transparent px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--accent-soft)]/35 hover:text-[var(--accent-strong)] active:scale-[0.99] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>新增分隔線</span>
+                  </button>
+                </div>
               )}
             </div>
           );
@@ -2615,7 +2876,7 @@ export function BoardsPanel({
         const displayName = info?.name || boardName;
         const subtitle = info?.title || '自訂最愛看板';
         const showMoveToTop = favoriteTree ? reorderableIdx > 0 : boardIdx > 0;
-        const showBatchReorder = reorderableFavorites.length > 1;
+        const showBatchReorder = reorderableFavorites.length > 1 || hasFavoriteSeparators;
 
         return (
           <div
@@ -2714,9 +2975,45 @@ export function BoardsPanel({
                   </button>
                 )}
 
+                {canManageSeparators && (
+                  <div className="no-touch-callout flex min-h-[2.75rem] select-none items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm font-medium text-[var(--text-primary)]">
+                    <span className="flex min-w-0 items-center gap-3">
+                      <SeparatorHorizontal className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                      <span className="truncate">新增分隔線</span>
+                    </span>
+                    <div className="inline-flex shrink-0 items-center rounded-lg bg-[var(--bg-segment-track)] p-0.5 ring-1 ring-[var(--border-subtle)]/80">
+                      <button
+                        type="button"
+                        disabled={separatorBusy}
+                        data-testid="fav-action-add-sep-before"
+                        onClick={() => {
+                          closeActionSheet();
+                          void addFavoriteSeparator(boardName, 'before');
+                        }}
+                        className="inline-flex min-h-[1.875rem] items-center rounded-md px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-segment-active)] active:scale-95 active:bg-[var(--bg-segment-active)] disabled:opacity-50"
+                      >
+                        在上方
+                      </button>
+                      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" />
+                      <button
+                        type="button"
+                        disabled={separatorBusy}
+                        data-testid="fav-action-add-sep-after"
+                        onClick={() => {
+                          closeActionSheet();
+                          void addFavoriteSeparator(boardName, 'after');
+                        }}
+                        className="inline-flex min-h-[1.875rem] items-center rounded-md px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-segment-active)] active:scale-95 active:bg-[var(--bg-segment-active)] disabled:opacity-50"
+                      >
+                        在下方
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div
                   className={
-                    showMoveToTop || showBatchReorder
+                    showMoveToTop || showBatchReorder || canManageSeparators
                       ? 'mt-1.5 border-t border-[var(--border-subtle)] pt-1.5'
                       : ''
                   }
@@ -2738,6 +3035,80 @@ export function BoardsPanel({
           </div>
         );
       })()}
+
+      {/* Long-Press / Right-Click Favorite Separator Action Bottom Sheet */}
+      {actionSheetSeparator !== null && canManageSeparators && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="分隔線選單"
+          className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
+          onClick={closeSeparatorSheet}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div
+            aria-hidden="true"
+            style={separatorActionSwipe.backdropStyle}
+            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
+          />
+          <div
+            ref={separatorActionSwipe.sheetRef}
+            style={separatorActionSwipe.sheetStyle}
+            onClick={(e) => e.stopPropagation()}
+            className="minptt-sheet-up pb-sheet-safe no-touch-callout relative z-10 flex w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+          >
+            <div
+              {...separatorActionSwipe.handleProps}
+              data-sheet-grabber="true"
+              className="no-touch-callout -mx-4 flex shrink-0 cursor-grab select-none items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+            >
+              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+            </div>
+            <div
+              {...separatorActionSwipe.handleProps}
+              className="no-touch-callout flex shrink-0 cursor-grab items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 active:cursor-grabbing"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                  <SeparatorHorizontal className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className={`truncate font-bold text-[var(--text-primary)] ${fontScale.boardName}`}>
+                    分隔線
+                  </h2>
+                  <p className={`truncate text-[var(--text-muted)] ${fontScale.subtitle}`}>
+                    會同步至 PTT 我的最愛
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeSeparatorSheet}
+                aria-label="關閉分隔線選單"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div ref={separatorActionSwipe.scrollRef} className="mt-2.5 pb-3 sm:pb-0">
+              <button
+                type="button"
+                disabled={separatorBusy}
+                data-testid="fav-separator-sheet-remove"
+                onClick={() => {
+                  const ordinal = actionSheetSeparator;
+                  closeSeparatorSheet();
+                  void removeFavoriteSeparator(ordinal);
+                }}
+                className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                移除分隔線
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

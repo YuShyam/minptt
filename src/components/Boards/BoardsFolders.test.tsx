@@ -693,7 +693,7 @@ describe('BoardsPanel PTT Favorite Folders UI', () => {
       expect(moveBoard).toHaveBeenCalledTimes(1);
       expect(moveBoard).toHaveBeenLastCalledWith('Gossiping', 1);
       expect(
-        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
       ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
       // Folder copy of Stock remains untouched
       expect(latestStore.favoriteTree?.[0]).toEqual(dupTree[0]);
@@ -724,7 +724,7 @@ describe('BoardsPanel PTT Favorite Folders UI', () => {
         await Promise.resolve();
       });
       expect(
-        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        latestStore.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
       ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
       expect(moveBoard).toHaveBeenLastCalledWith('Stock', 0);
     } finally {

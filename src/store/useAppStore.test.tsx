@@ -2592,7 +2592,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.toggleFavorite('Baseball');
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           'C_Chat',
@@ -2606,7 +2606,7 @@ describe('useAppStore', () => {
           rejectAdd(new Error('PTT 拒絕'));
           await Promise.resolve();
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           'C_Chat',
@@ -2618,7 +2618,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.toggleFavorite('C_Chat');
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           '科技開發',
@@ -2630,7 +2630,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.moveFavoriteToTop('NBA');
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'NBA',
           'Gossiping',
           '投資理財',
@@ -2672,7 +2672,7 @@ describe('useAppStore', () => {
         act(() => {
           mounted.store.syncPttFavorites('james4141989', ['Gossiping', 'C_Chat', 'NBA', 'Baseball']);
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           'C_Chat',
@@ -2769,7 +2769,7 @@ describe('useAppStore', () => {
         });
 
         expect(mounted.store.favorites).toEqual(['Gossiping', 'Stock', 'Option', 'NBA', 'C_Chat']);
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           'NBA',
@@ -2835,7 +2835,7 @@ describe('useAppStore', () => {
           mounted.store.toggleFavorite('Stock');
         });
         expect(removeFavoriteBoard).toHaveBeenCalledWith('Stock');
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
         ]);
@@ -2846,7 +2846,7 @@ describe('useAppStore', () => {
           rejectRemove(new Error('刪除失敗'));
           await Promise.resolve();
         });
-        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator'))).toEqual([
           'Gossiping',
           '投資理財',
           'Stock',
@@ -3322,7 +3322,7 @@ describe('useAppStore', () => {
           mounted.store.moveFavoriteToTop('Stock');
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['常用', 'Stock', 'Gossiping', 'NBA']);
         expect(mounted.store.favoriteTree?.[0]).toEqual(dupTree[0]);
         expect(moveBoard).toHaveBeenCalledWith('Stock', 0);
@@ -3336,7 +3336,7 @@ describe('useAppStore', () => {
           mounted.store.reorderFavorite(0, 2);
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['常用', 'Gossiping', 'NBA', 'Stock']);
         expect(mounted.store.favoriteTree?.[0]).toEqual(dupTree[0]);
         expect(moveBoard).toHaveBeenLastCalledWith('Stock', 2);
@@ -3440,7 +3440,7 @@ describe('useAppStore', () => {
           mounted.store.reorderFavorite(0, 1);
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['我的目錄', 'Beta', 'Alpha']);
 
         // Even when moveBoard resolves with top-level-only ['Beta', 'Alpha'] and spliced cached tree, folder stays at index 0
@@ -3450,7 +3450,7 @@ describe('useAppStore', () => {
           await Promise.resolve();
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['我的目錄', 'Beta', 'Alpha']);
 
         // Also works without getCachedFavoriteTree (null) when dragging backward across a folder
@@ -3462,14 +3462,14 @@ describe('useAppStore', () => {
           mounted.store.reorderFavorite(1, 0);
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['Beta', 'Alpha', '我的目錄']);
         await act(async () => {
           resolveMove(['Beta', 'Alpha']);
           await Promise.resolve();
         });
         expect(
-          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.kind === 'board' ? n.board : 'separator')),
         ).toEqual(['Beta', 'Alpha', '我的目錄']);
       } finally {
         mounted.unmount();

@@ -222,7 +222,12 @@ export interface FavoriteFolderItem {
   items: FavoriteTreeNode[];
 }
 
-export type FavoriteTreeNode = FavoriteBoardItem | FavoriteFolderItem;
+export interface FavoriteSeparatorItem {
+  kind: 'separator';
+  pttIndex?: number;
+}
+
+export type FavoriteTreeNode = FavoriteBoardItem | FavoriteFolderItem | FavoriteSeparatorItem;
 
 /**
  * Depth-first traversal collecting deduplicated case-insensitive board names
