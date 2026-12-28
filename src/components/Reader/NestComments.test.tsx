@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
       type: 'push' | 'boo' | 'arrow',
       text: string,
       onProgress?: (cur: number, total: number) => void,
-      options?: { signal?: AbortSignal },
+      options?: { signal?: AbortSignal; onResult?: (result: { mode: 'legacy' | 'nest'; sentLines: string[]; truncated: boolean }) => void },
     ) => Promise<number | { mode: 'legacy' | 'nest'; sentLines: string[]; truncated: boolean }>
   >(async () => 1),
   rateArticle: vi.fn<
@@ -673,7 +673,7 @@ describe('ArticleReader Nest Comments, Floor Refs & Decoupled Rating', () => {
       'arrow',
       '>>1 第一行回覆\n第二行補充',
       expect.any(Function),
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), onResult: expect.any(Function) },
     );
     expect(nestInput.value).toBe('');
 
@@ -700,7 +700,7 @@ describe('ArticleReader Nest Comments, Floor Refs & Decoupled Rating', () => {
       'arrow',
       '快捷鍵送出測試',
       expect.any(Function),
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), onResult: expect.any(Function) },
     );
 
     // Thrown error from rateArticle (e.g. 本站尚不支援單獨評分) displays gracefully in rating-feedback

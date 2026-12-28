@@ -34,7 +34,9 @@ const mocks = vi.hoisted(() => ({
   markCachedMailRead: vi.fn<(index: number) => void>(),
   fetchMailList: vi.fn<(pages?: number) => Promise<MailSummary[]>>(async () => []),
   fetchOlderMails: vi.fn<(minIndex: number) => Promise<MailSummary[]>>(async () => []),
-  fetchMailDetail: vi.fn<(index: number, fallback?: unknown) => Promise<MailDetail>>(
+  fetchMailDetail: vi.fn<
+    (index: number, fallback?: unknown, refresh?: boolean, expected?: unknown) => Promise<MailDetail>
+  >(
     async (index) => ({
       index,
       author: 'friend1',
@@ -45,7 +47,7 @@ const mocks = vi.hoisted(() => ({
     }),
   ),
   sendMail: vi.fn<(opts: unknown) => Promise<void>>(async () => {}),
-  deleteMail: vi.fn<(index: number) => Promise<void>>(async () => {}),
+  deleteMail: vi.fn<(index: number, expected?: unknown) => Promise<void>>(async () => {}),
   reconnectNow: vi.fn<() => Promise<boolean>>(async () => true),
 }));
 
@@ -77,9 +79,10 @@ vi.mock('../../bbs/session', () => ({
     markCachedMailRead: (index: number) => mocks.markCachedMailRead(index),
     fetchMailList: (pages?: number) => mocks.fetchMailList(pages),
     fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
-    fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
+    fetchMailDetail: (index: number, fallback?: unknown, refresh?: boolean, expected?: unknown) =>
+      mocks.fetchMailDetail(index, fallback, refresh, expected),
     sendMail: (opts: unknown) => mocks.sendMail(opts),
-    deleteMail: (index: number) => mocks.deleteMail(index),
+    deleteMail: (index: number, expected?: unknown) => mocks.deleteMail(index, expected),
     reconnectNow: () => mocks.reconnectNow(),
     tryAutoLogin: vi.fn(async () => false),
     handleAppResume: vi.fn(async () => {}),
@@ -473,11 +476,19 @@ describe('MailPanel strict on-demand connection (no implicit background auto-rec
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(mocks.fetchMailDetail).toHaveBeenCalledWith(9, {
-      author: 'friend1',
-      title: '重新整理後的新信',
-      date: '12/27',
-    });
+    expect(mocks.fetchMailDetail).toHaveBeenCalledWith(
+      9,
+      {
+        author: 'friend1',
+        title: '重新整理後的新信',
+        date: '12/27',
+      },
+      false,
+      {
+        author: 'friend1',
+        title: '重新整理後的新信',
+      },
+    );
 
     view.unmount();
   });
@@ -1603,7 +1614,10 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
       await Promise.resolve();
     });
 
-    expect(mocks.deleteMail).toHaveBeenCalledWith(25);
+    expect(mocks.deleteMail).toHaveBeenCalledWith(25, {
+      author: 'friend1',
+      title: '信件 #25',
+    });
     expect(mocks.fetchMailList).toHaveBeenCalledWith(2);
     // Deleted #25 is gone, #30 re-indexed to #29, and older mails #9..#1 remain visible!
     expect(view.container.textContent).not.toContain('信件 #25');

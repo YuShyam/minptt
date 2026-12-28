@@ -28,7 +28,7 @@ import {
   type PollDeltaPayload,
 } from '../../shared/polling';
 import { mergeBbsTailPushes } from '../../shared/bbsTailPushes';
-import { isNativeApp, PttNative } from '../native/pttNative';
+import { cancelNativeHttpRequest, isNativeApp, PttNative } from '../native/pttNative';
 import { isDemoMode } from '../lib/demoMode';
 import {
   getDemoArticleDetail,
@@ -59,6 +59,7 @@ const NATIVE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MinPtt';
 const SWR_HOT_BOARDS_KEY = 'minptt_swr_hotboards_v1';
 const SWR_MAX_AGE_MS = 24 * 60 * 60_000;
+let nextNativeHttpRequestId = 0;
 
 function swrRead<T>(key: string): T | null {
   try {
@@ -376,15 +377,31 @@ async function nativeFetchHtml(
     headers.Pragma = 'no-cache';
   }
   const targetPath = cacheBust ? appendCacheBuster(path) : path;
-  const res = await raceWithSignal(
-    PttNative.httpGet({
-      url: `${PTT_BASE}${targetPath}`,
-      headers,
-      timeoutMs,
-      ...(maxBytes ? { maxBytes } : {}),
-    }),
-    signal,
-  );
+  const requestId = `http-${++nextNativeHttpRequestId}`;
+  let onAbort: (() => void) | null = null;
+  if (signal) {
+    onAbort = () => {
+      cancelNativeHttpRequest(requestId);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  let res: Awaited<ReturnType<typeof PttNative.httpGet>>;
+  try {
+    res = await raceWithSignal(
+      PttNative.httpGet({
+        url: `${PTT_BASE}${targetPath}`,
+        headers,
+        timeoutMs,
+        requestId,
+        ...(maxBytes ? { maxBytes } : {}),
+      }),
+      signal,
+    );
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
   throwIfAborted(signal);
   return {
     status: res.status,

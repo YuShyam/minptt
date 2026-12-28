@@ -6,6 +6,7 @@ import type { PttHttpGetOptions, PttHttpResponse } from '../native/pttNative';
 const mockNativeState = vi.hoisted(() => ({
   isNative: false,
   httpGet: vi.fn<(opts: PttHttpGetOptions) => Promise<PttHttpResponse>>(),
+  cancelNativeHttpRequest: vi.fn<(requestId: string) => void>(),
 }));
 
 vi.mock('../native/pttNative', async (importOriginal) => {
@@ -13,6 +14,7 @@ vi.mock('../native/pttNative', async (importOriginal) => {
   return {
     ...actual,
     isNativeApp: () => mockNativeState.isNative,
+    cancelNativeHttpRequest: (requestId: string) => mockNativeState.cancelNativeHttpRequest(requestId),
     PttNative: {
       ...actual.PttNative,
       httpGet: (opts: PttHttpGetOptions) => mockNativeState.httpGet(opts),
@@ -72,6 +74,7 @@ describe('PTT live push polling hydration & cache-busting', () => {
   afterEach(() => {
     mockNativeState.isNative = false;
     mockNativeState.httpGet.mockReset();
+    mockNativeState.cancelNativeHttpRequest.mockReset();
     setDemoModeOverrideForTests(null);
     clearDemoSnapshotCacheForTests();
     clearPttApiCacheForTests();
@@ -691,7 +694,7 @@ describe('ArticleReader optimistic push reconciliation', () => {
   });
 
   it('formats optimistic push timestamp as MM/DD HH:mm', () => {
-    const sample = new Date(2026, 11, 27, 1, 5);
+    const sample = new Date('2026-12-27T01:05:00+08:00');
     expect(formatOptimisticPushTime(sample)).toBe('12/27 01:05');
   });
 });
@@ -910,13 +913,30 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
 
-    // Native abort while in-flight
+    // Native abort while in-flight forwards requestId cancellation to native bridge
     mockNativeState.isNative = true;
+    mockNativeState.cancelNativeHttpRequest.mockReset();
     const nativeCtrl = new AbortController();
-    mockNativeState.httpGet.mockImplementationOnce(() => new Promise(() => {}));
+    let capturedRequestId: string | undefined;
+    mockNativeState.httpGet.mockImplementationOnce((opts) => {
+      capturedRequestId = opts.requestId;
+      return new Promise(() => {});
+    });
     const pending = fetchBoardPage({ board: 'Test', signal: nativeCtrl.signal });
     nativeCtrl.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capturedRequestId).toMatch(/^http-\d+$/);
+    expect(mockNativeState.cancelNativeHttpRequest).toHaveBeenCalledTimes(1);
+    expect(mockNativeState.cancelNativeHttpRequest).toHaveBeenCalledWith(capturedRequestId);
+
+    // Pre-aborted native request does not invoke PttNative.httpGet at all
+    mockNativeState.httpGet.mockClear();
+    mockNativeState.cancelNativeHttpRequest.mockClear();
+    await expect(fetchBoardPage({ board: 'Test', signal: nativeCtrl.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(mockNativeState.httpGet).not.toHaveBeenCalled();
+    expect(mockNativeState.cancelNativeHttpRequest).not.toHaveBeenCalled();
   });
 
   it('syncCachedArticleDetail updates 15s nativeCache and polling session hydratedDetail without regressing fresher entries', async () => {

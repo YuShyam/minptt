@@ -996,11 +996,16 @@ export function MailPanel({
     setMailDetail(null);
     setLoadingDetail(true);
     try {
-      const detail = await pttBbsSession.fetchMailDetail(mail.index, {
-        author: mail.author,
-        title: mail.title,
-        date: mail.date,
-      });
+      const detail = await pttBbsSession.fetchMailDetail(
+        mail.index,
+        {
+          author: mail.author,
+          title: mail.title,
+          date: mail.date,
+        },
+        false,
+        { author: mail.author, title: mail.title },
+      );
       if (reqSeq !== detailReqSeqRef.current) return;
       setMailDetail(detail);
       setMails((prev) =>
@@ -1066,6 +1071,7 @@ export function MailPanel({
       .sort((a, b) => b - a);
     if (targets.length === 0) return;
 
+    const mailByIndex = new Map(mails.map((m) => [m.index, m]));
     const opEpoch = ownerEpochRef.current;
     batchDeleteCancelledRef.current = false;
     batchDeletingRef.current = true;
@@ -1087,9 +1093,13 @@ export function MailPanel({
           break;
         }
         const targetIndex = targets[i];
+        const targetMail = mailByIndex.get(targetIndex);
         setBatchDeleteProgress({ current: i + 1, total: targets.length });
         try {
-          await pttBbsSession.deleteMail(targetIndex);
+          await pttBbsSession.deleteMail(
+            targetIndex,
+            targetMail ? { author: targetMail.author, title: targetMail.title } : undefined,
+          );
         } catch (err) {
           failedIndex = targetIndex;
           failedReason = err instanceof Error ? err.message : '刪除失敗';
@@ -1283,7 +1293,10 @@ export function MailPanel({
     const opEpoch = ownerEpochRef.current;
     setDeleting(true);
     try {
-      await pttBbsSession.deleteMail(targetIndex);
+      await pttBbsSession.deleteMail(targetIndex, {
+        author: selectedMail.author,
+        title: selectedMail.title,
+      });
       if (opEpoch !== ownerEpochRef.current) return;
       const reloadPages = Math.min(
         5,

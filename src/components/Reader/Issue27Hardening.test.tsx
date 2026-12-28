@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => ({
       type: 'push' | 'boo' | 'arrow',
       text: string,
       onProgress?: (cur: number, total: number, info?: PushProgressInfo) => void,
-      options?: { signal?: AbortSignal },
+      options?: {
+        signal?: AbortSignal;
+        onResult?: (result: { mode: 'legacy' | 'nest'; sentLines: string[]; truncated: boolean }) => void;
+      },
     ) => Promise<number | { mode: 'legacy' | 'nest'; sentLines: string[]; truncated: boolean }>
   >(async () => 1),
   rateArticle: vi.fn<
@@ -417,6 +420,45 @@ describe('Issue #27 & #17 P2 ArticleReader hardening', () => {
       zeroCommentView.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
     ).toContain('截斷');
     zeroCommentView.unmount();
+
+    // Production runtime contract: pushArticle returns Promise<number> and reports structured Nest result via options.onResult
+    const onCallbackCommitted = vi.fn();
+    mocks.pushArticle.mockImplementationOnce(async (_b, _a, _t, _text, _onProgress, opts) => {
+      opts?.onResult?.({
+        mode: 'nest',
+        sentLines: ['透過 onResult 回報的零留言新式看板留言'],
+        truncated: false,
+      });
+      return 1;
+    });
+    const callbackView = mount(
+      <AppStoreProvider>
+        <ArticleReader
+          article={makeArticle({ commentMode: undefined, pushes: [] })}
+          loading={false}
+          error={null}
+          onRefresh={vi.fn()}
+          onPushCommitted={onCallbackCommitted}
+          onSearchInBoard={vi.fn()}
+          onOpenLogin={vi.fn()}
+        />
+      </AppStoreProvider>,
+    );
+    const cbInput = callbackView.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="quick-push-input"]',
+    )!;
+    act(() => {
+      setTextareaValue(cbInput, '透過 onResult 回報的零留言新式看板留言');
+    });
+    await act(async () => {
+      cbInput.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(onCallbackCommitted).toHaveBeenCalledTimes(1);
+    const cbEntries = onCallbackCommitted.mock.calls[0][2] as OptimisticPushEntry[];
+    expect(cbEntries).toHaveLength(1);
+    expect(cbEntries[0]).toMatchObject({ mode: 'nest', tag: '→' });
+    callbackView.unmount();
   });
 
   it('hides edit/delete buttons on optimistic own Nest comments', () => {

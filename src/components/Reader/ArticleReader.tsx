@@ -69,10 +69,13 @@ import {
   wrapCommentForNest,
 } from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
+import { invalidateArticleCache } from '../../api/pttApi';
+import { formatUtc8PushTime } from '../../../shared/polling';
 import { useAppStore, type ReaderDockSide } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import {
   pttBbsSession,
+  type PushArticleResult,
   type PushPartialError,
   type PushProgressInfo,
 } from '../../bbs/session';
@@ -347,12 +350,7 @@ export interface OptimisticPushEntry {
 
 export function formatOptimisticPushTime(now = new Date()): string {
   // PTT operates in Asia/Taipei (fixed UTC+8, no DST)
-  const taipei = new Date(now.getTime() + 8 * 3600 * 1000);
-  const mm = String(taipei.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(taipei.getUTCDate()).padStart(2, '0');
-  const hh = String(taipei.getUTCHours()).padStart(2, '0');
-  const min = String(taipei.getUTCMinutes()).padStart(2, '0');
-  return `${mm}/${dd} ${hh}:${min}`;
+  return formatUtc8PushTime(now);
 }
 
 const SCROLL_ANCHOR_TOP_PADDING_PX = 16;
@@ -2358,22 +2356,26 @@ const QuickPushBar = React.memo(
             });
           }
         };
+        let reportedPushResult: PushArticleResult | null = null;
         const rawRes = (await pttBbsSession.pushArticle(
           submitBoard,
           aid,
           chosenType,
           content,
           onProgress,
-          { signal: controller.signal },
-        )) as
-          | number
-          | { mode?: 'legacy' | 'nest'; sentLines?: string[]; truncated?: boolean }
-          | void;
+          {
+            signal: controller.signal,
+            onResult: (result) => {
+              reportedPushResult = result;
+            },
+          },
+        )) as number | Partial<PushArticleResult> | void;
 
         submitCtx.settled = true;
         writePushDraft(submitArticleKey, '');
 
-        const structured = rawRes && typeof rawRes === 'object' ? rawRes : null;
+        const structured: Partial<PushArticleResult> | null =
+          reportedPushResult ?? (rawRes && typeof rawRes === 'object' ? rawRes : null);
         const resolvedMode: 'legacy' | 'nest' =
           structured?.mode === 'nest' || structured?.mode === 'legacy'
             ? structured.mode
@@ -4869,6 +4871,7 @@ export function ArticleReader({
       throw new Error('此文章無法換算文章代碼，暫不支援編輯留言');
     }
     await pttBbsSession.editMyComment(curArticle.board, curArticle.aid, floor, newText);
+    invalidateArticleCache?.(curArticle.board, curArticle.id);
     onNotifyRef.current?.('ok', '留言已更新');
     onRefreshRef.current();
   }, []);
@@ -4879,6 +4882,7 @@ export function ArticleReader({
       throw new Error('此文章無法換算文章代碼，暫不支援刪除留言');
     }
     await pttBbsSession.deleteMyComment(curArticle.board, curArticle.aid, floor);
+    invalidateArticleCache?.(curArticle.board, curArticle.id);
     onNotifyRef.current?.('ok', '留言已刪除');
     onRefreshRef.current();
   }, []);
@@ -5451,6 +5455,9 @@ export function ArticleReader({
       }
       ratingDetailsSeqRef.current++;
       ratingDetailsInFlightKeyRef.current = null;
+      if (!alreadyRatedNoChange) {
+        invalidateArticleCache?.(article.board, article.id);
+      }
       onRatingChangedRef.current?.(article.board, article.id, res.vote);
       setRatingOverride({
         articleKey: reqKey,
