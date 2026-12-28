@@ -164,26 +164,56 @@ function isArticleDetailAtLeastAsFresh(
   return countArticleInlineReplies(candidate) >= countArticleInlineReplies(cached);
 }
 
+function stripOptimisticFromDetail(detail: ArticleDetail): ArticleDetail {
+  if (!detail.pushes.some((p) => p.isOptimistic)) return detail;
+  let remPush = 0;
+  let remBoo = 0;
+  let remArrow = 0;
+  const pushes: PushItem[] = [];
+  for (const p of detail.pushes) {
+    if (p.isOptimistic) {
+      if (p.tag === '推') remPush++;
+      else if (p.tag === '噓') remBoo++;
+      else remArrow++;
+    } else {
+      pushes.push(p);
+    }
+  }
+  const removed = detail.pushes.length - pushes.length;
+  return {
+    ...detail,
+    pushes,
+    stats: {
+      total: Math.max(0, detail.stats.total - removed),
+      push: Math.max(0, detail.stats.push - remPush),
+      boo: Math.max(0, detail.stats.boo - remBoo),
+      arrow: Math.max(0, detail.stats.arrow - remArrow),
+      score: detail.stats.score - remPush + remBoo,
+    },
+  };
+}
+
 /**
  * Syncs locally merged pushes/inline replies (e.g. from BBS tail sync) into
  * the 15s native article cache and active polling session snapshot so reopening
  * within 15s or refreshing stale HTML does not regress newly synced pushes.
  */
 export function syncCachedArticleDetail(detail: ArticleDetail, over18: boolean): void {
-  const cleanId = detail.id.replace(/\.html$/i, '').trim();
-  if (!isValidBoardName(detail.board) || !isValidArticleId(cleanId)) return;
+  const cleanDetail = stripOptimisticFromDetail(detail);
+  const cleanId = cleanDetail.id.replace(/\.html$/i, '').trim();
+  if (!isValidBoardName(cleanDetail.board) || !isValidArticleId(cleanId)) return;
 
-  const path = `/bbs/${encodeURIComponent(detail.board)}/${encodeURIComponent(cleanId)}.html`;
+  const path = `/bbs/${encodeURIComponent(cleanDetail.board)}/${encodeURIComponent(cleanId)}.html`;
   const key = `native:article:${path}:over18=${over18 ? 1 : 0}`;
   const existingCached = cacheGet<ArticleDetail>(key);
-  if (isArticleDetailAtLeastAsFresh(detail, existingCached)) {
-    cacheSet(key, detail, 15_000);
+  if (isArticleDetailAtLeastAsFresh(cleanDetail, existingCached)) {
+    cacheSet(key, cleanDetail, 15_000);
   }
 
-  const sessionKey = getNativePollingKey(detail.board, cleanId);
+  const sessionKey = getNativePollingKey(cleanDetail.board, cleanId);
   const session = getNativePollingSession(sessionKey);
-  if (session && isArticleDetailAtLeastAsFresh(detail, session.hydratedDetail)) {
-    session.hydratedDetail = detail;
+  if (session && isArticleDetailAtLeastAsFresh(cleanDetail, session.hydratedDetail)) {
+    session.hydratedDetail = cleanDetail;
     session.updatedAt = Date.now();
   }
 }
@@ -546,8 +576,10 @@ export async function fetchArticleDetail(params: {
       offset < prevSession.offset &&
       prevSession.hydratedDetail.pushes.length > detail.pushes.length
     ) {
-      const missingPushes = prevSession.hydratedDetail.pushes.slice(detail.pushes.length);
-      detail = appendPushesToArticleDetail(detail, missingPushes, prevSession.hydratedDetail.media);
+      const tailSlice = prevSession.hydratedDetail.pushes.slice(
+        Math.max(0, detail.pushes.length - 20),
+      );
+      detail = mergeBbsTailPushes(detail, tailSlice).detail;
       pollUrl = prevSession.pollUrl;
       offset = prevSession.offset;
       lastModified = lastModified ?? prevSession.lastModified;

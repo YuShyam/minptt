@@ -1004,4 +1004,112 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     });
     expect(afterPoll.pushes.map((p) => p.content)).toEqual(['同步推文 1', '全新 Live 推文']);
   });
+
+  it('syncCachedArticleDetail strips isOptimistic pushes and prevSession stale-HTML protection never duplicates pushes', async () => {
+    mockNativeState.isNative = true;
+    const htmlWithTwoPushes = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opUser ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">MobileComm</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[閒聊] Stale Dedup</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 28 07:00:00 2026</span></div>
+        Body
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: first</span><span class="push-ipdatetime"> 12/28 07:40</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: second</span><span class="push-ipdatetime"> 12/28 07:41</span></div>
+      </div>
+      <div id="article-polling" data-pollurl="/poll/MobileComm/M.1798372886.A.FE7.html?cacheKey=2119-1&amp;offset=500&amp;offset-sig=sig500" data-longpollurl="/v1/longpoll?id=stale123" data-offset="500"></div>
+    `;
+    // Simulate a later static HTML snapshot where OP deleted u1 (so u2 shifted to index 0, u3 is at index 1)
+    const htmlAfterOpDeletedFirst = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opUser ()</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">MobileComm</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[閒聊] Stale Dedup</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 28 07:00:00 2026</span></div>
+        Body
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: second</span><span class="push-ipdatetime"> 12/28 07:41</span></div>
+        <div class="push"><span class="push-tag">推 </span><span class="push-userid">u3</span><span class="push-content">: third</span><span class="push-ipdatetime"> 12/28 07:47</span></div>
+      </div>
+      <div id="article-polling" data-pollurl="/poll/MobileComm/M.1798372886.A.FE7.html?cacheKey=2119-1&amp;offset=500&amp;offset-sig=sig500" data-longpollurl="/v1/longpoll?id=stale123" data-offset="500"></div>
+    `;
+
+    let phase = 1;
+    mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('/bbs/MobileComm/M.1798372886.A.FE7.html')) {
+        return {
+          status: 200,
+          body: phase === 1 ? htmlWithTwoPushes : htmlAfterOpDeletedFirst,
+          url: opts.url,
+        };
+      }
+      if (opts.url.includes('/v1/longpoll?id=stale123')) {
+        if (phase === 1) {
+          return {
+            status: 200,
+            body: JSON.stringify({ size: 900, sig: 'sig900', cacheKey: '2119-1' }),
+            url: opts.url,
+          };
+        }
+        throw new Error('The request timed out.');
+      }
+      if (opts.url.includes('size=900')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            success: true,
+            pollUrl: '/poll/MobileComm/M.1798372886.A.FE7.html?cacheKey=2119-1&offset=900&offset-sig=sig900',
+            contentHtml:
+              '<div class="push"><span class="push-tag">推 </span><span class="push-userid">u3</span><span class="push-content">: third</span><span class="push-ipdatetime"> 12/28 07:47</span></div>',
+          }),
+          url: opts.url,
+        };
+      }
+      throw new Error(`Unexpected URL: ${opts.url}`);
+    });
+
+    // Phase 1: hydrate [u1, u2, u3] at offset 900
+    const initial = await fetchArticleDetail({
+      board: 'MobileComm',
+      articleId: 'M.1798372886.A.FE7',
+      over18: true,
+      refresh: true,
+    });
+    expect(initial.pushes.map((p) => p.userId)).toEqual(['u1', 'u2', 'u3']);
+
+    // Defensively ensure syncCachedArticleDetail strips any isOptimistic push before caching
+    const withOptimistic = appendPushesToArticleDetail(initial, [
+      {
+        floor: 4,
+        tag: '推',
+        userId: 'me',
+        content: '不該被快取的樂觀推文',
+        segments: [{ type: 'text', text: '不該被快取的樂觀推文' }],
+        ipDatetime: '12/28 07:48',
+        isOp: false,
+        media: [],
+        isOptimistic: true,
+      },
+    ]);
+    syncCachedArticleDetail(withOptimistic, true);
+    const cachedCheck = await fetchArticleDetail({
+      board: 'MobileComm',
+      articleId: 'M.1798372886.A.FE7',
+      over18: true,
+      refresh: false,
+    });
+    expect(cachedCheck.pushes.map((p) => p.userId)).toEqual(['u1', 'u2', 'u3']);
+    expect(cachedCheck.pushes.some((p) => p.isOptimistic)).toBe(false);
+
+    // Phase 2: refresh returns [u2, u3] (length 2 < prevSession length 3) with dormant longpoll
+    // Old blind `slice(2)` would have appended `u3` a second time -> [u2, u3, u3]!
+    // Fixed mergeBbsTailPushes recognizes [u2, u3] is already present -> zero duplicates!
+    phase = 2;
+    const refreshed = await fetchArticleDetail({
+      board: 'MobileComm',
+      articleId: 'M.1798372886.A.FE7',
+      over18: true,
+      refresh: true,
+    });
+    expect(refreshed.pushes.map((p) => p.userId)).toEqual(['u2', 'u3']);
+  });
 });

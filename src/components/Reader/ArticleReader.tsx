@@ -54,6 +54,7 @@ import type {
   VoteDetailItem,
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
+import { findMatchingRealPushIndex } from '../../../shared/bbsTailPushes';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
 import { getImageFallbackCandidates } from '../../../shared/pttParserCore';
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
@@ -76,6 +77,7 @@ import {
   AutoImage,
   ImageLightbox,
   LinkPreviewCard,
+  ScrollAnchorContext,
   safeHttpUrl,
   YouTubeCard,
 } from './MediaWidgets';
@@ -263,14 +265,64 @@ export function formatOptimisticPushTime(now = new Date()): string {
   return `${mm}/${dd} ${hh}:${min}`;
 }
 
-function normalizePushText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+const SCROLL_ANCHOR_TOP_PADDING_PX = 16;
+const SCROLL_ANCHOR_MAX_SETTLE_MS = 1800;
+const SCROLL_ANCHOR_SETTLE_TICKS_MS = [120, 360, 800, 1350] as const;
+const USER_INTERACT_COOLDOWN_MS = 350;
+const LIVE_UNPIN_DISTANCE_PX = 120;
+const LIVE_REPIN_DISTANCE_PX = 80;
+const LIVE_PROGRAMMATIC_SCROLL_WINDOW_MS = 900;
+
+interface ScrollAnchorOptions {
+  elementId: string;
+  articleKey: string;
+  align?: 'top' | 'center';
+  topPaddingPx?: number;
+  maxSettleMs?: number;
+  immediateIfPresent?: boolean;
+  fallbackScrollIntoView?: ScrollIntoViewOptions;
+}
+
+function alignElementInScroller(
+  scroller: HTMLDivElement | null,
+  targetEl: HTMLElement,
+  align: 'top' | 'center',
+  topPaddingPx: number,
+  fallbackScrollIntoView: ScrollIntoViewOptions,
+): 'direct' | 'fallback' {
+  if (!scroller) {
+    targetEl.scrollIntoView(fallbackScrollIntoView);
+    return 'fallback';
+  }
+  const scrollerRect = scroller.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
+  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const hasMeasurableLayout =
+    maxScrollTop > 0 ||
+    scrollerRect.height > 0 ||
+    targetRect.top !== 0 ||
+    targetRect.height > 0;
+  if (!hasMeasurableLayout) {
+    targetEl.scrollIntoView(fallbackScrollIntoView);
+    return 'fallback';
+  }
+  const targetTopInContent = targetRect.top - scrollerRect.top + scroller.scrollTop;
+  const rawTop =
+    align === 'center'
+      ? targetTopInContent - Math.max(0, (scroller.clientHeight - targetRect.height) / 2)
+      : targetTopInContent - topPaddingPx;
+  const nextTop = Math.max(0, Math.min(maxScrollTop, Math.round(rawTop)));
+  if (Math.abs(scroller.scrollTop - nextTop) >= 1) {
+    scroller.scrollTop = nextTop;
+  }
+  return 'direct';
 }
 
 /**
  * Reconciles optimistically appended pushes with refreshed `article.pushes` from PTT:
  * retains any optimistic push not yet present in `realPushes` and deduplicates each entry
- * cleanly once the matching real push arrives (supporting repeated identical comments).
+ * cleanly once the matching real push arrives (supporting repeated identical comments,
+ * slight index shifts when OP deletes earlier pushes, and PTT truncation/Big5 substitution).
  */
 export function reconcileOptimisticPushes(
   realPushes: PushItem[],
@@ -283,28 +335,13 @@ export function reconcileOptimisticPushes(
 
   const usedRealIndices = new Set<number>();
   const remainingOptimistic: OptimisticPushEntry[] = [];
+  let minMatchIdx = 0;
 
   for (const opt of optimistic) {
-    const targetNorm = normalizePushText(opt.content);
-    const startIdx = Math.max(0, Math.min(opt.baseCount, realPushes.length));
-    let matchedIdx = -1;
-
-    for (let i = startIdx; i < realPushes.length; i++) {
-      if (usedRealIndices.has(i)) continue;
-      const real = realPushes[i];
-      if (opt.userId && real.userId.toLowerCase() !== opt.userId.toLowerCase()) continue;
-      const realNorm = normalizePushText(real.content);
-      if (
-        realNorm === targetNorm ||
-        (targetNorm.length >= 4 && realNorm.includes(targetNorm))
-      ) {
-        matchedIdx = i;
-        break;
-      }
-    }
-
+    const matchedIdx = findMatchingRealPushIndex(realPushes, opt, usedRealIndices, minMatchIdx);
     if (matchedIdx >= 0) {
       usedRealIndices.add(matchedIdx);
+      minMatchIdx = Math.max(minMatchIdx, matchedIdx + 1);
     } else {
       remainingOptimistic.push(opt);
     }
@@ -328,6 +365,7 @@ export function reconcileOptimisticPushes(
     ipDatetime: opt.ipDatetime,
     isOp: Boolean(authorId && opt.userId.toLowerCase() === authorId.toLowerCase()),
     media: [],
+    isOptimistic: true,
     ...(opt.commentLines ? { commentLines: opt.commentLines } : {}),
     ...(opt.mode ? { mode: opt.mode } : {}),
   }));
@@ -1272,6 +1310,7 @@ const QuickPushBar = React.memo(
     const [pushText, setPushText] = useState('');
     const [isComposerFocused, setIsComposerFocused] = useState(false);
     const [pushing, setPushing] = useState(false);
+    const pushingRef = useRef(false);
     const [pushProgress, setPushProgress] = useState<QuickPushProgressState | null>(null);
     const [pushFeedback, setPushFeedback] = useState<{
       kind: 'ok' | 'info' | 'err';
@@ -1381,6 +1420,7 @@ const QuickPushBar = React.memo(
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
+        pushingRef.current = false;
         pushAbortRef.current?.abort();
         pushAbortRef.current = null;
         clearFeedbackTimer();
@@ -1388,6 +1428,7 @@ const QuickPushBar = React.memo(
     }, [clearFeedbackTimer]);
 
     useEffect(() => {
+      pushingRef.current = false;
       pushAbortRef.current?.abort();
       pushAbortRef.current = null;
       clearFeedbackTimer();
@@ -1528,7 +1569,7 @@ const QuickPushBar = React.memo(
 
     const handleUploadImage = useCallback(
       async (file: File) => {
-        if (pushing || uploadingImage || demoMode) return;
+        if (pushingRef.current || pushing || uploadingImage || demoMode) return;
         const targetArticleKey = articleKey;
         setUploadingImage(true);
         try {
@@ -1578,14 +1619,14 @@ const QuickPushBar = React.memo(
         }
         if (!imageFile) return;
         e.preventDefault();
-        if (pushing || uploadingImage || demoMode) return;
+        if (pushingRef.current || pushing || uploadingImage || demoMode) return;
         void handleUploadImage(imageFile);
       },
       [demoMode, handleUploadImage, pushing, uploadingImage],
     );
 
     const handleShortenPushUrls = useCallback(async () => {
-      if (pushing || shorteningUrls || demoMode) return;
+      if (pushingRef.current || pushing || shorteningUrls || demoMode) return;
       const sourceText = pushTextRef.current;
       if (extractShortenableUrls(sourceText, 28).length === 0) {
         showPushFeedback('ok', '輸入框內沒有需要縮短的長網址', 2500);
@@ -1651,7 +1692,7 @@ const QuickPushBar = React.memo(
     }, []);
 
     const submitComment = async () => {
-      if (pushing) return;
+      if (pushingRef.current || pushing) return;
       if (isDemoMode() || !isSignedIn) {
         onOpenLogin();
         return;
@@ -1663,6 +1704,7 @@ const QuickPushBar = React.memo(
       const content = pushTextRef.current.trim();
       if (!content) return;
 
+      pushingRef.current = true;
       const classicChunks = isNestMode ? [content] : splitPushText(content, byteLimit);
       const submitArticleKey = articleKey;
       const chosenType: PushType = isNestMode ? 'arrow' : pushType;
@@ -1788,10 +1830,11 @@ const QuickPushBar = React.memo(
       } finally {
         if (pushAbortRef.current === controller) {
           pushAbortRef.current = null;
-        }
-        if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
-          setPushing(false);
-          setPushProgress(null);
+          pushingRef.current = false;
+          if (mountedRef.current && activeArticleKeyRef.current === submitArticleKey) {
+            setPushing(false);
+            setPushProgress(null);
+          }
         }
       }
     };
@@ -2237,6 +2280,16 @@ export function ArticleReader({
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const [articleContentEl, setArticleContentEl] = useState<HTMLElement | null>(null);
+  const scrollElRef = useRef<HTMLDivElement | null>(null);
+  scrollElRef.current = scrollEl;
+  const articleContentElRef = useRef<HTMLElement | null>(null);
+  articleContentElRef.current = articleContentEl;
+  const scrollAnchorCleanupRef = useRef<(() => void) | null>(null);
+  const userInteractingRef = useRef(false);
+  const touchActiveRef = useRef(false);
+  const pointerActiveRef = useRef(false);
+  const userInteractCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastScrollTopRef = useRef(0);
   const pushSectionRef = useRef<HTMLDivElement | null>(null);
   const pushMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const quickPushRef = useRef<QuickPushBarHandle | null>(null);
@@ -2290,6 +2343,11 @@ export function ArticleReader({
   // Incremental push rendering + Live 15s mode + New Push floor divider + Optimistic pushes
   const [visiblePushLimit, setVisiblePushLimit] = useState(INITIAL_PUSH_BATCH);
   const [liveMode, setLiveMode] = useState(false);
+  const liveModeRef = useRef(liveMode);
+  liveModeRef.current = liveMode;
+  const liveFollowPinnedRef = useRef(false);
+  const [livePausedNewCount, setLivePausedNewCount] = useState(0);
+  const programmaticLiveScrollUntilRef = useRef(0);
   const [baselineFloor, setBaselineFloor] = useState(0);
   const [optimisticPushes, setOptimisticPushes] = useState<OptimisticPushEntry[]>([]);
   const trackedArticleKeyRef = useRef<string | null>(null);
@@ -2308,11 +2366,10 @@ export function ArticleReader({
   onPushCommittedRef.current = onPushCommitted;
   const hasExternalLivePoller = Boolean(onLiveModeChange);
   const postPushTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const scrollToBottomTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const scrollRafIdsRef = useRef<number[]>([]);
   const copiedAidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const jumpToNewPushesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const jumpToFloorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightFloorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ratingFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2343,16 +2400,225 @@ export function ArticleReader({
   const articlePushCountRef = useRef(0);
   articlePushCountRef.current = article?.pushes.length ?? 0;
 
-  const clearPostPushTimers = useCallback(() => {
+  const clearScrollToBottomTimers = useCallback(() => {
     for (const rafId of scrollRafIdsRef.current) {
       cancelAnimationFrame(rafId);
     }
     scrollRafIdsRef.current = [];
+    for (const timer of scrollToBottomTimersRef.current) {
+      clearTimeout(timer);
+    }
+    scrollToBottomTimersRef.current = [];
+  }, []);
+
+  const clearPostPushTimers = useCallback(() => {
+    clearScrollToBottomTimers();
     for (const timer of postPushTimersRef.current) {
       clearTimeout(timer);
     }
     postPushTimersRef.current = [];
+  }, [clearScrollToBottomTimers]);
+
+  const resetUserInteraction = useCallback(() => {
+    if (userInteractCooldownTimerRef.current) {
+      clearTimeout(userInteractCooldownTimerRef.current);
+      userInteractCooldownTimerRef.current = null;
+    }
+    touchActiveRef.current = false;
+    pointerActiveRef.current = false;
+    userInteractingRef.current = false;
   }, []);
+
+  const scrollAnchorContextValue = useMemo(
+    () => ({
+      getScrollEl: () => scrollElRef.current,
+      isUserInteracting: () => userInteractingRef.current,
+    }),
+    [],
+  );
+
+  const cancelActiveScrollAnchor = useCallback(() => {
+    const cleanup = scrollAnchorCleanupRef.current;
+    scrollAnchorCleanupRef.current = null;
+    cleanup?.();
+  }, []);
+
+  const scrollToAnchoredElement = useCallback(
+    ({
+      elementId,
+      articleKey: expectedKey,
+      align = 'top',
+      topPaddingPx = SCROLL_ANCHOR_TOP_PADDING_PX,
+      maxSettleMs = SCROLL_ANCHOR_MAX_SETTLE_MS,
+      immediateIfPresent = false,
+      fallbackScrollIntoView = { block: align === 'center' ? 'center' : 'start' },
+    }: ScrollAnchorOptions) => {
+      cancelActiveScrollAnchor();
+
+      let cancelled = false;
+      const rafIds: number[] = [];
+      const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+      let observer: ResizeObserver | null = null;
+      let gestureScroller: HTMLDivElement | null = null;
+      let windowKeyListenerAttached = false;
+
+      const onUserGesture = () => {
+        cleanup();
+      };
+
+      const cleanup = () => {
+        if (cancelled) return;
+        cancelled = true;
+        if (scrollAnchorCleanupRef.current === cleanup) {
+          scrollAnchorCleanupRef.current = null;
+        }
+        for (const id of rafIds) {
+          cancelAnimationFrame(id);
+        }
+        rafIds.length = 0;
+        for (const tid of timerIds) {
+          clearTimeout(tid);
+        }
+        timerIds.length = 0;
+        if (observer) {
+          observer.disconnect();
+          observer = null;
+        }
+        if (gestureScroller) {
+          gestureScroller.removeEventListener('touchstart', onUserGesture);
+          gestureScroller.removeEventListener('wheel', onUserGesture);
+          gestureScroller.removeEventListener('pointerdown', onUserGesture);
+          gestureScroller.removeEventListener('keydown', onUserGesture);
+          gestureScroller = null;
+        }
+        if (windowKeyListenerAttached) {
+          window.removeEventListener('keydown', onUserGesture);
+          windowKeyListenerAttached = false;
+        }
+      };
+
+      scrollAnchorCleanupRef.current = cleanup;
+
+      const attachGestureCancellation = () => {
+        const scroller = scrollElRef.current;
+        if (scroller && !gestureScroller) {
+          gestureScroller = scroller;
+          scroller.addEventListener('touchstart', onUserGesture, { passive: true });
+          scroller.addEventListener('wheel', onUserGesture, { passive: true });
+          scroller.addEventListener('pointerdown', onUserGesture, { passive: true });
+          scroller.addEventListener('keydown', onUserGesture, { passive: true });
+        }
+        if (!windowKeyListenerAttached) {
+          window.addEventListener('keydown', onUserGesture, { passive: true });
+          windowKeyListenerAttached = true;
+        }
+      };
+
+      const findTargetEl = (): HTMLElement | null => {
+        const contentRoot = articleContentElRef.current;
+        if (contentRoot) {
+          const scoped = contentRoot.querySelector<HTMLElement>(`[id="${elementId}"]`);
+          if (scoped) return scoped;
+        }
+        return document.getElementById(elementId);
+      };
+
+      const performAlign = (): 'direct' | 'fallback' | 'missing' => {
+        if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+          cleanup();
+          return 'missing';
+        }
+        const targetEl = findTargetEl();
+        if (!targetEl) return 'missing';
+        return alignElementInScroller(
+          scrollElRef.current,
+          targetEl,
+          align,
+          topPaddingPx,
+          fallbackScrollIntoView,
+        );
+      };
+
+      const startSettleWatch = () => {
+        if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+          cleanup();
+          return;
+        }
+        attachGestureCancellation();
+        const activeScroller = scrollElRef.current;
+        const activeContent = articleContentElRef.current;
+        if (typeof ResizeObserver !== 'undefined' && (activeContent || activeScroller)) {
+          observer = new ResizeObserver(() => {
+            if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+              cleanup();
+              return;
+            }
+            performAlign();
+          });
+          if (activeContent) observer.observe(activeContent);
+          if (activeScroller) observer.observe(activeScroller);
+        }
+        for (const delay of SCROLL_ANCHOR_SETTLE_TICKS_MS) {
+          if (delay >= maxSettleMs) continue;
+          const tid = setTimeout(() => {
+            if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+              cleanup();
+              return;
+            }
+            performAlign();
+          }, delay);
+          timerIds.push(tid);
+        }
+      };
+
+      attachGestureCancellation();
+      const capTimer = setTimeout(() => {
+        cleanup();
+      }, maxSettleMs);
+      timerIds.push(capTimer);
+
+      if (immediateIfPresent) {
+        const existingEl = findTargetEl();
+        if (existingEl) {
+          const mode = alignElementInScroller(
+            scrollElRef.current,
+            existingEl,
+            align,
+            topPaddingPx,
+            fallbackScrollIntoView,
+          );
+          if (mode === 'direct') {
+            startSettleWatch();
+          } else {
+            cleanup();
+          }
+          return;
+        }
+      }
+
+      const raf1 = requestAnimationFrame(() => {
+        if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+          cleanup();
+          return;
+        }
+        const raf2 = requestAnimationFrame(() => {
+          if (cancelled || !mountedRef.current || trackedArticleKeyRef.current !== expectedKey) {
+            cleanup();
+            return;
+          }
+          const mode = performAlign();
+          if (mode === 'fallback') {
+            cleanup();
+            return;
+          }
+          startSettleWatch();
+        });
+        rafIds.push(raf2);
+      });
+      rafIds.push(raf1);
+    },
+    [cancelActiveScrollAnchor],
+  );
 
   const clearToastTimers = useCallback(() => {
     if (copiedAidTimerRef.current) {
@@ -2363,14 +2629,6 @@ export function ArticleReader({
       clearTimeout(sharedToastTimerRef.current);
       sharedToastTimerRef.current = null;
     }
-    if (jumpToNewPushesTimerRef.current) {
-      clearTimeout(jumpToNewPushesTimerRef.current);
-      jumpToNewPushesTimerRef.current = null;
-    }
-    if (jumpToFloorTimerRef.current) {
-      clearTimeout(jumpToFloorTimerRef.current);
-      jumpToFloorTimerRef.current = null;
-    }
     if (highlightFloorTimerRef.current) {
       clearTimeout(highlightFloorTimerRef.current);
       highlightFloorTimerRef.current = null;
@@ -2379,7 +2637,8 @@ export function ArticleReader({
       clearTimeout(ratingFeedbackTimerRef.current);
       ratingFeedbackTimerRef.current = null;
     }
-  }, []);
+    cancelActiveScrollAnchor();
+  }, [cancelActiveScrollAnchor]);
 
   const clearBbsSyncOffer = useCallback(() => {
     if (bbsSyncOfferTimerRef.current) {
@@ -2431,8 +2690,9 @@ export function ArticleReader({
       clearPostPushTimers();
       clearBottomTimers();
       clearToastTimers();
+      resetUserInteraction();
     };
-  }, [clearPostPushTimers, clearBottomTimers, clearToastTimers]);
+  }, [clearPostPushTimers, clearBottomTimers, clearToastTimers, resetUserInteraction]);
 
   const showBottomFeedback = useCallback(
     (
@@ -2453,22 +2713,48 @@ export function ArticleReader({
   );
 
   const scheduleScrollToBottom = useCallback(
-    (expectedKey: string | null) => {
+    (
+      expectedKey: string | null,
+      opts?: { respectUserInteraction?: boolean; markLiveProgrammatic?: boolean },
+    ) => {
+      cancelActiveScrollAnchor();
+      clearScrollToBottomTimers();
       const rafId = requestAnimationFrame(() => {
         scrollRafIdsRef.current = scrollRafIdsRef.current.filter((id) => id !== rafId);
         if (expectedKey !== null && trackedArticleKeyRef.current !== expectedKey) return;
+        if (
+          opts?.respectUserInteraction &&
+          (userInteractingRef.current || !liveFollowPinnedRef.current)
+        ) {
+          return;
+        }
         const t = setTimeout(() => {
-          postPushTimersRef.current = postPushTimersRef.current.filter((id) => id !== t);
+          scrollToBottomTimersRef.current = scrollToBottomTimersRef.current.filter((id) => id !== t);
           if (expectedKey !== null && trackedArticleKeyRef.current !== expectedKey) return;
-          if (scrollEl) {
-            scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+          if (
+            opts?.respectUserInteraction &&
+            (userInteractingRef.current || !liveFollowPinnedRef.current)
+          ) {
+            return;
+          }
+          const scroller = scrollElRef.current;
+          if (scroller) {
+            if (opts?.markLiveProgrammatic) {
+              programmaticLiveScrollUntilRef.current =
+                Date.now() + LIVE_PROGRAMMATIC_SCROLL_WINDOW_MS;
+            }
+            if (typeof scroller.scrollTo === 'function') {
+              scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+            } else {
+              scroller.scrollTop = scroller.scrollHeight;
+            }
           }
         }, 40);
-        postPushTimersRef.current.push(t);
+        scrollToBottomTimersRef.current.push(t);
       });
       scrollRafIdsRef.current.push(rafId);
     },
-    [scrollEl],
+    [cancelActiveScrollAnchor, clearScrollToBottomTimers],
   );
 
   const scrollToBottomSmooth = useCallback(() => {
@@ -2488,9 +2774,10 @@ export function ArticleReader({
   } = useAppStore();
 
   const handlePtrRefresh = useCallback(() => {
+    clearPostPushTimers();
     setPtrRefreshing(true);
     onRefresh();
-  }, [onRefresh]);
+  }, [clearPostPushTimers, onRefresh]);
 
   useEffect(() => {
     if (!ptrRefreshing) return;
@@ -2616,6 +2903,8 @@ export function ArticleReader({
     }
     if (bottomRefreshing || bbsTailSyncingRef.current || loading) return;
 
+    clearPostPushTimers();
+
     if (
       bbsSyncOfferActive &&
       onBbsTailSyncRef.current &&
@@ -2659,6 +2948,7 @@ export function ArticleReader({
     finalizeBottomRefresh,
     handleBbsTailSync,
     clearBbsSyncOffer,
+    clearPostPushTimers,
   ]);
 
   const handleFooterPointerDown = useCallback(
@@ -2904,6 +3194,11 @@ export function ArticleReader({
       clearPostPushTimers();
       clearBottomTimers();
       clearToastTimers();
+      resetUserInteraction();
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      lastScrollTopRef.current = 0;
+      setLivePausedNewCount(0);
       bottomRefreshPendingRef.current = null;
       prevLivePushCountRef.current = { articleKey: '', count: 0 };
       setLightboxIdx(null);
@@ -2950,6 +3245,11 @@ export function ArticleReader({
       clearPostPushTimers();
       clearBottomTimers();
       clearToastTimers();
+      resetUserInteraction();
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      lastScrollTopRef.current = 0;
+      setLivePausedNewCount(0);
       bottomRefreshPendingRef.current = null;
       prevLivePushCountRef.current = { articleKey: key, count: article.pushes.length };
       const prevSeen = getLastReadFloor(article.board, article.id);
@@ -3006,6 +3306,7 @@ export function ArticleReader({
     clearPostPushTimers,
     clearBottomTimers,
     clearToastTimers,
+    resetUserInteraction,
   ]);
 
   // Clear local optimistic rating override when refreshed article rating arrives
@@ -3073,7 +3374,7 @@ export function ArticleReader({
     };
   }, [liveMode, article?.id, article?.board, isVisible, hasExternalLivePoller]);
 
-  // When Live mode is active and user is at the bottom, gently follow newly arriving pushes
+  // When Live mode is active, auto-follow newly arriving pushes while pinned (or show resume pill when user scrolled up)
   useEffect(() => {
     if (!article) return;
     const prev = prevLivePushCountRef.current;
@@ -3082,20 +3383,26 @@ export function ArticleReader({
       const recentlySyncedFromBbs = Date.now() - lastBbsSyncSuccessAtRef.current < 500;
       if (
         liveMode &&
-        isAtBottomRef.current &&
         !bottomRefreshPendingRef.current?.active &&
         !bbsTailSyncingRef.current &&
         !recentlySyncedFromBbs
       ) {
         const delta = count - prev.count;
-        clearBbsSyncOffer();
-        setVisiblePushLimit((cur) => Math.max(cur, count + 10));
-        showBottomFeedback('new', `+${delta} 則新推文`);
-        scrollToBottomSmooth();
+        if (liveFollowPinnedRef.current && !userInteractingRef.current) {
+          clearBbsSyncOffer();
+          setVisiblePushLimit((cur) => Math.max(cur, count + 10));
+          showBottomFeedback('new', `+${delta} 則新推文`);
+          scheduleScrollToBottom(articleKey, {
+            respectUserInteraction: true,
+            markLiveProgrammatic: true,
+          });
+        } else {
+          setLivePausedNewCount((c) => c + delta);
+        }
       }
     }
     prevLivePushCountRef.current = { articleKey, count };
-  }, [article, articleKey, liveMode, showBottomFeedback, scrollToBottomSmooth, clearBbsSyncOffer]);
+  }, [article, articleKey, liveMode, showBottomFeedback, scheduleScrollToBottom, clearBbsSyncOffer]);
 
   const { mergedPushes, mergedStats } = useMemo(() => {
     if (!article) {
@@ -3260,50 +3567,48 @@ export function ArticleReader({
     quickPushRef.current?.insertFloorQuote(floor);
   }, []);
 
-  const handleJumpToFloor = useCallback((floor: number) => {
-    if (!articleRef.current) return;
-    const key = articleKeyRef.current;
-    const pushes = mergedPushesRef.current;
-    const hasFloor = pushes.some((p) => p.floor === floor);
-    const needsFilterReset =
-      hasFloor && (pushFilterRef.current !== 'all' || filterUserIdRef.current !== null);
-    if (needsFilterReset) {
-      setPushFilter('all');
-      setFilterUserId(null);
-    }
-    const targetIndex = pushes.findIndex((p) => p.floor === floor);
-    const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
-    const needsLimitExpansion = neededLimit > visiblePushLimitRef.current;
-    if (needsLimitExpansion) {
-      setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
-    }
+  const handleJumpToFloor = useCallback(
+    (floor: number) => {
+      if (!articleRef.current) return;
+      const key = articleKeyRef.current;
+      if (liveModeRef.current) {
+        liveFollowPinnedRef.current = false;
+        programmaticLiveScrollUntilRef.current = 0;
+        clearScrollToBottomTimers();
+      }
+      const pushes = mergedPushesRef.current;
+      const hasFloor = pushes.some((p) => p.floor === floor);
+      const needsFilterReset =
+        hasFloor && (pushFilterRef.current !== 'all' || filterUserIdRef.current !== null);
+      if (needsFilterReset) {
+        setPushFilter('all');
+        setFilterUserId(null);
+      }
+      const targetIndex = pushes.findIndex((p) => p.floor === floor);
+      const neededLimit = targetIndex >= 0 ? targetIndex + 20 : floor + 20;
+      const needsLimitExpansion = neededLimit > visiblePushLimitRef.current;
+      if (needsLimitExpansion) {
+        setVisiblePushLimit((cur) => Math.max(cur, neededLimit));
+      }
 
-    setHighlightedFloor(floor);
-    if (highlightFloorTimerRef.current) clearTimeout(highlightFloorTimerRef.current);
-    highlightFloorTimerRef.current = setTimeout(() => {
-      highlightFloorTimerRef.current = null;
-      if (mountedRef.current) setHighlightedFloor(null);
-    }, 2400);
+      setHighlightedFloor(floor);
+      if (highlightFloorTimerRef.current) clearTimeout(highlightFloorTimerRef.current);
+      highlightFloorTimerRef.current = setTimeout(() => {
+        highlightFloorTimerRef.current = null;
+        if (mountedRef.current) setHighlightedFloor(null);
+      }, 2400);
 
-    if (jumpToFloorTimerRef.current) {
-      clearTimeout(jumpToFloorTimerRef.current);
-      jumpToFloorTimerRef.current = null;
-    }
-
-    const existingEl = document.getElementById(`minptt-floor-${floor}`);
-    if (existingEl && !needsFilterReset && !needsLimitExpansion) {
-      existingEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else {
-      jumpToFloorTimerRef.current = setTimeout(() => {
-        jumpToFloorTimerRef.current = null;
-        if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
-        document.getElementById(`minptt-floor-${floor}`)?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'center',
-        });
-      }, 40);
-    }
-  }, []);
+      scrollToAnchoredElement({
+        elementId: `minptt-floor-${floor}`,
+        articleKey: key,
+        align: 'center',
+        maxSettleMs: 1200,
+        immediateIfPresent: !needsFilterReset && !needsLimitExpansion,
+        fallbackScrollIntoView: { behavior: 'smooth', block: 'center' },
+      });
+    },
+    [clearScrollToBottomTimers, scrollToAnchoredElement],
+  );
 
   const showRatingFeedbackMessage = useCallback(
     (kind: 'ok' | 'err', text: string, autoHideMs = 4000) => {
@@ -3377,32 +3682,65 @@ export function ArticleReader({
     }
   };
 
-  const handleJumpToNewPushes = () => {
-    if (!article) return;
-    const key = articleKey;
+  const handleJumpToNewPushes = useCallback(() => {
+    if (!articleRef.current) return;
+    const key = articleKeyRef.current;
+    if (liveModeRef.current) {
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      clearScrollToBottomTimers();
+    }
     setPushFilter('all');
     setFilterUserId(null);
     setVisiblePushLimit((cur) => Math.max(cur, baselineFloor + 100));
-    if (jumpToNewPushesTimerRef.current) clearTimeout(jumpToNewPushesTimerRef.current);
-    jumpToNewPushesTimerRef.current = setTimeout(() => {
-      jumpToNewPushesTimerRef.current = null;
-      if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
-      document.getElementById('minptt-new-pushes-divider')?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
-    }, 60);
-  };
+    scrollToAnchoredElement({
+      elementId: 'minptt-new-pushes-divider',
+      articleKey: key,
+      align: 'top',
+      topPaddingPx: SCROLL_ANCHOR_TOP_PADDING_PX,
+      maxSettleMs: SCROLL_ANCHOR_MAX_SETTLE_MS,
+      fallbackScrollIntoView: { block: 'start' },
+    });
+  }, [baselineFloor, clearScrollToBottomTimers, scrollToAnchoredElement]);
+
+  const handleResumeLiveFollow = useCallback(() => {
+    if (!articleRef.current) return;
+    cancelActiveScrollAnchor();
+    resetUserInteraction();
+    setLivePausedNewCount(0);
+    liveFollowPinnedRef.current = true;
+    setVisiblePushLimit((cur) => Math.max(cur, mergedPushesRef.current.length + 10));
+    scheduleScrollToBottom(articleKeyRef.current, { markLiveProgrammatic: true });
+  }, [cancelActiveScrollAnchor, resetUserInteraction, scheduleScrollToBottom]);
 
   const handleToggleLiveMode = useCallback(() => {
-    setLiveMode((prev) => {
-      const next = !prev;
-      if (next && isDemoMode()) {
+    const next = !liveModeRef.current;
+    setLiveMode(next);
+    if (next) {
+      cancelActiveScrollAnchor();
+      resetUserInteraction();
+      setLivePausedNewCount(0);
+      liveFollowPinnedRef.current = true;
+      if (isDemoMode()) {
         showBottomFeedback('demo', '試用快照為每日定時更新');
       }
-      return next;
-    });
-  }, [showBottomFeedback]);
+      if (articleRef.current) {
+        setVisiblePushLimit((cur) => Math.max(cur, mergedPushesRef.current.length + 10));
+        scheduleScrollToBottom(articleKeyRef.current, { markLiveProgrammatic: true });
+      }
+    } else {
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      setLivePausedNewCount(0);
+      clearScrollToBottomTimers();
+    }
+  }, [
+    cancelActiveScrollAnchor,
+    clearScrollToBottomTimers,
+    resetUserInteraction,
+    scheduleScrollToBottom,
+    showBottomFeedback,
+  ]);
 
   const syncScrollMetrics = useCallback((scroller: HTMLDivElement | null) => {
     if (!scroller) return;
@@ -3424,6 +3762,183 @@ export function ArticleReader({
       scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight * 1.65;
     setIsLongArticle((prev) => (prev === nextIsLong ? prev : nextIsLong));
   }, []);
+
+  const handleScrollElScroll = useCallback(
+    (scroller: HTMLDivElement) => {
+      syncScrollMetrics(scroller);
+      const prevTop = lastScrollTopRef.current;
+      const nextTop = scroller.scrollTop;
+      lastScrollTopRef.current = nextTop;
+      if (!liveModeRef.current) return;
+      const distanceFromBottom = scroller.scrollHeight - (nextTop + scroller.clientHeight);
+      const scrolledUp = nextTop < prevTop - 2;
+      if (
+        distanceFromBottom > LIVE_UNPIN_DISTANCE_PX &&
+        (Date.now() >= programmaticLiveScrollUntilRef.current ||
+          userInteractingRef.current ||
+          scrolledUp)
+      ) {
+        liveFollowPinnedRef.current = false;
+        programmaticLiveScrollUntilRef.current = 0;
+        clearScrollToBottomTimers();
+      } else if (!scrolledUp && distanceFromBottom <= LIVE_REPIN_DISTANCE_PX) {
+        liveFollowPinnedRef.current = true;
+        setLivePausedNewCount((c) => (c === 0 ? c : 0));
+      }
+    },
+    [clearScrollToBottomTimers, syncScrollMetrics],
+  );
+
+  // Track active user touch/pointer/wheel interaction (+ 350ms cooldown) for strict user-priority
+  // scroll anchoring and Live-mode unpinning. Touch and non-touch pointer lifecycles are tracked
+  // separately so mobile native-scroll `pointercancel` never clears an active finger touch, and
+  // window `blur` / `contextmenu` / document `pointerleave` prevent desktop stuck-true leaks.
+  useEffect(() => {
+    if (!scrollEl) return;
+
+    const scheduleCooldown = () => {
+      if (userInteractCooldownTimerRef.current) {
+        clearTimeout(userInteractCooldownTimerRef.current);
+      }
+      userInteractCooldownTimerRef.current = setTimeout(() => {
+        userInteractCooldownTimerRef.current = null;
+        if (!touchActiveRef.current && !pointerActiveRef.current) {
+          userInteractingRef.current = false;
+        }
+      }, USER_INTERACT_COOLDOWN_MS);
+    };
+
+    const handleLivePressInterrupt = () => {
+      if (liveModeRef.current) {
+        programmaticLiveScrollUntilRef.current = 0;
+        clearScrollToBottomTimers();
+        const distanceFromBottom =
+          scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
+        if (distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {
+          liveFollowPinnedRef.current = false;
+        }
+      }
+    };
+
+    const onTouchStart = () => {
+      if (userInteractCooldownTimerRef.current) {
+        clearTimeout(userInteractCooldownTimerRef.current);
+        userInteractCooldownTimerRef.current = null;
+      }
+      touchActiveRef.current = true;
+      userInteractingRef.current = true;
+      handleLivePressInterrupt();
+    };
+
+    const onTouchMove = () => {
+      userInteractingRef.current = true;
+      scheduleCooldown();
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const remainingTouches = e.touches?.length ?? 0;
+      if (remainingTouches === 0) {
+        touchActiveRef.current = false;
+        scheduleCooldown();
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (userInteractCooldownTimerRef.current) {
+        clearTimeout(userInteractCooldownTimerRef.current);
+        userInteractCooldownTimerRef.current = null;
+      }
+      pointerActiveRef.current = true;
+      userInteractingRef.current = true;
+      handleLivePressInterrupt();
+    };
+
+    const onPointerEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (!pointerActiveRef.current) return;
+      pointerActiveRef.current = false;
+      scheduleCooldown();
+    };
+
+    const onDocumentPointerLeave = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (e.buttons === 0 && pointerActiveRef.current) {
+        pointerActiveRef.current = false;
+        scheduleCooldown();
+      }
+    };
+
+    const onBlurOrContextMenu = () => {
+      resetUserInteraction();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      userInteractingRef.current = true;
+      scheduleCooldown();
+      if (liveModeRef.current) {
+        const distanceFromBottom =
+          scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
+        if (e.deltaY < 0 || distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {
+          liveFollowPinnedRef.current = false;
+          programmaticLiveScrollUntilRef.current = 0;
+          clearScrollToBottomTimers();
+        }
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!liveModeRef.current) return;
+      const isUpwardKey =
+        e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || e.key === 'k';
+      const distanceFromBottom =
+        scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
+      if (isUpwardKey || distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {
+        liveFollowPinnedRef.current = false;
+        programmaticLiveScrollUntilRef.current = 0;
+        clearScrollToBottomTimers();
+      }
+    };
+
+    const docEl = document.documentElement;
+    scrollEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    scrollEl.addEventListener('touchmove', onTouchMove, { passive: true });
+    scrollEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    scrollEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    scrollEl.addEventListener('pointerdown', onPointerDown, { passive: true });
+    scrollEl.addEventListener('pointerup', onPointerEnd, { passive: true });
+    scrollEl.addEventListener('pointercancel', onPointerEnd, { passive: true });
+    scrollEl.addEventListener('wheel', onWheel, { passive: true });
+    scrollEl.addEventListener('keydown', onKeyDown, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('pointerup', onPointerEnd, { passive: true });
+    window.addEventListener('pointercancel', onPointerEnd, { passive: true });
+    window.addEventListener('blur', onBlurOrContextMenu);
+    window.addEventListener('contextmenu', onBlurOrContextMenu, { passive: true });
+    docEl?.addEventListener('pointerleave', onDocumentPointerLeave, { passive: true });
+
+    return () => {
+      scrollEl.removeEventListener('touchstart', onTouchStart);
+      scrollEl.removeEventListener('touchmove', onTouchMove);
+      scrollEl.removeEventListener('touchend', onTouchEnd);
+      scrollEl.removeEventListener('touchcancel', onTouchEnd);
+      scrollEl.removeEventListener('pointerdown', onPointerDown);
+      scrollEl.removeEventListener('pointerup', onPointerEnd);
+      scrollEl.removeEventListener('pointercancel', onPointerEnd);
+      scrollEl.removeEventListener('wheel', onWheel);
+      scrollEl.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('blur', onBlurOrContextMenu);
+      window.removeEventListener('contextmenu', onBlurOrContextMenu);
+      docEl?.removeEventListener('pointerleave', onDocumentPointerLeave);
+      resetUserInteraction();
+    };
+  }, [scrollEl, clearScrollToBottomTimers, resetUserInteraction]);
 
   // Keep `isAtBottom` and `inPushZone` accurate across push updates, board-mode toggles, and content resizes
   useEffect(() => {
@@ -3452,18 +3967,43 @@ export function ArticleReader({
   ]);
 
   const handleScrollTop = useCallback(() => {
+    cancelActiveScrollAnchor();
+    if (liveModeRef.current) {
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      clearScrollToBottomTimers();
+    }
     scrollEl?.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [scrollEl]);
+  }, [cancelActiveScrollAnchor, clearScrollToBottomTimers, scrollEl]);
 
   const handleScrollToPushes = useCallback(() => {
+    cancelActiveScrollAnchor();
+    if (liveModeRef.current) {
+      liveFollowPinnedRef.current = false;
+      programmaticLiveScrollUntilRef.current = 0;
+      clearScrollToBottomTimers();
+    }
     pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [cancelActiveScrollAnchor, clearScrollToBottomTimers]);
 
   const handleScrollToLatestPushes = useCallback(() => {
     if (!article) return;
+    cancelActiveScrollAnchor();
+    resetUserInteraction();
+    if (liveModeRef.current) {
+      liveFollowPinnedRef.current = true;
+      setLivePausedNewCount(0);
+    }
     setVisiblePushLimit((cur) => Math.max(cur, mergedPushes.length + 10));
-    scheduleScrollToBottom(articleKey);
-  }, [article, articleKey, mergedPushes.length, scheduleScrollToBottom]);
+    scheduleScrollToBottom(articleKey, { markLiveProgrammatic: liveModeRef.current });
+  }, [
+    article,
+    articleKey,
+    cancelActiveScrollAnchor,
+    mergedPushes.length,
+    resetUserInteraction,
+    scheduleScrollToBottom,
+  ]);
 
   const handlePushCommitted = useCallback(
     (payload: {
@@ -3900,10 +4440,11 @@ export function ArticleReader({
         </div>
 
         {/* Scrollable Content (Pull-to-Refresh for pushes) */}
+        <ScrollAnchorContext.Provider value={scrollAnchorContextValue}>
         <div
           ref={setScrollEl}
-          style={{ overflowAnchor: 'auto' }}
-          onScroll={(e) => syncScrollMetrics(e.currentTarget)}
+          style={{ overflowAnchor: 'none' }}
+          onScroll={(e) => handleScrollElScroll(e.currentTarget)}
           className="flex-1 overflow-y-auto overscroll-y-contain"
         >
           <PullToRefreshIndicator
@@ -4527,6 +5068,7 @@ export function ArticleReader({
                       e.stopPropagation();
                       handleToggleLiveMode();
                     }}
+                    onTouchStart={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                     aria-pressed={liveMode}
                     aria-label={liveMode ? '關閉 Live 自動更新' : '開啟 Live 自動更新'}
@@ -4552,6 +5094,25 @@ export function ArticleReader({
             </article>
           )}
         </div>
+        </ScrollAnchorContext.Provider>
+
+        {/* Floating Live-Mode New Push Pill (when Live is ON and user scrolled up) */}
+        {!requiresOver18 && article && liveMode && livePausedNewCount > 0 && (
+          <div className="pointer-events-none relative z-20 flex justify-center">
+            <button
+              type="button"
+              data-testid="live-paused-new-pushes-pill"
+              onClick={handleResumeLiveFollow}
+              className="pointer-events-auto absolute bottom-2.5 inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
+            >
+              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+              </span>
+              <span>↓ {livePausedNewCount} 則新推文</span>
+            </button>
+          </div>
+        )}
 
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
         {!requiresOver18 && article && (
@@ -4698,6 +5259,7 @@ export function ArticleReader({
                 disabled={deletingArticle}
                 onClick={() => {
                   closeMoreMenu();
+                  clearPostPushTimers();
                   onRefresh();
                 }}
                 className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
@@ -4883,7 +5445,7 @@ export function ArticleReader({
                 onClick={() => {
                   closeAuthorMenu();
                   setFilterUserId(article.authorId);
-                  pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  handleScrollToPushes();
                 }}
                 className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
               >
@@ -5005,7 +5567,7 @@ export function ArticleReader({
                   setFilterUserId(next);
                   closePushUserSheet();
                   if (next) {
-                    pushSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    handleScrollToPushes();
                   }
                 }}
                 className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"

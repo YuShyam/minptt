@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -29,6 +38,66 @@ import {
 } from '../../hooks/useSheetSwipeDismiss';
 
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export interface ScrollAnchorContextValue {
+  getScrollEl: () => HTMLDivElement | null;
+  isUserInteracting: () => boolean;
+}
+
+export const ScrollAnchorContext = createContext<ScrollAnchorContextValue | null>(null);
+
+function measureElementHeight(el: HTMLElement | null): number {
+  if (!el) return 0;
+  if (el.offsetHeight > 0) return el.offsetHeight;
+  const rectH = el.getBoundingClientRect().height;
+  return Number.isFinite(rectH) && rectH > 0 ? rectH : 0;
+}
+
+/**
+ * Timeout-free above-viewport scroll compensation for media/preview cards:
+ * when a card sitting strictly above the scroll container's top edge changes height
+ * (e.g., image finishes decoding or link preview expands from 0px -> ~240px),
+ * synchronously adjusts `scrollTop += delta` before paint — unless the user is
+ * currently interacting (touch/pointer/wheel or within cooldown), in which case
+ * we NEVER touch `scrollTop`.
+ */
+function useAboveViewportScrollAnchor(anchorKey: string) {
+  const scrollAnchor = useContext(ScrollAnchorContext);
+  const wrapperRef = useRef<HTMLElement | null>(null);
+  const hasMeasuredRef = useRef(false);
+  const prevHeightRef = useRef(0);
+  const lastKeyRef = useRef(anchorKey);
+
+  if (lastKeyRef.current !== anchorKey) {
+    lastKeyRef.current = anchorKey;
+    hasMeasuredRef.current = false;
+    prevHeightRef.current = 0;
+  }
+
+  const compensateHeightChange = useCallback(() => {
+    const el = wrapperRef.current;
+    const nextHeight = measureElementHeight(el);
+    if (!hasMeasuredRef.current) {
+      hasMeasuredRef.current = true;
+      prevHeightRef.current = nextHeight;
+      return;
+    }
+    const prevHeight = prevHeightRef.current;
+    const delta = nextHeight - prevHeight;
+    prevHeightRef.current = nextHeight;
+    if (!el || delta === 0 || !scrollAnchor) return;
+    if (scrollAnchor.isUserInteracting()) return;
+    const scroller = scrollAnchor.getScrollEl();
+    if (!scroller || scroller.scrollTop <= 0) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const wrapperRect = el.getBoundingClientRect();
+    if (wrapperRect.bottom - delta <= scrollerRect.top + 8) {
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    }
+  }, [scrollAnchor]);
+
+  return { wrapperRef, compensateHeightChange };
+}
 
 /**
  * Defense-in-depth URL validator for `<a href>` / `<img src>` attributes:
@@ -74,6 +143,15 @@ export function AutoImage({
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const { wrapperRef, compensateHeightChange } = useAboveViewportScrollAnchor(
+    `${url}|${originalUrl}`,
+  );
+  const setWrapperEl = useCallback(
+    (node: HTMLElement | null) => {
+      wrapperRef.current = node;
+    },
+    [wrapperRef],
+  );
 
   const candidates = useMemo(
     () => getImageFallbackCandidates(url, originalUrl),
@@ -101,16 +179,24 @@ export function AutoImage({
     }
   }, [expanded, failed, activeImgUrl]);
 
+  useLayoutEffect(() => {
+    compensateHeightChange();
+  }, [expanded, failed, loaded, activeImgUrl, compensateHeightChange]);
+
   if (failed || !activeImgUrl) {
     if (!safeOriginalUrl) {
       return (
-        <span className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
+        <span
+          ref={setWrapperEl}
+          className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-muted)]"
+        >
           <span className="truncate">{originalUrl}</span>
         </span>
       );
     }
     return (
       <a
+        ref={setWrapperEl}
         href={safeOriginalUrl}
         target="_blank"
         rel="noopener noreferrer"
@@ -129,6 +215,7 @@ export function AutoImage({
   if (!expanded) {
     return (
       <button
+        ref={setWrapperEl}
         type="button"
         onClick={() => setExpanded(true)}
         className="my-1 inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
@@ -140,7 +227,7 @@ export function AutoImage({
   }
 
   return (
-    <div className={`my-2 ${compact ? 'max-w-sm' : 'max-w-full'}`}>
+    <div ref={setWrapperEl} className={`my-2 ${compact ? 'max-w-sm' : 'max-w-full'}`}>
       <button
         type="button"
         onClick={() => onOpenLightbox(activeImgUrl)}
@@ -166,7 +253,10 @@ export function AutoImage({
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
-          onLoad={() => setLoaded(true)}
+          onLoad={() => {
+            compensateHeightChange();
+            setLoaded(true);
+          }}
           onError={() => {
             if (candidateIdx + 1 < candidates.length) {
               setLoaded(false);
@@ -295,7 +385,22 @@ export function LinkPreviewCard({
     src: '',
     idx: 0,
   });
+  const [loadedImgUrl, setLoadedImgUrl] = useState('');
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const { wrapperRef, compensateHeightChange } = useAboveViewportScrollAnchor(url);
+  const setSentinelEl = useCallback(
+    (node: HTMLDivElement | null) => {
+      sentinelRef.current = node;
+      wrapperRef.current = node;
+    },
+    [wrapperRef],
+  );
+  const setCardEl = useCallback(
+    (node: HTMLAnchorElement | null) => {
+      wrapperRef.current = node;
+    },
+    [wrapperRef],
+  );
 
   const cachedSync = eligible ? getCachedLinkPreview(url) : undefined;
   const preview =
@@ -363,22 +468,27 @@ export function LinkPreviewCard({
     };
   }, [url, eligible]);
 
+  const activeImgIdx = imgFallback.src === previewImgKey ? imgFallback.idx : 0;
+  const activeImgUrl =
+    activeImgIdx < imgCandidates.length ? imgCandidates[activeImgIdx] : undefined;
+  const showImage = Boolean(activeImgUrl);
+
+  useLayoutEffect(() => {
+    compensateHeightChange();
+  }, [eligible, preview, showImage, activeImgUrl, loadedImgUrl, compensateHeightChange]);
+
   if (!eligible || !safeTargetUrl) {
     return null;
   }
 
   if (preview === undefined) {
-    return <div ref={sentinelRef} aria-hidden="true" className="h-0 w-full overflow-hidden" />;
+    return <div ref={setSentinelEl} aria-hidden="true" className="h-0 w-full overflow-hidden" />;
   }
 
   if (!preview) {
     return null;
   }
 
-  const activeImgIdx = imgFallback.src === previewImgKey ? imgFallback.idx : 0;
-  const activeImgUrl =
-    activeImgIdx < imgCandidates.length ? imgCandidates[activeImgIdx] : undefined;
-  const showImage = Boolean(activeImgUrl);
   const hasContent = Boolean(preview.title || preview.description || showImage);
   if (!hasContent) {
     return null;
@@ -386,6 +496,7 @@ export function LinkPreviewCard({
 
   return (
     <a
+      ref={setCardEl}
       href={safeTargetUrl}
       target="_blank"
       rel="noopener noreferrer"
@@ -409,6 +520,10 @@ export function LinkPreviewCard({
             alt=""
             loading="lazy"
             referrerPolicy="no-referrer"
+            onLoad={() => {
+              compensateHeightChange();
+              setLoadedImgUrl(activeImgUrl);
+            }}
             onError={() =>
               setImgFallback({
                 src: previewImgKey,

@@ -21,6 +21,7 @@ import {
   type LongPollPayload,
   type PollDeltaPayload,
 } from '../shared/polling.js';
+import { mergeBbsTailPushes } from '../shared/bbsTailPushes.js';
 import type {
   ArticleDetail,
   ArticleSummary,
@@ -513,8 +514,10 @@ export async function getArticleDetail(options: {
       effectiveOffset < prevSession.offset &&
       prevSession.hydratedDetail.pushes.length > detail.pushes.length
     ) {
-      const missingPushes = prevSession.hydratedDetail.pushes.slice(detail.pushes.length);
-      detail = appendPushesToArticleDetail(detail, missingPushes, prevSession.hydratedDetail.media);
+      const tailSlice = prevSession.hydratedDetail.pushes.slice(
+        Math.max(0, detail.pushes.length - 20),
+      );
+      detail = mergeBbsTailPushes(detail, tailSlice).detail;
       effectivePollUrl = prevSession.pollUrl;
       effectiveOffset = prevSession.offset;
       effectiveLastModified = effectiveLastModified ?? prevSession.lastModified;

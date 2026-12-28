@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ArticleDetail, PushItem } from './types';
-import { mergeBbsTailPushes, parseBbsTailLines } from './bbsTailPushes';
+import {
+  findMatchingRealPushIndex,
+  mergeBbsTailPushes,
+  parseBbsTailLines,
+} from './bbsTailPushes';
 
 function makeArticleDetail(pushes: PushItem[] = [], authorId = 'OPAuthor'): ArticleDetail {
   const push = pushes.filter((p) => p.tag === '推').length;
@@ -308,5 +312,383 @@ describe('mergeBbsTailPushes', () => {
       'new_year_1',
       'new_year_2',
     ]);
+  });
+
+  it('prevents 1->2->3+ duplication across 3 repeated merges when an earlier push is missing/mismatched and tail shares the same minute', () => {
+    const existing = makeArticleDetail(
+      parseBbsTailLines([
+        '推 u01         : 第一推                                                  12/28 07:40',
+        '推 u02         : 會被編輯或遺失的推文                                    12/28 07:41',
+        '推 u03         : 第三推                                                  12/28 07:45',
+        '推 x740552     : 我剛剛發的推文                                          12/28 07:47',
+      ]),
+    );
+
+    // Simulate a BBS tail capture where u02 was dropped/mismatched (breaking Step 1 & Step 2),
+    // while u03 and x740552 (same minute 07:47) are present.
+    const tailWithDroppedEarlier = parseBbsTailLines([
+      '推 u01         : 第一推                                                  12/28 07:40',
+      '推 u03         : 第三推                                                  12/28 07:45',
+      '推 x740552     : 我剛剛發的推文                                          12/28 07:47',
+    ]);
+
+    let current = existing;
+    for (let round = 1; round <= 3; round++) {
+      const res = mergeBbsTailPushes(current, tailWithDroppedEarlier);
+      expect(res.addedCount).toBe(0);
+      expect(res.detail.pushes).toHaveLength(4);
+      expect(res.detail.pushes.filter((p) => p.userId === 'x740552')).toHaveLength(1);
+      current = res.detail;
+    }
+  });
+
+  it('recovers via Step 2.5 tail-anchor (2-push pair & unique single match), syncs inlineReplies, and appends only genuinely new pushes', () => {
+    const existing = makeArticleDetail(
+      parseBbsTailLines([
+        '推 u01         : 第一推                                                  12/28 07:40',
+        '推 u02         : 舊版內容                                                12/28 07:41',
+        '推 u03         : 錨點一                                                  12/28 07:45',
+        '推 u04         : 錨點二                                                  12/28 07:46',
+      ]),
+    );
+
+    // Earlier push u02 differs, but (u03, u04) form a 2-push anchor + u04 gained an OP inline reply + u05 is new
+    const tailWithPairAnchor = parseBbsTailLines(
+      [
+        '推 u01         : 第一推                                                  12/28 07:40',
+        '推 u02         : 被修改過的內容                                          12/28 07:41',
+        '推 u03         : 錨點一                                                  12/28 07:45',
+        '推 u04         : 錨點二                                                  12/28 07:46',
+        '  原PO回覆錨點二',
+        '推 u05         : 全新第五推                                              12/28 07:47',
+      ],
+      'OPAuthor',
+    );
+
+    const pairRes = mergeBbsTailPushes(existing, tailWithPairAnchor);
+    expect(pairRes.addedCount).toBe(1);
+    expect(pairRes.updatedInlineReplies).toBe(1);
+    expect(pairRes.detail.pushes).toHaveLength(5);
+    expect(pairRes.detail.pushes[3].inlineReplies).toHaveLength(1);
+    expect(pairRes.detail.pushes[4]).toMatchObject({ userId: 'u05', content: '全新第五推' });
+
+    // Single unique anchor recovery when only the final push matches (u02, u03, u04 dropped)
+    const tailWithSingleAnchor = parseBbsTailLines([
+      '推 u05         : 全新第五推                                              12/28 07:47',
+      '推 u06         : 全新第六推                                              12/28 07:47',
+    ]);
+    // Step 1 matches u05 directly; also test with an unmatched prefix before u05 so Step 1 & 2 fail and Step 2.5 single anchor runs
+    const tailSingleAnchorWithMismatchPrefix = parseBbsTailLines([
+      '推 ghost       : 不存在的推文                                            12/28 07:44',
+      '推 u05         : 全新第五推                                              12/28 07:47',
+      '推 u06         : 全新第六推                                              12/28 07:47',
+    ]);
+    const singleRes = mergeBbsTailPushes(pairRes.detail, tailSingleAnchorWithMismatchPrefix);
+    expect(singleRes.addedCount).toBe(1);
+    expect(singleRes.detail.pushes).toHaveLength(6);
+    expect(singleRes.detail.pushes.map((p) => p.userId)).toEqual([
+      'u01',
+      'u02',
+      'u03',
+      'u04',
+      'u05',
+      'u06',
+    ]);
+    // Re-merging clean tail stays idempotent
+    const idem = mergeBbsTailPushes(singleRes.detail, tailWithSingleAnchor);
+    expect(idem.addedCount).toBe(0);
+    expect(idem.detail.pushes).toHaveLength(6);
+  });
+
+  it('multiset-deduplicates same-minute pushes in Step 3 zero-overlap fallback and never appends isOptimistic entries', () => {
+    // Existing has two identical "推" pushes at 07:47 (not unique for single-anchor)
+    const existing = makeArticleDetail(
+      parseBbsTailLines([
+        '推 alice       : 推                                                      12/28 07:47',
+        '推 alice       : 推                                                      12/28 07:47',
+      ]),
+    );
+
+    // Zero-overlap tail with an older unrelated push + 1 already-existing same-minute "推" + 1 genuinely new same-minute push
+    const zeroOverlapTail = parseBbsTailLines([
+      '推 oldUser     : 舊推文                                                  12/28 07:40',
+      '推 alice       : 推                                                      12/28 07:47',
+      '推 bob         : 同分鐘新推文                                            12/28 07:47',
+    ]);
+
+    const res1 = mergeBbsTailPushes(existing, zeroOverlapTail);
+    expect(res1.addedCount).toBe(1);
+    expect(res1.detail.pushes.map((p) => `${p.userId}:${p.content}`)).toEqual([
+      'alice:推',
+      'alice:推',
+      'bob:同分鐘新推文',
+    ]);
+
+    // Repeating the same zero-overlap tail appends 0 duplicates
+    const res2 = mergeBbsTailPushes(res1.detail, zeroOverlapTail);
+    expect(res2.addedCount).toBe(0);
+    expect(res2.detail.pushes).toHaveLength(3);
+
+    // Optimistic entries in tailPushes are never transferred or appended
+    const tailWithOptimistic: PushItem[] = [
+      ...res2.detail.pushes.slice(-1),
+      {
+        floor: 4,
+        tag: '推',
+        userId: 'me',
+        content: '樂觀推文不該被合併',
+        segments: [{ type: 'text', text: '樂觀推文不該被合併' }],
+        ipDatetime: '12/28 07:48',
+        isOp: false,
+        media: [],
+        isOptimistic: true,
+      },
+    ];
+    const optRes = mergeBbsTailPushes(res2.detail, tailWithOptimistic);
+    expect(optRes.addedCount).toBe(0);
+    expect(optRes.detail.pushes).toHaveLength(3);
+  });
+
+  it('preserves legitimate repeated same-minute identical pushes (x2 Pass B and x3 Pass A) when an earlier push differs', () => {
+    // Repro A (Pass B): 1 existing "推" + tail has 2 same-minute "推" while earlier push changed
+    const existingA = makeArticleDetail(
+      parseBbsTailLines([
+        '推 u01         : 舊內容                                                  12/28 07:40',
+        '推 alice       : 推                                                      12/28 07:47',
+      ]),
+    );
+    const tailA = parseBbsTailLines([
+      '推 u01         : 新內容                                                  12/28 07:40',
+      '推 alice       : 推                                                      12/28 07:47',
+      '推 alice       : 推                                                      12/28 07:47',
+    ]);
+    const resA1 = mergeBbsTailPushes(existingA, tailA);
+    expect(resA1.addedCount).toBe(1);
+    expect(resA1.detail.pushes.filter((p) => p.userId === 'alice')).toHaveLength(2);
+    // Repeated merge stays idempotent (0 duplicates)
+    const resA2 = mergeBbsTailPushes(resA1.detail, tailA);
+    expect(resA2.addedCount).toBe(0);
+    expect(resA2.detail.pushes.filter((p) => p.userId === 'alice')).toHaveLength(2);
+
+    // Repro B (Pass A): 2 existing "推" + tail has 3 same-minute "推" while earlier push changed
+    const existingB = makeArticleDetail(
+      parseBbsTailLines([
+        '推 u01         : 舊內容                                                  12/28 07:40',
+        '推 alice       : 推                                                      12/28 07:47',
+        '推 alice       : 推                                                      12/28 07:47',
+      ]),
+    );
+    const tailB = parseBbsTailLines([
+      '推 u01         : 新內容                                                  12/28 07:40',
+      '推 alice       : 推                                                      12/28 07:47',
+      '推 alice       : 推                                                      12/28 07:47',
+      '推 alice       : 推                                                      12/28 07:47',
+    ]);
+    const resB1 = mergeBbsTailPushes(existingB, tailB);
+    expect(resB1.addedCount).toBe(1);
+    expect(resB1.detail.pushes.filter((p) => p.userId === 'alice')).toHaveLength(3);
+    const resB2 = mergeBbsTailPushes(resB1.detail, tailB);
+    expect(resB2.addedCount).toBe(0);
+    expect(resB2.detail.pushes.filter((p) => p.userId === 'alice')).toHaveLength(3);
+  });
+});
+
+describe('findMatchingRealPushIndex', () => {
+  it('enforces ±2 min timestamp proximity in -5 lookback (including midnight & Dec->Jan rollover) and anchored Big5 ? matching', () => {
+    const oldPush: PushItem = {
+      floor: 1,
+      tag: '推',
+      userId: 'myuser',
+      content: '推',
+      segments: [{ type: 'text', text: '推' }],
+      ipDatetime: '114.34.1.2 12/28 07:27',
+      isOp: false,
+      media: [],
+    };
+    const recentPush: PushItem = {
+      floor: 2,
+      tag: '推',
+      userId: 'bob',
+      content: '別人的推文',
+      segments: [{ type: 'text', text: '別人的推文' }],
+      ipDatetime: '114.34.1.3 12/28 07:46',
+      isOp: false,
+      media: [],
+    };
+
+    // Stale refresh: 20-min-old identical "推" at baseCount - 2 must NOT false-match new push at 07:47
+    expect(
+      findMatchingRealPushIndex(
+        [oldPush, recentPush],
+        { userId: 'myuser', content: '推', ipDatetime: '12/28 07:47', baseCount: 2 },
+        new Set(),
+      ),
+    ).toBe(-1);
+
+    // Same for placeholder userId === '你' against 20-min-old push
+    expect(
+      findMatchingRealPushIndex(
+        [oldPush, recentPush],
+        { userId: '你', content: '推', ipDatetime: '12/28 07:47', baseCount: 2 },
+        new Set(),
+      ),
+    ).toBe(-1);
+
+    // Within ±2 min across Dec->Jan rollover matches in Pass 2 lookback
+    const newYearReal: PushItem = {
+      ...oldPush,
+      content: '新年快樂推',
+      ipDatetime: '114.34.1.2 01/01 00:01',
+    };
+    expect(
+      findMatchingRealPushIndex(
+        [newYearReal],
+        { userId: 'myuser', content: '新年快樂推', ipDatetime: '12/31 23:59', baseCount: 2 },
+        new Set(),
+      ),
+    ).toBe(0);
+
+    // Anchored Big5 ? substitution: "這是真的嗎?" must NOT match "前面一大堆字這是真的嗎" or "這是真的嗎!"
+    // (and leading "?這是真的嗎" must NOT match "這是真的嗎後面一大堆字")
+    const questionReal: PushItem = {
+      ...oldPush,
+      content: '這是真的嗎?',
+      ipDatetime: '114.34.1.2 12/28 07:47',
+    };
+    expect(
+      findMatchingRealPushIndex(
+        [questionReal],
+        { userId: 'myuser', content: '前面一大堆字這是真的嗎', ipDatetime: '12/28 07:47', baseCount: 0 },
+        new Set(),
+      ),
+    ).toBe(-1);
+    expect(
+      findMatchingRealPushIndex(
+        [{ ...questionReal, content: '?這是真的嗎' }],
+        { userId: 'myuser', content: '這是真的嗎後面一大堆字', ipDatetime: '12/28 07:47', baseCount: 0 },
+        new Set(),
+      ),
+    ).toBe(-1);
+    expect(
+      findMatchingRealPushIndex(
+        [questionReal],
+        { userId: 'myuser', content: '這是真的嗎!', ipDatetime: '12/28 07:47', baseCount: 0 },
+        new Set(),
+      ),
+    ).toBe(-1);
+    // Genuine trailing non-Big5 emoji replaced by `?` DOES match
+    expect(
+      findMatchingRealPushIndex(
+        [questionReal],
+        { userId: 'myuser', content: '這是真的嗎🤔', ipDatetime: '12/28 07:47', baseCount: 0 },
+        new Set(),
+      ),
+    ).toBe(0);
+
+    // Middle non-Big5 emoji replaced by `?` DOES match
+    const emojiReal: PushItem = {
+      ...oldPush,
+      content: '這篇超讚?感謝分享',
+      ipDatetime: '114.34.1.2 12/28 07:47',
+    };
+    expect(
+      findMatchingRealPushIndex(
+        [emojiReal],
+        { userId: 'myuser', content: '這篇超讚👍感謝分享', ipDatetime: '12/28 07:47', baseCount: 0 },
+        new Set(),
+      ),
+    ).toBe(0);
+  });
+});
+
+describe('parseBbsTailLines edge cases', () => {
+  it('extracts 0-space IPv4, IPv6, and country labels cleanly without leaking into content or corrupting URLs/short comments', () => {
+    const lines = [
+      '推 alice       : 這段推文剛好零空格緊貼IP114.34.238.12 12/28 07:47',
+      '推 bob         : 支援IPv6無空格2001:b011:380a::1 12/28 07:47',
+      '推 carol       : 有IP加國別                    114.34.238.12 臺灣 12/28 07:48',
+      '推 dave        : 有IP加括號國別               114.34.238.12 (臺灣) 12/28 07:48',
+      '推 eve         : 只有國別標籤                                臺灣 12/28 07:49',
+      '推 frank       : 看主機 http://114.34.238.12 12/28 07:49',
+      '推 grace       : 加油 12/28 07:50',
+    ];
+
+    const pushes = parseBbsTailLines(lines);
+    expect(pushes).toHaveLength(7);
+    expect(pushes[0]).toMatchObject({
+      userId: 'alice',
+      content: '這段推文剛好零空格緊貼IP',
+      ipDatetime: '114.34.238.12 12/28 07:47',
+    });
+    expect(pushes[1]).toMatchObject({
+      userId: 'bob',
+      content: '支援IPv6無空格',
+      ipDatetime: '2001:b011:380a::1 12/28 07:47',
+    });
+    expect(pushes[2]).toMatchObject({
+      userId: 'carol',
+      content: '有IP加國別',
+      ipDatetime: '114.34.238.12 臺灣 12/28 07:48',
+    });
+    expect(pushes[3]).toMatchObject({
+      userId: 'dave',
+      content: '有IP加括號國別',
+      ipDatetime: '114.34.238.12 (臺灣) 12/28 07:48',
+    });
+    expect(pushes[4]).toMatchObject({
+      userId: 'eve',
+      content: '只有國別標籤',
+      ipDatetime: '臺灣 12/28 07:49',
+    });
+    expect(pushes[5]).toMatchObject({
+      userId: 'frank',
+      content: '看主機 http://114.34.238.12',
+      ipDatetime: '12/28 07:49',
+    });
+    expect(pushes[6]).toMatchObject({
+      userId: 'grace',
+      content: '加油',
+      ipDatetime: '12/28 07:50',
+    });
+  });
+
+  it('reconstructs wrapped long-URL push rows and does not misclassify URL continuation lines as OP inlineReplies', () => {
+    const lines = [
+      '推 alice       : 第一推                                                  12/28 07:45',
+      '推 bob         : https://www.example.com/very/long/url/that/wraps/across/80cols',
+      '/part2/image.jpg                                           114.34.238.12 12/28 07:46',
+      '推 carol       : https://www.example.com/clipped/without/timestamp/part1',
+      'part2/continuation/path.html',
+      '推 dave        : 最後一推                                                12/28 07:47',
+    ];
+
+    const pushes = parseBbsTailLines(lines, 'OPAuthor');
+    expect(pushes).toHaveLength(3);
+    expect(pushes[0].inlineReplies).toBeUndefined();
+    expect(pushes[1]).toMatchObject({
+      userId: 'bob',
+      content: 'https://www.example.com/very/long/url/that/wraps/across/80cols/part2/image.jpg',
+      ipDatetime: '114.34.238.12 12/28 07:46',
+    });
+    // carol's clipped wrapped push + its URL continuation must NOT leak onto bob as OP inlineReplies
+    expect(pushes[1].inlineReplies).toBeUndefined();
+    expect(pushes[2]).toMatchObject({
+      userId: 'dave',
+      content: '最後一推',
+      ipDatetime: '12/28 07:47',
+    });
+
+    // Digit-ending URL wrapped before an indented timestamp must preserve whitespace (not glue 123 + 12/28 -> 12312/28)
+    const digitUrlLines = [
+      '推 bob         : https://example.com/very/long/url/p/123',
+      '   12/28 07:47',
+    ];
+    const digitUrlPushes = parseBbsTailLines(digitUrlLines);
+    expect(digitUrlPushes).toHaveLength(1);
+    expect(digitUrlPushes[0]).toMatchObject({
+      userId: 'bob',
+      content: 'https://example.com/very/long/url/p/123',
+      ipDatetime: '12/28 07:47',
+    });
   });
 });

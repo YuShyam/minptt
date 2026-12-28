@@ -87,6 +87,8 @@ export interface PushItem {
   removalReason?: string;
   /** Comment system mode (`legacy` PTT1 pushes vs `nest` new comments). */
   mode?: 'legacy' | 'nest';
+  /** True when this push was optimistically appended client-side before server confirmation. */
+  isOptimistic?: boolean;
 }
 
 export interface ArticleRatingInfo {

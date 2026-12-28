@@ -41,7 +41,11 @@ import {
   type PollArticlePushesResult,
 } from './api/pttApi';
 import { appendPushesToArticleDetail } from '../shared/polling';
-import { mergeBbsTailPushes } from '../shared/bbsTailPushes';
+import {
+  copyMissingInlineReplies,
+  findMatchingRealPushIndex,
+  mergeBbsTailPushes,
+} from '../shared/bbsTailPushes';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
@@ -143,10 +147,6 @@ export interface RecentlyPushedRecord {
   updatedAt: number;
 }
 
-function normalizePushContentForMatch(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
 /**
  * Overlays a user's just-sent optimistic pushes onto a fetched `ArticleDetail` within
  * the 15-minute `www.ptt.cc` CDN cache window (`RECENTLY_PUSHED_TTL_MS`), and deduplicates
@@ -164,28 +164,13 @@ export function applyRecentlyPushedArticle(
   const realPushes = detail.pushes;
   const usedRealIndices = new Set<number>();
   const remainingEntries: OptimisticPushEntry[] = [];
+  let minMatchIdx = 0;
 
   for (const opt of record.entries) {
-    const targetNorm = normalizePushContentForMatch(opt.content);
-    const startIdx = Math.max(0, Math.min(opt.baseCount, realPushes.length));
-    let matchedIdx = -1;
-
-    for (let i = startIdx; i < realPushes.length; i++) {
-      if (usedRealIndices.has(i)) continue;
-      const real = realPushes[i];
-      if (opt.userId && real.userId.toLowerCase() !== opt.userId.toLowerCase()) continue;
-      const realNorm = normalizePushContentForMatch(real.content);
-      if (
-        realNorm === targetNorm ||
-        (targetNorm.length >= 4 && realNorm.includes(targetNorm))
-      ) {
-        matchedIdx = i;
-        break;
-      }
-    }
-
+    const matchedIdx = findMatchingRealPushIndex(realPushes, opt, usedRealIndices, minMatchIdx);
     if (matchedIdx >= 0) {
       usedRealIndices.add(matchedIdx);
+      minMatchIdx = Math.max(minMatchIdx, matchedIdx + 1);
     } else {
       remainingEntries.push(opt);
     }
@@ -216,6 +201,7 @@ export function applyRecentlyPushedArticle(
       ipDatetime: opt.ipDatetime,
       isOp: Boolean(detail.authorId && opt.userId.toLowerCase() === detail.authorId.toLowerCase()),
       media: [],
+      isOptimistic: true,
       ...(opt.commentLines ? { commentLines: opt.commentLines } : {}),
       ...(opt.mode ? { mode: opt.mode } : {}),
     };
@@ -238,52 +224,37 @@ export function applyRecentlyPushedArticle(
   };
 }
 
+/**
+ * Strips all explicitly flagged `isOptimistic === true` pushes from `detail` regardless of
+ * TTL or position, while NEVER stripping real confirmed pushes (even on no-IP boards).
+ */
 export function stripOptimisticTailPushes(
   detail: ArticleDetail,
-  record: RecentlyPushedRecord | undefined,
-  nowMs = Date.now(),
+  _record?: RecentlyPushedRecord | undefined,
+  _nowMs = Date.now(),
 ): ArticleDetail {
-  if (!record || record.entries.length === 0 || nowMs - record.updatedAt > RECENTLY_PUSHED_TTL_MS) {
+  if (detail.pushes.length === 0 || !detail.pushes.some((p) => p.isOptimistic)) {
     return detail;
   }
-  const pushes = detail.pushes;
-  if (pushes.length === 0) return detail;
 
-  let end = pushes.length;
   let remPush = 0;
   let remBoo = 0;
   let remArrow = 0;
-  const unmatched = [...record.entries];
-
-  while (end > 0 && unmatched.length > 0) {
-    const candidate = pushes[end - 1];
-    let matchIdx = -1;
-    for (let j = unmatched.length - 1; j >= 0; j--) {
-      const opt = unmatched[j];
-      if (
-        candidate.userId === opt.userId &&
-        candidate.content === opt.content &&
-        candidate.ipDatetime === opt.ipDatetime &&
-        candidate.tag === opt.tag
-      ) {
-        matchIdx = j;
-        break;
-      }
+  const remaining: PushItem[] = [];
+  for (const p of detail.pushes) {
+    if (p.isOptimistic) {
+      if (p.tag === '推') remPush++;
+      else if (p.tag === '噓') remBoo++;
+      else remArrow++;
+    } else {
+      remaining.push(p);
     }
-    if (matchIdx < 0) break;
-    unmatched.splice(matchIdx, 1);
-    if (candidate.tag === '推') remPush++;
-    else if (candidate.tag === '噓') remBoo++;
-    else remArrow++;
-    end--;
   }
-
-  const removed = pushes.length - end;
-  if (removed === 0) return detail;
+  const removed = detail.pushes.length - remaining.length;
 
   return {
     ...detail,
-    pushes: pushes.slice(0, end),
+    pushes: remaining,
     stats: {
       total: Math.max(0, detail.stats.total - removed),
       push: Math.max(0, detail.stats.push - remPush),
@@ -616,14 +587,30 @@ export function preserveSyncedPushesOnRefresh(
   ) {
     return { detail: fetched, preserved: false };
   }
-  const prevHasNewerTail = prev.pushes.length > fetched.pushes.length;
-  const prevHasInlineRepliesNearTail =
-    fetched.pushes.length - prev.pushes.length <= 30 &&
-    prev.pushes.some((p) => Boolean(p.inlineReplies?.length));
-  if (!prevHasNewerTail && !prevHasInlineRepliesNearTail) {
+
+  // Never propagate optimistic pushes from `prev` into fetched/cached real article state
+  const prevRealPushes = prev.pushes.some((p) => p.isOptimistic)
+    ? prev.pushes.filter((p) => !p.isOptimistic)
+    : prev.pushes;
+  if (prevRealPushes.length === 0) {
     return { detail: fetched, preserved: false };
   }
-  const merged = mergeBbsTailPushes(fetched, prev.pushes);
+
+  // When `prev` has no newer tail pushes, ONLY copy missing OP inlineReplies onto matching pushes
+  // in `fetched` — NEVER append pushes from `prev` onto `fetched`.
+  if (prevRealPushes.length <= fetched.pushes.length) {
+    const copied = copyMissingInlineReplies(fetched, prevRealPushes);
+    if (copied.updatedInlineReplies > 0) {
+      return { detail: copied.detail, preserved: true };
+    }
+    return { detail: fetched, preserved: false };
+  }
+
+  // When `prev` has a newer tail than `fetched`, pass only the relevant tail slice into
+  // `mergeBbsTailPushes` so earlier edits (e.g. 1F..20F) can never break tail overlap matching.
+  const tailStart = Math.max(0, fetched.pushes.length - 25);
+  const tailSlice = prevRealPushes.slice(tailStart);
+  const merged = mergeBbsTailPushes(fetched, tailSlice);
   if (merged.addedCount > 0 || merged.updatedInlineReplies > 0) {
     return { detail: merged.detail, preserved: true };
   }
@@ -1722,6 +1709,9 @@ function MinPttAppShell() {
           if (!cur || cur.board.toLowerCase() !== boardLower || cur.id !== articleId) {
             return cur;
           }
+          if (cur === latest) {
+            return applyRecentlyPushedArticle(preview.detail, freshPushed).detail;
+          }
           const curPushed = getFreshRecentlyPushed(board, articleId);
           const cleanCur = stripOptimisticTailPushes(cur, curPushed);
           const merged = mergeBbsTailPushes(cleanCur, pushes);
@@ -1823,14 +1813,18 @@ function MinPttAppShell() {
           getFreshRecentlyEdited(detail.board, detail.id),
         );
         const freshPushed = getFreshRecentlyPushed(merged.board, merged.id);
-        const cleanSnapshot = articleDetailRef.current
-          ? stripOptimisticTailPushes(articleDetailRef.current, freshPushed)
+        const snapshotPrev = articleDetailRef.current;
+        const cleanSnapshot = snapshotPrev
+          ? stripOptimisticTailPushes(snapshotPrev, freshPushed)
           : null;
         const preservedSnapshot = preserveSyncedPushesOnRefresh(cleanSnapshot, merged);
         if (preservedSnapshot.preserved) {
           syncCachedArticleDetail(preservedSnapshot.detail, effectiveOver18);
         }
         setArticleDetail((prev) => {
+          if (prev === snapshotPrev) {
+            return applyRecentlyPushedArticle(preservedSnapshot.detail, freshPushed).detail;
+          }
           const cleanPrev = prev ? stripOptimisticTailPushes(prev, freshPushed) : prev;
           const preserved = preserveSyncedPushesOnRefresh(cleanPrev, merged);
           if (preserved.preserved) {
