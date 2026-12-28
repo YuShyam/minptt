@@ -2,6 +2,7 @@
 import { StrictMode, act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDemoModeOverrideForTests } from '../demoMode';
 
 const openExternalUrlMock = vi.fn<(url: string) => Promise<void>>(async () => {});
 
@@ -27,6 +28,7 @@ import {
   getDismissedVersion,
   getLastCheckedAt,
   getSnoozedUpdate,
+  getUpdateConfig,
   githubReleaseUpdateProvider,
   hasNewerUpdate,
   isGitHubApiRateLimited,
@@ -280,12 +282,14 @@ describe('semver utilities', () => {
 
 describe('channel gating & pluggable provider registry', () => {
   beforeEach(() => {
+    setDemoModeOverrideForTests(null);
     setUpdateConfigOverrideForTests(null);
     resetUpdateProvidersForTests();
     resetGitHubProviderStateForTests();
   });
 
   afterEach(() => {
+    setDemoModeOverrideForTests(null);
     setUpdateConfigOverrideForTests(null);
     resetUpdateProvidersForTests();
     resetGitHubProviderStateForTests();
@@ -304,13 +308,40 @@ describe('channel gating & pluggable provider registry', () => {
     expect(isSelfUpdateEnabled('web', 'false')).toBe(false);
   });
 
-  it('resolves default distribution channels from native/web runtime or explicit env flag', () => {
+  it('resolves default distribution channels from native/web runtime or explicit env flag and fails closed on unknown values', () => {
     expect(resolveDistributionChannel(undefined, true)).toBe('sideload');
     expect(resolveDistributionChannel(undefined, false)).toBe('web');
+    expect(resolveDistributionChannel(null, true)).toBe('sideload');
+    expect(resolveDistributionChannel('', true)).toBe('sideload');
+    expect(resolveDistributionChannel('   ', false)).toBe('web');
     expect(resolveDistributionChannel('PlayStore', true)).toBe('playstore');
     expect(resolveDistributionChannel('appstore', true)).toBe('appstore');
     expect(resolveDistributionChannel('sideload', false)).toBe('sideload');
-    expect(resolveDistributionChannel('unknown-channel', true)).toBe('sideload');
+
+    // Explicit non-empty unknown channels fail closed instead of falling back to sideload/web
+    const unknownNative = resolveDistributionChannel('unknown-channel', true);
+    const typoPlay = resolveDistributionChannel('play-store', false);
+    expect(unknownNative).toBe('disabled');
+    expect(typoPlay).toBe('disabled');
+    expect(isSelfUpdateEnabled(unknownNative)).toBe(false);
+    expect(isSelfUpdateEnabled(unknownNative, true)).toBe(false);
+    expect(isSelfUpdateEnabled(typoPlay, 'true')).toBe(false);
+
+    setUpdateConfigOverrideForTests({ channel: 'play-store', isNative: true, envFlag: 'true' });
+    expect(isSelfUpdateEnabled()).toBe(false);
+    expect(getUpdateConfig().enabled).toBe(false);
+    expect(resolveUpdateProvider()).toBe(noopUpdateProvider);
+  });
+
+  it('short-circuits self-update to false in demo mode regardless of channel or env flag', () => {
+    setDemoModeOverrideForTests({ demoMode: true });
+    expect(isSelfUpdateEnabled('sideload')).toBe(false);
+    expect(isSelfUpdateEnabled('web')).toBe(false);
+    expect(isSelfUpdateEnabled('sideload', true)).toBe(false);
+    expect(isSelfUpdateEnabled('web', 'true')).toBe(false);
+    expect(getUpdateConfig({ channel: 'web' }).enabled).toBe(false);
+    expect(resolveUpdateProvider({ channel: 'web', envFlag: 'true' })).toBe(noopUpdateProvider);
+    expect(resolveUpdateProvider({ channel: 'sideload' })).toBe(noopUpdateProvider);
   });
 
   it('resolves store channels and disabled builds to noopUpdateProvider with zero network calls', async () => {

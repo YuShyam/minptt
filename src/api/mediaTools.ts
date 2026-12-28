@@ -12,6 +12,7 @@ import {
 } from '../../shared/mediaTools';
 import { LruTtlCache } from '../../shared/ttlCache';
 import { isDemoMode } from '../lib/demoMode';
+import { stripImageMetadata } from '../lib/imageMetadataStrip';
 import { bytesToBase64, isNativeApp, PttNative } from '../native/pttNative';
 
 const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -26,6 +27,19 @@ const SHORTEN_CACHE_TTL_MS = 6 * 60 * 60_000;
 const SHORTEN_CONCURRENCY = 3;
 const SHORTEN_FETCH_TIMEOUT_MS = 14_000;
 const UPLOAD_FETCH_TIMEOUT_MS = 45_000;
+
+const METADATA_STRIP_FAILED_MESSAGE = '無法移除圖片 EXIF／中繼資料，為保護隱私已取消上傳';
+const UPLOAD_ABORTED_MESSAGE = '已取消圖片上傳';
+const UPLOAD_TIMEOUT_MESSAGE = '圖片上傳逾時，請稍後再試';
+const SHORTEN_TIMEOUT_MESSAGE = '縮網址逾時，請稍後再試';
+
+export interface PrepareImageOptions {
+  signal?: AbortSignal;
+}
+
+export interface UploadImageOptions {
+  signal?: AbortSignal;
+}
 
 export interface PreparedImageUpload {
   dataBase64: string;
@@ -214,7 +228,98 @@ function canUseCanvas(): boolean {
   return typeof document !== 'undefined' && typeof document.createElement === 'function';
 }
 
-export async function prepareImageForUpload(file: File): Promise<PreparedImageUpload> {
+function createAbortError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function createTimeoutError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'TimeoutError';
+  return err;
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+function throwIfAborted(signal: AbortSignal | undefined, message: string): void {
+  if (signal?.aborted) {
+    throw createAbortError(message);
+  }
+}
+
+function drawImageOnWhiteBackground(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+): void {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
+}
+
+async function raceWithSignalAndTimeout<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  abortMessage: string,
+  timeoutMessage: string,
+): Promise<T> {
+  throwIfAborted(signal, abortMessage);
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createAbortError(abortMessage));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createTimeoutError(timeoutMessage));
+    }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (signal?.aborted) {
+          reject(createAbortError(abortMessage));
+        } else if (isAbortError(err)) {
+          reject(createTimeoutError(timeoutMessage));
+        } else {
+          reject(err);
+        }
+      },
+    );
+  });
+}
+
+export async function prepareImageForUpload(
+  file: File,
+  options?: PrepareImageOptions,
+): Promise<PreparedImageUpload> {
+  const signal = options?.signal;
+  throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
+
   if (!file) {
     throw new Error('請選擇圖片檔案');
   }
@@ -241,6 +346,7 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImageUp
       throw new Error('GIF 動圖超過 8 MB 上限，請壓縮後再上傳');
     }
     const rawBytes = await readBlobBytes(file);
+    throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
     return {
       dataBase64: bytesToBase64(rawBytes),
       filename: sanitizeUploadFilename(file.name, 'image/gif'),
@@ -255,6 +361,7 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImageUp
     const decoded = await decodeImageForCanvas(file);
     if (decoded) {
       try {
+        throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
         const scale = Math.min(1, MAX_IMAGE_EDGE_PX / Math.max(decoded.width, decoded.height));
         const targetW = Math.max(1, Math.round(decoded.width * scale));
         const targetH = Math.max(1, Math.round(decoded.height * scale));
@@ -264,12 +371,18 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImageUp
         canvas.height = targetH;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
-
-          const preferPng =
-            normalizedMime === 'image/png' &&
-            originalBytes <= SMALL_PNG_MAX_BYTES &&
-            canvasHasTransparency(ctx, targetW, targetH);
+          const mightKeepPng =
+            normalizedMime === 'image/png' && originalBytes <= SMALL_PNG_MAX_BYTES;
+          let preferPng = false;
+          if (mightKeepPng) {
+            ctx.drawImage(decoded.source, 0, 0, targetW, targetH);
+            preferPng = canvasHasTransparency(ctx, targetW, targetH);
+            if (!preferPng) {
+              drawImageOnWhiteBackground(ctx, decoded.source, targetW, targetH);
+            }
+          } else {
+            drawImageOnWhiteBackground(ctx, decoded.source, targetW, targetH);
+          }
 
           let outMime: AllowedImageMimeType = preferPng ? 'image/png' : 'image/jpeg';
           let outBytes = await canvasToBytes(
@@ -277,20 +390,24 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImageUp
             outMime,
             outMime === 'image/jpeg' ? JPEG_PRIMARY_QUALITY : undefined,
           );
+          throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
 
-          // If PNG still exceeds limit or failed, retry as JPEG
+          // If PNG still exceeds limit or failed, retry as JPEG over a white background
           if (
             outMime === 'image/png' &&
             (!outBytes || outBytes.byteLength > MAX_IMAGE_UPLOAD_BYTES)
           ) {
+            drawImageOnWhiteBackground(ctx, decoded.source, targetW, targetH);
             outMime = 'image/jpeg';
             outBytes = await canvasToBytes(canvas, 'image/jpeg', JPEG_PRIMARY_QUALITY);
+            throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
           }
 
           // Second pass at lower JPEG quality if still over 10 MB
           if (outBytes && outBytes.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
             outMime = 'image/jpeg';
             outBytes = await canvasToBytes(canvas, 'image/jpeg', JPEG_FALLBACK_QUALITY);
+            throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
           }
 
           if (outBytes && outBytes.byteLength > 0) {
@@ -312,23 +429,36 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImageUp
     }
   }
 
-  // Fallback path when canvas decoding is unavailable (e.g. headless/jsdom environments)
+  // Fallback path when canvas encoding fails/is unavailable: strip binary metadata, fail closed
+  throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
   if (!normalizedMime) {
     throw new Error('不支援的圖片格式，請選擇 JPG、PNG、WebP 或 GIF');
   }
   const rawBytes = await readBlobBytes(file);
+  throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
   if (rawBytes.byteLength === 0) {
     throw new Error('圖片檔案為空');
   }
-  if (rawBytes.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
+
+  let stripped: ReturnType<typeof stripImageMetadata>;
+  try {
+    stripped = stripImageMetadata(rawBytes, normalizedMime);
+  } catch {
+    throw new Error(METADATA_STRIP_FAILED_MESSAGE);
+  }
+
+  if (stripped.bytes.byteLength === 0) {
+    throw new Error('圖片檔案為空');
+  }
+  if (stripped.bytes.byteLength > MAX_IMAGE_UPLOAD_BYTES) {
     throw new Error('圖片超過 10 MB 上限，請縮小後再上傳');
   }
   return {
-    dataBase64: bytesToBase64(rawBytes),
-    filename: sanitizeUploadFilename(file.name, normalizedMime),
-    mimeType: normalizedMime,
+    dataBase64: bytesToBase64(stripped.bytes),
+    filename: sanitizeUploadFilename(file.name, stripped.mimeType),
+    mimeType: stripped.mimeType,
     originalBytes,
-    finalBytes: rawBytes.byteLength,
+    finalBytes: stripped.bytes.byteLength,
   };
 }
 
@@ -344,7 +474,11 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SHORTEN_FETCH_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, SHORTEN_FETCH_TIMEOUT_MS);
   try {
     const res = await fetch('/api/tools/shorten-url', {
       method: 'POST',
@@ -357,6 +491,9 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
       provider?: unknown;
       error?: unknown;
     } | null;
+    if (timedOut) {
+      throw createTimeoutError(SHORTEN_TIMEOUT_MESSAGE);
+    }
     if (!res.ok) {
       const msg =
         typeof data?.error === 'string' && data.error.trim()
@@ -370,6 +507,11 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
       throw new Error('縮網址回傳格式無效');
     }
     return { shortUrl, provider: provider || 'unknown' };
+  } catch (err) {
+    if (timedOut || isAbortError(err)) {
+      throw createTimeoutError(SHORTEN_TIMEOUT_MESSAGE);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -452,19 +594,32 @@ export async function shortenUrlsInText(
   };
 }
 
-export async function uploadImageFile(file: File): Promise<UploadImageResult> {
+export async function uploadImageFile(
+  file: File,
+  options?: UploadImageOptions,
+): Promise<UploadImageResult> {
   if (isDemoMode()) {
     throw new Error('試用模式不支援圖床上傳，請下載 App 使用');
   }
 
-  const prepared = await prepareImageForUpload(file);
+  const signal = options?.signal;
+  throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
+
+  const prepared = await prepareImageForUpload(file, { signal });
+  throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
 
   if (isNativeApp()) {
-    const res = await PttNative.uploadImage({
-      dataBase64: prepared.dataBase64,
-      filename: prepared.filename,
-      mimeType: prepared.mimeType,
-    });
+    const res = await raceWithSignalAndTimeout(
+      PttNative.uploadImage({
+        dataBase64: prepared.dataBase64,
+        filename: prepared.filename,
+        mimeType: prepared.mimeType,
+      }),
+      signal,
+      UPLOAD_FETCH_TIMEOUT_MS,
+      UPLOAD_ABORTED_MESSAGE,
+      UPLOAD_TIMEOUT_MESSAGE,
+    );
     const url = typeof res?.url === 'string' ? res.url.trim() : '';
     const provider = typeof res?.provider === 'string' ? res.provider.trim() : '';
     if (!isSafeHttpsUrl(url)) {
@@ -474,7 +629,22 @@ export async function uploadImageFile(file: File): Promise<UploadImageResult> {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPLOAD_FETCH_TIMEOUT_MS);
+  let timedOut = false;
+  let userAborted = false;
+  const onExternalAbort = () => {
+    userAborted = true;
+    controller.abort(signal?.reason);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      throw createAbortError(UPLOAD_ABORTED_MESSAGE);
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, UPLOAD_FETCH_TIMEOUT_MS);
   try {
     const res = await fetch('/api/tools/upload-image', {
       method: 'POST',
@@ -491,6 +661,12 @@ export async function uploadImageFile(file: File): Promise<UploadImageResult> {
       provider?: unknown;
       error?: unknown;
     } | null;
+    if (userAborted || signal?.aborted) {
+      throw createAbortError(UPLOAD_ABORTED_MESSAGE);
+    }
+    if (timedOut) {
+      throw createTimeoutError(UPLOAD_TIMEOUT_MESSAGE);
+    }
     if (!res.ok) {
       const msg =
         typeof data?.error === 'string' && data.error.trim()
@@ -504,7 +680,16 @@ export async function uploadImageFile(file: File): Promise<UploadImageResult> {
       throw new Error('圖床回傳網址無效');
     }
     return { url, provider: provider || 'unknown' };
+  } catch (err) {
+    if (userAborted || signal?.aborted) {
+      throw createAbortError(UPLOAD_ABORTED_MESSAGE);
+    }
+    if (timedOut || isAbortError(err)) {
+      throw createTimeoutError(UPLOAD_TIMEOUT_MESSAGE);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 }

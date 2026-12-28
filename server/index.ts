@@ -305,5 +305,20 @@ if (!process.env.VITEST) {
     },
   );
 
-  attachPttWsRelay(server as unknown as HttpServer);
+  const httpServer = server as unknown as HttpServer;
+  attachPttWsRelay(httpServer);
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(0), 5_000);
+    forceTimer.unref();
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }

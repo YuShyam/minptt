@@ -1,4 +1,5 @@
 import { getNativePlatform, isNativeApp } from '../../native/pttNative';
+import { isDemoMode } from '../demoMode';
 import type { DistributionChannel, UpdateConfig, UpdatePlatform } from './types';
 
 export const UPDATE_LAST_CHECKED_AT_KEY = 'minptt_update_last_checked_at';
@@ -20,6 +21,13 @@ const VALID_CHANNELS = new Set<DistributionChannel>([
   'playstore',
   'appstore',
 ]);
+
+/**
+ * Sentinel returned when an explicit non-empty `VITE_DISTRIBUTION_CHANNEL` does not match
+ * any known channel (e.g. a typo such as `"play-store"`). Because it is not in
+ * `VALID_CHANNELS`, `isSelfUpdateEnabled` fails closed and disables self-update.
+ */
+const DISABLED_DISTRIBUTION_CHANNEL: DistributionChannel = 'disabled';
 
 /**
  * Store-managed channels where self-updating MUST be disabled to stay 100% compliant
@@ -112,6 +120,9 @@ export function detectIsNativeApp(): boolean {
  * Resolves the active distribution channel from `VITE_DISTRIBUTION_CHANNEL`
  * (or the explicit override), defaulting to `'sideload'` on Capacitor native builds
  * and `'web'` in browser / PWA / self-hosted environments.
+ *
+ * Fails closed to `'disabled'` when an explicit non-empty channel value is unrecognized
+ * so a typo (e.g. `'play-store'`) cannot accidentally enable self-update.
  */
 export function resolveDistributionChannel(
   envChannel?: string | null,
@@ -127,6 +138,10 @@ export function resolveDistributionChannel(
   const parsed = normalizeChannel(candidate);
   if (parsed) return parsed;
 
+  if (typeof candidate === 'string' && candidate.trim().length > 0) {
+    return DISABLED_DISTRIBUTION_CHANNEL;
+  }
+
   const isNative = nativeOverride !== undefined ? nativeOverride : detectIsNativeApp();
   return isNative ? 'sideload' : 'web';
 }
@@ -134,7 +149,8 @@ export function resolveDistributionChannel(
 /**
  * Determines whether the built-in self-update checker & UI should be enabled.
  *
- * - Always returns `false` for `'playstore'` and `'appstore'` channels.
+ * - Always returns `false` in Demo mode (`isDemoMode()`).
+ * - Always returns `false` for `'playstore'`, `'appstore'`, and unrecognized/disabled channels.
  * - Always returns `false` when `VITE_ENABLE_SELF_UPDATE` is `'false'` or `'0'`.
  * - Returns `true` by default for `'sideload'` and `'web'` (matching miband-pulse so
  *   both sideloaded mobile apps and self-hosted web instances receive update alerts,
@@ -144,8 +160,12 @@ export function isSelfUpdateEnabled(
   channel?: DistributionChannel,
   envFlag?: string | boolean,
 ): boolean {
+  if (isDemoMode()) {
+    return false;
+  }
+
   const effectiveChannel = channel ?? resolveDistributionChannel();
-  if (STORE_MANAGED_CHANNELS.has(effectiveChannel)) {
+  if (STORE_MANAGED_CHANNELS.has(effectiveChannel) || !VALID_CHANNELS.has(effectiveChannel)) {
     return false;
   }
 

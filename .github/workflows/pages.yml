@@ -3,8 +3,11 @@ name: Deploy Site, Live Demo, AltStore & Obtainium Sources to GitHub Pages
 on:
   push:
     branches: [main]
-  release:
-    types: [published, edited]
+    paths-ignore:
+      - "docs/**"
+      - "!docs/screenshots/**"
+      - "**.md"
+      - "LICENSE"
   schedule:
     # Refresh daily static PTT demo snapshot at 06:00 AM UTC+8 (Taipei)
     - cron: "0 22 * * *"

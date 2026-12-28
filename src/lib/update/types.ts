@@ -1,4 +1,4 @@
-export type DistributionChannel = 'sideload' | 'web' | 'playstore' | 'appstore';
+export type DistributionChannel = 'sideload' | 'web' | 'playstore' | 'appstore' | 'disabled';
 
 export type UpdatePlatform = 'ios' | 'android' | 'web';
 
