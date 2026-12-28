@@ -774,10 +774,10 @@ describe('PttBbsSession protocol state machine', () => {
 
     expect(session.getCachedFavorites()).toBeNull();
 
-    // Concurrent calls (auto-sync + pull-to-refresh) deduplicate into a SINGLE BBS traversal
+    // Concurrent non-forced calls deduplicate into a SINGLE BBS traversal
     const [resA, resB] = await Promise.all([
       session.fetchFavorites(),
-      session.fetchFavorites({ force: true }),
+      session.fetchFavorites(),
     ]);
 
     expect(favEntriesCount).toBe(1);
@@ -1393,10 +1393,18 @@ describe('PttBbsSession protocol state machine', () => {
     await expect(session.moveFavoriteBoard('NBA', 0)).rejects.toThrow('輸入範圍有誤');
     expect(session.getSnapshot().status).toBe('logged_in');
 
-    // 4. Article-count (c) mode: rejects cleanly without sending 'M'
+    // 4. Article-count (c) mode: attempts toggling 'c', and rejects cleanly without sending 'M' if stuck in count mode
     const mCountBeforeCountMode = sentLog.filter((s) => s === 'M').length;
+    const cCountBeforeCountMode = sentLog.filter((s) => s === 'c').length;
     mode = 'count_mode';
-    await expect(session.moveFavoriteBoard('NBA', 0)).rejects.toThrow('文章數模式');
+    vi.useFakeTimers();
+    const countModeErrP = session.moveFavoriteBoard('NBA', 0).catch((e) => e as Error);
+    await vi.advanceTimersByTimeAsync(6_000);
+    vi.useRealTimers();
+    const countModeErr = await countModeErrP;
+    expect(countModeErr).toBeInstanceOf(Error);
+    expect((countModeErr as Error).message).toContain('文章數模式');
+    expect(sentLog.filter((s) => s === 'c').length).toBeGreaterThan(cCountBeforeCountMode);
     expect(sentLog.filter((s) => s === 'M').length).toBe(mCountBeforeCountMode);
     expect(session.getSnapshot().status).toBe('logged_in');
 
@@ -1774,12 +1782,13 @@ describe('PttBbsSession protocol state machine', () => {
 
       vi.useFakeTimers();
       const kickPromise = session.respondKickDuplicate(true).catch((e) => e as Error);
-      await vi.advanceTimersByTimeAsync(14_000);
+      await vi.advanceTimersByTimeAsync(25_000);
       vi.useRealTimers();
 
       const err = await kickPromise;
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).message).toContain('逾時');
+      expect((err as Error).message).toContain('PTT 畫面：');
       expect(session.getSnapshot().status).toBe('error');
       expect(session.getSnapshot().lastError).toContain('逾時');
       // Waiter list must be completely drained (no leaked closure)
@@ -2591,12 +2600,19 @@ describe('PttBbsSession protocol state machine', () => {
       const session = new PttBbsSession();
       expect(session.getSnapshot().accountState).toBe('offline_ready');
 
-      const published = await session.postArticle({
+      const postPayload = {
         board: 'Test',
         category: '閒聊',
         title: 'Test',
         body: 'Test\n\n--\nSent from MinPtt on iPhone 17 Pro',
-      });
+      };
+      // Interactive reconnect (tryAutoLogin(false)) sets autoKeepDuplicate=false and pauses for kick confirmation
+      await expect(session.postArticle(postPayload)).rejects.toThrow('請先確認是否剔除重複登入連線');
+      expect(session.getSnapshot().status).toBe('needs_kick_confirm');
+      await session.respondKickDuplicate(false);
+      expect(session.getSnapshot().accountState).toBe('connected');
+
+      const published = await session.postArticle(postPayload);
       expect(published).toEqual({ aid: '#1Kd-77xF', articleId: 'M.1419764167.A.ECF' });
       expect(session.getSnapshot().accountState).toBe('connected');
       expect(sentCommands).toContain('cmturtle,\r');
@@ -2613,7 +2629,9 @@ describe('PttBbsSession protocol state machine', () => {
       session.disconnect(false);
     });
 
-    it('detects PTT DDoS/BOT lockout fast without 9s timeout, preserves credentials, blocks reconnect storms, and clears on explicit manual login', async () => {
+    it('detects PTT DDoS/BOT lockout fast without 9s timeout, preserves credentials, enforces 60s hard guard on manual/1-tap login, and allows retry after 60s (Option A)', async () => {
+      let nowMs = new Date('2026-12-28T00:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
       let ddosActive = true;
       let connectCount = 0;
 
@@ -2647,11 +2665,9 @@ describe('PttBbsSession protocol state machine', () => {
       expect(session.getSnapshot().accountState).toBe('offline_ready');
 
       // 1. User taps Post -> auto-reconnect hits DDoS/BOT screen -> fails FAST with clear message (NOT timeout!)
-      const start = Date.now();
       await expect(
         session.postArticle({ board: 'Test', category: '閒聊', title: 'Test', body: 'Test' }),
       ).rejects.toThrow('PTT 防護系統暫停連線（約 1440 小時後恢復）');
-      expect(Date.now() - start).toBeLessThan(2_000);
       expect(connectCount).toBe(1);
 
       // Credentials MUST be preserved (offline_ready, NOT logged_out!)
@@ -2678,8 +2694,20 @@ describe('PttBbsSession protocol state machine', () => {
       expect(connectCount).toBe(1);
       expect(coldSession.getSnapshot().lastError).toContain('約 1440 小時後恢復');
 
-      // 4. Explicit manual login() clears local cooldown once PTT recovers
+      // 4. Within 60s hard guard (Option A): BOTH 1-tap loginSavedAccount() AND manual login() are blocked!
       ddosActive = false;
+      nowMs += 15_000; // 45s remaining
+      await expect(coldSession.loginSavedAccount('cmturtle')).rejects.toThrow(
+        '請等待 45 秒後再手動重試',
+      );
+      await expect(coldSession.login('cmturtle', 'secret', { remember: true })).rejects.toThrow(
+        '請等待 45 秒後再手動重試',
+      );
+      expect(connectCount).toBe(1);
+      expect(env.storageMap.get('minptt_bbs_login_cooldown_v2')).toBeTruthy();
+
+      // 5. Once the 60s hard guard expires (still inside 60m soft cooldown), manual login() clears cooldown and succeeds!
+      nowMs += 46_000; // 61s elapsed total
       await coldSession.login('cmturtle', 'secret', { remember: true });
       expect(coldSession.getSnapshot().accountState).toBe('connected');
       expect(connectCount).toBe(2);
@@ -2844,7 +2872,14 @@ describe('PttBbsSession protocol state machine', () => {
       expect(block!.until - Date.now()).toBeLessThanOrEqual(60 * 60_000 + 1_000);
       expect(block!.hardGuardUntil - Date.now()).toBeLessThanOrEqual(60_000 + 1_000);
 
-      // Explicit manual login clears cooldown and succeeds despite maintenance announcements in banner + MOTD!
+      // Option A: within clamped 60s hard guard, manual login is rejected with remaining seconds
+      await expect(session.login('cmturtle', 'secret', { remember: true })).rejects.toThrow(
+        /請等待 \d+ 秒後再手動重試/,
+      );
+
+      // Once the clamped 60s hard guard expires (still inside 60m soft cooldown), manual login clears cooldown and succeeds!
+      const futureNow = block!.hardGuardUntil + 1_000;
+      vi.spyOn(Date, 'now').mockReturnValue(futureNow);
       await session.login('cmturtle', 'secret', { remember: true });
       expect(session.getSnapshot().accountState).toBe('connected');
       session.disconnect(false);
@@ -3120,9 +3155,21 @@ describe('PttBbsSession protocol state machine', () => {
       });
 
       // 5. Wrong password removes ONLY the failing account (userA), preserving userB!
+      // First confirm 1-tap loginSavedAccount('userA') is blocked during userA's 60s hard guard without disconnecting userB.
       ddosUsers.delete('usera');
       wrongPassUsers.add('usera');
+      await expect(coldSessionB.loginSavedAccount('userA')).rejects.toThrow(
+        /請等待 \d+ 秒後再手動重試/,
+      );
+      expect(coldSessionB.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'userB',
+      });
+      // Once userA's 60s hard guard expires, loginSavedAccount('userA') proceeds and fails on wrong password (fromSavedAccount -> removes userA only)
+      const nowAfterUserAGuard = Date.now() + 61_000;
+      const nowSpyMulti = vi.spyOn(Date, 'now').mockReturnValue(nowAfterUserAGuard);
       await expect(coldSessionB.loginSavedAccount('userA')).rejects.toThrow('密碼不對');
+      nowSpyMulti.mockRestore();
       expect(coldSessionB.getSnapshot().savedAccounts).toEqual(['userB']);
       expect(nativeBridge.clearCredentials).toHaveBeenCalledWith({ username: 'userA' });
 
@@ -3261,10 +3308,24 @@ describe('PttBbsSession protocol state machine', () => {
       expect(v2MapAfterReconnect.cmturtle?.reason).toContain('約 1439 小時後恢復');
       expect(v2MapAfterReconnect.gorilla1234).toBeUndefined();
 
-      // 3. Manual login('cmturtle', pass) failing while gorilla1234 is saved does NOT pollute gorilla1234's snapshot
+      // 3. Manual login('cmturtle', pass) within 60s hard guard is rejected without disconnecting or polluting gorilla1234
+      await expect(
+        session.login('cmturtle', 'pw-cmturtle', { remember: true }),
+      ).rejects.toThrow(/請等待 \d+ 秒後再手動重試/);
+      expect(session.getSnapshot()).toMatchObject({
+        accountState: 'connected',
+        username: 'gorilla1234',
+        savedUsername: 'gorilla1234',
+        lastError: null,
+      });
+
+      // After cmturtle's 60s hard guard expires, manual login('cmturtle', pass) hits PTT DDoS again without polluting gorilla1234's snapshot
+      const nowAfterCmturtleGuard = Date.now() + 61_000;
+      const nowSpyIso = vi.spyOn(Date, 'now').mockReturnValue(nowAfterCmturtleGuard);
       await expect(
         session.login('cmturtle', 'pw-cmturtle', { remember: true }),
       ).rejects.toThrow('PTT 防護系統暫停連線（約 1439 小時後恢復）');
+      nowSpyIso.mockRestore();
       expect(session.getSnapshot()).toMatchObject({
         accountState: 'offline_ready',
         status: 'disconnected',
@@ -7998,6 +8059,773 @@ describe('PttBbsSession protocol state machine', () => {
         expect(session.getSnapshot().accountState).toBe('logged_out');
         expect(session.getSnapshot().username).toBeNull();
         expect(session.getCachedFavorites()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('Wave 2 Track A regressions: Issues #16, #39, #38, #19', () => {
+    function setupNativeTestHarness(opts: {
+      initialStorage?: Record<string, string>;
+      onConnect?: (controls: {
+        emitOpen: () => void;
+        emitScreen: (lines: Record<number, string>) => void;
+        emitRaw: (bytes: Uint8Array) => void;
+        emitError: (message: string) => void;
+        emitClose: () => void;
+      }) => void;
+      onSend?: (
+        text: string,
+        controls: {
+          emitScreen: (lines: Record<number, string>) => void;
+          emitRaw: (bytes: Uint8Array) => void;
+          emitError: (message: string) => void;
+          emitClose: () => void;
+        },
+      ) => void;
+    }) {
+      const OriginalWindow = globalThis.window;
+      const storageMap = new Map<string, string>(Object.entries(opts.initialStorage ?? {}));
+      storageMap.set('minptt_analytics_opt_out', '1');
+      (globalThis as unknown as Record<string, unknown>).window = {
+        location: { protocol: 'https:', host: 'localhost' },
+        localStorage: {
+          getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+          setItem: (k: string, v: string) => {
+            storageMap.set(k, String(v));
+          },
+          removeItem: (k: string) => {
+            storageMap.delete(k);
+          },
+        },
+      };
+
+      const fire = (eventName: string, ev?: unknown) => {
+        const set = nativeBridge.listeners.get(eventName);
+        if (!set) return;
+        for (const fn of Array.from(set)) fn(ev);
+      };
+      const emitRaw = (bytes: Uint8Array) => {
+        fire('wsMessage', { dataBase64: bytesToBase64(bytes) });
+      };
+      const emitScreen = (lines: Record<number, string>) => {
+        const chunks = ['\x1b[2J'];
+        for (const [r, t] of Object.entries(lines)) {
+          chunks.push(`\x1b[${Number(r) + 1};1H${t}`);
+        }
+        emitRaw(new TextEncoder().encode(chunks.join('')));
+      };
+      const controls = {
+        emitOpen: () => fire('wsOpen', {}),
+        emitScreen,
+        emitRaw,
+        emitError: (message: string) => fire('wsError', { message }),
+        emitClose: () => fire('wsClose', { code: 1006, reason: 'closed' }),
+      };
+
+      nativeBridge.isNative = true;
+      nativeBridge.listeners.clear();
+      nativeBridge.vaultAccounts = [];
+      nativeBridge.activeUsername = null;
+      nativeBridge.loadCredentials.mockReset();
+      nativeBridge.saveCredentials.mockReset();
+      nativeBridge.clearCredentials.mockReset();
+      nativeBridge.listSavedAccounts.mockReset();
+      nativeBridge.wsConnect.mockReset();
+      nativeBridge.wsSend.mockReset();
+      nativeBridge.wsClose.mockReset();
+
+      nativeBridge.loadCredentials.mockImplementation(async (loadOpts?: { username?: string }) => {
+        const target = loadOpts?.username?.trim() || nativeBridge.activeUsername;
+        if (!target) return { username: null, password: null };
+        const hit = nativeBridge.vaultAccounts.find(
+          (a) => a.username.toLowerCase() === target.toLowerCase(),
+        );
+        return hit ? { username: hit.username, password: hit.password } : { username: null, password: null };
+      });
+      nativeBridge.saveCredentials.mockImplementation(async ({ username, password }) => {
+        nativeBridge.vaultAccounts = [
+          { username, password },
+          ...nativeBridge.vaultAccounts.filter((a) => a.username.toLowerCase() !== username.toLowerCase()),
+        ];
+        nativeBridge.activeUsername = username;
+      });
+      nativeBridge.clearCredentials.mockImplementation(
+        async (clearOpts?: { username?: string; deactivateOnly?: boolean }) => {
+          if (clearOpts?.deactivateOnly) {
+            nativeBridge.activeUsername = null;
+            return;
+          }
+          if (clearOpts?.username) {
+            const lower = clearOpts.username.toLowerCase();
+            nativeBridge.vaultAccounts = nativeBridge.vaultAccounts.filter(
+              (a) => a.username.toLowerCase() !== lower,
+            );
+            if (nativeBridge.activeUsername?.toLowerCase() === lower) {
+              nativeBridge.activeUsername = null;
+            }
+            return;
+          }
+          nativeBridge.vaultAccounts = [];
+          nativeBridge.activeUsername = null;
+        },
+      );
+      nativeBridge.listSavedAccounts.mockImplementation(async () => ({
+        accounts: nativeBridge.vaultAccounts.map((a) => a.username),
+        activeUsername: nativeBridge.activeUsername,
+      }));
+      nativeBridge.wsClose.mockImplementation(async () => {});
+      nativeBridge.wsConnect.mockImplementation(async () => {
+        queueMicrotask(() => {
+          if (opts.onConnect) opts.onConnect(controls);
+          else {
+            controls.emitOpen();
+            controls.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+          }
+        });
+      });
+      nativeBridge.wsSend.mockImplementation(async ({ dataBase64 }) => {
+        const text = new TextDecoder('utf-8').decode(base64ToBytes(dataBase64));
+        queueMicrotask(() => opts.onSend?.(text, controls));
+      });
+
+      const countListeners = () => {
+        let total = 0;
+        for (const set of nativeBridge.listeners.values()) total += set.size;
+        return total;
+      };
+
+      return {
+        storageMap,
+        controls,
+        countListeners,
+        restore: () => {
+          (globalThis as unknown as Record<string, unknown>).window = OriginalWindow;
+        },
+      };
+    }
+
+    it('hydrates persisted DDoS cooldown & auto-login guard on Web PWA and enforces 60s hard guard (Issue #16)', async () => {
+      let nowMs = new Date('2026-12-28T01:00:00.000Z').getTime();
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      let wsCreated = 0;
+      const OriginalWs = globalThis.WebSocket;
+      const OriginalWindow = globalThis.window;
+      const storageMap = new Map<string, string>([
+        ['minptt_analytics_opt_out', '1'],
+        [
+          'minptt_bbs_login_cooldown_v2',
+          JSON.stringify({
+            webuser: {
+              until: nowMs + 15 * 60_000,
+              hardGuardUntil: nowMs + 40_000,
+              reason: 'PTT 防護系統暫停連線',
+              kind: 'ddos_bot',
+            },
+          }),
+        ],
+        [
+          AUTO_LOGIN_GUARD_STORAGE_KEY,
+          JSON.stringify({
+            webuser: {
+              attemptTimestamps: [nowMs - 5_000],
+              lastAutoAttemptAt: nowMs - 5_000,
+              consecutiveFailures: 2,
+              backoffUntil: nowMs + 60_000,
+            },
+          }),
+        ],
+      ]);
+
+      class CountingWs extends FakePttWebSocket {
+        constructor() {
+          super((text, ws) => {
+            if (text.includes(',')) ws.emitScreen({ 20: '請輸入您的密碼：' });
+            else ws.emitScreen(MAIN_MENU_SCREEN);
+          });
+          wsCreated++;
+          queueMicrotask(() => this.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' }));
+        }
+      }
+      nativeBridge.isNative = false;
+      (globalThis as unknown as Record<string, unknown>).WebSocket = CountingWs;
+      (globalThis as unknown as Record<string, unknown>).window = {
+        location: { protocol: 'https:', host: 'localhost' },
+        localStorage: {
+          getItem: (k: string) => storageMap.get(k) ?? null,
+          setItem: (k: string, v: string) => void storageMap.set(k, String(v)),
+          removeItem: (k: string) => void storageMap.delete(k),
+        },
+      };
+      cleanup = () => {
+        (globalThis as unknown as Record<string, unknown>).WebSocket = OriginalWs;
+        (globalThis as unknown as Record<string, unknown>).window = OriginalWindow;
+      };
+
+      const session = new PttBbsSession();
+      expect(session.getAutoLoginGuardState('webuser').consecutiveFailures).toBe(2);
+
+      // Within 40s hard guard: Web PWA manual login rejects without opening WebSocket
+      await expect(session.login('webuser', 'secret', { remember: false })).rejects.toThrow(
+        '請等待 40 秒後再手動重試',
+      );
+      expect(wsCreated).toBe(0);
+
+      // After hard guard expires (still inside 15m soft cooldown): manual login proceeds
+      nowMs += 41_000;
+      await session.login('webuser', 'secret', { remember: false });
+      expect(wsCreated).toBe(1);
+      expect(session.getSnapshot().accountState).toBe('connected');
+      session.disconnect(false);
+    });
+
+    it('reuses in-flight autoLoginPromise in ensureAuthenticated without firing a second login and upgrades autoKeepDuplicate by autoLoginSilent (Issue #16)', async () => {
+      let connectCount = 0;
+      let mode: 'hang_then_fail' | 'dup_prompt' = 'hang_then_fail';
+      let emitFail!: () => void;
+      const env = setupNativeTestHarness({
+        initialStorage: { minptt_bbs_saved_user: 'userA' },
+        onConnect: (c) => {
+          connectCount++;
+          if (mode === 'hang_then_fail') {
+            emitFail = () => c.emitError('網路逾時');
+            return;
+          }
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, c) => {
+          if (text.includes(',')) {
+            c.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (text === 'n\r') {
+            c.emitScreen(MAIN_MENU_SCREEN);
+          } else {
+            c.emitScreen({ 22: '您想刪除其他重複登入的連線嗎？[Y/n]' });
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.vaultAccounts = [{ username: 'userA', password: 'pw' }];
+      nativeBridge.activeUsername = 'userA';
+
+      const session = new PttBbsSession();
+      const silentP = session.tryAutoLogin(true);
+      await new Promise((r) => setTimeout(r, 15));
+      expect(connectCount).toBe(1);
+
+      // ensureAuthenticated shares the exact in-flight autoLoginPromise and does NOT start attempt #2 when it fails
+      const ensureP = session.ensureAuthenticated();
+      emitFail();
+      expect(await silentP).toBe(false);
+      await expect(ensureP).rejects.toThrow('網路逾時');
+      expect(connectCount).toBe(1);
+
+      // Silent tryAutoLogin(true) keeps autoKeepDuplicate=true (auto-sends n\r)
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      mode = 'dup_prompt';
+      const silentSession = new PttBbsSession();
+      expect(await silentSession.tryAutoLogin(true)).toBe(true);
+      expect(silentSession.getSnapshot().status).toBe('logged_in');
+      silentSession.disconnect(false);
+
+      // Interactive reconnectNow() uses tryAutoLogin(false) -> autoKeepDuplicate=false -> needs_kick_confirm
+      env.storageMap.set('minptt_bbs_saved_user', 'userA');
+      env.storageMap.delete(AUTO_LOGIN_GUARD_STORAGE_KEY);
+      nativeBridge.activeUsername = 'userA';
+      const interactiveSession = new PttBbsSession();
+      expect(await interactiveSession.reconnectNow()).toBe(false);
+      expect(interactiveSession.getSnapshot().status).toBe('needs_kick_confirm');
+      interactiveSession.disconnect(false);
+    });
+
+    it('preserves saved credentials on manual wrong password / 無此帳號, clears only on fromSavedAccount/auto-login, and tears down transport (Issue #16)', async () => {
+      let rejectKind: 'wrong_pass' | 'no_user' = 'wrong_pass';
+      const env = setupNativeTestHarness({
+        initialStorage: {
+          minptt_bbs_saved_user: 'alice',
+          minptt_bbs_saved_accounts: JSON.stringify(['alice']),
+        },
+        onSend: (text, c) => {
+          if (text.includes(',')) {
+            if (rejectKind === 'no_user') {
+              c.emitScreen({ 21: '無此帳號，請重新輸入' });
+            } else {
+              c.emitScreen({ 21: '請輸入您的密碼：' });
+            }
+            return;
+          }
+          c.emitScreen({ 22: '密碼不對或無此帳號。請檢查大小寫及有無輸入錯誤。' });
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.vaultAccounts = [{ username: 'alice', password: 'real-password' }];
+      nativeBridge.activeUsername = 'alice';
+
+      const session = new PttBbsSession();
+      const wsCloseBefore = nativeBridge.wsClose.mock.calls.length;
+      await expect(session.login('alice', 'typo', { remember: true })).rejects.toThrow('密碼不對');
+      expect(nativeBridge.clearCredentials).not.toHaveBeenCalled();
+      expect(session.getSnapshot().savedAccounts).toEqual(['alice']);
+      expect(session.getSnapshot().hasSavedCredentials).toBe(true);
+      expect(nativeBridge.wsClose.mock.calls.length).toBeGreaterThan(wsCloseBefore);
+
+      // Manual login hitting 無此帳號 also preserves saved credentials & closes transport
+      rejectKind = 'no_user';
+      const wsCloseBeforeNoUser = nativeBridge.wsClose.mock.calls.length;
+      await expect(session.login('alice', 'typo', { remember: true })).rejects.toThrow('無此帳號');
+      expect(nativeBridge.clearCredentials).not.toHaveBeenCalled();
+      expect(session.getSnapshot().savedAccounts).toEqual(['alice']);
+      expect(nativeBridge.wsClose.mock.calls.length).toBeGreaterThan(wsCloseBeforeNoUser);
+
+      // 1-tap loginSavedAccount (fromSavedAccount: true) hitting wrong password DOES clear credentials
+      rejectKind = 'wrong_pass';
+      await expect(session.loginSavedAccount('alice')).rejects.toThrow('密碼不對');
+      expect(nativeBridge.clearCredentials).toHaveBeenCalledWith({ username: 'alice' });
+      expect(session.getSnapshot().savedAccounts).toEqual([]);
+      expect(session.getSnapshot().hasSavedCredentials).toBe(false);
+    });
+
+    it('guards connectNative wsError against overwriting error status, clears listeners on wsError/wsClose, and guards removeSavedAccount/syncSavedAccountsFromNative with authEpoch (Issue #16)', async () => {
+      const env = setupNativeTestHarness({
+        initialStorage: { minptt_bbs_saved_user: 'alice' },
+      });
+      cleanup = env.restore;
+      nativeBridge.vaultAccounts = [
+        { username: 'alice', password: 'pw1' },
+        { username: 'bob', password: 'pw2' },
+      ];
+      nativeBridge.activeUsername = 'alice';
+
+      const session = new PttBbsSession();
+      await session.connect({ forceReconnect: true });
+      expect(env.countListeners()).toBe(4);
+
+      // Simulate a ddos_bot error status already recorded, followed by post-open wsError
+      (session as unknown as {
+        setStatus: (s: string, m: string, e: string | null, owner?: string | null) => void;
+      }).setStatus('error', 'PTT 暫時限制連線', 'PTT 防護系統暫停連線（約 15 分鐘後恢復）', 'alice');
+      env.controls.emitError('socket reset');
+      await new Promise((r) => setTimeout(r, 10));
+      expect(session.getSnapshot().status).toBe('error');
+      expect(session.getSnapshot().lastError).toContain('PTT 防護系統暫停連線');
+      expect(env.countListeners()).toBe(0);
+
+      // wsClose also clears all 4 native listeners
+      await session.connect({ forceReconnect: true });
+      expect(env.countListeners()).toBe(4);
+      env.controls.emitClose();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(env.countListeners()).toBe(0);
+
+      // removeSavedAccount must not clobber state if authEpoch bumps while clearCredentials is pending
+      let resolveClear!: () => void;
+      nativeBridge.clearCredentials.mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveClear = resolve; }),
+      );
+      const removeP = session.removeSavedAccount('alice');
+      (session as unknown as { bumpAuthEpoch: () => number }).bumpAuthEpoch();
+      resolveClear();
+      await removeP;
+      expect(session.getSnapshot().savedUsername).toBe('alice');
+
+      // syncSavedAccountsFromNative without explicit expectedEpoch must ignore stale response after authEpoch bump
+      let resolveList!: (v: { accounts: string[]; activeUsername: string | null }) => void;
+      nativeBridge.listSavedAccounts.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveList = resolve; }),
+      );
+      const syncP = (
+        session as unknown as { syncSavedAccountsFromNative: () => Promise<void> }
+      ).syncSavedAccountsFromNative();
+      (session as unknown as { bumpAuthEpoch: () => number }).bumpAuthEpoch();
+      resolveList({ accounts: ['staleUser'], activeUsername: 'staleUser' });
+      await syncP;
+      expect(session.getSnapshot().savedAccounts).not.toContain('staleUser');
+    });
+
+    it('detects Big5 wrong-password, locked account, and reverted login prompt immediately after UTF-8 switch (Issue #39)', async () => {
+      vi.useFakeTimers();
+      try {
+        const big5WrongPass = new Uint8Array([
+          0x1b, 0x5b, 0x32, 0x32, 0x3b, 0x31, 0x48,
+          0xb1, 0x4b, 0xbd, 0x58, 0xa4, 0xa3, 0xb9, 0xef, 0xa9, 0xce, 0xb5, 0x4c,
+          0xa6, 0xb9, 0xb1, 0x62, 0xb8, 0xb9, 0xa1, 0x43, 0xbd, 0xd0, 0xc0, 0xcb,
+          0xac, 0x64, 0xa4, 0x6a, 0xa4, 0x70, 0xbc, 0x67, 0xa4, 0xce, 0xa6, 0xb3,
+          0xb5, 0x4c, 0xbf, 0xe9, 0xa4, 0x4a, 0xbf, 0xf9, 0xbb, 0x7e, 0xa1, 0x43,
+        ]);
+        const big5Locked = new Uint8Array([
+          0x1b, 0x5b, 0x32, 0x32, 0x3b, 0x31, 0x48,
+          0xb1, 0x4b, 0xbd, 0x58, 0xbf, 0xf9, 0xbb, 0x7e, 0xa6, 0xb8, 0xbc, 0xc6,
+          0xb9, 0x4c, 0xa6, 0x68, 0xa1, 0x41, 0xb1, 0x62, 0xb8, 0xb9, 0xbc, 0xc8,
+          0xae, 0xc9, 0xc2, 0xea, 0xa9, 0x77, 0xa1, 0x41, 0xbd, 0xd0, 0xb5, 0x79,
+          0xab, 0xe1, 0xa6, 0x41, 0xb8, 0xd5, 0xa1, 0x43,
+        ]);
+        const big5RevertedPrompt = new Uint8Array([
+          0x1b, 0x5b, 0x32, 0x4a, 0x1b, 0x5b, 0x32, 0x30, 0x3b, 0x31, 0x48,
+          0xbd, 0xd0, 0xbf, 0xe9, 0xa4, 0x4a, 0xa5, 0x4e, 0xb8, 0xb9, 0xa1, 0x41,
+          0xa9, 0xce, 0xa5, 0x48, 0x20, 0x6e, 0x65, 0x77, 0x20, 0xb5, 0xf9, 0xa5,
+          0x55, 0x3a, 0x20,
+        ]);
+
+        let responseKind: 'wrong_pass' | 'locked' | 'reverted' | 'split_utf8_ok' = 'wrong_pass';
+        const env = setupNativeTestHarness({
+          initialStorage: {
+            minptt_bbs_saved_user: 'demo',
+            minptt_bbs_saved_accounts: JSON.stringify(['demo']),
+          },
+          onSend: (text, c) => {
+            if (text.includes(',')) {
+              // Switches decoder to UTF-8 while keeping row-20 username echo
+              c.emitScreen({
+                20: '請輸入代號，或以 new 註冊: demo,',
+                21: '請輸入您的密碼：',
+              });
+              return;
+            }
+            if (responseKind === 'wrong_pass') c.emitRaw(big5WrongPass);
+            else if (responseKind === 'locked') c.emitRaw(big5Locked);
+            else if (responseKind === 'reverted') c.emitRaw(big5RevertedPrompt);
+            else {
+              const okBytes = new TextEncoder().encode(
+                '\x1b[2J\x1b[1;1H【主功能表】\x1b[15;1H(F)avorite\x1b[24;1H主選單',
+              );
+              c.emitRaw(okBytes.subarray(0, 12));
+              setTimeout(() => c.emitRaw(okBytes.subarray(12)), 20);
+            }
+          },
+        });
+        cleanup = env.restore;
+        nativeBridge.vaultAccounts = [{ username: 'demo', password: 'saved' }];
+        nativeBridge.activeUsername = 'demo';
+
+        const session = new PttBbsSession();
+
+        // 1. Big5 wrong password fails within 200ms (NOT 9,000ms timeout!) and preserves manual saved creds
+        responseKind = 'wrong_pass';
+        const p1 = session.login('demo', 'bad', { remember: true }).catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(200);
+        expect((await p1 as Error).message).toBe('密碼不對');
+        expect(nativeBridge.clearCredentials).not.toHaveBeenCalled();
+
+        // 2. Big5 account-locked fails immediately without deleting saved creds
+        responseKind = 'locked';
+        const p2 = session.loginSavedAccount('demo').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(200);
+        expect((await p2 as Error).message).toContain('密碼錯誤次數過多');
+        expect(nativeBridge.clearCredentials).not.toHaveBeenCalled();
+
+        // 3. Big5 reverted blank login prompt fails immediately as 密碼不對
+        responseKind = 'reverted';
+        const p3 = session.login('demo', 'bad', { remember: false }).catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(200);
+        expect((await p3 as Error).message).toBe('密碼不對');
+
+        // 4. Split-chunk valid UTF-8 main menu stays UTF-8 and completes login cleanly
+        responseKind = 'split_utf8_ok';
+        const p4 = session.login('demo', 'good', { remember: true });
+        await vi.advanceTimersByTimeAsync(300);
+        await p4;
+        expect(session.getSnapshot().accountState).toBe('connected');
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('skips KEY_HOME/2.5s wait on empty-folder marker, handles split TCP packets on enter/exit, and parses D-tagged folders with custom cursor (Issue #38)', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage: 'login_user' | 'login_pass' | 'main' | 'root' | 'empty_sub' | 'split_sub' = 'login_user';
+        let cursor = 0;
+        const sent: string[] = [];
+        const rootHeader = {
+          0: '【看板列表】                     批踢踢實業坊',
+          2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+          23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+        };
+        const renderRoot = (): Record<number, string> => ({
+          ...rootHeader,
+          3: `${cursor === 0 ? '◆' : ' '}     1 D MyFavFolder  目錄 □待整理`,
+          4: `${cursor === 1 ? '◆' : ' '}     2   MyFavFolder  目錄 □分包目錄`,
+        });
+
+        const env = installMockWs((text, ws) => {
+          sent.push(text);
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'f\r') {
+            stage = 'root';
+            cursor = 0;
+            ws.emitScreen(renderRoot());
+          } else if (stage === 'root') {
+            if (text === '2\r') {
+              cursor = 1;
+              ws.emitScreen(renderRoot());
+            } else if (text === '1\r') {
+              cursor = 0;
+              ws.emitScreen(renderRoot());
+            } else if (text === '\r' && cursor === 0) {
+              stage = 'empty_sub';
+              ws.emitScreen({
+                ...rootHeader,
+                3: '          --- 空目錄，請按 a 新增或用 y 列出全部看板後按 z 增刪 ---',
+              });
+            } else if (text === '\r' && cursor === 1) {
+              stage = 'split_sub';
+              // Packet 1 overwrites only row 3 (leaving row 4 stale temporarily)
+              ws.emitPatch({ 3: '◆     1 ˇ AlphaBoard   綜合 ◎子板1' });
+              setTimeout(() => {
+                ws.emitPatch({ 4: '      2 ˇ BetaBoard    綜合 ◎子板2' });
+              }, 20);
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'empty_sub' && text.includes('\x1b[D')) {
+            stage = 'root';
+            ws.emitScreen(renderRoot());
+          } else if (stage === 'split_sub' && text.includes('\x1b[D')) {
+            stage = 'root';
+            // Exit also arrives in 2 incremental packets
+            ws.emitPatch({ 3: renderRoot()[3] });
+            setTimeout(() => ws.emitPatch({ 4: renderRoot()[4] }), 20);
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        const treeP = session.fetchFavoriteTree({ force: true });
+        // Far below the 2,500ms KEY_HOME timeout!
+        await vi.advanceTimersByTimeAsync(600);
+        const res = await treeP;
+
+        expect(sent).not.toContain('\x1b[1~');
+        expect(res.boards).toEqual(['AlphaBoard', 'BetaBoard']);
+        expect(res.tree).toEqual([
+          { kind: 'folder', title: '待整理', pttIndex: 1, items: [] },
+          {
+            kind: 'folder',
+            title: '分包目錄',
+            pttIndex: 2,
+            items: [
+              { kind: 'board', board: 'AlphaBoard', pttIndex: 1 },
+              { kind: 'board', board: 'BetaBoard', pttIndex: 2 },
+            ],
+          },
+        ]);
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('schedules fresh fetch on force:true, toggles c count mode back to 編號, handles 2s add echo & duplicate/full vmsg, and rejects empty move redraw (Issue #19)', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'sub' | 'add' | 'move' | 'vmsg' = 'login_user';
+        let favEntries = 0;
+        let serverBoards = ['OldBoard', 'SecondBoard'];
+        let inCountMode = true;
+        let hasFolder = true;
+        let cursor = 0;
+        let addMode: 'slow_ok' | 'dup' | 'full' = 'slow_ok';
+        let addBuf = '';
+        let sentCountToggle = 0;
+        let sentEmptyRedrawOnce = false;
+
+        const renderFav = (): Record<number, string> => {
+          const s: Record<number, string> = {
+            0: '【看板列表】                     批踢踢實業坊',
+            2: inCountMode
+              ? '   總數   看  板       類別   中   文   敘   述                 … 板   主'
+              : '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+            23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+          };
+          const rows: Array<{ isFolder?: boolean; name: string }> = [
+            ...(hasFolder ? [{ isFolder: true, name: '投資' }] : []),
+            ...serverBoards.map((name) => ({ name })),
+          ];
+          rows.forEach((r, idx) => {
+            const cur = idx === cursor ? '●' : ' ';
+            const num = inCountMode ? (r.isFolder ? '   ' : 'HOT') : String(idx + 1).padStart(3, ' ');
+            s[3 + idx] = r.isFolder
+              ? `${cur}  ${num}   MyFavFolder  目錄 □${r.name}`
+              : `${cur}  ${num} ˇ ${r.name.padEnd(12, ' ')} 綜合 ◎說明`;
+          });
+          return s;
+        };
+
+        const env = installMockWs((text, ws) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'f\r') {
+            favEntries++;
+            stage = 'fav';
+            cursor = 0;
+            const delayMs = favEntries === 1 ? 150 : 10;
+            setTimeout(() => ws.emitScreen(renderFav()), delayMs);
+          } else if (stage === 'fav') {
+            if (text === 'c') {
+              sentCountToggle++;
+              inCountMode = !inCountMode;
+              ws.emitScreen(renderFav());
+            } else if (/^\d+\r$/.test(text)) {
+              cursor = parseInt(text, 10) - 1;
+              ws.emitScreen(renderFav());
+            } else if (text === '$') {
+              cursor = (hasFolder ? 1 : 0) + serverBoards.length - 1;
+              ws.emitScreen(renderFav());
+            } else if (text === '\r' && hasFolder && cursor === 0) {
+              stage = 'sub';
+              ws.emitScreen({
+                0: '【看板列表】                     批踢踢實業坊',
+                2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+                3: '●    1 ˇ Stock        學術 ◎股票',
+                23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+              });
+            } else if (text === 'a') {
+              stage = 'add';
+              addBuf = '';
+              ws.emitScreen({
+                ...renderFav(),
+                0: '【 增加我的最愛 】',
+                1: '請輸入欲加入的看板名稱(按空白鍵自動搜尋)：',
+              });
+            } else if (text === 'M') {
+              stage = 'move';
+              ws.emitScreen({ ...renderFav(), 22: '請輸入新次序:' });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'sub' && text.includes('\x1b[D')) {
+            stage = 'fav';
+            ws.emitScreen(renderFav());
+          } else if (stage === 'add') {
+            if (text === '\r') {
+              if (addMode === 'dup') {
+                stage = 'vmsg';
+                ws.emitScreen({
+                  ...renderFav(),
+                  23: ' ◆ 已經在我的最愛裡了, 取消關鍵字就能看到囉                   [按任意鍵繼續]',
+                });
+              } else if (addMode === 'full') {
+                stage = 'vmsg';
+                ws.emitScreen({
+                  ...renderFav(),
+                  23: ' ◆ 你的最愛太多了啦 真花心                                    [按任意鍵繼續]',
+                });
+              } else {
+                serverBoards = [...serverBoards, addBuf];
+                cursor = (hasFolder ? 1 : 0) + serverBoards.length - 1;
+                stage = 'fav';
+                ws.emitScreen(renderFav());
+              }
+            } else {
+              addBuf = text;
+              const echoDelay = addMode === 'slow_ok' ? 1_200 : 10;
+              setTimeout(() => {
+                ws.emitScreen({
+                  ...renderFav(),
+                  0: '【 增加我的最愛 】',
+                  1: `請輸入欲加入的看板名稱(按空白鍵自動搜尋)：${addBuf}`,
+                });
+              }, echoDelay);
+            }
+          } else if (stage === 'vmsg' && text === ' ') {
+            stage = 'fav';
+            ws.emitScreen(renderFav());
+          } else if (stage === 'move') {
+            const dest = parseInt(text.trim(), 10) - 1;
+            const offset = hasFolder ? 1 : 0;
+            const [moved] = serverBoards.splice(cursor - offset, 1);
+            serverBoards.splice(dest - offset, 0, moved);
+            cursor = dest;
+            stage = 'fav';
+            if (!sentEmptyRedrawOnce) {
+              sentEmptyRedrawOnce = true;
+              // Emit empty-rows redraw first; moveFavoriteBoard must NOT resolve until rows arrive
+              ws.emitScreen({
+                0: '【看板列表】                     批踢踢實業坊',
+                2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+                23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+              });
+              setTimeout(() => ws.emitScreen(renderFav()), 30);
+            } else {
+              ws.emitScreen(renderFav());
+            }
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        // 1. Concurrent force:false + force:true schedules 2 traversals; c-mode toggles back to 編號 & scans folder
+        const pFirst = session.fetchFavoriteTree();
+        await vi.advanceTimersByTimeAsync(200); // first traversal finishes with OldBoard after toggling 'c'
+        serverBoards = ['NewBoard', 'SecondBoard'];
+        const pForced = session.fetchFavoriteTree({ force: true });
+        await vi.advanceTimersByTimeAsync(1_000);
+        const [firstRes, forcedRes] = await Promise.all([pFirst, pForced]);
+        expect(favEntries).toBe(2);
+        expect(sentCountToggle).toBe(1);
+        expect(firstRes.boards).toEqual(['Stock', 'OldBoard', 'SecondBoard']);
+        expect(forcedRes.boards).toEqual(['Stock', 'NewBoard', 'SecondBoard']);
+
+        // 2. Also verify simultaneous force:false + force:true BEFORE first completes runs 2 separate fetches
+        hasFolder = false;
+        serverBoards = ['Stage1'];
+        (session as unknown as { clearFavoritesCache: () => void }).clearFavoritesCache();
+        const simA = session.fetchFavorites();
+        const simB = session.fetchFavorites({ force: true });
+        await vi.advanceTimersByTimeAsync(500);
+        await Promise.all([simA, simB]);
+        expect(favEntries).toBe(4);
+
+        // 3. addFavoriteBoard waits past 700ms for a 1,200ms echo (2,000ms budget)
+        addMode = 'slow_ok';
+        const addP = session.addFavoriteBoard('SlowBoard');
+        await vi.advanceTimersByTimeAsync(2_500);
+        await addP;
+        expect(serverBoards).toContain('SlowBoard');
+
+        // 4. addFavoriteBoard recognizes duplicate & full vmsg banners
+        addMode = 'dup';
+        const dupP = session.addFavoriteBoard('SlowBoard').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect((await dupP as Error).message).toContain('已經在我的最愛中');
+
+        addMode = 'full';
+        const fullP = session.addFavoriteBoard('Overflow').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect((await fullP as Error).message).toContain('已滿');
+
+        // 5. moveFavoriteBoard does not resolve prematurely on an empty redraw
+        const moveP = session.moveFavoriteBoard('SlowBoard', 0);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await moveP).toEqual(['SlowBoard', 'Stage1']);
+        expect(stage).toBe('main');
+
+        session.disconnect(false);
       } finally {
         vi.useRealTimers();
       }

@@ -10,6 +10,8 @@ import {
   detectVeditBodyStartRow,
   extractBbsCooldownSeconds,
   findLatestRegularBoardArticle,
+  formatSanitizedLoginSnippet,
+  hasEmptyFavoritesMarker,
   isAddFavoritePrompt,
   isArticleReaderScreen,
   isBoardListScreen,
@@ -20,6 +22,7 @@ import {
   isEditTitlePrompt,
   isEditorScreen,
   isFavoriteDeleteConfirmPrompt,
+  isFavoritesArticleCountMode,
   isFavoritesScreen,
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
@@ -839,7 +842,28 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
 
     expect(isUnfinishedEditRecoveryPrompt('您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]')).toBe(true);
     expect(isUnfinishedEditRecoveryPrompt('發現編輯暫存檔，請問要繼續編輯嗎 (Y/N)?')).toBe(true);
+    expect(
+      isUnfinishedEditRecoveryPrompt('您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S]'),
+    ).toBe(true);
     expect(isUnfinishedEditRecoveryPrompt('【主功能表】 批踢踢實業坊')).toBe(false);
+    expect(detectPttLoginBlock(' 由於人數過多，請您稍後再來... ')?.kind).toBe('overload');
+    expect(detectPttLoginBlock('抱歉，部份系統正在維護中，請稍候再試。')?.kind).toBe('maintenance');
+    expect(detectPttLoginBlock('帳號系統維護中，暫時無法登入，請稍後再試。')?.kind).toBe(
+      'maintenance',
+    );
+    expect(
+      formatSanitizedLoginSnippet(
+        [
+          '歡迎 alice 來自 203.0.113.42',
+          '────────────────────────',
+          '請輸入代號: alice,',
+          '請輸入您的密碼: secret',
+          '請輸入兩步驟驗證碼: 123456',
+          '連線異常，請稍後再試',
+        ],
+        'alice',
+      ),
+    ).toBe('歡迎 [ID] 來自 [IP] / 連線異常，請稍後再試');
   });
 
   it('unambiguously detects all 6 CONFIG_NEST / legacy comment, rating, and edit-choice screen states', () => {
@@ -1513,5 +1537,115 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(countVeditOriginBoundariesInBody(longQuotedBody)).toBe(4);
     expect(countVeditOriginBoundariesInBody('')).toBe(0);
     expect(countVeditOriginBoundariesInBody('plain text only')).toBe(0);
+  });
+
+  it('detects exact pttbbs empty-folder banners without misclassifying them as separators (Issue #38)', () => {
+    const banners = [
+      '          --- 空目錄，請按 a 新增或用 y 列出全部看板後按 z 增刪 ---',
+      '          --- 通過認證的使用者才能新增看板喔 (可按 s 手動選取) ---',
+      '          --- 本目錄目前尚無看板 ---',
+    ];
+    for (const banner of banners) {
+      const screen = makeScreen({
+        0: '【看板列表】                     批踢踢實業坊',
+        2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+        3: banner,
+        23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+      });
+      expect(isFavoritesScreen(screen)).toBe(true);
+      expect(hasEmptyFavoritesMarker(screen)).toBe(true);
+      expect(parseFavoritesScreen(screen)).toEqual({
+        entries: [],
+        boards: [],
+        cursorEntry: null,
+        minIndex: null,
+        maxIndex: null,
+        isFullPage: false,
+      });
+    }
+
+    const regularSep = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '          ------------ ---- ------------------------------------------',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(hasEmptyFavoritesMarker(regularSep)).toBe(false);
+    expect(parseFavoritesScreen(regularSep).entries).toHaveLength(1);
+    expect(parseFavoritesScreen(regularSep).entries[0].kind).toBe('separator');
+  });
+
+  it('parses D-tagged (NBRD_TAG) folders/boards/separators and custom PTT cursor glyphs strictly (Issues #38, #19)', () => {
+    const screen = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '◆     1 D MyFavFolder  目錄 □投資理財',
+      4: '      2 D 目錄         Σ閒聊區',
+      5: '      3XD forsale      [隱板] <目前無法進入此看板>',
+      6: '      4)D SecretRead   綜合 ◎私密板',
+      7: '      5 D Gossiping    綜合 ◎八卦板',
+      8: '      6 D ------------ ---- ------------------------------------------',
+      9: '      7   D            綜合 ◎單字測試板',
+      10: '     [8]  NotAListRow  綜合 ◎應忽略',
+      11: '     (9)  NotAListRow  綜合 ◎應忽略',
+      12: '│    10   NotAListRow  綜合 ◎框線應忽略',
+      13: '★  12/27  mod          □ [公告] 置底列應忽略',
+      14: '★  m17 9/25 mod        □ [公告] 置底列應忽略',
+      15: '◆ 搜尋關鍵字：測試',
+      16: '     -    11 BadRow    綜合 ◎應忽略',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+
+    expect(isFavoritesArticleCountMode(screen)).toBe(false);
+    const parsed = parseFavoritesScreen(screen);
+    expect(parsed.boards).toEqual(['forsale', 'SecretRead', 'Gossiping', 'D']);
+    expect(parsed.entries.map((e) => ({
+      index: e.index,
+      kind: e.kind,
+      board: e.board,
+      folderTitle: e.folderTitle,
+      isCursor: e.isCursor,
+      isTagged: e.isTagged,
+    }))).toEqual([
+      { index: 1, kind: 'folder', board: null, folderTitle: '投資理財', isCursor: true, isTagged: true },
+      { index: 2, kind: 'folder', board: null, folderTitle: '閒聊區', isCursor: false, isTagged: true },
+      { index: 3, kind: 'board', board: 'forsale', folderTitle: undefined, isCursor: false, isTagged: true },
+      { index: 4, kind: 'board', board: 'SecretRead', folderTitle: undefined, isCursor: false, isTagged: true },
+      { index: 5, kind: 'board', board: 'Gossiping', folderTitle: undefined, isCursor: false, isTagged: true },
+      { index: 6, kind: 'separator', board: null, folderTitle: undefined, isCursor: false, isTagged: true },
+      { index: 7, kind: 'board', board: 'D', folderTitle: undefined, isCursor: false, isTagged: undefined },
+    ]);
+
+    // Custom cursor glyphs (single-char & 2-char ASCII) at column 0..2
+    for (const glyph of ['★', '▶', '►', '→', '➤', '>>', '=>', '»', '*', '＞']) {
+      const s = makeScreen({
+        2: '   編號   看  板       類別   中   文   敘   述',
+        3: `${glyph}    1   Stock        學術 ◎股票`,
+        4: '      2   NBA          運動 ◎籃球',
+      });
+      const p = parseFavoritesScreen(s);
+      expect(p.cursorEntry).toMatchObject({ index: 1, board: 'Stock', isCursor: true });
+    }
+
+    // Article-count (c) mode: D-tagged folders & custom cursor vs indented unread marker
+    const countScreen = makeScreen({
+      2: '   總數   看  板       類別   中   文   敘   述',
+      3: '▶     3 D MyFavFolder  目錄 □待整理',
+      4: '        D MyFavFolder  目錄 Σ未編號目錄',
+      5: '        ● MyFavFolder  目錄 ◎未讀非游標',
+    });
+    expect(isFavoritesArticleCountMode(countScreen)).toBe(true);
+    expect(isFavoritesArticleCountMode(makeScreen({ 2: '  文章數  看板' }))).toBe(true);
+    const parsedCount = parseFavoritesScreen(countScreen);
+    expect(parsedCount.entries.map((e) => ({
+      kind: e.kind,
+      folderTitle: e.folderTitle,
+      isCursor: e.isCursor,
+      isTagged: e.isTagged,
+    }))).toEqual([
+      { kind: 'folder', folderTitle: '待整理', isCursor: true, isTagged: true },
+      { kind: 'folder', folderTitle: '未編號目錄', isCursor: false, isTagged: true },
+      { kind: 'folder', folderTitle: '未讀非游標', isCursor: false, isTagged: undefined },
+    ]);
   });
 });

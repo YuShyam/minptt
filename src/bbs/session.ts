@@ -37,9 +37,11 @@ import {
   detectVeditBodyStartRow,
   extractBbsCooldownSeconds,
   findLatestRegularBoardArticle,
+  formatSanitizedLoginSnippet,
   formatScreenDebugSnippet,
   getBottomPromptText,
   hasBoardListChrome,
+  hasEmptyFavoritesMarker,
   isAddFavoritePrompt,
   isArticleReaderScreen,
   isBoardListScreen,
@@ -50,6 +52,7 @@ import {
   isEditTitlePrompt,
   isEditorScreen,
   isFavoriteDeleteConfirmPrompt,
+  isFavoritesArticleCountMode,
   isFavoritesScreen,
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
@@ -507,9 +510,9 @@ export class PttBbsSession {
       } else {
         this.savedAccounts = hydratedAccounts;
       }
-      this.hydratePersistedLoginCooldown();
-      this.hydratePersistedAutoLoginGuard();
     }
+    this.hydratePersistedLoginCooldown();
+    this.hydratePersistedAutoLoginGuard();
   }
 
   private normalizeUserKey(username: string | null | undefined): string | null {
@@ -872,6 +875,24 @@ export class PttBbsSession {
       return null;
     }
     return block;
+  }
+
+  private assertNotInDdosHardGuard(targetUsername: string, now = Date.now()): void {
+    const block = this.getActiveLoginBlock(targetUsername, now);
+    if (!block || block.hardGuardUntil <= now) return;
+    const remainingSec = Math.max(1, Math.ceil((block.hardGuardUntil - now) / 1_000));
+    const msg = `PTT 防護系統暫停連線，為避免延長限制，請等待 ${remainingSec} 秒後再手動重試`;
+    const isForeign =
+      (this.authenticated &&
+        Boolean(this.username) &&
+        !this.isSameUser(this.username, targetUsername)) ||
+      (this.hasSavedCredentials &&
+        Boolean(this.savedUsername) &&
+        !this.isSameUser(this.savedUsername, targetUsername));
+    if (!isForeign) {
+      this.setStatus('error', 'PTT 暫時限制連線', msg, targetUsername);
+    }
+    throw new Error(msg);
   }
 
   private recordLoginBlockCooldown(
@@ -1388,9 +1409,10 @@ export class PttBbsSession {
 
   private async syncSavedAccountsFromNative(expectedEpoch?: number): Promise<void> {
     if (!isNativeApp() || typeof PttNative.listSavedAccounts !== 'function') return;
+    const epoch = expectedEpoch ?? this.authEpoch;
     const res = await PttNative.listSavedAccounts().catch(() => null);
     if (!res || !Array.isArray(res.accounts)) return;
-    if (expectedEpoch !== undefined && expectedEpoch !== this.authEpoch) return;
+    if (epoch !== this.authEpoch) return;
     const changed = this.persistSavedAccounts(res.accounts);
     if (changed) {
       this.emit();
@@ -1463,6 +1485,7 @@ export class PttBbsSession {
     if (!cleanId || !isNativeApp()) {
       throw new Error('找不到該帳號的已儲存密碼，請重新輸入密碼登入');
     }
+    this.assertNotInDdosHardGuard(cleanId);
     const epoch = this.authEpoch;
     const creds = await PttNative.loadCredentials({ username: cleanId });
     this.assertAuthEpoch(epoch);
@@ -1471,6 +1494,7 @@ export class PttBbsSession {
     if (!storedUser || !storedPass) {
       throw new Error('找不到該帳號的已儲存密碼，請重新輸入密碼登入');
     }
+    this.assertNotInDdosHardGuard(storedUser);
 
     const prevUser = this.getEffectiveUser();
     const isSwitchingUser = Boolean(prevUser && !this.isSameUser(prevUser, storedUser));
@@ -1501,6 +1525,7 @@ export class PttBbsSession {
     await this.login(storedUser, storedPass, {
       remember: true,
       autoKeepDuplicate: false,
+      fromSavedAccount: true,
     });
   }
 
@@ -1527,12 +1552,15 @@ export class PttBbsSession {
   async removeSavedAccount(username: string): Promise<void> {
     const cleanId = username.trim().replace(/,$/, '');
     if (!cleanId) return;
-    const matchesActive =
-      this.isSameUser(this.username, cleanId) || this.isSameUser(this.savedUsername, cleanId);
+    const epoch = this.authEpoch;
 
     if (isNativeApp()) {
       await PttNative.clearCredentials({ username: cleanId }).catch(() => {});
     }
+    if (epoch !== this.authEpoch) return;
+
+    const matchesActive =
+      this.isSameUser(this.username, cleanId) || this.isSameUser(this.savedUsername, cleanId);
     const removed = this.removeSavedAccountLocal(cleanId);
     this.clearLoginCooldown(cleanId);
     this.clearAutoLoginGuard(cleanId);
@@ -1668,7 +1696,7 @@ export class PttBbsSession {
         loginInvoked = true;
         await this.login(savedUser, savedPass, {
           remember: true,
-          autoKeepDuplicate: true,
+          autoKeepDuplicate: Boolean(this.autoLoginSilent),
           isAutoLogin: true,
           isSilentAutoLogin: this.autoLoginSilent,
         });
@@ -1756,16 +1784,21 @@ export class PttBbsSession {
 
   async ensureAuthenticated(): Promise<void> {
     if (this.authenticated && this.isTransportOpen()) return;
-    if (this.autoLoginPromise) {
-      const ok = await this.autoLoginPromise;
-      if (ok && this.authenticated && this.isTransportOpen()) return;
-    }
     const promptErrBefore = this.getInteractiveAuthPromptError();
     if (promptErrBefore) {
       throw new Error(promptErrBefore);
     }
     if (isNativeApp() && !this.autoLoginSuppressed) {
+      // If autoLoginPromise is already in flight, tryAutoLogin(false) upgrades autoLoginSilent
+      // to false and shares that exact attempt instead of firing a second login back-to-back.
       const ok = await this.tryAutoLogin(false);
+      if (ok && this.authenticated && this.isTransportOpen()) return;
+      const promptErrAfter = this.getInteractiveAuthPromptError();
+      if (promptErrAfter) {
+        throw new Error(promptErrAfter);
+      }
+    } else if (this.autoLoginPromise) {
+      const ok = await this.autoLoginPromise;
       if (ok && this.authenticated && this.isTransportOpen()) return;
       const promptErrAfter = this.getInteractiveAuthPromptError();
       if (promptErrAfter) {
@@ -1996,15 +2029,17 @@ export class PttBbsSession {
           clearTimeout(timeout);
           const msg = ev?.message || '連線發生網路錯誤';
           this.nativeConnected = false;
+          void this.clearNativeListeners();
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
               this.pendingConnectReject = null;
             }
-            void this.clearNativeListeners();
-            this.setStatus('error', '連線失敗', msg, errorOwner);
+            if (this.status !== 'error') {
+              this.setStatus('error', '連線失敗', msg, errorOwner);
+            }
             reject(new Error(msg));
-          } else {
+          } else if (this.status !== 'error') {
             this.setStatus(
               'disconnected',
               this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '連線中斷，將於操作時自動重連',
@@ -2017,13 +2052,15 @@ export class PttBbsSession {
           if (!isCurrentConn()) return;
           clearTimeout(timeout);
           this.nativeConnected = false;
+          void this.clearNativeListeners();
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
               this.pendingConnectReject = null;
             }
-            void this.clearNativeListeners();
-            this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線', errorOwner);
+            if (this.status !== 'error') {
+              this.setStatus('error', '連線中斷', 'PTT 伺服器已關閉連線', errorOwner);
+            }
             reject(new Error('連線已關閉'));
           } else if (this.status !== 'error') {
             this.setStatus(
@@ -2262,12 +2299,20 @@ export class PttBbsSession {
   }
 
   /**
-   * Waits until no new terminal bytes arrive for `quietMs` (capped at `maxWaitMs`).
+   * Waits until no new terminal bytes arrive for `quietMs` (capped at `maxWaitMs`),
+   * or resolves immediately once `stopEarly(lines)` returns true.
    * Rejects immediately if the transport aborts/disconnects.
    */
-  private waitForVeditQuietSettle(quietMs: number, maxWaitMs: number): Promise<void> {
+  private waitForScreenQuietSettle(
+    quietMs: number,
+    maxWaitMs: number,
+    stopEarly?: (lines: string[]) => boolean,
+  ): Promise<void> {
     if (!this.isTransportOpen()) {
       return Promise.reject(new Error('與 PTT 的連線已中斷'));
+    }
+    if (stopEarly?.(this.getScreenLines())) {
+      return Promise.resolve();
     }
     return new Promise<void>((resolve, reject) => {
       let done = false;
@@ -2292,7 +2337,7 @@ export class PttBbsSession {
       const waiter = {
         onUpdate: () => {
           if (done) return;
-          if (!isEditorScreen(this.getScreenLines())) {
+          if (stopEarly?.(this.getScreenLines())) {
             finish();
             return;
           }
@@ -2304,12 +2349,17 @@ export class PttBbsSession {
           done = true;
           clearTimeout(maxTimer);
           if (quietTimer !== null) clearTimeout(quietTimer);
+          removeWaiter();
           reject(err);
         },
       };
       this.screenWaiters.push(waiter);
       armQuiet();
     });
+  }
+
+  private waitForVeditQuietSettle(quietMs: number, maxWaitMs: number): Promise<void> {
+    return this.waitForScreenQuietSettle(quietMs, maxWaitMs, (lines) => !isEditorScreen(lines));
   }
 
   /**
@@ -2484,12 +2534,16 @@ export class PttBbsSession {
       autoKeepDuplicate?: boolean;
       isAutoLogin?: boolean;
       isSilentAutoLogin?: boolean;
+      fromSavedAccount?: boolean;
     } = {},
   ): Promise<void> {
     const cleanId = username.trim().replace(/,$/, '');
     const action = opts.isAutoLogin ? 'auto_login' : 'login';
     if (!cleanId || !password) {
       throw new Error('請輸入帳號與密碼');
+    }
+    if (!opts.isAutoLogin) {
+      this.assertNotInDdosHardGuard(cleanId);
     }
 
     const prevUser = this.getEffectiveUser();
@@ -2508,6 +2562,7 @@ export class PttBbsSession {
     }
     this.autoLoginSuppressed = false;
     const remember = opts.remember ?? true;
+    const allowClearSavedCredentials = Boolean(opts.isAutoLogin || opts.fromSavedAccount);
     this.pendingRememberCreds = isNativeApp()
       ? { username: cleanId, password, remember }
       : null;
@@ -2588,7 +2643,7 @@ export class PttBbsSession {
         accountRemovedByCredsRejection = true;
         this.pendingRememberCreds = null;
         this.clearAutoLoginGuard(cleanId);
-        if (opts.isAutoLogin) {
+        if (allowClearSavedCredentials) {
           if (this.isSameUser(this.savedUsername, cleanId)) {
             this.hasSavedCredentials = false;
             this.persistSavedUsername(null);
@@ -2598,6 +2653,7 @@ export class PttBbsSession {
             PttNative.clearCredentials({ username: cleanId }).catch(() => {});
           }
         }
+        this.teardownTransportOnly();
         this.setStatus('error', '登入失敗', 'PTT 回報：無此帳號', cleanId);
         throw new Error('無此帳號');
       }
@@ -2619,6 +2675,9 @@ export class PttBbsSession {
 
       const beforePass = this.screen.getPlainText();
       const beforePassRev = this.screenRevision;
+      // PTT reverts to Big5 when rejecting a password after `<username>,`; arm chunk-safe
+      // UTF-8 -> Big5 fallback during password verification so rejection is detected immediately.
+      this.decoder.setBig5Fallback(true);
       this.sendRaw(`${password}\r`);
       if (this.cachedFavoritesOwner && !this.isSameUser(this.cachedFavoritesOwner, cleanId)) {
         this.clearFavoritesCache();
@@ -2627,11 +2686,21 @@ export class PttBbsSession {
         this.clearMailCache();
       }
       this.username = cleanId;
-      await this.waitForScreenUpdate(beforePass, 4_000, beforePassRev);
+      try {
+        await this.waitForScreenUpdate(beforePass, 4_000, beforePassRev);
+      } catch (err) {
+        this.assertAuthEpoch(epoch);
+        const snapText = this.screen.getPlainText();
+        if (!snapText.includes('密碼不對') && !snapText.includes('密碼錯誤次數過多')) {
+          throw err;
+        }
+      }
       this.assertAuthEpoch(epoch);
       await this.continuePostLoginFlow(Boolean(opts.autoKeepDuplicate), {
         epoch,
         loginUsername: cleanId,
+        allowClearSavedCredentials,
+        verifyPassword: true,
       });
       this.assertAuthEpoch(epoch);
 
@@ -2662,6 +2731,10 @@ export class PttBbsSession {
         void trackBbsAction(action, 'error', classifyBbsError(err));
       }
       throw err;
+    } finally {
+      if (epoch === this.authEpoch) {
+        this.decoder.setBig5Fallback(false);
+      }
     }
   }
 
@@ -2830,6 +2903,8 @@ export class PttBbsSession {
       submitted2faCode?: string;
       epoch?: number;
       loginUsername?: string;
+      allowClearSavedCredentials?: boolean;
+      verifyPassword?: boolean;
     } = {},
   ): Promise<void> {
     const epoch = opts.epoch ?? this.authEpoch;
@@ -2841,6 +2916,7 @@ export class PttBbsSession {
     const submitted2faCode = opts.submitted2faCode;
     let sentWrongAttempt = false;
     let sentSkipRecover = false;
+    let sentSkipNewFav = false;
     let pending2faError: string | null = null;
 
     const isStaleMaxDuplicatePrompt = (t: string): boolean =>
@@ -2848,6 +2924,65 @@ export class PttBbsSession {
       t.includes('您想刪除其他重複登入') &&
       !t.includes('無法登入') &&
       !t.includes('再見');
+
+    const isPasswordLockedText = (t: string): boolean => t.includes('密碼錯誤次數過多');
+
+    const getSystemUnavailableMessage = (t: string): string | null => {
+      if (
+        t.includes('【主功能表】') ||
+        t.includes('(F)avorite') ||
+        t.includes('請按任意鍵繼續') ||
+        t.includes('任意鍵')
+      ) {
+        return null;
+      }
+      if (t.includes('帳號系統維護中')) return 'PTT 帳號系統維護中，暫時無法登入，請稍後再試';
+      if (t.includes('部份系統正在維護中') || t.includes('系統正在維護中')) {
+        return 'PTT 系統維護中，請稍後再試';
+      }
+      if (t.includes('由於人數過多')) return 'PTT 目前人數過多，請稍後再試';
+      return null;
+    };
+
+    const getInteractiveAccountPromptMessage = (t: string): string | null => {
+      if (t.includes('【主功能表】') || t.includes('(F)avorite')) return null;
+      if (t.includes('驗證聯絡信箱')) {
+        return '此帳號需要先驗證聯絡信箱，請先至 term.ptt.cc 完成驗證後再登入';
+      }
+      if (t.includes('閒置帳號')) {
+        return '此帳號目前為閒置帳號，請先至 term.ptt.cc 完成解鎖後再登入';
+      }
+      if (t.includes('您保存信件數目') && t.includes('超出上限')) {
+        return '站內信箱超出上限，請先至 term.ptt.cc 整理信件後再登入';
+      }
+      if (t.includes('接受這份使用者條款')) {
+        return 'PTT 需要先確認最新版使用者條款，請先至 term.ptt.cc 完成後再登入';
+      }
+      return null;
+    };
+
+    const isNewFavPromptText = (t: string): boolean =>
+      !sentSkipNewFav && /找到\s*\d+\s*個新看板/.test(t) && t.includes('我的最愛');
+
+    const is2faChallengeText = (t: string): boolean =>
+      t.includes('兩步驟驗證') ||
+      t.includes('兩階段驗證') ||
+      (t.includes('2FA') && t.includes('驗證碼'));
+
+    const isBig5RevertedLoginPrompt = (t: string): boolean => {
+      if (!opts.verifyPassword || !this.decoder.hasFallenBackToBig5()) return false;
+      if (
+        t.includes('【主功能表】') ||
+        t.includes('(F)avorite') ||
+        t.includes('密碼正確') ||
+        t.includes('請按任意鍵繼續') ||
+        t.includes('任意鍵')
+      ) {
+        return false;
+      }
+      // Require a fresh blank login prompt line so the prior row-20 echo (`username,`) never matches.
+      return t.split('\n').some((line) => /請輸入代號[^\n]*[:：]\s*$/.test(line));
+    };
 
     const isFresh2faError = (t: string): boolean => {
       if (!this.is2faErrorText(t)) return false;
@@ -2862,161 +2997,227 @@ export class PttBbsSession {
       return true;
     };
 
-    for (let step = 0; step < 15; step++) {
-      this.assertAuthEpoch(epoch);
-      const text = await this.waitForCondition(
-        (t) =>
-          t.includes('【主功能表】') ||
-          t.includes('(F)avorite') ||
-          t.includes('密碼不對') ||
-          Boolean(detectPttLoginBlock(t)) ||
-          (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
-          (!submitted2fa && t.includes('兩步驟驗證')) ||
-          (submitted2fa && isFresh2faError(t)) ||
-          (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
-          (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(t)) ||
-          t.includes('請按任意鍵繼續') ||
-          t.includes('任意鍵') ||
-          (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
-        9_000,
-        '完成登入驗證',
-      );
-      this.assertAuthEpoch(epoch);
-
-      if (text.includes('密碼不對')) {
-        const failingUser = loginUser || this.username;
-        this.username = null;
-        this.pendingRememberCreds = null;
-        if (failingUser) {
-          this.removeSavedAccountLocal(failingUser);
-          this.clearLoginCooldown(failingUser);
-          this.clearAutoLoginGuard(failingUser);
-          if (this.isSameUser(this.savedUsername, failingUser) || !this.savedUsername) {
-            this.hasSavedCredentials = false;
-            this.persistSavedUsername(null);
+    try {
+      for (let step = 0; step < 15; step++) {
+        this.assertAuthEpoch(epoch);
+        let text: string;
+        try {
+          text = await this.waitForCondition(
+            (t) =>
+              t.includes('【主功能表】') ||
+              t.includes('(F)avorite') ||
+              t.includes('密碼不對') ||
+              isPasswordLockedText(t) ||
+              Boolean(getSystemUnavailableMessage(t)) ||
+              Boolean(getInteractiveAccountPromptMessage(t)) ||
+              isBig5RevertedLoginPrompt(t) ||
+              Boolean(detectPttLoginBlock(t)) ||
+              (!sentDuplicate && t.includes('您想刪除其他重複登入')) ||
+              (!submitted2fa && is2faChallengeText(t)) ||
+              (submitted2fa && isFresh2faError(t)) ||
+              (!sentWrongAttempt && t.includes('您要刪除以上錯誤嘗試')) ||
+              (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(t)) ||
+              isNewFavPromptText(t) ||
+              t.includes('請按任意鍵繼續') ||
+              t.includes('任意鍵') ||
+              isPagerScreen(this.getScreenLines()) ||
+              (t.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(t)),
+            sentDuplicate ? 20_000 : 9_000,
+            '完成登入驗證',
+          );
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('等待 PTT 回應逾時')) {
+            const snippet = formatSanitizedLoginSnippet(this.getScreenLines(), loginUser);
+            if (snippet) {
+              throw new Error(`${err.message}（PTT 畫面：${snippet}）`);
+            }
           }
-          if (isNativeApp()) {
-            PttNative.clearCredentials({ username: failingUser }).catch(() => {});
-          }
-        } else {
-          this.hasSavedCredentials = false;
-          this.persistSavedUsername(null);
-          this.clearLoginCooldown();
-          this.clearAutoLoginGuard();
-          if (isNativeApp()) {
-            PttNative.clearCredentials().catch(() => {});
-          }
+          throw err;
         }
-        this.setStatus('error', '登入失敗', '密碼不對或帳號無法登入', failingUser);
-        throw new Error('密碼不對');
-      }
-      if (text.includes('【主功能表】') || text.includes('(F)avorite')) {
-        this.decoder.setEncoding('utf-8');
-        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-        return;
-      }
-      const postBlock = detectPttLoginBlock(text);
-      if (postBlock) {
-        const blockedUser = loginUser || this.username;
-        this.username = null;
-        this.pendingRememberCreds = null;
-        this.recordLoginBlockCooldown(postBlock, blockedUser);
-        this.teardownTransportOnly();
-        this.setStatus(
-          'error',
-          postBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
-          postBlock.message,
-          blockedUser,
-        );
-        throw new Error(postBlock.message);
-      }
-      if (text.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(text)) {
-        if (!sentDuplicate && !autoKeepDuplicate && text.includes('您想刪除其他重複登入')) {
+        this.assertAuthEpoch(epoch);
+
+        if (isPasswordLockedText(text)) {
+          const lockedUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          const msg = '密碼錯誤次數過多，帳號暫時鎖定，請稍後再試';
+          this.teardownTransportOnly();
+          this.setStatus('error', '登入失敗', msg, lockedUser);
+          throw new Error(msg);
+        }
+        const sysUnavailableMsg = getSystemUnavailableMessage(text);
+        if (sysUnavailableMsg) {
+          const targetUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          this.teardownTransportOnly();
+          this.setStatus('error', '登入失敗', sysUnavailableMsg, targetUser);
+          throw new Error(sysUnavailableMsg);
+        }
+        const interactiveMsg = getInteractiveAccountPromptMessage(text);
+        if (interactiveMsg) {
+          const targetUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          this.teardownTransportOnly();
+          this.setStatus('error', '登入需要進一步驗證', interactiveMsg, targetUser);
+          throw new Error(interactiveMsg);
+        }
+        if (text.includes('密碼不對') || isBig5RevertedLoginPrompt(text)) {
+          const failingUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          if (opts.allowClearSavedCredentials) {
+            if (failingUser) {
+              this.removeSavedAccountLocal(failingUser);
+              this.clearLoginCooldown(failingUser);
+              this.clearAutoLoginGuard(failingUser);
+              if (this.isSameUser(this.savedUsername, failingUser) || !this.savedUsername) {
+                this.hasSavedCredentials = false;
+                this.persistSavedUsername(null);
+              }
+              if (isNativeApp()) {
+                PttNative.clearCredentials({ username: failingUser }).catch(() => {});
+              }
+            } else {
+              this.hasSavedCredentials = false;
+              this.persistSavedUsername(null);
+              this.clearLoginCooldown();
+              this.clearAutoLoginGuard();
+              if (isNativeApp()) {
+                PttNative.clearCredentials().catch(() => {});
+              }
+            }
+          }
+          this.teardownTransportOnly();
+          this.setStatus('error', '登入失敗', '密碼不對或帳號無法登入', failingUser);
+          throw new Error('密碼不對');
+        }
+        if (text.includes('【主功能表】') || text.includes('(F)avorite')) {
+          this.decoder.setEncoding('utf-8');
+          this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+          return;
+        }
+        const postBlock = detectPttLoginBlock(text);
+        if (postBlock) {
+          const blockedUser = loginUser || this.username;
+          this.username = null;
+          this.pendingRememberCreds = null;
+          this.recordLoginBlockCooldown(postBlock, blockedUser);
+          this.teardownTransportOnly();
           this.setStatus(
-            'needs_kick_confirm',
-            '已超過最大重複登入次數，是否刪除其他連線？',
-            '已超過 PTT 最大重複登入次數，請刪除其他連線以繼續登入',
+            'error',
+            postBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+            postBlock.message,
+            blockedUser,
+          );
+          throw new Error(postBlock.message);
+        }
+        if (text.includes('已超過最大重複登入') && !isStaleMaxDuplicatePrompt(text)) {
+          if (!sentDuplicate && !autoKeepDuplicate && text.includes('您想刪除其他重複登入')) {
+            this.setStatus(
+              'needs_kick_confirm',
+              '已超過最大重複登入次數，是否刪除其他連線？',
+              '已超過 PTT 最大重複登入次數，請刪除其他連線以繼續登入',
+              loginUser,
+            );
+            return;
+          }
+          this.username = null;
+          const msg = '已超過 PTT 最大重複登入連線數上限，請先登出其他裝置或選擇刪除其他連線';
+          this.setStatus('error', '登入失敗', msg, loginUser);
+          throw new Error(msg);
+        }
+        if (!sentDuplicate && text.includes('您想刪除其他重複登入')) {
+          if (autoKeepDuplicate) {
+            const beforeRev = this.screenRevision;
+            this.sendRaw('n\r');
+            sentDuplicate = true;
+            await this.waitForScreenUpdate(text, 2_500, beforeRev);
+            continue;
+          }
+          this.setStatus('needs_kick_confirm', '偵測到其他重複登入連線，是否刪除？');
+          return;
+        }
+        if (submitted2fa && isFresh2faError(text)) {
+          if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
+            pending2faError = '兩步驟驗證碼錯誤，請重新輸入';
+            submitted2fa = false;
+            const beforeRev = this.screenRevision;
+            this.sendRaw(' ');
+            await this.waitForScreenUpdate(text, 2_000, beforeRev);
+            continue;
+          }
+          this.setStatus(
+            'needs_2fa',
+            '請輸入 PTT 兩步驟驗證碼 (2FA)',
+            '兩步驟驗證碼錯誤，請重新輸入',
             loginUser,
           );
           return;
         }
-        this.username = null;
-        const msg = '已超過 PTT 最大重複登入連線數上限，請先登出其他裝置或選擇刪除其他連線';
-        this.setStatus('error', '登入失敗', msg, loginUser);
-        throw new Error(msg);
-      }
-      if (!sentDuplicate && text.includes('您想刪除其他重複登入')) {
-        if (autoKeepDuplicate) {
+        if (!submitted2fa && is2faChallengeText(text)) {
+          this.setStatus('needs_2fa', '請輸入 PTT 兩步驟驗證碼 (2FA)', pending2faError, loginUser);
+          return;
+        }
+        if (!sentWrongAttempt && text.includes('您要刪除以上錯誤嘗試')) {
           const beforeRev = this.screenRevision;
           this.sendRaw('n\r');
-          sentDuplicate = true;
-          await this.waitForScreenUpdate(text, 2_500, beforeRev);
-          continue;
-        }
-        this.setStatus('needs_kick_confirm', '偵測到其他重複登入連線，是否刪除？');
-        return;
-      }
-      if (submitted2fa && isFresh2faError(text)) {
-        if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
-          pending2faError = '兩步驟驗證碼錯誤，請重新輸入';
-          submitted2fa = false;
-          const beforeRev = this.screenRevision;
-          this.sendRaw(' ');
+          sentWrongAttempt = true;
+          if (!text.includes('您想刪除其他重複登入')) {
+            sentDuplicate = false;
+          }
           await this.waitForScreenUpdate(text, 2_000, beforeRev);
           continue;
         }
-        this.setStatus(
-          'needs_2fa',
-          '請輸入 PTT 兩步驟驗證碼 (2FA)',
-          '兩步驟驗證碼錯誤，請重新輸入',
-          loginUser,
-        );
-        return;
-      }
-      if (!submitted2fa && text.includes('兩步驟驗證')) {
-        this.setStatus('needs_2fa', '請輸入 PTT 兩步驟驗證碼 (2FA)', pending2faError, loginUser);
-        return;
-      }
-      if (!sentWrongAttempt && text.includes('您要刪除以上錯誤嘗試')) {
-        const beforeRev = this.screenRevision;
-        this.sendRaw('n\r');
-        sentWrongAttempt = true;
-        if (!text.includes('您想刪除其他重複登入')) {
-          sentDuplicate = false;
+        if (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(text)) {
+          const beforeRev = this.screenRevision;
+          this.sendRaw(text.includes('寫入暫存檔') || text.includes('(S)') ? 's\r' : 'n\r');
+          sentSkipRecover = true;
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
         }
-        await this.waitForScreenUpdate(text, 2_000, beforeRev);
-        continue;
-      }
-      if (!sentSkipRecover && isUnfinishedEditRecoveryPrompt(text)) {
-        const beforeRev = this.screenRevision;
-        this.sendRaw('n\r');
-        sentSkipRecover = true;
-        await this.waitForScreenUpdate(text, 2_000, beforeRev);
-        continue;
-      }
-      if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
-        const beforeRev = this.screenRevision;
-        this.sendRaw(' ');
-        if (!text.includes('您想刪除其他重複登入')) {
-          sentDuplicate = false;
+        if (isNewFavPromptText(text)) {
+          const beforeRev = this.screenRevision;
+          this.sendRaw('n\r');
+          sentSkipNewFav = true;
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
         }
-        if (!text.includes('兩步驟驗證')) {
-          submitted2fa = false;
+        if (text.includes('請按任意鍵繼續') || text.includes('任意鍵')) {
+          const beforeRev = this.screenRevision;
+          this.sendRaw(' ');
+          if (!text.includes('您想刪除其他重複登入')) {
+            sentDuplicate = false;
+          }
+          if (!is2faChallengeText(text)) {
+            submitted2fa = false;
+          }
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
         }
-        await this.waitForScreenUpdate(text, 2_000, beforeRev);
-        continue;
+        if (isPagerScreen(this.getScreenLines())) {
+          const beforeRev = this.screenRevision;
+          this.sendRaw('q');
+          await this.waitForScreenUpdate(text, 2_000, beforeRev);
+          continue;
+        }
+        await this.delay(250);
       }
-      await this.delay(250);
-    }
 
-    const finalText = this.screen.getPlainText();
-    if (finalText.includes('【主功能表】') || finalText.includes('(F)avorite')) {
-      this.decoder.setEncoding('utf-8');
-      this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
-      return;
+      const finalText = this.screen.getPlainText();
+      if (finalText.includes('【主功能表】') || finalText.includes('(F)avorite')) {
+        this.decoder.setEncoding('utf-8');
+        this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+        return;
+      }
+      this.setStatus('error', '登入逾時', '登入流程未完成，請重試', loginUser);
+      throw new Error('登入流程未完成，請重試');
+    } finally {
+      if (opts.verifyPassword && epoch === this.authEpoch) {
+        this.decoder.setBig5Fallback(false);
+      }
     }
-    this.setStatus('error', '登入逾時', '登入流程未完成，請重試', loginUser);
-    throw new Error('登入流程未完成，請重試');
   }
 
   private getScreenLines(): string[] {
@@ -3179,25 +3380,41 @@ export class PttBbsSession {
   private async enterFavorites(): Promise<ParsedFavoritesScreen> {
     await this.ensureMainMenu();
     this.sendRaw('f\r');
-    const enteredLines = await this.waitForLines((l) => isFavoritesScreen(l), 7_000).catch(
-      () => {
-        const snap = this.getScreenLines();
-        throw new Error(`無法進入 PTT 我的最愛（${formatScreenDebugSnippet(snap)}）`);
-      },
-    );
+    let currentLines = await this.waitForLines((l) => isFavoritesScreen(l), 7_000).catch(() => {
+      const snap = this.getScreenLines();
+      throw new Error(`無法進入 PTT 我的最愛（${formatScreenDebugSnippet(snap)}）`);
+    });
 
-    let parsed = parseFavoritesScreen(enteredLines);
-    if (parsed.entries.length === 0) {
+    let parsed = parseFavoritesScreen(currentLines);
+    if (parsed.entries.length === 0 && !hasEmptyFavoritesMarker(currentLines)) {
       // Allow a brief settle window in case rows 3..22 arrive in a trailing packet before
       // concluding the user's favorites list is genuinely empty.
       const settledLines = await this.waitForLines(
-        (l) => !isFavoritesScreen(l) || parseFavoritesScreen(l).entries.length > 0,
+        (l) =>
+          !isFavoritesScreen(l) ||
+          parseFavoritesScreen(l).entries.length > 0 ||
+          hasEmptyFavoritesMarker(l),
         220,
       ).catch(() => this.getScreenLines());
       if (!isFavoritesScreen(settledLines)) {
         throw new Error(`進入 PTT 我的最愛後畫面異常（${formatScreenDebugSnippet(settledLines)}）`);
       }
+      currentLines = settledLines;
       parsed = parseFavoritesScreen(settledLines);
+    }
+
+    // In pttbbs `choose_board(newflag)`, `newflag=1` (toggled via `c`, non-persisted per entry)
+    // replaces sequential `編號` with `總數`, blocking folder jumps and `(M)` reordering.
+    if (isFavoritesArticleCountMode(currentLines)) {
+      this.sendRaw('c');
+      const toggledLines = await this.waitForLines(
+        (l) => isFavoritesScreen(l) && !isFavoritesArticleCountMode(l),
+        1_000,
+      ).catch(() => this.getScreenLines());
+      if (isFavoritesScreen(toggledLines)) {
+        currentLines = toggledLines;
+        parsed = parseFavoritesScreen(toggledLines);
+      }
     }
     return parsed;
   }
@@ -3207,7 +3424,11 @@ export class PttBbsSession {
    * Always jump back to item #1 (Home / `1\r`) before scanning from page 1.
    */
   private async jumpToFavoritesTop(current: ParsedFavoritesScreen): Promise<ParsedFavoritesScreen> {
-    if (current.entries.length === 0 || current.minIndex === 1) {
+    if (
+      current.entries.length === 0 ||
+      current.minIndex === 1 ||
+      hasEmptyFavoritesMarker(this.getScreenLines())
+    ) {
       return current;
     }
 
@@ -3480,14 +3701,20 @@ export class PttBbsSession {
 
   private async exitFavoriteSubfolder(expectedParentText?: string): Promise<boolean> {
     const initialText = this.screen.getPlainText();
+    const expectedParentRows = expectedParentText
+      ? expectedParentText.split('\n').slice(3, 23).join('\n')
+      : null;
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (!this.isTransportOpen()) {
+        return false;
+      }
       const currentLines = this.getScreenLines();
       const beforeExit = this.screen.getPlainText();
       if (
         attempt > 0 &&
         isFavoritesScreen(currentLines) &&
         beforeExit !== initialText &&
-        (!expectedParentText || beforeExit === expectedParentText)
+        (!expectedParentRows || currentLines.slice(3, 23).join('\n') === expectedParentRows)
       ) {
         return true;
       }
@@ -3497,13 +3724,34 @@ export class PttBbsSession {
       const key =
         isPagerScreen(currentLines) || isArticleReaderScreen(currentLines) ? 'q' : KEY_LEFT;
       this.sendRaw(key);
-      const afterLines = await this.waitForLines(
+      await this.waitForLines(
         (l) =>
           this.screen.getPlainText() !== beforeExit &&
           (isFavoritesScreen(l) || isMainMenuScreen(l)),
         2_500,
       ).catch(() => this.getScreenLines());
 
+      if (!this.isTransportOpen()) {
+        return false;
+      }
+      if (this.screen.getPlainText() !== beforeExit) {
+        // Wait briefly for trailing incremental TCP packets so half-drawn child/parent rows
+        // are never parsed; resolves immediately when full parent rows or main menu arrive.
+        await this.waitForScreenQuietSettle(
+          50,
+          400,
+          (l) =>
+            isMainMenuScreen(l) ||
+            (expectedParentRows !== null &&
+              isFavoritesScreen(l) &&
+              l.slice(3, 23).join('\n') === expectedParentRows),
+        ).catch(() => {});
+        if (!this.isTransportOpen()) {
+          return false;
+        }
+      }
+
+      const afterLines = this.getScreenLines();
       const afterText = this.screen.getPlainText();
       if (isFavoritesScreen(afterLines) && afterText !== beforeExit && afterText !== initialText) {
         return true;
@@ -3569,14 +3817,28 @@ export class PttBbsSession {
 
       const beforeEnter = this.screen.getPlainText();
       this.sendRaw('\r');
-      const afterEnterLines = await this.waitForLines(
+      await this.waitForLines(
         (l) => this.screen.getPlainText() !== beforeEnter && isFavoritesScreen(l),
         2_000,
       ).catch(() => this.getScreenLines());
 
+      if (!this.isTransportOpen()) {
+        throw new Error('與 PTT 的連線已中斷');
+      }
       if (this.screen.getPlainText() === beforeEnter) {
         // PTT stayed on the same screen — bail cleanly with empty items
         continue;
+      }
+
+      // Let incremental TCP packets finish painting the subfolder rows (parent & child share
+      // identical header/footer chrome). Resolves immediately on explicit empty-folder marker.
+      await this.waitForScreenQuietSettle(50, 400, (l) => hasEmptyFavoritesMarker(l));
+      let afterEnterLines = this.getScreenLines();
+      if (!isFavoritesScreen(afterEnterLines)) {
+        // Guard against a split `\x1b[2J` frame still awaiting row 23 before treating as non-favorites.
+        afterEnterLines = await this.waitForLines((l) => isFavoritesScreen(l), 200).catch(() =>
+          this.getScreenLines(),
+        );
       }
 
       if (!isFavoritesScreen(afterEnterLines)) {
@@ -3589,11 +3851,15 @@ export class PttBbsSession {
       }
 
       let subParsed = parseFavoritesScreen(afterEnterLines);
-      if (subParsed.entries.length === 0) {
+      let isExplicitEmpty = hasEmptyFavoritesMarker(afterEnterLines);
+      if (subParsed.entries.length === 0 && !isExplicitEmpty) {
         // Brief settle window in case rows 3..22 arrive in a trailing packet
         const settledLines = await this.waitForLines(
-          (l) => !isFavoritesScreen(l) || parseFavoritesScreen(l).entries.length > 0,
-          120,
+          (l) =>
+            !isFavoritesScreen(l) ||
+            parseFavoritesScreen(l).entries.length > 0 ||
+            hasEmptyFavoritesMarker(l),
+          70,
         ).catch(() => this.getScreenLines());
         if (!isFavoritesScreen(settledLines)) {
           const exited = await this.exitFavoriteSubfolder(beforeEnter);
@@ -3603,12 +3869,26 @@ export class PttBbsSession {
           continue;
         }
         subParsed = parseFavoritesScreen(settledLines);
+        isExplicitEmpty = hasEmptyFavoritesMarker(settledLines);
+        if (subParsed.entries.length > 0 && !isExplicitEmpty) {
+          await this.waitForScreenQuietSettle(40, 200);
+          const finalLines = this.getScreenLines();
+          if (isFavoritesScreen(finalLines)) {
+            subParsed = parseFavoritesScreen(finalLines);
+            isExplicitEmpty = hasEmptyFavoritesMarker(finalLines);
+          }
+        }
       }
 
       budget.foldersScanned += 1;
       let exitedParent = false;
       try {
-        folderNode.items = await this.scanFavoriteLevel(subParsed, depth + 1, budget);
+        if (subParsed.entries.length === 0 && isExplicitEmpty) {
+          // Empty folder confirmed by PTT's `--- 空目錄... ---` banner: return immediately without KEY_HOME.
+          folderNode.items = [];
+        } else {
+          folderNode.items = await this.scanFavoriteLevel(subParsed, depth + 1, budget);
+        }
       } finally {
         exitedParent = await this.exitFavoriteSubfolder(beforeEnter);
       }
@@ -3665,8 +3945,8 @@ export class PttBbsSession {
   /**
    * Fetch the full hierarchical tree (boards + recursive `MyFavFolder` subfolders) and flattened
    * deduplicated board list from the user's PTT `【我的最愛】` in exact PTT order.
-   * - Deduplicates concurrent calls via `inFlightFavoriteTree`.
-   * - Returns in-memory cache when `!options.force`; bypasses cache when `options.force === true`.
+   * - Deduplicates concurrent non-forced calls via `inFlightFavoriteTree`; `options.force === true`
+   *   bypasses cache AND schedules a fresh queued fetch instead of reusing an earlier in-flight call.
    * - Returns empty arrays ONLY for genuinely empty favorites; throws on navigation/timeout/network failure.
    */
   async fetchFavoriteTree(
@@ -3679,12 +3959,12 @@ export class PttBbsSession {
       if (cachedTree !== null && cachedBoards !== null) {
         return { boards: cachedBoards, tree: cachedTree };
       }
-    }
-    if (this.inFlightFavoriteTree) {
-      return this.inFlightFavoriteTree.then((res) => ({
-        boards: [...res.boards],
-        tree: cloneFavoriteTree(res.tree),
-      }));
+      if (this.inFlightFavoriteTree) {
+        return this.inFlightFavoriteTree.then((res) => ({
+          boards: [...res.boards],
+          tree: cloneFavoriteTree(res.tree),
+        }));
+      }
     }
 
     const promise = this.runQueuedOp('正在同步 PTT 我的最愛...', async (opEpoch) => {
@@ -3791,7 +4071,7 @@ export class PttBbsSession {
             const echo = parseAddFavoriteEcho(l);
             return echo !== null && echo.toLowerCase() === targetLower;
           },
-          700,
+          2_000,
         ).catch(() => this.getScreenLines());
 
         const echoed = parseAddFavoriteEcho(afterTypeLines) ?? '';
@@ -3803,18 +4083,62 @@ export class PttBbsSession {
         const beforeSubmit = this.screen.getPlainText();
         this.sendRaw('\r');
         const afterSubmitLines = await this.waitForLines(
-          (l) =>
-            isFavoritesScreen(l) ||
-            (!isAddFavoritePrompt(l) && this.screen.getPlainText() !== beforeSubmit),
+          (l) => {
+            const row23 = l[23] ?? '';
+            return (
+              isFavoritesScreen(l) ||
+              row23.includes('任意鍵') ||
+              row23.includes('已經在我的最愛') ||
+              row23.includes('已在我的最愛') ||
+              row23.includes('重複') ||
+              row23.includes('你的最愛太多了') ||
+              row23.includes('最愛太多了') ||
+              row23.includes('已滿') ||
+              row23.includes('超過上限') ||
+              row23.includes('已達上限') ||
+              row23.includes('已達最大值') ||
+              (!isAddFavoritePrompt(l) && this.screen.getPlainText() !== beforeSubmit)
+            );
+          },
           4_000,
         ).catch(() => this.getScreenLines());
+
+        const afterRow23 = afterSubmitLines[23] ?? '';
+        const isFavAfterSubmit = isFavoritesScreen(afterSubmitLines);
+        const isDuplicateVmsg =
+          !isFavAfterSubmit &&
+          (afterRow23.includes('已經在我的最愛') ||
+            afterRow23.includes('已在我的最愛') ||
+            afterRow23.includes('重複'));
+        const isFullVmsg =
+          !isFavAfterSubmit &&
+          (afterRow23.includes('你的最愛太多了') ||
+            afterRow23.includes('最愛太多了') ||
+            afterRow23.includes('已滿') ||
+            afterRow23.includes('超過上限') ||
+            afterRow23.includes('已達上限') ||
+            afterRow23.includes('已達最大值'));
+
+        if (isDuplicateVmsg || isFullVmsg) {
+          if (afterRow23.includes('任意鍵')) {
+            const snap = this.screen.getPlainText();
+            this.sendRaw(' ');
+            await this.waitForLines((l) => isFavoritesScreen(l), 1_500).catch(() =>
+              this.waitForScreenUpdate(snap, 500),
+            );
+          }
+          if (isDuplicateVmsg) {
+            throw new Error(`看板「${cleanBoard}」已經在我的最愛中`);
+          }
+          throw new Error('PTT 我的最愛數量已滿（超過上限），請先移除部分看板再試');
+        }
 
         if (isAddFavoritePrompt(afterSubmitLines)) {
           await this.cancelAddFavoritePrompt(cleanBoard.length);
           throw new Error(`找不到看板「${cleanBoard}」`);
         }
 
-        if (!isFavoritesScreen(afterSubmitLines)) {
+        if (!isFavAfterSubmit) {
           throw new Error(
             `加入最愛後未返回看板列表（${formatScreenDebugSnippet(afterSubmitLines)}）`,
           );
@@ -4134,6 +4458,7 @@ export class PttBbsSession {
         const isMoveCommittedOnScreen = (lines: string[]): boolean => {
           if (!isFavoritesScreen(lines)) return false;
           const parsed = parseFavoritesScreen(lines);
+          if (parsed.entries.length === 0) return false;
           const atDest = parsed.entries.find((e) => e.index === destPttIndex);
           if (atDest) {
             return atDest.kind === 'board' && atDest.board?.toLowerCase() === targetLower;

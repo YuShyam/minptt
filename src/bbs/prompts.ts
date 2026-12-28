@@ -108,6 +108,7 @@ export function detectPttLoginBlock(text: string): PttLoginBlockInfo | null {
   if (
     unwrapped.includes('系統過載') ||
     unwrapped.includes('人數已達上限') ||
+    unwrapped.includes('由於人數過多') ||
     unwrapped.includes('目前系統忙碌')
   ) {
     return {
@@ -119,6 +120,7 @@ export function detectPttLoginBlock(text: string): PttLoginBlockInfo | null {
 
   if (
     unwrapped.includes('系統維護') ||
+    unwrapped.includes('系統正在維護') ||
     unwrapped.includes('系統目前維護中') ||
     unwrapped.includes('停機維護')
   ) {
@@ -134,14 +136,16 @@ export function detectPttLoginBlock(text: string): PttLoginBlockInfo | null {
 
 /**
  * Matches PTT's post-login unfinished draft / editor temp-file recovery prompt
- * (e.g. `您有一篇文章尚未完成，要繼續編輯嗎? [Y/n]`) so login can decline safely
- * instead of stalling on an unrecognized prompt.
+ * (e.g. `mbbsd/edit.c` `您有一篇文章尚未完成，(S)寫入暫存檔 (Q)算了？[S]` or legacy
+ * `要繼續編輯嗎? [Y/n]`) so login can handle it safely instead of stalling.
  */
 export function isUnfinishedEditRecoveryPrompt(text: string): boolean {
   if (!text) return false;
   return (
     (text.includes('尚未完成') || text.includes('編輯暫存檔') || text.includes('文章暫存檔')) &&
-    (text.includes('繼續編輯') ||
+    (text.includes('寫入暫存檔') ||
+      text.includes('(Q)算了') ||
+      text.includes('繼續編輯') ||
       text.includes('[Y/n]') ||
       text.includes('[y/N]') ||
       text.includes('(Y/N)'))
@@ -1439,12 +1443,48 @@ export function formatScreenDebugSnippet(lines: string[]): string {
   return `頂:${top} / 底:${bot}`;
 }
 
+/**
+ * Extracts up to the last 2 non-empty, non-sensitive visible PTT lines for login-timeout
+ * diagnostics (excluding password/userid/2FA input lines, pure box-drawing/punctuation lines,
+ * and masking IPv4 addresses and optional login username).
+ */
+export function formatSanitizedLoginSnippet(
+  lines: readonly string[],
+  username?: string | null,
+): string {
+  const userLower = (username || '').trim().toLowerCase();
+  const kept: string[] = [];
+  for (let r = lines.length - 1; r >= 0 && kept.length < 2; r--) {
+    const raw = (lines[r] ?? '').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    if (/^[\s─━│┃┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬\-_=~.*•·]+$/.test(raw)) continue;
+    if (
+      raw.includes('請輸入您的密碼') ||
+      raw.includes('請輸入代號') ||
+      raw.includes('兩步驟驗證碼') ||
+      raw.includes('救援碼') ||
+      /密碼\s*[:：]/.test(raw)
+    ) {
+      continue;
+    }
+    let sanitized = raw.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[IP]');
+    if (userLower.length >= 2) {
+      const escaped = userLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      sanitized = sanitized.replace(new RegExp(escaped, 'gi'), '[ID]');
+    }
+    if (sanitized.length > 0) {
+      kept.unshift(sanitized.slice(0, 36));
+    }
+  }
+  return kept.join(' / ');
+}
+
 export interface FavoriteScreenEntry {
   /** 1-based PTT row number (e.g. 1..55), or null when in article-count (`c`) mode or unnumbered separator */
   index: number | null;
   /** Terminal row index (3..22) */
   row: number;
-  /** Whether PTT's selection cursor (`●` or `>`) highlights this row */
+  /** Whether PTT's selection cursor (`●`, `>`, or custom glyph) highlights this row */
   isCursor: boolean;
   /** Row classification */
   kind: 'board' | 'folder' | 'separator';
@@ -1452,6 +1492,8 @@ export interface FavoriteScreenEntry {
   board: string | null;
   /** Clean folder display title when `kind === 'folder'` */
   folderTitle?: string;
+  /** True when the row carries PTT's `D` (`NBRD_TAG`) batch-tag/delete marker (omitted otherwise) */
+  isTagged?: boolean;
 }
 
 export interface ParsedFavoritesScreen {
@@ -1462,6 +1504,32 @@ export interface ParsedFavoritesScreen {
   maxIndex: number | null;
   /** True when the last list slot (row 22) is populated, meaning more pages may follow */
   isFullPage: boolean;
+}
+
+/**
+ * Matches PTT `brdlist_empty_renderer` (`mbbsd/board.c`) placeholder banners printed on row 3
+ * when a favorites root or custom subfolder contains zero entries.
+ */
+const EMPTY_FAVORITES_LINE_RE =
+  /^\s*-{2,}\s*(?:空目錄(?:[，,。!！\s]|$)|本目錄目前尚無看板|通過認證的使用者才能新增看板)/;
+
+/** Returns true when rows 3..22 contain PTT's explicit empty-favorites/empty-folder marker line. */
+export function hasEmptyFavoritesMarker(lines: string[]): boolean {
+  for (let r = 3; r <= 22; r++) {
+    if (EMPTY_FAVORITES_LINE_RE.test(lines[r] ?? '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when row 2 shows PTT's article-count (`c` / `newflag`) column header
+ * (`總數` / `文章數`) instead of sequential 1-based row indices (`編號`).
+ */
+export function isFavoritesArticleCountMode(lines: string[]): boolean {
+  const line2 = lines[2] ?? '';
+  return (line2.includes('總數') || line2.includes('文章數')) && !line2.includes('編號');
 }
 
 /**
@@ -1579,16 +1647,39 @@ export function isMoveFavoritePrompt(lines: string[]): boolean {
   );
 }
 
-const NUMBERED_FAV_ROW_RE =
-  /^\s*([●>])?\s*(\d{1,5})(?:([Xx!+*ˇ●☆◎★◆◇‧·])[ˇ●☆◎★◆◇‧·!+*]*\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*|\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(?:[Xx]\s+(?=[A-Za-z0-9_.-]))?)(\S+)(?:\s+(.*))?$/;
+// Column 0..2 selection cursor glyphs (`●`, `>`, legacy/custom PTT cursor symbols; excludes ASCII
+// letters, digits, hyphens, brackets, and box-drawing borders so non-list lines cannot match).
+const FAV_CURSOR_SRC =
+  '(?:>>|=>|->|[●>＞》◆◇★☆◎■□▲△▼▽►▶▸▹▷→⇒➔➜➤➢➣»❯›※♠♥♣♦•‣⁃◉○◈❖*])';
+const FAV_GLYPH_SRC = '[ˇ●☆◎★◆◇‧·!+*]';
+const FAV_TAG_FOLLOW_SRC =
+  '(?=(?:[A-Za-z0-9_.-]{2,}|MyFavFolder|我的最愛目錄|\\[目錄\\]|目錄|\\[分隔線\\]|分隔線|[-_=─━═]{3,})(?:\\s|$))';
+// Matches optional tight flags attached to index/count (`3X`, `3XD`, `3)D`, `3-D`, `3ˇ`) and/or
+// spaced unread markers, hidden `X`, and `D` (`NBRD_TAG` in pttbbs `mbbsd/board.c`).
+// Captures: (1) tight 'D', (2) spaced 'D'.
+const FAV_GAP_SRC =
+  `(?:(?:[Xx)\\-](D)?|${FAV_GLYPH_SRC}+)\\s+(?:${FAV_GLYPH_SRC}\\s+)*` +
+  `|\\s+(?:${FAV_GLYPH_SRC}\\s+)*(?:(?:[Xx]?(D)|[Xx])\\s+${FAV_TAG_FOLLOW_SRC})?)`;
 
-const COUNT_FAV_ROW_RE =
-  /^\s*([●>])?\s*(?:HOT|爆!?|\d{1,6}|-)(?:[Xx!+*ˇ●☆◎★◆◇‧·]+\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*|\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(?:[Xx]\s+(?=[A-Za-z0-9_.-]))?)(\S+)(?:\s+(.*))?$/;
+// Groups: (1) cursor, (2) 1-based index, (3) tight 'D', (4) spaced 'D', (5) token, (6) rest
+const NUMBERED_FAV_ROW_RE = new RegExp(
+  `^(?:\\s{0,2}(${FAV_CURSOR_SRC}))?\\s*(\\d{1,5})${FAV_GAP_SRC}(\\S+)(?:\\s+(.*))?$`,
+);
 
-const COUNT_FAV_FOLDER_ROW_RE =
-  /^(?:\s{0,2}([●>]))?\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(MyFavFolder|我的最愛目錄|\[目錄\]|目錄)(?:\s+(.*))?$/i;
+// Groups: (1) cursor, (2) tight 'D', (3) spaced 'D', (4) token, (5) rest
+const COUNT_FAV_ROW_RE = new RegExp(
+  `^(?:\\s{0,2}(${FAV_CURSOR_SRC}))?\\s*(?:HOT|爆!?|\\d{1,6}|-)${FAV_GAP_SRC}(\\S+)(?:\\s+(.*))?$`,
+);
 
-const UNNUMBERED_SEPARATOR_RE = /^\s*([●>])?\s*(?:[-_=─━═]{3,}|分隔線)(?:\s|$)/;
+// Groups: (1) cursor, (2) spaced 'D', (3) folder label token, (4) rest
+const COUNT_FAV_FOLDER_ROW_RE = new RegExp(
+  `^(?:\\s{0,2}(${FAV_CURSOR_SRC}))?\\s+(?:${FAV_GLYPH_SRC}\\s+)*(?:(D)\\s+)?(MyFavFolder|我的最愛目錄|\\[目錄\\]|目錄)(?:\\s+(.*))?$`,
+  'i',
+);
+
+const UNNUMBERED_SEPARATOR_RE = new RegExp(
+  `^(?:\\s{0,2}(${FAV_CURSOR_SRC}))?\\s*(?:[-_=─━═]{3,}|分隔線)(?:\\s|$)`,
+);
 
 const DEFAULT_FAV_FOLDER_TITLE = '我的最愛目錄';
 const FOLDER_COL_LABEL_RE =
@@ -1652,13 +1743,12 @@ function classifyFavoriteToken(
 /**
  * Parses rows 3..22 of a PTT `【我的最愛】` screen into structured entries, preserving exact order
  * and board IDs while handling all real PTT markers (`●`, `ˇ`, `☆`, `◎`, `★`, `>`, `◆`, `◇`,
- * tight hidden-board `7X  forsale`, hot/explode indicators) and skipping folders (`MyFavFolder` / `目錄`)
+ * custom cursors, `D` `NBRD_TAG` rows, tight hidden-board `7X`/`7XD` `forsale`, hot/explode indicators),
+ * ignoring explicit empty-folder placeholder lines, and classifying folders (`MyFavFolder` / `目錄`)
  * and separators (`------------` / `分隔線`).
  */
 export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
-  const line2 = lines[2] ?? '';
-  const isArticleCountMode =
-    (line2.includes('總數') || line2.includes('文章數')) && !line2.includes('編號');
+  const isArticleCountMode = isFavoritesArticleCountMode(lines);
 
   const entries: FavoriteScreenEntry[] = [];
   const boards: string[] = [];
@@ -1669,6 +1759,7 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
   for (let r = 3; r <= 22; r++) {
     const line = lines[r] ?? '';
     if (!line.trim()) continue;
+    if (EMPTY_FAVORITES_LINE_RE.test(line)) continue;
 
     const sepMatch = UNNUMBERED_SEPARATOR_RE.exec(line);
     if (sepMatch) {
@@ -1685,6 +1776,7 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
     }
 
     let isCursor = false;
+    let isTagged = false;
     let index: number | null = null;
     let token = '';
     let rest = '';
@@ -1695,14 +1787,24 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
       isCursor = Boolean(m[1]);
       const parsedNum = parseInt(m[2], 10);
       index = Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : null;
-      token = m[4];
-      rest = m[5] ?? '';
+      isTagged = Boolean(m[3] || m[4]);
+      token = m[5];
+      rest = m[6] ?? '';
     } else {
-      const m = COUNT_FAV_ROW_RE.exec(line) ?? COUNT_FAV_FOLDER_ROW_RE.exec(line);
-      if (!m) continue;
-      isCursor = Boolean(m[1]);
-      token = m[2];
-      rest = m[3] ?? '';
+      const countMatch = COUNT_FAV_ROW_RE.exec(line);
+      if (countMatch) {
+        isCursor = Boolean(countMatch[1]);
+        isTagged = Boolean(countMatch[2] || countMatch[3]);
+        token = countMatch[4];
+        rest = countMatch[5] ?? '';
+      } else {
+        const folderMatch = COUNT_FAV_FOLDER_ROW_RE.exec(line);
+        if (!folderMatch) continue;
+        isCursor = Boolean(folderMatch[1]);
+        isTagged = folderMatch[2] === 'D';
+        token = folderMatch[3];
+        rest = folderMatch[4] ?? '';
+      }
     }
 
     const { kind, board, folderTitle } = classifyFavoriteToken(token, rest);
@@ -1713,6 +1815,7 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
       kind,
       board,
       ...(folderTitle !== undefined ? { folderTitle } : {}),
+      ...(isTagged ? { isTagged: true } : {}),
     };
     entries.push(entry);
     if (entry.isCursor) cursorEntry = entry;
@@ -1725,7 +1828,9 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
     }
   }
 
-  const isFullPage = entries.length >= 20 || Boolean((lines[22] ?? '').trim());
+  const row22 = lines[22] ?? '';
+  const isFullPage =
+    entries.length >= 20 || (Boolean(row22.trim()) && !EMPTY_FAVORITES_LINE_RE.test(row22));
 
   return {
     entries,
