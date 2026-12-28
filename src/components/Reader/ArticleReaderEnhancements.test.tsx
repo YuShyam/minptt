@@ -763,7 +763,7 @@ describe('Issue #42: Continuous font scale in Reader', () => {
 });
 
 describe('Issue #47: Mobile full-bleed push list & inline push tag header', () => {
-  it('renders full-bleed mobile push list, tablist, footer, and highlight bar while preserving sm+ card framing', () => {
+  it('renders unified full-bleed mobile push surface (Plan A), underline tablist, footer, and highlight bar while preserving sm+ card framing', () => {
     const article = makeArticle([
       makePush(1, { userId: 'alice', tag: '推', content: '第一則' }),
       makePush(2, { userId: 'alice', tag: '→', content: '同作者第二則' }),
@@ -776,9 +776,9 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
     ]);
     const view = renderReader({ article });
 
-    const list = view.container.querySelector<HTMLElement>('[data-testid="push-list-container"]')!;
-    const listTokens = list.className.split(/\s+/);
-    expect(listTokens).toEqual(
+    const card = view.container.querySelector<HTMLElement>('[data-testid="push-section-card"]')!;
+    const cardTokens = card.className.split(/\s+/);
+    expect(cardTokens).toEqual(
       expect.arrayContaining([
         '-mx-4',
         'rounded-none',
@@ -787,17 +787,22 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
         'sm:mx-0',
         'sm:rounded-2xl',
         'sm:border',
-        'sm:overflow-hidden',
+        'sm:overflow-clip',
       ]),
     );
-    expect(listTokens).not.toContain('overflow-hidden');
+    expect(cardTokens).not.toContain('overflow-hidden');
+
+    const list = view.container.querySelector<HTMLElement>('[data-testid="push-list-container"]')!;
+    expect(card.contains(list)).toBe(true);
+    expect(list.className).toContain('divide-y');
+    expect(list.className).not.toContain('-mx-4');
+    expect(list.className).not.toContain('border-y');
 
     const tablist = view.container.querySelector<HTMLElement>('[role="tablist"]')!;
-    expect(tablist.className).toContain('-mx-4');
-    expect(tablist.className).toContain('rounded-none');
-    expect(tablist.className).toContain('border-x-0');
-    expect(tablist.className).toContain('sm:mx-0');
-    expect(tablist.className).toContain('sm:rounded-xl');
+    expect(card.contains(tablist)).toBe(true);
+    expect(tablist.className).toContain('border-b');
+    expect(tablist.className).toContain('px-3');
+    expect(tablist.className).toContain('sm:px-3.5');
 
     const footer = view.container.querySelector<HTMLElement>('[data-testid="live-bottom-footer"]')!;
     expect(footer.className).toContain('-mx-4');
@@ -845,17 +850,17 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
     expect(replyTokens).toContain('bg-[var(--bg-app)]');
     expect(replyTokens).toContain('border-l-[3px]');
 
-    // Highlight bar aligns full-bleed on mobile; highlighted sameAsPrev switches connector to accent tint
+    // Highlight bar sits sticky and full-width inside the unified push card; highlighted sameAsPrev switches connector to accent tint
     act(() => userBtn1.click());
     act(() => {
       findButtonByText(view.container, '凸顯此 ID 推文（保留上下文）')!.click();
     });
     const highlightBar = view.container.querySelector<HTMLElement>('[data-testid="push-highlight-bar"]')!;
-    expect(highlightBar.className).toContain('-mx-4');
-    expect(highlightBar.className).toContain('rounded-none');
-    expect(highlightBar.className).toContain('border-x-0');
-    expect(highlightBar.className).toContain('sm:mx-0');
-    expect(highlightBar.className).toContain('sm:rounded-xl');
+    expect(card.contains(highlightBar)).toBe(true);
+    expect(highlightBar.className).toContain('sticky');
+    expect(highlightBar.className).toContain('border-b');
+    expect(highlightBar.className).toContain('px-3');
+    expect(highlightBar.className).toContain('sm:px-3.5');
     expect(row2.firstElementChild?.className).toContain('border-l-[var(--accent)]/45');
   });
 

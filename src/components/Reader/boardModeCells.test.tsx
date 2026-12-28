@@ -577,18 +577,18 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     unmount();
   });
 
-  it('hides all mobile jump chrome on short articles and cycles smart header jump icon on long articles', () => {
-    const shortArticle = makeArticle({
+  it('hides mobile bottom-dock jump chrome on short articles while showing inline 到底 whenever pushes exist', () => {
+    const emptyArticle = makeArticle({
       hasAnsiArt: false,
-      pushes: Array.from({ length: 14 }, (_, i) => makePush(i + 1)),
-      stats: { total: 14, push: 14, boo: 0, arrow: 0, score: 14 },
+      pushes: [],
+      stats: { total: 0, push: 0, boo: 0, arrow: 0, score: 0 },
     });
     const scrollToSpy = vi.fn();
 
     const { container, rerender, unmount } = renderNode(
       <AppStoreProvider>
         <ArticleReader
-          article={shortArticle}
+          article={emptyArticle}
           loading={false}
           error={null}
           onRefresh={() => {}}
@@ -604,8 +604,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     const scrollIntoViewSpy = vi.fn();
     pushSection.scrollIntoView = scrollIntoViewSpy;
 
-    // 1. Short article (scrollHeight <= clientHeight * 1.65) and 14 pushes (< 15):
-    // ZERO floating pills, ZERO header jump icon, and NO inline 到底 button!
+    // 0. Empty article (0 pushes): no inline 到底 button and no floating/dock jump chrome
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 700 });
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 980 }); // 1.4x <= 1.65x
     Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 0 });
@@ -617,6 +616,36 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     expect(container.querySelector('[data-testid="reader-bottom-jump"]')).toBeNull();
     expect(container.querySelector('button[title="捲動至最新推文"]')).toBeNull();
     expect(container.querySelector('.fixed.right-3')).toBeNull();
+
+    // 1. Short article (scrollHeight <= clientHeight * 1.65) with 6 pushes:
+    // ZERO floating pills, ZERO header/bottom-dock jump icon, inline 到底 IS visible, and 噓 0 stays muted
+    const shortArticle = makeArticle({
+      id: 'M.1798338674.A.B35',
+      hasAnsiArt: false,
+      pushes: Array.from({ length: 6 }, (_, i) => makePush(i + 1)),
+      stats: { total: 6, push: 6, boo: 0, arrow: 0, score: 6 },
+    });
+    rerender(
+      <AppStoreProvider>
+        <ArticleReader
+          article={shortArticle}
+          loading={false}
+          error={null}
+          onRefresh={() => {}}
+          onSearchInBoard={() => {}}
+          onOpenLogin={() => {}}
+        />
+      </AppStoreProvider>,
+    );
+    expect(container.querySelector('[data-testid="reader-header-jump"]')).toBeNull();
+    expect(container.querySelector('[data-testid="reader-bottom-jump"]')).toBeNull();
+    expect(container.querySelector('button[title="捲動至最新推文"]')).not.toBeNull();
+    expect(container.querySelector('.fixed.right-3')).toBeNull();
+    const booTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) =>
+      el.textContent?.includes('噓'),
+    );
+    expect(booTab).toBeDefined();
+    expect(booTab!.className).not.toContain('text-rose-400');
 
     // 2. Long article with 15 pushes: shows inline 到底 button AND smart Bottom Dock jump icon (Plan A)
     const longArticle = makeArticle({

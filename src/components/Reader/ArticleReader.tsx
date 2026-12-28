@@ -5398,7 +5398,7 @@ export function ArticleReader({
         <p className="mt-2 max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">
           MinPtt 專注純淨、零廣告的閱讀體驗。支援自動開圖、整篇相冊、只看原 PO、推文 ID 追蹤、同標題討論串與即時推文。
         </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
+        <div className="mt-5 hidden flex-wrap justify-center gap-2 text-[0.6875rem] text-[var(--text-muted)] lg:flex">
           <span className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 ring-1 ring-[var(--border-subtle)]">
             j / k 切換文章
           </span>
@@ -6112,7 +6112,7 @@ export function ArticleReader({
               <section
                 ref={pushSectionRef}
                 id="minptt-pushes"
-                className="mt-8 border-t border-[var(--border-strong)] pt-5"
+                className="mt-7"
               >
                 {/* Decoupled Article Rating Bar (Nest mode / rating-enabled boards) */}
                 {showRatingBar && (
@@ -6203,236 +6203,277 @@ export function ArticleReader({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-[0.9375rem] font-bold tracking-tight text-[var(--text-primary)]">
-                    {isNestMode ? '留言' : '推文'}
-                  </h2>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    {filteredPushes.length >= 15 && (
-                      <button
-                        type="button"
-                        onClick={handleScrollToLatestPushes}
-                        title="捲動至最新推文"
-                        className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <ArrowDownToLine className="h-3.5 w-3.5" />
-                        <span>到底</span>
-                      </button>
-                    )}
-                    {/* Live 15s Auto-Refresh Toggle */}
-                    <button
-                      type="button"
-                      onClick={handleToggleLiveMode}
-                      aria-pressed={liveMode}
-                      title="開啟後即時推播最新推文（適合 Live 賽事／盤中閒聊）"
-                      className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition active:scale-95 ${
-                        liveMode
-                          ? 'bg-emerald-500/12 font-semibold text-emerald-400'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {liveMode ? (
-                        <span className="relative flex h-2 w-2 shrink-0">
-                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-                        </span>
-                      ) : (
-                        <Radio className="h-3.5 w-3.5 opacity-75" />
-                      )}
-                      <span>{liveMode ? 'Live 追文中' : 'Live'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Single Unified Segmented Filter Bar (shown only when pushes exist) */}
-                {mergedPushes.length > 0 && (
-                  <div
-                    role="tablist"
-                    aria-label="篩選推文"
-                    className="no-scrollbar -mx-4 mt-2.5 flex items-center gap-0.5 overflow-x-auto rounded-none border-x-0 border-y border-[var(--border-subtle)] bg-[var(--bg-segment-track)] px-3 py-1 sm:mx-0 sm:rounded-xl sm:border sm:p-1"
-                  >
-                    {(
-                      [
-                        {
-                          id: 'all',
-                          label: '全部',
-                          count: mergedStats.total,
-                          activeText: 'text-[var(--text-primary)]',
-                          countTone: 'text-[var(--text-muted)]',
-                        },
-                        ...(!isNestMode || mergedStats.push > 0 || mergedStats.boo > 0
-                          ? ([
-                              {
-                                id: 'push',
-                                label: '推',
-                                count: mergedStats.push,
-                                activeText: 'text-emerald-400',
-                                countTone: 'text-emerald-400',
-                              },
-                              {
-                                id: 'boo',
-                                label: '噓',
-                                count: mergedStats.boo,
-                                activeText: 'text-rose-400',
-                                countTone: 'text-rose-400',
-                              },
-                            ] as const)
-                          : []),
-                        {
-                          id: 'op',
-                          label: '原PO',
-                          count: opPushCount > 0 ? opPushCount : null,
-                          activeText: 'text-[var(--text-primary)]',
-                          countTone: 'text-[var(--text-muted)]',
-                        },
-                        ...(mediaPushCount > 0
-                          ? ([
-                              {
-                                id: 'media',
-                                label: '有圖',
-                                count: mediaPushCount,
-                                activeText: 'text-sky-400',
-                                countTone: 'text-sky-400',
-                              },
-                            ] as const)
-                          : []),
-                      ] as const
-                    ).map((tab) => {
-                      const isActive = pushFilter === tab.id && !filterUserId;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          onClick={() => {
-                            setFilterUserId(null);
-                            setPushFilter(tab.id);
-                          }}
-                          className={`flex min-h-[2.25rem] flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs transition ${
-                            isActive
-                              ? `segment-active bg-[var(--bg-segment-active)] font-semibold shadow-xs ${tab.activeText}`
-                              : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span>{tab.label}</span>
-                          {tab.count !== null && (
-                            <span
-                              className={`font-mono-num text-[0.6875rem] ${
-                                isActive ? tab.activeText : tab.countTone
-                              }`}
-                            >
-                              {tab.count}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {(filterUserId || hiddenBlockedPushCount > 0) && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                    {filterUserId && (
-                      <button
-                        type="button"
-                        onClick={() => setFilterUserId(null)}
-                        className="inline-flex min-h-[1.75rem] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 transition active:scale-95"
-                      >
-                        <span>只看 {filterUserId}</span>
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                    {hiddenBlockedPushCount > 0 && (
-                      <span className="text-[0.6875rem] text-[var(--text-muted)]">
-                        已隱藏 {hiddenBlockedPushCount} 則黑名單推文
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {highlightUserId && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    data-testid="push-highlight-bar"
-                    className="sticky top-0 z-20 -mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-none border-x-0 border-y border-[var(--accent)]/40 bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md sm:top-2 sm:mx-0 sm:rounded-xl sm:border sm:shadow-md"
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Highlighter
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate font-semibold text-[var(--text-primary)]">
-                        {highlightUserId}
-                      </span>
-                      <span
-                        data-testid="push-highlight-count"
-                        className="font-mono-num shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]"
-                      >
-                        {highlightCount > 0 ? `${safeHighlightCursor + 1} / ${highlightCount}` : '0 則'}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        data-testid="push-highlight-only-btn"
-                        onClick={() => {
-                          const uid = highlightUserId;
-                          setHighlightUserId(null);
-                          setHighlightCursor(0);
-                          setFilterUserId(uid);
-                        }}
-                        title="切換為只看此 ID 推文"
-                        className="inline-flex h-8 items-center rounded-lg px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                      >
-                        只看
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="push-highlight-prev"
-                        disabled={highlightCount <= 1}
-                        onClick={() => handleStepHighlight(-1)}
-                        aria-label="上一則凸顯推文"
-                        title="上一則凸顯推文"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="push-highlight-next"
-                        disabled={highlightCount <= 1}
-                        onClick={() => handleStepHighlight(1)}
-                        aria-label="下一則凸顯推文"
-                        title="下一則凸顯推文"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="push-highlight-clear"
-                        onClick={() => {
-                          setHighlightUserId(null);
-                          setHighlightCursor(0);
-                        }}
-                        aria-label="清除凸顯"
-                        title="清除凸顯"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Memoized, Incrementally Rendered Push Items */}
+                {/* Unified Seamless Push Surface (Plan A: single border + underline tabs) */}
                 <div
-                  data-testid="push-list-container"
-                  className="-mx-4 mt-3 divide-y divide-[var(--border-subtle)] rounded-none border-x-0 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:mx-0 sm:overflow-hidden sm:rounded-2xl sm:border"
+                  data-testid="push-section-card"
+                  className="-mx-4 rounded-none border-x-0 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:mx-0 sm:overflow-clip sm:rounded-2xl sm:border"
                 >
+                  <div
+                    className={`flex items-center justify-between gap-2 px-3 pt-3 sm:px-3.5 ${
+                      mergedPushes.length > 0
+                        ? 'pb-1'
+                        : 'border-b border-[var(--border-subtle)] pb-3'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <h2 className="text-[0.9375rem] font-bold tracking-tight text-[var(--text-primary)]">
+                        {isNestMode ? '留言' : '推文'}
+                      </h2>
+                      {mergedPushes.length > 0 && (
+                        <span className="font-mono-num text-xs font-medium text-[var(--text-muted)]">
+                          {mergedStats.total}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {filteredPushes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleScrollToLatestPushes}
+                          title="捲動至最新推文"
+                          className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <ArrowDownToLine className="h-3.5 w-3.5" />
+                          <span>到底</span>
+                        </button>
+                      )}
+                      {/* Live 15s Auto-Refresh Toggle */}
+                      <button
+                        type="button"
+                        onClick={handleToggleLiveMode}
+                        aria-pressed={liveMode}
+                        title="開啟後即時推播最新推文（適合 Live 賽事／盤中閒聊）"
+                        className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs transition active:scale-95 ${
+                          liveMode
+                            ? 'border-emerald-500/35 bg-emerald-500/12 font-semibold text-emerald-400'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {liveMode ? (
+                          <span className="relative flex h-2 w-2 shrink-0">
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                          </span>
+                        ) : (
+                          <Radio className="h-3.5 w-3.5 opacity-75" />
+                        )}
+                        <span>{liveMode ? 'Live 追文中' : 'Live'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Minimal Underline Filter Tabs (shown only when pushes exist) */}
+                  {mergedPushes.length > 0 && (
+                    <div
+                      role="tablist"
+                      aria-label="篩選推文"
+                      className="no-scrollbar flex items-center gap-5 overflow-x-auto border-b border-[var(--border-subtle)] px-3 sm:px-3.5"
+                    >
+                      {(
+                        [
+                          {
+                            id: 'all',
+                            label: '全部',
+                            count: mergedStats.total,
+                            activeText: 'text-[var(--text-primary)]',
+                            activeCountTone: 'text-[var(--text-secondary)]',
+                            countTone: 'text-[var(--text-muted)]',
+                            indicatorTone: 'bg-[var(--accent)]',
+                          },
+                          ...(!isNestMode || mergedStats.push > 0 || mergedStats.boo > 0
+                            ? ([
+                                {
+                                  id: 'push',
+                                  label: '推',
+                                  count: mergedStats.push,
+                                  activeText: 'text-emerald-400',
+                                  activeCountTone: 'text-emerald-400',
+                                  countTone: 'text-emerald-400',
+                                  indicatorTone: 'bg-emerald-400',
+                                },
+                                {
+                                  id: 'boo',
+                                  label: '噓',
+                                  count: mergedStats.boo,
+                                  activeText: 'text-rose-400',
+                                  activeCountTone: 'text-rose-400',
+                                  countTone: 'text-rose-400',
+                                  indicatorTone: 'bg-rose-400',
+                                },
+                              ] as const)
+                            : []),
+                          {
+                            id: 'op',
+                            label: '原PO',
+                            count: opPushCount > 0 ? opPushCount : null,
+                            activeText: 'text-[var(--text-primary)]',
+                            activeCountTone: 'text-[var(--text-secondary)]',
+                            countTone: 'text-[var(--text-muted)]',
+                            indicatorTone: 'bg-[var(--accent)]',
+                          },
+                          ...(mediaPushCount > 0
+                            ? ([
+                                {
+                                  id: 'media',
+                                  label: '有圖',
+                                  count: mediaPushCount,
+                                  activeText: 'text-sky-400',
+                                  activeCountTone: 'text-sky-400',
+                                  countTone: 'text-sky-400',
+                                  indicatorTone: 'bg-sky-400',
+                                },
+                              ] as const)
+                            : []),
+                        ] as const
+                      ).map((tab) => {
+                        const isActive = pushFilter === tab.id && !filterUserId;
+                        const isZero = tab.id !== 'all' && tab.count === 0;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              setFilterUserId(null);
+                              setPushFilter(tab.id);
+                            }}
+                            className={`relative inline-flex min-h-[2.5rem] shrink-0 items-center gap-1.5 whitespace-nowrap py-2 text-[0.8125rem] transition ${
+                              isActive
+                                ? `font-semibold ${tab.activeText}`
+                                : isZero
+                                  ? 'font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                                  : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            {tab.count !== null && (
+                              <span
+                                className={`font-mono-num text-[0.6875rem] ${
+                                  isActive
+                                    ? tab.activeCountTone
+                                    : isZero
+                                      ? 'opacity-65'
+                                      : tab.countTone
+                                }`}
+                              >
+                                {tab.count}
+                              </span>
+                            )}
+                            {isActive && (
+                              <span
+                                aria-hidden="true"
+                                className={`absolute inset-x-0 -bottom-px h-0.5 rounded-full ${tab.indicatorTone}`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {(filterUserId || hiddenBlockedPushCount > 0) && (
+                    <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-3 py-2 text-xs sm:px-3.5">
+                      {filterUserId && (
+                        <button
+                          type="button"
+                          onClick={() => setFilterUserId(null)}
+                          className="inline-flex min-h-[1.75rem] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 transition active:scale-95"
+                        >
+                          <span>只看 {filterUserId}</span>
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                      {hiddenBlockedPushCount > 0 && (
+                        <span className="text-[0.6875rem] text-[var(--text-muted)]">
+                          已隱藏 {hiddenBlockedPushCount} 則黑名單推文
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {highlightUserId && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="push-highlight-bar"
+                      className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-[var(--accent)]/40 bg-[var(--bg-surface)]/95 px-3 py-2 text-xs shadow-sm backdrop-blur-md sm:px-3.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Highlighter
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                          {highlightUserId}
+                        </span>
+                        <span
+                          data-testid="push-highlight-count"
+                          className="font-mono-num shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]"
+                        >
+                          {highlightCount > 0 ? `${safeHighlightCursor + 1} / ${highlightCount}` : '0 則'}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-testid="push-highlight-only-btn"
+                          onClick={() => {
+                            const uid = highlightUserId;
+                            setHighlightUserId(null);
+                            setHighlightCursor(0);
+                            setFilterUserId(uid);
+                          }}
+                          title="切換為只看此 ID 推文"
+                          className="inline-flex h-8 items-center rounded-lg px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                        >
+                          只看
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="push-highlight-prev"
+                          disabled={highlightCount <= 1}
+                          onClick={() => handleStepHighlight(-1)}
+                          aria-label="上一則凸顯推文"
+                          title="上一則凸顯推文"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="push-highlight-next"
+                          disabled={highlightCount <= 1}
+                          onClick={() => handleStepHighlight(1)}
+                          aria-label="下一則凸顯推文"
+                          title="下一則凸顯推文"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="push-highlight-clear"
+                          onClick={() => {
+                            setHighlightUserId(null);
+                            setHighlightCursor(0);
+                          }}
+                          aria-label="清除凸顯"
+                          title="清除凸顯"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Memoized, Incrementally Rendered Push Items */}
+                  <div
+                    data-testid="push-list-container"
+                    className="divide-y divide-[var(--border-subtle)]"
+                  >
                   {filteredPushes.length === 0 ? (
                     <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                       {mergedPushes.length === 0
@@ -6525,6 +6566,7 @@ export function ArticleReader({
                       )}
                     </>
                   )}
+                  </div>
                 </div>
 
                 {/* Single Unified Bottom Refresh & Live-Thread Card (tap or pull-up) */}
