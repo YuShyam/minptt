@@ -22,6 +22,21 @@ export function getBottomPromptText(lines: string[]): string {
   return `${l22}\n${l23}`;
 }
 
+/**
+ * Returns only the top (0..2) and bottom (21..23) chrome/prompt rows of a 24x80 terminal screen
+ * so user-authored body/draft/subject lines on rows 3..20 can never spoof save or mail prompts.
+ */
+export function getTopBottomPromptText(lines: readonly string[]): string {
+  return [
+    lines[0] ?? '',
+    lines[1] ?? '',
+    lines[2] ?? '',
+    lines[21] ?? '',
+    lines[22] ?? '',
+    lines[23] ?? '',
+  ].join('\n');
+}
+
 export interface PttLoginBlockInfo {
   kind: 'ddos_bot' | 'rate_limit' | 'overload' | 'maintenance';
   message: string;
@@ -271,6 +286,162 @@ export function isMailInboxScreen(lines: readonly string[]): boolean {
   );
 }
 
+/**
+ * Returns true when rows 0..2 display mailbox list chrome (`【郵件選單】` / `信件列表`, or the
+ * `編號 / 作者 / 信件標題` column header even under a `【私人信件區】` header banner without
+ * the `(R)ead` submenu). Used to prevent mail subjects on rows 3..22 from spoofing reader chrome.
+ */
+export function hasMailListChrome(lines: readonly string[]): boolean {
+  if (isMailInboxScreen(lines)) return true;
+  const row0 = lines[0] ?? '';
+  const row2 = lines[2] ?? '';
+  if (
+    row0.includes('【主功能表】') ||
+    row0.includes('【板主:') ||
+    row0.includes('【電子郵件】')
+  ) {
+    return false;
+  }
+  return row2.includes('編號') && /作\s*者/.test(row2) && MAIL_INBOX_TITLE_COL_RE.test(row2);
+}
+
+/**
+ * Matches the `【電子郵件】` / `【私人信件區】` mail submenu (distinct from `m_read()` inbox list).
+ */
+export function isMailSubmenuScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines) || isMailInboxScreen(lines)) {
+    return false;
+  }
+  if (hasMailListChrome(lines)) return false;
+  const row0 = lines[0] ?? '';
+  if (!row0.includes('【電子郵件】') && !row0.includes('【私人信件區】')) {
+    return false;
+  }
+  const full = lines.join('\n');
+  return (
+    full.includes('(R)ead') ||
+    full.includes('(S)end') ||
+    full.includes('讀取信件') ||
+    full.includes('站內寄信') ||
+    (lines[23] ?? '').includes('郵件選單')
+  );
+}
+
+/**
+ * Matches an active mail reader view (`more.c` footer on row 23, or `作者` header strictly on
+ * row 0 without mailbox list chrome on rows 0..2) so subjects containing `作者` or `100%` can
+ * never cause `fetchMailDetail` to cache the inbox list as a letter body.
+ */
+export function isMailReaderScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (isArticleReaderScreen(lines)) return true;
+  return !hasMailListChrome(lines) && (lines[0] ?? '').includes('作者');
+}
+
+/**
+ * Matches PTT `m_read()` mail deletion confirmation strictly on row 23 (`b_lines`) so a mail
+ * subject containing `確定` or `[y/N]` on rows 3..22 can never trigger `y\r` (which replies!).
+ */
+export function isMailDeleteConfirmPrompt(lines: string[]): boolean {
+  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  const row23 = lines[23] ?? '';
+  if (!row23) return false;
+  return (
+    row23.includes('請確定刪除') ||
+    row23.includes('確定要刪除') ||
+    row23.includes('確定刪除') ||
+    (row23.includes('確定') &&
+      (row23.includes('[y/N]') || row23.includes('[Y/n]') || row23.includes('(Y/N)')))
+  );
+}
+
+/**
+ * Matches PTT `vedit` save-menu chrome (`【檔案處理】`, `確定要儲存檔案嗎`, `儲存檔案`,
+ * `[S/V]儲存`, `(S)儲存`) anchored strictly to top (0..2) and bottom (22..23) rows while
+ * excluding active `vedit` editor screens so draft text can never spoof the save menu.
+ */
+export function isVeditSaveMenuScreen(lines: string[]): boolean {
+  if (
+    isMainMenuScreen(lines) ||
+    isBoardListScreen(lines) ||
+    hasBoardListChrome(lines) ||
+    hasMailListChrome(lines) ||
+    isArticleReaderScreen(lines) ||
+    isEditorScreen(lines)
+  ) {
+    return false;
+  }
+  const top = `${lines[0] ?? ''}\n${lines[1] ?? ''}\n${lines[2] ?? ''}`;
+  const bottom = getBottomPromptText(lines);
+  const area = `${top}\n${bottom}`;
+  return (
+    area.includes('確定要儲存檔案嗎') ||
+    area.includes('檔案處理') ||
+    area.includes('儲存檔案') ||
+    area.includes('[S/V]儲存') ||
+    area.includes('(S)儲存') ||
+    top.includes('(S)寄出')
+  );
+}
+
+/**
+ * Detects `sendMail` recipient/post-save rejection prompts anchored strictly to top (0..2) and
+ * bottom (21..23) rows so draft/body lines on rows 3..20 can never trigger false rejections.
+ */
+export function detectMailSendRejection(lines: string[]): string | null {
+  if (
+    isMainMenuScreen(lines) ||
+    isMailSubmenuScreen(lines) ||
+    isMailInboxScreen(lines) ||
+    isEditorScreen(lines)
+  ) {
+    return null;
+  }
+  const quota = detectMailboxQuotaPrompt(lines);
+  if (quota) {
+    return quota.kind === 'tidy'
+      ? '信箱保存信件數目遠超出上限，無法寄出或留存信件'
+      : '信箱保存信件數目超出上限，請先整理信箱';
+  }
+  const bottom = getBottomPromptText(lines);
+  const topBottom = getTopBottomPromptText(lines);
+  if (topBottom.includes('信箱已滿') || topBottom.includes('對方信箱已滿')) {
+    return '對方信箱已滿，無法寄出';
+  }
+  if (topBottom.includes('無此使用者') || topBottom.includes('查無此人')) {
+    return '找不到收件人，無法寄出';
+  }
+  if (topBottom.includes('拒絕') || topBottom.includes('拒收') || topBottom.includes('壞人名單')) {
+    return '對方目前拒收站內信';
+  }
+  if (
+    topBottom.includes('無法寄信') ||
+    topBottom.includes('無法寄出') ||
+    topBottom.includes('寄信失敗')
+  ) {
+    return '無法寄出站內信，請稍後再試';
+  }
+  if (topBottom.includes('字數不足') || topBottom.includes('行數不足')) {
+    return '信件內容過短，無法寄出';
+  }
+  if (
+    topBottom.includes('空間不足') ||
+    topBottom.includes('寫入失敗') ||
+    topBottom.includes('無法寫入')
+  ) {
+    return '系統空間不足或無法寫入，寄信失敗';
+  }
+  if (bottom.includes('沒有權限') || bottom.includes('權限不足') || bottom.includes('未達')) {
+    return '目前帳號權限不足，無法寄出站內信';
+  }
+  const masked = Array.from({ length: 24 }, (_, i) => (i <= 2 || i >= 21 ? (lines[i] ?? '') : ''));
+  const restriction = detectBbsRestriction(masked);
+  if (restriction) {
+    return restriction === 'RATE_LIMIT' ? '寄信過於頻繁，請稍後再試' : restriction;
+  }
+  return null;
+}
+
 const VEDIT_CAPTION_RE = /編輯\s*(?:文章|Markdown)/;
 const VEDIT_MODE_BOX_RE = /[║│]\s*(?:插入|取代)\s*[│|]/;
 const VEDIT_POS_RE = /\d+\s*:\s*\d+\s*$/;
@@ -515,7 +686,7 @@ export function parseArticleViewerPageInfo(lines: string[]): ArticleViewerPageIn
 
 /** Matches multi-page pttbbs `more_doc()` pagers strictly on row 23 (never board titles). */
 export function isPagerScreen(lines: string[]): boolean {
-  if (hasBoardListChrome(lines)) return false;
+  if (hasBoardListChrome(lines) || hasMailListChrome(lines)) return false;
   const row23 = lines[23] ?? '';
   return row23.includes('瀏覽') && row23.includes('頁');
 }
@@ -539,6 +710,7 @@ export function isPostTitlePrompt(lines: string[]): boolean {
 
 /** Matches reply destination prompt (`回應至 (F)看板 ...`) on bottom rows 21..23. */
 export function isReplyDestPrompt(lines: string[]): boolean {
+  if (hasMailListChrome(lines)) return false;
   const area = lines.slice(21, 24).join('\n');
   return area.includes('回應至') || area.includes('(F)看板');
 }
@@ -643,6 +815,35 @@ export function isNewCommentMultilinePrompt(lines: string[]): boolean {
     return false;
   }
   return lines.some((line) => NEW_COMMENT_MULTILINE_RE.test(line));
+}
+
+/** Returns true when a `CONFIG_NEST` single-line comment input prompt has an empty editable value. */
+export function isNewCommentSingleLineEditorEmpty(lines: readonly string[]): boolean {
+  const headerOffset = lines
+    .slice(16, 23)
+    .findIndex((line) => NEW_COMMENT_SINGLE_LINE_RE.test(line));
+  if (headerOffset < 0) return false;
+  const inputRow = lines[16 + headerOffset + 1] ?? '';
+  const m = /^\s*(?:[推噓→]\s*)?[A-Za-z0-9_]{2,16}\s*[:：](.*)$/.exec(inputRow);
+  if (m) {
+    return m[1].trim() === '';
+  }
+  return inputRow.trim() === '';
+}
+
+/**
+ * Returns true when a `CONFIG_NEST` `vtextarea` multiline comment editor currently displays no
+ * non-whitespace text on any editable line strictly between its header row and row 23 footer.
+ */
+export function isNewCommentMultilineEditorEmpty(lines: readonly string[]): boolean {
+  const headerIdx = lines.findIndex((line) => NEW_COMMENT_MULTILINE_RE.test(line));
+  if (headerIdx < 0) return false;
+  for (let r = headerIdx + 1; r <= 22; r++) {
+    if ((lines[r] ?? '').trim() !== '') {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -781,7 +982,10 @@ export function isVoteDetailsScreen(lines: string[]): boolean {
 export function isPushConfirmPrompt(lines: string[]): boolean {
   if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
   if (isNewCommentSubmitConfirmPrompt(lines)) return true;
-  const target = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  const target =
+    hasBoardListChrome(lines) || hasMailListChrome(lines)
+      ? (lines[23] ?? '')
+      : getBottomPromptText(lines);
   return (
     target.includes('確定[y/N]') ||
     target.includes('確定[Y/n]') ||
@@ -875,7 +1079,8 @@ export function extractBbsCooldownSeconds(lines: string[]): number | null {
  */
 export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | null {
   if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
-  const isBoardOrReader = hasBoardListChrome(lines) || hasArticleReaderChrome(lines);
+  const isBoardOrReader =
+    hasBoardListChrome(lines) || hasMailListChrome(lines) || hasArticleReaderChrome(lines);
   const rawBottomLines = isBoardOrReader
     ? [lines[23] ?? '']
     : [lines[22] ?? '', lines[23] ?? ''];
@@ -1022,8 +1227,8 @@ export function choosePushOptionKey(pushType: PushType, promptLine: string): str
 export function isDeleteConfirmPrompt(lines: string[]): boolean {
   if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
   if (isDeleteMyCommentConfirmPrompt(lines)) return false;
-  if (hasBoardListChrome(lines)) {
-    // Board articles occupy rows 3..22; classic `getdata(b_lines, ...)` writes strictly to row 23.
+  if (hasBoardListChrome(lines) || hasMailListChrome(lines)) {
+    // Board/mail lists occupy rows 3..22; classic `getdata(b_lines, ...)` writes strictly to row 23.
     const row23 = lines[23] ?? '';
     return (
       row23.includes('請確定刪除') ||
@@ -1052,7 +1257,12 @@ export function isDeleteConfirmPrompt(lines: string[]): boolean {
  * `d` on someone else's post. MinPtt only supports self-deletion and aborts moderator forms.
  */
 export function isModRemovalFormScreen(lines: string[]): boolean {
-  if (isBoardListScreen(lines) || isMainMenuScreen(lines) || hasBoardListChrome(lines)) {
+  if (
+    isBoardListScreen(lines) ||
+    isMainMenuScreen(lines) ||
+    hasBoardListChrome(lines) ||
+    hasMailListChrome(lines)
+  ) {
     return false;
   }
   const full = lines.join('\n');
@@ -1065,9 +1275,12 @@ export function isModRemovalFormScreen(lines: string[]): boolean {
  */
 export function detectDeleteRejection(lines: string[]): string | null {
   if (isBoardListScreen(lines) || isMainMenuScreen(lines)) return null;
-  // On board screens where row 23 was overwritten by `vmsg()`, rows 3..22 still contain
-  // article titles — inspect strictly row 23 (`b_lines`).
-  const promptLine = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  // On board/mail screens where row 23 was overwritten by `vmsg()`, rows 3..22 still contain
+  // article/mail titles — inspect strictly row 23 (`b_lines`).
+  const promptLine =
+    hasBoardListChrome(lines) || hasMailListChrome(lines)
+      ? (lines[23] ?? '')
+      : getBottomPromptText(lines);
 
   if (promptLine.includes('禁止自刪')) {
     return '此看板禁止自行刪除文章';

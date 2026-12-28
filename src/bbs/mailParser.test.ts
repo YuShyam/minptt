@@ -3,7 +3,9 @@ import {
   mergePagerPageLines,
   parseMailContent,
   parseMailListLines,
+  parseMailListScreen,
   parseMailPagerFooter,
+  stripMailAuthorNickname,
 } from './mailParser';
 
 describe('PTT mailParser', () => {
@@ -90,5 +92,82 @@ describe('PTT mailParser', () => {
     expect(detail.date).toBe('Sat Dec 26 21:00:00 2026');
     expect(detail.bodyLines[0]).toBe('嗨！這週末要不要一起去吃飯？');
     expect(detail.bodyLines[1]).toBe('https://example.com/menu');
+  });
+
+  it('supports M/R unread flags, tight no-space index+flag (125+), and alice(nick) stripping (#18)', () => {
+    const rows = [
+      '●  125+ 12/26 cmturtle      □ 緊鄰未讀',
+      '   124+12/26  bob(鮑伯)     □ 緊鄰日期與暱稱',
+      '   123 M 12/24 alice        □ 未讀已標記',
+      '   122 R 12/23 dave         R: 未讀已回覆',
+      '  1000m 1/05  eve(伊芙)     □ 已讀已標記',
+      '   999 r 1/04 frank         R: 已讀已回覆',
+      '   12512/26   badrow        □ 缺少空白不可匹配',
+      '   120   1/01 user.bbs@ptt2 □ 跨站信件',
+    ];
+    const parsed = parseMailListLines(rows);
+    expect(parsed).toHaveLength(7);
+    expect(parsed[0]).toMatchObject({ index: 125, isUnread: true, author: 'cmturtle' });
+    expect(parsed[1]).toMatchObject({ index: 124, isUnread: true, author: 'bob' });
+    expect(parsed[2]).toMatchObject({ index: 123, isUnread: true, isMarked: true, author: 'alice' });
+    expect(parsed[3]).toMatchObject({
+      index: 122,
+      isUnread: true,
+      isReplied: true,
+      isReply: true,
+      title: 'Re: 未讀已回覆',
+    });
+    expect(parsed[4]).toMatchObject({ index: 1000, isUnread: false, isMarked: true, author: 'eve' });
+    expect(parsed[5]).toMatchObject({ index: 999, isUnread: false, isReplied: true });
+    expect(parsed[6]).toMatchObject({ index: 120, author: 'user.bbs@ptt2' });
+
+    expect(stripMailAuthorNickname('alice(愛麗絲)')).toBe('alice');
+    expect(stripMailAuthorNickname('alice (愛麗絲)')).toBe('alice');
+    expect(stripMailAuthorNickname('user.bbs@ptt2.cc')).toBe('user.bbs@ptt2.cc');
+
+    const detail = parseMailContent([
+      ' 作者  alice(愛麗絲)                                                          ',
+      ' 標題  無空白暱稱測試                                                          ',
+      ' 時間  Sun Dec 27 10:00:00 2026                                               ',
+      '',
+      '內文',
+    ]);
+    expect(detail.authorId).toBe('alice');
+    expect(detail.author).toBe('alice(愛麗絲)');
+  });
+
+  it('parseMailListScreen captures cursor metadata on rows 3..22 and tracks deleted cursor rows (#18)', () => {
+    const screen = Array.from({ length: 24 }, () => '');
+    screen[0] = '【郵件選單】';
+    screen[2] = '  編號    日 期  作 者       信 件 標 題';
+    screen[3] = '     1   12/25 alice        □ 第一封';
+    screen[4] = '>    2 m 12/26 bob          □ 第二封（保留）';
+    screen[5] = '     3 D 12/27 carol        □ 已刪';
+    screen[23] = '● 999   12/28 fake         □ 頁尾假游標';
+
+    const parsed = parseMailListScreen(screen);
+    expect(parsed.rows.map((r) => r.index)).toEqual([1, 2]);
+    expect(parsed.cursorEntry).toMatchObject({
+      index: 2,
+      row: 4,
+      isCursor: true,
+      isMarked: true,
+      isDeleted: false,
+      author: 'bob',
+    });
+
+    screen[4] = '     2 m 12/26 bob          □ 第二封（保留）';
+    screen[5] = '●    3 D 12/27 carol        □ 已刪';
+    const onDeleted = parseMailListScreen(screen);
+    expect(onDeleted.cursorEntry).toMatchObject({ index: 3, isDeleted: true });
+    expect(onDeleted.rows.map((r) => r.index)).toEqual([1, 2]);
+  });
+
+  it('parseMailPagerFooter treats N/N without percent as end, but respects explicit < 100%', () => {
+    expect(parseMailPagerFooter('  瀏覽 第 1/1 頁')).toMatchObject({ percent: null, isEnd: true });
+    expect(parseMailPagerFooter('  瀏覽 第 2/2 頁 ( 80%)')).toMatchObject({
+      percent: 80,
+      isEnd: false,
+    });
   });
 });

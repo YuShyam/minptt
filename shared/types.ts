@@ -204,6 +204,8 @@ export interface MailDetail {
   title: string;
   date: string;
   lines: string[];
+  /** True when the mail exceeded the pager safety cap and trailing lines may be omitted. */
+  truncated?: boolean;
 }
 
 export interface FavoriteBoardItem {

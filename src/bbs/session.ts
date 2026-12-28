@@ -20,6 +20,7 @@ import {
 } from '../../shared/aid';
 import { parseBbsTailLines } from '../../shared/bbsTailPushes';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../shared/nestComments';
+import { LruTtlCache } from '../../shared/ttlCache';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -30,7 +31,10 @@ import {
   mergePagerPageLines,
   parseMailContent,
   parseMailListLines,
+  parseMailListScreen,
   parseMailPagerFooter,
+  stripMailAuthorNickname,
+  type MailListScreenRow,
 } from './mailParser';
 import {
   choosePushOptionKey,
@@ -38,6 +42,7 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectMailSendRejection,
   detectMailboxQuotaPrompt,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
@@ -46,8 +51,10 @@ import {
   formatSanitizedLoginSnippet,
   formatScreenDebugSnippet,
   getBottomPromptText,
+  getTopBottomPromptText,
   hasBoardListChrome,
   hasEmptyFavoritesMarker,
+  hasMailListChrome,
   isAddFavoritePrompt,
   isArticleReaderScreen,
   isBoardListScreen,
@@ -63,15 +70,20 @@ import {
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
   isLegacyPushTypePrompt,
+  isMailDeleteConfirmPrompt,
   isMailInboxScreen,
+  isMailReaderScreen,
+  isMailSubmenuScreen,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isModernUnfinishedEditRecoveryPrompt,
   isMoveFavoritePrompt,
   isMyCommentsListScreen,
   isNewCommentDiscardConfirmPrompt,
+  isNewCommentMultilineEditorEmpty,
   isNewCommentMultilinePrompt,
   isNewCommentMultilineSubmitConfirmPrompt,
+  isNewCommentSingleLineEditorEmpty,
   isNewCommentSingleLinePrompt,
   isNewCommentSingleLineSubmitConfirmPrompt,
   isPagerScreen,
@@ -89,6 +101,7 @@ import {
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
+  isVeditSaveMenuScreen,
   isVoteDetailsScreen,
   listRegularBoardArticles,
   parseAddFavoriteEcho,
@@ -209,10 +222,30 @@ export interface PushProgressInfo {
   phase?: 'sending' | 'cooldown';
 }
 
+export interface PushArticleResult {
+  mode: 'legacy' | 'nest';
+  sentLines: string[];
+  truncated: boolean;
+}
+
 export interface PushArticleOptions {
   signal?: AbortSignal;
   maxAutoCooldownSec?: number;
   maxLines?: number;
+  /** Optional callback receiving structured result metadata while `pushArticle` continues returning `Promise<number>` for existing callers. */
+  onResult?: (result: PushArticleResult) => void;
+}
+
+export interface MailRowExpectation {
+  author?: string;
+  title?: string;
+}
+
+export interface FetchArticleTailPushesResult {
+  pushes: PushItem[];
+  rawLines: string[];
+  /** True when the 2-page tail window did not reach the top/overlap or the reader exited early. */
+  hasGap: boolean;
 }
 
 export interface PushPartialErrorDetails {
@@ -246,6 +279,95 @@ const DEFAULT_CLASSIC_PUSH_MAX_LINES = 10;
 const DEFAULT_MAX_AUTO_COOLDOWN_SEC = 30;
 const CLASSIC_PUSH_INTER_LINE_PACING_MS = 350;
 const CLASSIC_PUSH_COOLDOWN_MARGIN_MS = 400;
+const NEST_VTEXTAREA_CHUNK_BYTES = 64;
+const NEST_VTEXTAREA_CHUNK_DELAY_MS = 30;
+const NEST_VTEXTAREA_PRE_SUBMIT_DELAY_MS = 40;
+const EDIT_COMMENT_CLEAR_WAIT_MS = 1_000;
+const MAX_MAIL_DETAIL_PAGES = 24;
+const MAX_MAIL_SUBJECT_BYTES = 64;
+const MAIL_DETAIL_CACHE_TTL_MS = 10 * 60_000;
+const PTT_MAIL_RECIPIENT_RE =
+  /^(?:[A-Za-z][A-Za-z0-9_.-]{1,15}|[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/;
+
+/**
+ * Strips disallowed ASCII control characters (`\x00-\x08`, `\x0b-\x1f`, `\x7f`) from a single
+ * BBS editor body line while preserving printable text and horizontal tabs.
+ */
+export function sanitizeBbsLine(line: string): string {
+  return line.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+}
+
+/**
+ * Normalizes a single-line BBS input (title, subject, category, recipient) by collapsing line
+ * breaks into spaces, removing ASCII control characters (`\x00-\x09`, `\x0b-\x1f`, `\x7f`),
+ * and trimming surrounding whitespace.
+ */
+export function sanitizeBbsSingleLine(value: string): string {
+  return value
+    .replace(/\r\n?|\n/g, ' ')
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
+    .trim();
+}
+
+function normalizeMailAuthorId(raw: string): string {
+  return stripMailAuthorNickname(raw).toLowerCase();
+}
+
+function normalizeMailTitleForCompare(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[□◇●]\s*/, '')
+    .replace(/^R:\s*/i, 'Re: ')
+    .replace(/\s+/g, ' ');
+}
+
+function matchesMailExpectation(
+  row: Pick<MailSummary, 'author' | 'title'>,
+  expected?: MailRowExpectation,
+): boolean {
+  if (!expected) return true;
+  if (expected.author !== undefined && expected.author.trim() !== '') {
+    if (normalizeMailAuthorId(row.author) !== normalizeMailAuthorId(expected.author)) {
+      return false;
+    }
+  }
+  if (expected.title !== undefined && expected.title.trim() !== '') {
+    if (
+      normalizeMailTitleForCompare(row.title) !== normalizeMailTitleForCompare(expected.title)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesCachedMailDetail(detail: MailDetail, expected?: MailRowExpectation): boolean {
+  if (!expected) return true;
+  if (expected.author !== undefined && expected.author.trim() !== '') {
+    if (
+      normalizeMailAuthorId(detail.authorId || detail.author) !==
+      normalizeMailAuthorId(expected.author)
+    ) {
+      return false;
+    }
+  }
+  if (expected.title !== undefined && expected.title.trim() !== '') {
+    const cachedTitle = normalizeMailTitleForCompare(detail.title);
+    const expectedTitle = normalizeMailTitleForCompare(expected.title);
+    if (
+      cachedTitle !== expectedTitle &&
+      !(expectedTitle.length > 0 && cachedTitle.startsWith(expectedTitle)) &&
+      !(cachedTitle.length > 0 && expectedTitle.startsWith(cachedTitle))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function maskMiddleScreenRows(lines: readonly string[]): string[] {
+  return Array.from({ length: 24 }, (_, i) => (i <= 2 || i >= 21 ? (lines[i] ?? '') : ''));
+}
 
 type Listener = (snapshot: BbsSnapshot) => void;
 
@@ -524,7 +646,10 @@ export class PttBbsSession {
   // In-memory mail cache so switching tabs or reopening a mail is 0ms instant
   private cachedMailList: MailSummary[] = [];
   private cachedMailUpdatedAt = 0;
-  private cachedMailDetails = new Map<number, MailDetail>();
+  private cachedMailDetails = new LruTtlCache<number, MailDetail>({
+    maxEntries: MAX_CACHED_MAIL_DETAILS,
+    defaultTtlMs: MAIL_DETAIL_CACHE_TTL_MS,
+  });
   private cachedMailOwner: string | null = null;
   private endpoint: BbsEndpointConfig = {
     wsUrl: PTT_DIRECT_WSS,
@@ -1193,25 +1318,10 @@ export class PttBbsSession {
     if (!this.isSameUser(this.cachedMailOwner, owner)) {
       return null;
     }
-    const cached = this.cachedMailDetails.get(index);
-    if (cached === undefined) {
-      return null;
-    }
-    // Touch entry to maintain LRU recency order
-    this.cachedMailDetails.delete(index);
-    this.cachedMailDetails.set(index, cached);
-    return cached;
+    return this.cachedMailDetails.get(index) ?? null;
   }
 
   private setCachedMailDetail(index: number, detail: MailDetail): void {
-    if (this.cachedMailDetails.has(index)) {
-      this.cachedMailDetails.delete(index);
-    } else if (this.cachedMailDetails.size >= MAX_CACHED_MAIL_DETAILS) {
-      const oldestKey = this.cachedMailDetails.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.cachedMailDetails.delete(oldestKey);
-      }
-    }
     this.cachedMailDetails.set(index, detail);
   }
 
@@ -3641,7 +3751,7 @@ export class PttBbsSession {
 
       if (isEditorScreen(lines)) {
         this.sendRaw(`${KEY_CTRL_X}a\r`, startEpoch);
-      } else if (full.includes('【檔案處理】') || full.includes('確定要儲存檔案嗎')) {
+      } else if (isVeditSaveMenuScreen(lines)) {
         this.sendRaw('a\r', startEpoch);
       } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
         this.sendRaw(KEY_CTRL_C, startEpoch);
@@ -3660,6 +3770,7 @@ export class PttBbsSession {
         this.sendRaw('\x08\x08\x08n\r', startEpoch);
       } else if (
         isFavoriteDeleteConfirmPrompt(lines) ||
+        isMailDeleteConfirmPrompt(lines) ||
         isDeleteConfirmPrompt(lines) ||
         isEditTitleConfirmPrompt(lines)
       ) {
@@ -5126,71 +5237,129 @@ export class PttBbsSession {
     }
   }
 
-  private async writeEditorAndPublish(body: string): Promise<PublishArticleResult> {
-    await this.waitForLines((lines) => isEditorScreen(lines), 6_000, '進入文章編輯器');
-    await this.delay(150);
-
-    const bodyLines = body.replace(/\r\n/g, '\n').split('\n');
-    for (let i = 0; i < bodyLines.length; i++) {
-      this.sendRaw(`${bodyLines[i]}\r`);
-      if (i % 8 === 7) {
-        await this.delay(55);
-      }
-    }
-    await this.delay(160);
-
+  private async commitVeditSave(options: {
+    mode: 'post' | 'edit' | 'mail';
+    anonymous?: boolean;
+    saveCopy?: boolean;
+    openLabel?: string;
+    incompleteErrorMessage: string;
+  }): Promise<void> {
     this.sendRaw(KEY_CTRL_X);
     await this.waitForLines(
-      (lines) => {
-        const full = lines.join('\n');
-        return full.includes('確定要儲存檔案嗎') || full.includes('檔案處理') || full.includes('儲存檔案');
-      },
+      (lines) => isVeditSaveMenuScreen(lines),
       5_000,
-      '開啟存檔確認',
+      options.openLabel ?? '開啟存檔確認',
     );
 
-    // One-shot flags prevent re-answering echoed prompts on pttbbs' 檔案處理 screen
-    let sentSave = false;
-    let sentAnon = false;
-    let sentSign = false;
-    let sentConfirm = false;
-
-    for (let step = 0; step < 12; step++) {
-      const lines = this.getScreenLines();
-      if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
-        break;
+    const isReturned = (lines: string[]): boolean => {
+      if (options.mode === 'mail') {
+        return (
+          isMailSubmenuScreen(lines) || isMailInboxScreen(lines) || isMainMenuScreen(lines)
+        );
       }
+      return isBoardListScreen(lines) || isMainMenuScreen(lines);
+    };
 
-      const full = lines.join('\n');
+    const detectRejection = (lines: string[]): string | null => {
+      if (options.mode === 'edit') {
+        return detectEditRejection(lines);
+      }
+      if (options.mode === 'mail') {
+        return detectMailSendRejection(lines);
+      }
       const bottom = getBottomPromptText(lines);
-
       if (
         bottom.includes('字數不足') ||
         bottom.includes('行數不足') ||
         bottom.includes('文章太短')
       ) {
-        this.sendRaw(' ');
-        throw new Error('文章內容過短，未達本板發文門檻');
+        return '文章內容過短，未達本板發文門檻';
+      }
+      const restriction = detectBbsRestriction(maskMiddleScreenRows(lines));
+      if (!restriction) return null;
+      return restriction === 'RATE_LIMIT' ? '發文過於頻繁，請稍後再試' : restriction;
+    };
+
+    // One-shot flags prevent re-answering echoed prompts on pttbbs' 檔案處理 screen.
+    // All prompt checks are anchored strictly to top (0..2) and bottom (21..23) rows.
+    let sentSave = false;
+    let sentAnon = false;
+    let sentSign = false;
+    let sentSaveCopy = false;
+    let sentConfirm = false;
+    let returned = false;
+
+    for (let step = 0; step < 12; step++) {
+      const lines = this.getScreenLines();
+      if (isReturned(lines)) {
+        returned = true;
+        break;
       }
 
-      if (!sentSave && (full.includes('確定要儲存檔案嗎') || full.includes('檔案處理'))) {
+      const rejection = detectRejection(lines);
+      if (rejection) {
+        this.sendRaw(' ');
+        throw new Error(rejection);
+      }
+
+      const bottom = getBottomPromptText(lines);
+      const topBottom = getTopBottomPromptText(lines);
+
+      if (!sentSave && isVeditSaveMenuScreen(lines)) {
         const snap = this.screen.getPlainText();
         this.sendRaw('s\r');
         sentSave = true;
-        await this.waitForScreenUpdate(snap, 1_200);
+        await this.waitForLines(
+          (l) => {
+            const tb = getTopBottomPromptText(l);
+            const b = getBottomPromptText(l);
+            return (
+              isReturned(l) ||
+              Boolean(detectRejection(l)) ||
+              isPushConfirmPrompt(l) ||
+              tb.includes('請輸入你想用的ID') ||
+              tb.includes('選擇簽名檔') ||
+              tb.includes('x=隨機') ||
+              tb.includes('自存底稿') ||
+              b.includes('任意鍵') ||
+              tb.includes('請按任意鍵') ||
+              this.screen.getPlainText() !== snap
+            );
+          },
+          options.mode === 'edit' ? 4_500 : 1_500,
+        ).catch(() => this.getScreenLines());
         continue;
       }
-      if (!sentAnon && full.includes('請輸入你想用的ID')) {
+      if (options.mode === 'post' && !sentAnon && topBottom.includes('請輸入你想用的ID')) {
+        if (options.anonymous === undefined) {
+          this.sendRaw(KEY_CTRL_C);
+          throw new Error(
+            '此看板為匿名板，為避免誤用真實 ID 已取消送出，請明確指定匿名設定後再試',
+          );
+        }
         const snap = this.screen.getPlainText();
-        this.sendRaw('r\r');
+        this.sendRaw(options.anonymous ? '\r' : 'r\r');
         sentAnon = true;
         await this.waitForScreenUpdate(snap, 900);
         continue;
       }
-      if (!sentSign && (full.includes('x=隨機') || full.includes('選擇簽名檔') || bottom.includes('簽名檔'))) {
+      if (
+        (options.mode === 'post' || options.mode === 'mail') &&
+        !sentSign &&
+        (topBottom.includes('x=隨機') ||
+          topBottom.includes('選擇簽名檔') ||
+          bottom.includes('簽名檔'))
+      ) {
         const snap = this.screen.getPlainText();
         this.sendRaw('0\r');
         sentSign = true;
+        await this.waitForScreenUpdate(snap, 1_000);
+        continue;
+      }
+      if (options.mode === 'mail' && !sentSaveCopy && topBottom.includes('自存底稿')) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw(options.saveCopy ? 'y\r' : 'n\r');
+        sentSaveCopy = true;
         await this.waitForScreenUpdate(snap, 1_000);
         continue;
       }
@@ -5198,18 +5367,62 @@ export class PttBbsSession {
         const snap = this.screen.getPlainText();
         this.sendRaw('y\r');
         sentConfirm = true;
-        await this.waitForScreenUpdate(snap, 1_000);
+        await this.waitForScreenUpdate(snap, options.mode === 'edit' ? 1_500 : 1_000);
         continue;
       }
-      if (bottom.includes('任意鍵繼續') || full.includes('請按任意鍵繼續') || full.includes('獲得')) {
+      if (
+        bottom.includes('任意鍵') ||
+        topBottom.includes('請按任意鍵繼續') ||
+        (sentSave &&
+          (bottom.includes('獲得') ||
+            (lines[21] ?? '').includes('獲得') ||
+            (lines[0] ?? '').includes('獲得')))
+      ) {
         const snap = this.screen.getPlainText();
         this.sendRaw(' ');
-        await this.waitForScreenUpdate(snap, 1_000);
+        await this.waitForScreenUpdate(snap, options.mode === 'edit' ? 1_500 : 1_000);
         continue;
       }
 
-      await this.delay(240);
+      const snap = this.screen.getPlainText();
+      await this.waitForLines(
+        (l) =>
+          isReturned(l) ||
+          Boolean(detectRejection(l)) ||
+          isPushConfirmPrompt(l) ||
+          getBottomPromptText(l).includes('任意鍵') ||
+          this.screen.getPlainText() !== snap,
+        options.mode === 'edit' ? 800 : 250,
+      ).catch(() => {});
     }
+
+    if (!returned && !isReturned(this.getScreenLines())) {
+      throw new Error(options.incompleteErrorMessage);
+    }
+  }
+
+  private async writeEditorAndPublish(
+    body: string,
+    options?: { anonymous?: boolean },
+  ): Promise<PublishArticleResult> {
+    await this.waitForLines((lines) => isEditorScreen(lines), 6_000, '進入文章編輯器');
+    await this.delay(150);
+
+    const bodyLines = body.replace(/\r\n?/g, '\n').split('\n');
+    for (let i = 0; i < bodyLines.length; i++) {
+      this.sendRaw(`${sanitizeBbsLine(bodyLines[i])}\r`);
+      if (i % 8 === 7) {
+        await this.delay(55);
+      }
+    }
+    await this.delay(160);
+
+    await this.commitVeditSave({
+      mode: 'post',
+      anonymous: options?.anonymous,
+      openLabel: '開啟存檔確認',
+      incompleteErrorMessage: '文章存檔後未收到看板完成回應，請重新確認是否已發表',
+    });
 
     const publishedMeta = isBoardListScreen(this.getScreenLines())
       ? await this.captureLatestPublishedMeta(2_500)
@@ -5227,11 +5440,16 @@ export class PttBbsSession {
     category?: string;
     title: string;
     body: string;
+    anonymous?: boolean;
   }): Promise<PublishArticleResult> {
-    const board = params.board.trim();
-    const rawTitle = params.title.replace(/\r?\n/g, ' ').trim();
-    const category = (params.category || '').replace(/[[\]\r\n]/g, '').trim();
-    const body = params.body.replace(/\r\n/g, '\n');
+    const board = sanitizeBbsSingleLine(params.board);
+    const rawTitle = sanitizeBbsSingleLine(params.title);
+    const category = sanitizeBbsSingleLine(params.category || '').replace(/[[\]]/g, '').trim();
+    const body = params.body
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map(sanitizeBbsLine)
+      .join('\n');
     if (!board) throw new Error('請指定要發文的看板');
     if (!rawTitle) throw new Error('請輸入文章標題');
     if (!body.trim()) throw new Error('請輸入文章內容');
@@ -5320,7 +5538,9 @@ export class PttBbsSession {
           await this.delay(200);
         }
 
-        const published = await this.writeEditorAndPublish(body);
+        const published = await this.writeEditorAndPublish(body, {
+          anonymous: params.anonymous,
+        });
         if (published.aid) {
           this.recordRecentlyPublishedAid(board, published.aid);
         }
@@ -5330,14 +5550,9 @@ export class PttBbsSession {
         void trackBbsAction('post', 'ok');
         return published;
       } catch (err) {
+        await this.unwindEditBodyEditor(opEpoch);
         if (this.isEpochActive(opEpoch)) {
-          if (isEditorScreen(this.getScreenLines())) {
-            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
-            await this.delay(180).catch(() => {});
-          }
-          if (this.isEpochActive(opEpoch)) {
-            await this.ensureMainMenu().catch(() => {});
-          }
+          await this.ensureMainMenu().catch(() => {});
         }
         void trackBbsAction('post', 'error', classifyBbsError(err));
         throw err;
@@ -5720,11 +5935,16 @@ export class PttBbsSession {
     title?: string;
     body: string;
     quoteOriginal?: boolean;
+    anonymous?: boolean;
   }): Promise<PublishArticleResult> {
-    const board = params.board.trim();
-    const aid = params.aid.trim();
-    const customTitle = (params.title || '').replace(/\r?\n/g, ' ').trim();
-    const body = params.body.replace(/\r\n/g, '\n');
+    const board = sanitizeBbsSingleLine(params.board);
+    const aid = sanitizeBbsSingleLine(params.aid);
+    const customTitle = sanitizeBbsSingleLine(params.title || '');
+    const body = params.body
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map(sanitizeBbsLine)
+      .join('\n');
     if (!board || !aid) throw new Error('缺少看板或文章代碼，無法回文');
     if (!body.trim()) throw new Error('請輸入回文內容');
     if (customTitle && getBig5ByteLength(customTitle) > 44) {
@@ -5789,6 +6009,13 @@ export class PttBbsSession {
             continue;
           }
           if (!respondedDest && isReplyDestPrompt(lines)) {
+            const destArea = lines.slice(21, 24).join('\n');
+            if (!/\(\s*[Ff]\s*\)\s*看板/.test(destArea)) {
+              const snap = this.screen.getPlainText();
+              this.sendRaw('q\r');
+              await this.waitForScreenUpdate(snap, 800);
+              throw new Error('此文章或看板不支援回應至看板');
+            }
             const snap = this.screen.getPlainText();
             this.sendRaw('f\r');
             respondedDest = true;
@@ -5800,10 +6027,13 @@ export class PttBbsSession {
             if (customTitle) {
               this.sendRaw('n\r');
               await this.waitForLines((l) => isPostTitlePrompt(l), 4_000, '輸入回文標題');
-              const snapTitle = this.screen.getPlainText();
+              const beforeClear = this.screen.getPlainText();
+              const beforeClearRev = this.screenRevision;
               // pttbbs do_reply_title() calls getdata_str(..., default=currtitle) which pre-fills
               // the original title; Ctrl-Y clears the input line before entering customTitle.
               this.sendRaw(KEY_CTRL_Y);
+              await this.waitForScreenUpdate(beforeClear, 600, beforeClearRev);
+              const snapTitle = this.screen.getPlainText();
               this.sendRaw(`${customTitle}\r`);
               respondedTitle = true;
               await this.waitForScreenUpdate(snapTitle, 1_000);
@@ -5830,7 +6060,9 @@ export class PttBbsSession {
           await this.delay(200);
         }
 
-        const published = await this.writeEditorAndPublish(body);
+        const published = await this.writeEditorAndPublish(body, {
+          anonymous: params.anonymous,
+        });
         if (published.aid) {
           this.recordRecentlyPublishedAid(board, published.aid);
         }
@@ -5840,14 +6072,9 @@ export class PttBbsSession {
         void trackBbsAction('reply', 'ok');
         return published;
       } catch (err) {
+        await this.unwindEditBodyEditor(opEpoch);
         if (this.isEpochActive(opEpoch)) {
-          if (isEditorScreen(this.getScreenLines())) {
-            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
-            await this.delay(180).catch(() => {});
-          }
-          if (this.isEpochActive(opEpoch)) {
-            await this.ensureMainMenu().catch(() => {});
-          }
+          await this.ensureMainMenu().catch(() => {});
         }
         void trackBbsAction('reply', 'error', classifyBbsError(err));
         throw err;
@@ -6020,10 +6247,7 @@ export class PttBbsSession {
   }
 
   private normalizeAndValidateEditTitle(rawTitle: string): string {
-    const cleanTitle = rawTitle
-      .replace(/\r?\n/g, ' ')
-      .replace(/[\x00-\x1f\x7f]/g, '')
-      .trim();
+    const cleanTitle = sanitizeBbsSingleLine(rawTitle);
     if (!cleanTitle) {
       throw new Error('文章標題不可為空');
     }
@@ -6182,11 +6406,10 @@ export class PttBbsSession {
   private async unwindEditBodyEditor(opEpoch: number): Promise<void> {
     if (!this.isEpochActive(opEpoch)) return;
     const curLines = this.getScreenLines();
-    const curFull = curLines.join('\n');
     if (isEditorScreen(curLines)) {
       this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
       await this.delay(180).catch(() => {});
-    } else if (curFull.includes('檔案處理') || curFull.includes('確定要儲存檔案嗎')) {
+    } else if (isVeditSaveMenuScreen(curLines)) {
       this.sendRaw('a\r', opEpoch);
       await this.delay(180).catch(() => {});
     }
@@ -6644,10 +6867,10 @@ export class PttBbsSession {
       await this.waitForScreenUpdate(snap, 400);
     }
 
-    const normalizedBody = body.replace(/\r\n/g, '\n');
+    const normalizedBody = body.replace(/\r\n?/g, '\n');
     const bodyLines = normalizedBody.split('\n');
     for (let i = 0; i < bodyLines.length; i++) {
-      const safeLine = bodyLines[i].replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+      const safeLine = sanitizeBbsLine(bodyLines[i]);
       this.sendBytes(encodeUtf8Bytes(`${safeLine}\r`));
       if (i % 8 === 7) {
         await this.delay(55);
@@ -6655,103 +6878,11 @@ export class PttBbsSession {
     }
     await this.delay(160);
 
-    // Save via Ctrl-X -> s\r -> wait for board list
-    this.sendRaw(KEY_CTRL_X);
-    await this.waitForLines(
-      (lines) => {
-        const full = lines.join('\n');
-        return (
-          full.includes('確定要儲存檔案嗎') ||
-          full.includes('檔案處理') ||
-          full.includes('儲存檔案') ||
-          full.includes('[S/V]儲存') ||
-          full.includes('(S)儲存')
-        );
-      },
-      5_000,
-      '開啟存檔確認',
-    );
-
-    let sentSave = false;
-    let sentConfirm = false;
-    let returnedToBoard = false;
-
-    for (let step = 0; step < 12; step++) {
-      const lines = this.getScreenLines();
-      if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
-        returnedToBoard = true;
-        break;
-      }
-
-      const postRejection = detectEditRejection(lines);
-      if (postRejection) {
-        this.sendRaw(' ');
-        throw new Error(postRejection);
-      }
-
-      const full = lines.join('\n');
-      const bottom = getBottomPromptText(lines);
-
-      if (
-        !sentSave &&
-        (full.includes('確定要儲存檔案嗎') ||
-          full.includes('檔案處理') ||
-          full.includes('儲存檔案') ||
-          full.includes('[S/V]儲存') ||
-          full.includes('(S)儲存'))
-      ) {
-        const snap = this.screen.getPlainText();
-        this.sendRaw('s\r');
-        sentSave = true;
-        await this.waitForLines(
-          (l) => {
-            const f = l.join('\n');
-            const b = getBottomPromptText(l);
-            return (
-              isBoardListScreen(l) ||
-              isMainMenuScreen(l) ||
-              Boolean(detectEditRejection(l)) ||
-              isPushConfirmPrompt(l) ||
-              b.includes('任意鍵') ||
-              f.includes('請按任意鍵') ||
-              f !== snap
-            );
-          },
-          4_500,
-        ).catch(() => this.getScreenLines());
-        continue;
-      }
-      if (!sentConfirm && isPushConfirmPrompt(lines)) {
-        const snap = this.screen.getPlainText();
-        this.sendRaw('y\r');
-        sentConfirm = true;
-        await this.waitForScreenUpdate(snap, 1_500);
-        continue;
-      }
-      if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
-        const snap = this.screen.getPlainText();
-        this.sendRaw(' ');
-        await this.waitForScreenUpdate(snap, 1_500);
-        continue;
-      }
-
-      await this.waitForLines(
-        (l) =>
-          isBoardListScreen(l) ||
-          isMainMenuScreen(l) ||
-          Boolean(detectEditRejection(l)) ||
-          getBottomPromptText(l).includes('任意鍵'),
-        800,
-      ).catch(() => {});
-    }
-
-    if (
-      !returnedToBoard &&
-      !isBoardListScreen(this.getScreenLines()) &&
-      !isMainMenuScreen(this.getScreenLines())
-    ) {
-      throw new Error('編輯文章存檔後未收到看板更新回應，請重新確認');
-    }
+    await this.commitVeditSave({
+      mode: 'edit',
+      openLabel: '開啟存檔確認',
+      incompleteErrorMessage: '編輯文章存檔後未收到看板更新回應，請重新確認',
+    });
   }
 
   /**
@@ -6905,6 +7036,42 @@ export class PttBbsSession {
   }
 
   /**
+   * Streams a `CONFIG_NEST` `vtextarea` payload in bounded, code-point-safe UTF-8 chunks with
+   * short inter-chunk pacing so large comments do not overflow `pttbbs` input buffers before `^X`.
+   */
+  private async sendNestVtextareaPayload(paragraphs: readonly string[]): Promise<void> {
+    const payload = paragraphs.map((p) => sanitizeBbsLine(p).replace(/\t/g, '')).join('\r');
+    if (payload.length > 0) {
+      const chunks: Uint8Array[] = [];
+      let current = '';
+      let currentBytes = 0;
+      for (const ch of payload) {
+        const cp = ch.codePointAt(0) ?? 0;
+        const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+        if (current.length > 0 && currentBytes + chBytes > NEST_VTEXTAREA_CHUNK_BYTES) {
+          chunks.push(encodeUtf8Bytes(current));
+          current = ch;
+          currentBytes = chBytes;
+        } else {
+          current += ch;
+          currentBytes += chBytes;
+        }
+      }
+      if (current.length > 0) {
+        chunks.push(encodeUtf8Bytes(current));
+      }
+      for (let i = 0; i < chunks.length; i++) {
+        this.sendBytes(chunks[i]);
+        if (i + 1 < chunks.length) {
+          await this.delay(NEST_VTEXTAREA_CHUNK_DELAY_MS);
+        }
+      }
+      await this.delay(NEST_VTEXTAREA_PRE_SUBMIT_DELAY_MS);
+    }
+    this.sendRaw(KEY_CTRL_X);
+  }
+
+  /**
    * Push comment(s) to an article. Supports BOTH classic PTT single-line push (safely
    * auto-split at 34 Big5 bytes so IP-recording boards never truncate) AND PTT's 2026
    * multiline comment system, matching strictly on bottom prompt lines (22..23) so
@@ -6957,8 +7124,55 @@ export class PttBbsSession {
         await this.jumpToAid(board, aid);
 
         let sentLinesTotal = 0;
+        let pushResult: PushArticleResult = {
+          mode: 'legacy',
+          sentLines: [...classicChunks],
+          truncated: false,
+        };
+
+        const throwClassicRestriction = (
+          screenLines: string[],
+          restriction: 'RATE_LIMIT' | string,
+          idx: number,
+        ): never => {
+          this.sendRaw(' ');
+          if (restriction === 'RATE_LIMIT') {
+            const sec = extractBbsCooldownSeconds(screenLines);
+            if (idx > 0) {
+              throw new PushPartialError(
+                sec !== null
+                  ? `已送出前 ${idx}/${classicChunks.length} 行，此板推文冷卻需 ${sec} 秒，剩餘內容已保留`
+                  : `已送出前 ${idx}/${classicChunks.length} 行，後續推文觸發看板冷卻限制，剩餘內容已保留`,
+                {
+                  sentCount: idx,
+                  totalCount: classicChunks.length,
+                  remainingText: classicChunks.slice(idx).join('\n'),
+                  ...(sec !== null ? { cooldownSeconds: sec } : {}),
+                },
+              );
+            }
+            throw new Error(
+              sec !== null
+                ? `推文冷卻中，請再等 ${sec} 秒後再試`
+                : '推文冷卻時間尚未結束，請稍候幾秒再試',
+            );
+          }
+          if (idx > 0) {
+            throw new PushPartialError(
+              `已送出前 ${idx}/${classicChunks.length} 行，後續推文失敗（${restriction}），剩餘內容已保留`,
+              {
+                sentCount: idx,
+                totalCount: classicChunks.length,
+                remainingText: classicChunks.slice(idx).join('\n'),
+              },
+            );
+          }
+          throw new Error(restriction);
+        };
 
         for (let idx = 0; idx < classicChunks.length; idx++) {
+          let handledAsNest = false;
+          try {
           if (idx > 0) {
             if (signal?.aborted) {
               throw makeCancelledPartialError(idx);
@@ -6987,7 +7201,6 @@ export class PttBbsSession {
           }
 
           let sent = false;
-          let handledAsNest = false;
 
           for (let attempt = 0; attempt <= 2 && !sent; attempt++) {
             this.sendRaw('X');
@@ -7170,6 +7383,11 @@ export class PttBbsSession {
                   );
                 }
                 sentLinesTotal = 1;
+                pushResult = {
+                  mode: 'nest',
+                  sentLines: [singleClean],
+                  truncated: wrapped.truncated,
+                };
               } else {
                 if (isNewCommentSingleLinePrompt(commentLines)) {
                   this.sendRaw('\t');
@@ -7190,11 +7408,7 @@ export class PttBbsSession {
                   }
                 }
 
-                const payload = wrapped.paragraphs
-                  .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
-                  .join('\r');
-                this.sendBytes(encodeUtf8Bytes(payload));
-                this.sendRaw(KEY_CTRL_X);
+                await this.sendNestVtextareaPayload(wrapped.paragraphs);
 
                 const confirmLines = await this.waitForLines(
                   (l) =>
@@ -7235,6 +7449,11 @@ export class PttBbsSession {
                   );
                 }
                 sentLinesTotal = Math.max(1, wrapped.rowCount);
+                pushResult = {
+                  mode: 'nest',
+                  sentLines: wrapped.rows.length > 0 ? [...wrapped.rows] : [rawTrimmed],
+                  truncated: wrapped.truncated,
+                };
               }
 
               sent = true;
@@ -7257,25 +7476,63 @@ export class PttBbsSession {
               const choice = choosePushOptionKey(lineType, bottomLine);
               this.sendRaw(choice);
               // Wait until PTT actually transitions to the `推/噓/→ id: ` input line!
-              await this.waitForLines((l) => isPushTextInputPrompt(l), 4_000, '輸入推文內容');
+              const afterChoice = await this.waitForLines(
+                (l) => isPushTextInputPrompt(l) || Boolean(detectBbsRestriction(l)),
+                4_000,
+                '輸入推文內容',
+              );
+              const choiceRestriction = detectBbsRestriction(afterChoice);
+              if (choiceRestriction) {
+                throwClassicRestriction(afterChoice, choiceRestriction, idx);
+              }
             }
 
             this.sendRaw(`${chunk}\r`);
-            await this.waitForLines((l) => isPushConfirmPrompt(l), 5_000, '確認送出推文');
+            const confirmLines = await this.waitForLines(
+              (l) => isPushConfirmPrompt(l) || Boolean(detectBbsRestriction(l)),
+              5_000,
+              '確認送出推文',
+            );
+            const confirmRestriction = detectBbsRestriction(confirmLines);
+            if (confirmRestriction) {
+              throwClassicRestriction(confirmLines, confirmRestriction, idx);
+            }
 
             const beforeConfirm = this.screen.getPlainText();
             this.sendRaw('y\r');
             // Wait until PTT actually commits and returns to the board list footer!
-            await this.waitForLines(
+            const afterCommit = await this.waitForLines(
               (l) =>
                 isBoardListScreen(l) ||
+                Boolean(detectBbsRestriction(l)) ||
                 (!isPushConfirmPrompt(l) && this.screen.getPlainText() !== beforeConfirm),
               5_000,
               '等待推文完成',
             );
+            const commitRestriction = detectBbsRestriction(afterCommit);
+            if (commitRestriction) {
+              throwClassicRestriction(afterCommit, commitRestriction, idx);
+            }
 
             sentLinesTotal++;
             sent = true;
+          }
+          } catch (err) {
+            if (err instanceof PushPartialError) {
+              throw err;
+            }
+            if (idx > 0) {
+              const detail = err instanceof Error && err.message ? err.message : '發生未知錯誤';
+              throw new PushPartialError(
+                `已送出前 ${idx}/${classicChunks.length} 行，後續推文失敗（${detail}），剩餘內容已保留`,
+                {
+                  sentCount: idx,
+                  totalCount: classicChunks.length,
+                  remainingText: classicChunks.slice(idx).join('\n'),
+                },
+              );
+            }
+            throw err;
           }
 
           if (handledAsNest) break;
@@ -7288,6 +7545,7 @@ export class PttBbsSession {
           this.setStatus('logged_in', `推文已送出至 ${board}`);
         }
         void trackBbsAction('push', 'ok');
+        options?.onResult?.(pushResult);
         return sentLinesTotal;
       } catch (err) {
         if (this.isEpochActive(opEpoch)) {
@@ -7960,10 +8218,17 @@ export class PttBbsSession {
           getBig5ByteLength(singleClean) > 58;
 
         if (isNewCommentSingleLinePrompt(editPromptLines)) {
-          const beforeClear = this.screen.getPlainText();
-          const beforeClearRev = this.screenRevision;
-          this.sendRaw(KEY_CTRL_Y);
-          await this.waitForScreenUpdate(beforeClear, 400, beforeClearRev);
+          if (!isNewCommentSingleLineEditorEmpty(this.getScreenLines())) {
+            const beforeClear = this.screen.getPlainText();
+            const beforeClearRev = this.screenRevision;
+            this.sendRaw(KEY_CTRL_Y);
+            await this.waitForScreenUpdate(beforeClear, EDIT_COMMENT_CLEAR_WAIT_MS, beforeClearRev);
+            if (!isNewCommentSingleLineEditorEmpty(this.getScreenLines())) {
+              this.sendRaw(KEY_CTRL_C, opEpoch);
+              await this.delay(100).catch(() => {});
+              throw new Error('無法確認舊留言內容已清除，已取消修改以避免內容重複');
+            }
+          }
 
           if (!wantMultiline) {
             this.sendBytes(encodeUtf8Bytes(`${singleClean}\r`));
@@ -7992,11 +8257,7 @@ export class PttBbsSession {
               this.sendRaw(' ');
               throw new Error(multiRestriction);
             }
-            const payload = wrapped.paragraphs
-              .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
-              .join('\r');
-            this.sendBytes(encodeUtf8Bytes(payload));
-            this.sendRaw(KEY_CTRL_X);
+            await this.sendNestVtextareaPayload(wrapped.paragraphs);
 
             const confirmLines = await this.waitForLines(
               (l) =>
@@ -8014,19 +8275,40 @@ export class PttBbsSession {
           }
         } else {
           // Started directly in vtextarea multiline mode: clear existing rows with bounded ^Y loop
+          // and verify the editable area is actually blank before writing the replacement text.
           for (let i = 0; i < NEST_COMMENT_MAX_ROWS + 2; i++) {
+            if (isNewCommentMultilineEditorEmpty(this.getScreenLines())) {
+              break;
+            }
             const beforeDel = this.screen.getPlainText();
             const beforeRev = this.screenRevision;
             this.sendRaw(KEY_CTRL_Y);
-            const afterDel = await this.waitForScreenUpdate(beforeDel, 250, beforeRev);
+            const afterDel = await this.waitForScreenUpdate(
+              beforeDel,
+              EDIT_COMMENT_CLEAR_WAIT_MS,
+              beforeRev,
+            );
             if (afterDel === beforeDel) break;
           }
 
-          const payload = wrapped.paragraphs
-            .map((p) => p.replace(/[\x00-\x1f\x7f]/g, ''))
-            .join('\r');
-          this.sendBytes(encodeUtf8Bytes(payload));
-          this.sendRaw(KEY_CTRL_X);
+          if (!isNewCommentMultilineEditorEmpty(this.getScreenLines())) {
+            this.sendRaw(KEY_CTRL_C, opEpoch);
+            const afterAbort = await this.waitForLines(
+              (l) =>
+                isNewCommentDiscardConfirmPrompt(l) ||
+                isMyCommentsListScreen(l) ||
+                isBoardListScreen(l) ||
+                isMainMenuScreen(l),
+              1_000,
+            ).catch(() => this.getScreenLines());
+            if (isNewCommentDiscardConfirmPrompt(afterAbort)) {
+              this.sendRaw('y\r', opEpoch);
+              await this.delay(100).catch(() => {});
+            }
+            throw new Error('無法確認舊留言內容已清除，已取消修改以避免內容重複');
+          }
+
+          await this.sendNestVtextareaPayload(wrapped.paragraphs);
 
           const confirmLines = await this.waitForLines(
             (l) =>
@@ -8245,6 +8527,93 @@ export class PttBbsSession {
     return true;
   }
 
+  private invalidateShiftedMailDetails(
+    freshByIndex: ReadonlyMap<number, MailSummary>,
+    minFetchedIdx: number,
+    reachesNewest: boolean,
+  ): boolean {
+    if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, this.username)) {
+      this.cachedMailDetails.clear();
+      return true;
+    }
+
+    let shifted = false;
+    if (this.isSameUser(this.cachedMailOwner, this.username)) {
+      for (const prev of this.cachedMailList) {
+        const fresh = freshByIndex.get(prev.index);
+        if (fresh) {
+          if (
+            normalizeMailTitleForCompare(prev.title) !==
+              normalizeMailTitleForCompare(fresh.title) ||
+            normalizeMailAuthorId(prev.author) !== normalizeMailAuthorId(fresh.author) ||
+            prev.date !== fresh.date
+          ) {
+            shifted = true;
+            break;
+          }
+        } else if (reachesNewest && Number.isFinite(minFetchedIdx) && prev.index >= minFetchedIdx) {
+          shifted = true;
+          break;
+        }
+      }
+    }
+
+    if (!shifted && this.cachedMailDetails.size > 0) {
+      for (const [idx, fresh] of freshByIndex) {
+        if (!this.cachedMailDetails.has(idx)) continue;
+        const cached = this.cachedMailDetails.get(idx);
+        if (!cached) continue;
+        if (!matchesCachedMailDetail(cached, { author: fresh.author, title: fresh.title })) {
+          shifted = true;
+          break;
+        }
+      }
+    }
+
+    if (shifted) {
+      this.cachedMailDetails.clear();
+    }
+    return shifted;
+  }
+
+  private async focusMailRow(
+    index: number,
+    expected?: MailRowExpectation,
+  ): Promise<MailListScreenRow> {
+    let lines = this.getScreenLines();
+    let parsed = parseMailListScreen(lines);
+
+    if (parsed.cursorEntry?.index !== index) {
+      const beforeJump = this.screen.getPlainText();
+      const beforeJumpRev = this.screenRevision;
+      this.sendRaw(`${index}\r`);
+      lines = await this.waitForLines(
+        (l) => parseMailListScreen(l).cursorEntry?.index === index,
+        2_500,
+      ).catch(async () => {
+        await this.waitForScreenUpdate(beforeJump, 400, beforeJumpRev);
+        return this.getScreenLines();
+      });
+      parsed = parseMailListScreen(lines);
+    }
+
+    const cursor = parsed.cursorEntry;
+    if (!cursor || cursor.index !== index) {
+      throw new Error(
+        `無法將游標定位至第 ${index} 封信件，請重新整理信箱後再試（${formatScreenDebugSnippet(lines)}）`,
+      );
+    }
+    if (cursor.isDeleted) {
+      throw new Error(`第 ${index} 封信件已標記刪除`);
+    }
+    if (!matchesMailExpectation(cursor, expected)) {
+      throw new Error(
+        `第 ${index} 封信件內容已變更（可能已有信件被刪除或新增），已取消操作，請重新整理信箱`,
+      );
+    }
+    return cursor;
+  }
+
   /**
    * Fetch latest mail list quickly (default 1 page = 20 newest mails in ~350ms,
    * cached in memory so tab switches are instant and concurrent callers share the same fetch).
@@ -8263,6 +8632,7 @@ export class PttBbsSession {
           if (this.isEpochActive(opEpoch)) {
             this.cachedMailList = [];
             this.cachedMailUpdatedAt = Date.now();
+            this.cachedMailDetails.clear();
             this.cachedMailOwner = this.username;
           }
           void trackBbsAction('mail_list', 'ok');
@@ -8295,9 +8665,16 @@ export class PttBbsSession {
           if (afterPage === beforePage) break;
         }
 
+        const freshByIndex = new Map(byIndex);
+        let shifted = false;
+        if (this.isEpochActive(opEpoch)) {
+          shifted = this.invalidateShiftedMailDetails(freshByIndex, minIdx, true);
+        }
+
         // Preserve previously loaded older mails strictly below the newly fetched range,
-        // and never resurrect stale entries if cache was invalidated by deleteMail().
+        // and never resurrect stale entries if cache was invalidated by deleteMail() or shifted.
         if (
+          !shifted &&
           this.isSameUser(this.cachedMailOwner, this.username) &&
           this.cachedMailUpdatedAt > 0 &&
           Number.isFinite(minIdx)
@@ -8362,6 +8739,16 @@ export class PttBbsSession {
           rows.push(this.screen.getLineText(r));
         }
         const parsed = parseMailListLines(rows);
+        const freshByIndex = new Map<number, MailSummary>();
+        let minIdx = Infinity;
+        for (const item of parsed) {
+          freshByIndex.set(item.index, item);
+          if (item.index < minIdx) minIdx = item.index;
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.invalidateShiftedMailDetails(freshByIndex, minIdx, false);
+        }
+
         const byIndex = new Map<number, MailSummary>();
         if (this.isSameUser(this.cachedMailOwner, this.username)) {
           for (const existing of this.cachedMailList) {
@@ -8397,12 +8784,19 @@ export class PttBbsSession {
     index: number,
     fallback: { author?: string; title?: string; date?: string } = {},
     refresh = false,
+    expected?: MailRowExpectation,
   ): Promise<MailDetail> {
+    if (!Number.isInteger(index) || index <= 0) {
+      throw new Error('無效的信件編號');
+    }
     if (!refresh) {
       const cached = this.getCachedMailDetail(index);
       if (cached) {
-        this.markCachedMailRead(index);
-        return cached;
+        if (matchesCachedMailDetail(cached, expected)) {
+          this.markCachedMailRead(index);
+          return cached;
+        }
+        this.cachedMailDetails.delete(index);
       }
     }
 
@@ -8410,8 +8804,11 @@ export class PttBbsSession {
       if (!refresh) {
         const cachedAfterQueue = this.getCachedMailDetail(index);
         if (cachedAfterQueue) {
-          this.markCachedMailRead(index);
-          return cachedAfterQueue;
+          if (matchesCachedMailDetail(cachedAfterQueue, expected)) {
+            this.markCachedMailRead(index);
+            return cachedAfterQueue;
+          }
+          this.cachedMailDetails.delete(index);
         }
       }
       try {
@@ -8420,28 +8817,49 @@ export class PttBbsSession {
           throw new Error('信箱目前沒有信件');
         }
 
-        const beforeJump = this.screen.getPlainText();
-        this.sendRaw(`${index}\r`);
-        await this.waitForScreenUpdate(beforeJump, 500);
+        await this.focusMailRow(index, expected);
         this.sendRaw('\r');
 
-        await this.waitForCondition(
-          (t) => t.includes('瀏覽 第') || t.includes('100%') || t.includes('作者'),
+        const openedLines = await this.waitForLines(
+          (l) => {
+            if (isMailReaderScreen(l)) return true;
+            if (detectBbsRestriction(l)) return true;
+            const row23 = l[23] ?? '';
+            return (
+              row23.includes('無法讀取') ||
+              row23.includes('已不存在') ||
+              row23.includes('已被刪除') ||
+              (!hasMailListChrome(l) && row23.includes('任意鍵'))
+            );
+          },
           6_000,
           '讀取信件內容',
         );
+        const openRestriction = detectBbsRestriction(openedLines);
+        if (openRestriction) {
+          this.sendRaw(' ');
+          throw new Error(
+            openRestriction === 'RATE_LIMIT' ? '操作過於頻繁，請稍後再試' : openRestriction,
+          );
+        }
+        if (!isMailReaderScreen(openedLines)) {
+          const row23 = openedLines[23] ?? '';
+          if (row23.includes('任意鍵')) this.sendRaw(' ');
+          throw new Error(`無法開啟信件內容（${formatScreenDebugSnippet(openedLines)}）`);
+        }
         await this.delay(80);
 
         let accumulated: string[] = [];
         let prevEndLine: number | null = null;
-        let lastFooter = '';
+        let truncated = false;
 
-        for (let page = 0; page < 24; page++) {
-          const pageLines: string[] = [];
-          for (let r = 0; r <= 22; r++) {
-            pageLines.push(this.screen.getLineText(r));
+        for (let page = 0; page < MAX_MAIL_DETAIL_PAGES; page++) {
+          const curLines = this.getScreenLines();
+          if (!isMailReaderScreen(curLines)) {
+            throw new Error('讀取信件時意外離開閱讀畫面，請重新開啟');
           }
-          const footer = this.screen.getLineText(23);
+          const pageLines = curLines.slice(0, 23);
+          const footer = curLines[23] ?? '';
           const status = parseMailPagerFooter(footer);
 
           accumulated = mergePagerPageLines(accumulated, pageLines, prevEndLine, status.startLine);
@@ -8449,18 +8867,55 @@ export class PttBbsSession {
             prevEndLine = status.endLine;
           }
 
-          if (status.isEnd || (page > 0 && footer === lastFooter)) {
+          if (
+            status.isEnd ||
+            (!isArticleReaderScreen(curLines) &&
+              status.percent === null &&
+              status.startLine === null &&
+              status.endLine === null)
+          ) {
             break;
           }
-          lastFooter = footer;
 
-          const beforeNext = this.screen.getPlainText();
-          this.sendRaw(' ');
-          await this.waitForScreenUpdate(beforeNext, 800);
+          if (page === MAX_MAIL_DETAIL_PAGES - 1) {
+            truncated = true;
+            break;
+          }
+
+          let advanced = false;
+          for (let retry = 0; retry < 2; retry++) {
+            const beforeNext = this.screen.getPlainText();
+            const beforeNextRev = this.screenRevision;
+            this.sendRaw(' ');
+            const afterNext = await this.waitForScreenUpdate(beforeNext, 1_200, beforeNextRev);
+            const nextLines = this.getScreenLines();
+            const nextFooter = nextLines[23] ?? '';
+            if (afterNext !== beforeNext || nextFooter !== footer) {
+              if (!isMailReaderScreen(nextLines)) {
+                throw new Error('讀取信件翻頁時意外離開閱讀畫面，請重新開啟');
+              }
+              const nextStatus = parseMailPagerFooter(nextFooter);
+              const progressed =
+                nextFooter !== footer ||
+                (nextStatus.endLine !== null &&
+                  status.endLine !== null &&
+                  nextStatus.endLine > status.endLine) ||
+                afterNext !== beforeNext;
+              if (progressed) {
+                advanced = true;
+                break;
+              }
+            }
+          }
+          if (!advanced) {
+            throw new Error('讀取信件翻頁逾時，內容不完整，請重試');
+          }
         }
 
-        this.sendRaw(KEY_LEFT);
-        await this.delay(100);
+        if (isMailReaderScreen(this.getScreenLines())) {
+          this.sendRaw(KEY_LEFT);
+          await this.delay(100);
+        }
         if (this.isEpochActive(opEpoch)) {
           await this.ensureMainMenu().catch(() => {});
         }
@@ -8473,12 +8928,19 @@ export class PttBbsSession {
           title: parsed.title,
           date: parsed.date,
           lines: parsed.bodyLines,
+          ...(truncated ? { truncated: true } : {}),
         };
         if (this.isEpochActive(opEpoch)) {
           if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, this.username)) {
+            this.cachedMailList = [];
+            this.cachedMailUpdatedAt = 0;
             this.cachedMailDetails.clear();
           }
-          this.setCachedMailDetail(index, detail);
+          if (truncated) {
+            this.cachedMailDetails.delete(index);
+          } else {
+            this.setCachedMailDetail(index, detail);
+          }
           this.cachedMailOwner = this.username;
           this.markCachedMailRead(index);
         }
@@ -8500,53 +8962,90 @@ export class PttBbsSession {
     body: string;
     saveCopy?: boolean;
   }): Promise<void> {
-    const recipient = params.to.trim();
-    const subject = params.subject.replace(/\r?\n/g, ' ').trim();
-    const body = params.body.replace(/\r\n/g, '\n');
+    const rawTrimmedTo = params.to.trim();
+    if (/[\x00-\x1f\x7f]/.test(rawTrimmedTo)) {
+      throw new Error('收件人包含無效字元，請輸入有效的 PTT ID 或電子郵件地址');
+    }
+    const recipient = sanitizeBbsSingleLine(rawTrimmedTo);
+    const subject = sanitizeBbsSingleLine(params.subject);
+    const body = params.body
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map(sanitizeBbsLine)
+      .join('\n');
     if (!recipient) throw new Error('請輸入收件人 PTT ID');
+    if (!PTT_MAIL_RECIPIENT_RE.test(recipient)) {
+      throw new Error('收件人格式不正確，請輸入有效的 PTT ID 或電子郵件地址');
+    }
     if (!subject) throw new Error('請輸入信件主旨');
+    if (getBig5ByteLength(subject) > MAX_MAIL_SUBJECT_BYTES) {
+      throw new Error('信件主旨過長（PTT 上限為 32 個中文字／64 Bytes），請稍微精簡主旨');
+    }
 
     return this.runQueuedOp(`正在寄信給 ${recipient}...`, async (opEpoch) => {
       try {
         await this.ensureMainMenu();
         this.sendRaw('m\r');
-        await this.waitForCondition(
-          (t) => t.includes('【電子郵件】') || t.includes('(S)end') || t.includes('站內寄信'),
+        await this.waitForLines(
+          (l) =>
+            isMailSubmenuScreen(l) ||
+            l.join('\n').includes('(S)end') ||
+            l.join('\n').includes('站內寄信'),
           6_000,
           '進入電子郵件',
         );
         this.sendRaw('s\r');
-        await this.waitForCondition(
-          (t) => t.includes('收信人') || t.includes('使用者代號'),
+        const composeLines = await this.waitForLines(
+          (l) => {
+            const area = `${l.slice(0, 4).join('\n')}\n${l.slice(21, 24).join('\n')}`;
+            return (
+              area.includes('收信人') ||
+              area.includes('使用者代號') ||
+              Boolean(detectMailSendRejection(l))
+            );
+          },
           5_000,
           '開啟寫信表單',
         );
+        const openRej = detectMailSendRejection(composeLines);
+        if (openRej) {
+          this.sendRaw(' ');
+          throw new Error(openRej);
+        }
+
         this.sendRaw(`${recipient}\r`);
 
-        const afterTo = await this.waitForCondition(
-          (t) =>
-            t.includes('主題') ||
-            t.includes('無此使用者') ||
-            t.includes('拒絕') ||
-            t.includes('信箱已滿') ||
-            t.includes('無法寄信') ||
-            t.includes('【電子郵件】'),
+        const afterToLines = await this.waitForLines(
+          (l) => {
+            const area = `${l.slice(0, 4).join('\n')}\n${l.slice(21, 24).join('\n')}`;
+            return (
+              area.includes('主題') ||
+              area.includes('無此使用者') ||
+              area.includes('拒絕') ||
+              area.includes('信箱已滿') ||
+              area.includes('無法寄信') ||
+              isMailSubmenuScreen(l) ||
+              Boolean(detectMailSendRejection(l))
+            );
+          },
           5_000,
           '確認收件者',
         );
-        if (!afterTo.includes('主題')) {
-          if (afterTo.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
-          if (afterTo.includes('拒絕')) throw new Error('對方目前拒收站內信');
+        const afterToArea = `${afterToLines.slice(0, 4).join('\n')}\n${afterToLines.slice(21, 24).join('\n')}`;
+        if (!afterToArea.includes('主題')) {
+          const rej = detectMailSendRejection(afterToLines);
+          if (rej) {
+            this.sendRaw(' ');
+            throw new Error(rej);
+          }
+          if (afterToArea.includes('信箱已滿')) throw new Error('對方信箱已滿，無法寄出');
+          if (afterToArea.includes('拒絕')) throw new Error('對方目前拒收站內信');
           throw new Error(`找不到使用者「${recipient}」或無法寄信`);
         }
 
         this.sendRaw(`${subject}\r`);
-        await this.waitForCondition(
-          (t) =>
-            t.includes('編輯文章') ||
-            t.includes('^X') ||
-            t.includes('Ctrl-X') ||
-            t.includes('第 1 行'),
+        await this.waitForLines(
+          (l) => isEditorScreen(l) || (l[23] ?? '').includes('第 1 行'),
           5_000,
           '進入寫信編輯器',
         );
@@ -8554,33 +9053,19 @@ export class PttBbsSession {
 
         const lines = body.split('\n');
         for (let i = 0; i < lines.length; i++) {
-          this.sendRaw(`${lines[i]}\r`);
+          this.sendRaw(`${sanitizeBbsLine(lines[i])}\r`);
           if (i % 8 === 7) {
             await this.delay(60);
           }
         }
         await this.delay(140);
 
-        this.sendRaw(KEY_CTRL_X);
-        await this.waitForCondition(
-          (t) => t.includes('檔案處理') || t.includes('儲存檔案') || t.includes('(S)'),
-          5_000,
-          '確認寄出站內信',
-        );
-        this.sendRaw('s\r');
-
-        for (let step = 0; step < 6; step++) {
-          await this.delay(240);
-          const t = this.screen.getPlainText();
-          if (t.includes('【電子郵件】') || t.includes('【主功能表】')) break;
-          if (t.includes('請選擇簽名檔') || t.includes('選擇簽名檔')) {
-            this.sendRaw('0\r');
-          } else if (t.includes('自存底稿')) {
-            this.sendRaw(params.saveCopy ? 'y\r' : 'n\r');
-          } else if (t.includes('請按任意鍵繼續')) {
-            this.sendRaw(' ');
-          }
-        }
+        await this.commitVeditSave({
+          mode: 'mail',
+          saveCopy: params.saveCopy,
+          openLabel: '確認寄出站內信',
+          incompleteErrorMessage: '寄信存檔後未收到完成回應，請重新確認信件是否已寄出',
+        });
 
         if (this.isEpochActive(opEpoch)) {
           await this.ensureMainMenu().catch(() => {});
@@ -8590,14 +9075,9 @@ export class PttBbsSession {
         }
         void trackBbsAction('mail_send', 'ok');
       } catch (err) {
+        await this.unwindEditBodyEditor(opEpoch);
         if (this.isEpochActive(opEpoch)) {
-          if (isEditorScreen(this.getScreenLines())) {
-            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
-            await this.delay(180).catch(() => {});
-          }
-          if (this.isEpochActive(opEpoch)) {
-            await this.ensureMainMenu().catch(() => {});
-          }
+          await this.ensureMainMenu().catch(() => {});
         }
         void trackBbsAction('mail_send', 'error', classifyBbsError(err));
         throw err;
@@ -8605,24 +9085,91 @@ export class PttBbsSession {
     });
   }
 
-  async deleteMail(index: number): Promise<void> {
+  async deleteMail(index: number, expected?: MailRowExpectation): Promise<void> {
+    if (!Number.isInteger(index) || index <= 0) {
+      throw new Error('無效的信件編號');
+    }
+
     return this.runQueuedOp('正在刪除信件...', async (opEpoch) => {
       try {
         const hasMail = await this.enterMailInbox();
         if (!hasMail) return;
 
-        const beforeJump = this.screen.getPlainText();
-        this.sendRaw(`${index}\r`);
-        await this.waitForScreenUpdate(beforeJump, 500);
+        const targetRow = await this.focusMailRow(index, expected);
+        if (targetRow.isMarked) {
+          throw new Error('此信件已被標記保留（m），無法刪除');
+        }
+
+        const preFingerprint: MailRowExpectation = {
+          author: expected?.author ?? targetRow.author,
+          title: expected?.title ?? targetRow.title,
+        };
+
         this.sendRaw('d');
-        await this.waitForCondition(
-          (t) => t.includes('確定') || t.includes('[y/N]') || t.includes('[Y/n]'),
+        const promptLines = await this.waitForLines(
+          (l) =>
+            isMailDeleteConfirmPrompt(l) ||
+            Boolean(detectDeleteRejection(l)) ||
+            (!hasMailListChrome(l) && (l[23] ?? '').includes('任意鍵')),
           4_000,
           '確認刪除信件',
         );
+
+        const openRejection = detectDeleteRejection(promptLines);
+        if (openRejection) {
+          this.sendRaw(' ');
+          throw new Error(openRejection);
+        }
+        if (!isMailDeleteConfirmPrompt(promptLines)) {
+          if ((promptLines[23] ?? '').includes('任意鍵')) this.sendRaw(' ');
+          throw new Error(`無法開啟刪除信件確認畫面（${formatScreenDebugSnippet(promptLines)}）`);
+        }
+
+        // Re-verify target row on the confirmation screen (when cursor glyph is rendered, it MUST
+        // still sit on `index`; when hidden, verify row `index` itself if visible still matches).
+        const confirmParsed = parseMailListScreen(promptLines);
+        const confirmRow =
+          confirmParsed.cursorEntry ??
+          confirmParsed.rows.find((r) => r.index === index) ??
+          null;
+        if (confirmParsed.cursorEntry && confirmParsed.cursorEntry.index !== index) {
+          this.sendRaw('n\r');
+          await this.waitForLines((l) => !isMailDeleteConfirmPrompt(l), 1_500).catch(() => {});
+          throw new Error(`刪除確認時游標位置異常，已取消刪除第 ${index} 封信件`);
+        }
+        if (
+          confirmRow &&
+          (confirmRow.isMarked || !matchesMailExpectation(confirmRow, preFingerprint))
+        ) {
+          this.sendRaw('n\r');
+          await this.waitForLines((l) => !isMailDeleteConfirmPrompt(l), 1_500).catch(() => {});
+          throw new Error(
+            confirmRow.isMarked
+              ? '此信件已被標記保留（m），無法刪除'
+              : `刪除確認時第 ${index} 封信件內容已變更，已取消刪除`,
+          );
+        }
+
         const beforeDel = this.screen.getPlainText();
         this.sendRaw('y\r');
-        await this.waitForScreenUpdate(beforeDel, 700);
+        const afterDel = await this.waitForLines(
+          (l) =>
+            Boolean(detectDeleteRejection(l)) ||
+            isMainMenuScreen(l) ||
+            isMailSubmenuScreen(l) ||
+            (!isMailDeleteConfirmPrompt(l) && this.screen.getPlainText() !== beforeDel),
+          4_000,
+          '等待刪除信件完成',
+        );
+
+        const delRejection = detectDeleteRejection(afterDel);
+        if (delRejection) {
+          this.sendRaw(' ');
+          throw new Error(delRejection);
+        }
+        if (isMailDeleteConfirmPrompt(afterDel)) {
+          throw new Error('刪除信件未收到完成回應，請重新確認信箱');
+        }
 
         // pttbbs compacts .DIR upon leaving the mailbox, decrementing every mail index > deleted index by 1.
         // Clear cached mail details and re-index cachedMailList so subsequent opens never hit off-by-1 letters.
@@ -8640,7 +9187,13 @@ export class PttBbsSession {
         void trackBbsAction('mail_delete', 'ok');
       } catch (err) {
         if (this.isEpochActive(opEpoch)) {
-          await this.ensureMainMenu().catch(() => {});
+          if (isMailDeleteConfirmPrompt(this.getScreenLines())) {
+            this.sendRaw('n\r', opEpoch);
+            await this.delay(150).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
         void trackBbsAction('mail_delete', 'error', classifyBbsError(err));
         throw err;
@@ -8701,7 +9254,7 @@ export class PttBbsSession {
     board: string,
     aid: string,
     authorId?: string,
-  ): Promise<{ pushes: PushItem[]; rawLines: string[] }> {
+  ): Promise<FetchArticleTailPushesResult> {
     const cleanBoard = board.trim();
     const cleanAid = aid.trim();
     if (!cleanBoard || !cleanAid) {
@@ -8782,11 +9335,23 @@ export class PttBbsSession {
         }
 
         const bottomScreen = this.getScreenLines();
+        const bottomInReader = isArticleReaderScreen(bottomScreen);
         const bottomPage = bottomScreen.slice(0, 23);
-        const bottomInfo = parseArticleViewerPageInfo(bottomScreen);
+        const bottomInfo = bottomInReader ? parseArticleViewerPageInfo(bottomScreen) : null;
 
-        let rawLines = bottomPage;
+        let rawLines = bottomInReader ? bottomPage : openedLines.slice(0, 23);
+        let hasGap = !bottomInReader
+          ? !openedInfo ||
+            openedInfo.percent < 100 ||
+            openedInfo.currentPage < openedInfo.totalPages
+          : bottomInfo !== null && bottomInfo.percent < 100;
+
+        if (!bottomInReader) {
+          inArticleViewer = false;
+        }
+
         const hasPrevPage =
+          bottomInReader &&
           bottomInfo !== null &&
           (bottomInfo.currentPage > 1 ||
             (bottomInfo.startLine !== undefined && bottomInfo.startLine > 1));
@@ -8797,7 +9362,7 @@ export class PttBbsSession {
           this.sendRaw('b');
           await this.waitForLines(
             (l) => {
-              if (!isArticleReaderScreen(l)) return false;
+              if (!isArticleReaderScreen(l)) return true;
               const info = parseArticleViewerPageInfo(l);
               if (!info) return false;
               if (
@@ -8820,13 +9385,34 @@ export class PttBbsSession {
           await this.delay(35);
 
           const prevScreen = this.getScreenLines();
-          const prevInfo = parseArticleViewerPageInfo(prevScreen);
-          const prevPage = prevScreen.slice(0, 23);
-          rawLines = this.mergeTailViewerPages(prevPage, bottomPage, prevInfo, bottomInfo);
+          if (isArticleReaderScreen(prevScreen)) {
+            const prevInfo = parseArticleViewerPageInfo(prevScreen);
+            const prevPage = prevScreen.slice(0, 23);
+            rawLines = this.mergeTailViewerPages(prevPage, bottomPage, prevInfo, bottomInfo);
+            if (!prevInfo) {
+              hasGap = true;
+            } else {
+              const reachedTop =
+                prevInfo.startLine !== undefined
+                  ? prevInfo.startLine <= 1
+                  : prevInfo.currentPage <= 1;
+              const pagesDisjoint =
+                prevInfo.endLine !== undefined &&
+                bottomInfo.startLine !== undefined &&
+                prevInfo.endLine + 1 < bottomInfo.startLine;
+              if (!reachedTop || pagesDisjoint) {
+                hasGap = true;
+              }
+            }
+          } else {
+            // Exited reader while paging back — never merge non-reader rows into rawLines
+            inArticleViewer = false;
+            hasGap = true;
+          }
         }
 
         const pushes = parseBbsTailLines(rawLines, authorId);
-        return { pushes, rawLines };
+        return { pushes, rawLines, hasGap };
       } catch (err) {
         caughtError = true;
         throw err;

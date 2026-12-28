@@ -6,13 +6,16 @@ import {
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
+  detectMailSendRejection,
   detectMailboxQuotaPrompt,
   detectPttLoginBlock,
   detectVeditBodyStartRow,
   extractBbsCooldownSeconds,
   findLatestRegularBoardArticle,
   formatSanitizedLoginSnippet,
+  getTopBottomPromptText,
   hasEmptyFavoritesMarker,
+  hasMailListChrome,
   isAddFavoritePrompt,
   isArticleReaderScreen,
   isBoardListScreen,
@@ -28,14 +31,19 @@ import {
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
   isLegacyPushTypePrompt,
+  isMailDeleteConfirmPrompt,
   isMailInboxScreen,
+  isMailReaderScreen,
+  isMailSubmenuScreen,
   isMainMenuScreen,
   isModRemovalFormScreen,
   isMoveFavoritePrompt,
   isMyCommentsListScreen,
   isNewCommentDiscardConfirmPrompt,
+  isNewCommentMultilineEditorEmpty,
   isNewCommentMultilinePrompt,
   isNewCommentMultilineSubmitConfirmPrompt,
+  isNewCommentSingleLineEditorEmpty,
   isNewCommentSingleLinePrompt,
   isNewCommentSingleLineSubmitConfirmPrompt,
   isNewCommentSubmitConfirmPrompt,
@@ -55,6 +63,7 @@ import {
   isUnfinishedEditRecoveryPrompt,
   isVeditEofTilde,
   isVeditOriginBoundary,
+  isVeditSaveMenuScreen,
   isVoteDetailsScreen,
   parseAddFavoriteEcho,
   parseArticleInfoFromScreen,
@@ -1893,5 +1902,113 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     // Mail submenu (【電子郵件】 / 【私人信件區】) is NOT the m_read() inbox
     expect(isMailInboxScreen(makeScreen({ 0: '【電子郵件】', 5: '  (R)ead   讀取信件' }))).toBe(false);
     expect(isMailInboxScreen(makeScreen({ 0: '【私人信件區】', 5: '  (R)ead   我的信箱' }))).toBe(false);
+  });
+
+  it('guards mail reader, delete confirmation, and row-22 rejections against spoofed subjects (#18)', () => {
+    const mailSubmenu = makeScreen({ 0: '【電子郵件】', 5: '  (R)ead   讀取信件', 23: ' 郵件選單' });
+    const pttSubmenu = makeScreen({ 0: '【私人信件區】', 5: '  (R)ead   我的信箱' });
+    expect(hasMailListChrome(mailSubmenu)).toBe(false);
+    expect(isMailSubmenuScreen(mailSubmenu)).toBe(true);
+    expect(hasMailListChrome(pttSubmenu)).toBe(false);
+    expect(isMailSubmenuScreen(pttSubmenu)).toBe(true);
+
+    const legacyInbox = makeScreen({
+      0: '【私人信件區】',
+      2: '  編號    日 期  作 者       信 件 標 題',
+      5: '     1   12/28 alice        □ 作者通知 100% 確定要刪除 [y/N]?',
+      22: '     2   12/28 bob          □ 無法刪除 禁止推薦 確定[y/N]?',
+      23: ' 閱讀信件',
+    });
+    expect(hasMailListChrome(legacyInbox)).toBe(true);
+    expect(isMailSubmenuScreen(legacyInbox)).toBe(false);
+    expect(isMailReaderScreen(legacyInbox)).toBe(false);
+    expect(isMailDeleteConfirmPrompt(legacyInbox)).toBe(false);
+    expect(isDeleteConfirmPrompt(legacyInbox)).toBe(false);
+    expect(detectDeleteRejection(legacyInbox)).toBeNull();
+    expect(detectBbsRestriction(legacyInbox)).toBeNull();
+    expect(isPushConfirmPrompt(legacyInbox)).toBe(false);
+
+    // Real row-23 mail delete prompts match
+    expect(isMailDeleteConfirmPrompt(makeScreen({ 23: '請確定刪除(Y/N)?[N]' }))).toBe(true);
+    expect(isMailDeleteConfirmPrompt(makeScreen({ 23: '確定要刪除嗎 [y/N]?' }))).toBe(true);
+    expect(isMailDeleteConfirmPrompt(makeScreen({ 22: '確定要刪除嗎 [y/N]?' }))).toBe(false);
+
+    // Reader requires row-23 more.c footer OR row-0 作者 without mail list chrome
+    expect(
+      isMailReaderScreen(makeScreen({ 0: ' 作者  alice', 4: 'hello', 23: ' 瀏覽 第 1/1 頁 (100%)' })),
+    ).toBe(true);
+    expect(isMailReaderScreen(makeScreen({ 0: ' 作者  alice', 4: 'hello' }))).toBe(true);
+    expect(
+      isMailReaderScreen(
+        makeScreen({
+          0: ' 作者  alice',
+          2: '  編號    日 期  作 者       信 件 標 題',
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('anchors vedit save menu and sendMail rejections to top/bottom rows only (#18)', () => {
+    const activeEditorWithSpoof = makeScreen({
+      0: '【檔案處理】',
+      1: '確定要儲存檔案嗎？',
+      10: '檔案處理',
+      23: '編輯文章  ║插入│aipr║  1:  1',
+    });
+    expect(isVeditSaveMenuScreen(activeEditorWithSpoof)).toBe(false);
+    expect(detectMailSendRejection(activeEditorWithSpoof)).toBeNull();
+
+    const middleRowSpoof = makeScreen({
+      10: '【檔案處理】 確定要儲存檔案嗎？ [S/V]儲存',
+      11: '對方信箱已滿 拒絕 使用者不可發言',
+    });
+    expect(isVeditSaveMenuScreen(middleRowSpoof)).toBe(false);
+    expect(detectMailSendRejection(middleRowSpoof)).toBeNull();
+    expect(getTopBottomPromptText(middleRowSpoof)).not.toContain('檔案處理');
+
+    expect(isVeditSaveMenuScreen(makeScreen({ 0: '【檔案處理】', 1: '[S/V]儲存' }))).toBe(true);
+    expect(
+      isVeditSaveMenuScreen(makeScreen({ 0: '檔案處理', 23: '確定要儲存檔案嗎 [S]儲存' })),
+    ).toBe(true);
+
+    expect(
+      detectMailSendRejection(makeScreen({ 23: '對方信箱已滿，無法寄出 [按任意鍵繼續]' })),
+    ).toBe('對方信箱已滿，無法寄出');
+    expect(
+      detectMailSendRejection(makeScreen({ 23: ' 您保存信件數目 205 超出上限 200, 請整理' })),
+    ).toContain('超出上限');
+  });
+
+  it('detects empty vs non-empty Nest single-line and multiline comment editors (#18)', () => {
+    expect(
+      isNewCommentSingleLineEditorEmpty(
+        makeScreen({ 22: '請編輯留言內容 (Tab/Ctrl-I 改為多行)', 23: 'demo: 舊內容' }),
+      ),
+    ).toBe(false);
+    expect(
+      isNewCommentSingleLineEditorEmpty(
+        makeScreen({ 22: '請編輯留言內容 (Tab/Ctrl-I 改為多行)', 23: 'demo:   ' }),
+      ),
+    ).toBe(true);
+
+    expect(
+      isNewCommentMultilineEditorEmpty(
+        makeScreen({
+          18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+          19: '還有一行',
+          23: ' 留言 1/15  (^X)送出',
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isNewCommentMultilineEditorEmpty(
+        makeScreen({
+          18: '請編輯留言內容 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+          19: '',
+          20: '   ',
+          23: ' 留言 1/15  (^X)送出',
+        }),
+      ),
+    ).toBe(true);
   });
 });

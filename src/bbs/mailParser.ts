@@ -1,11 +1,99 @@
 import type { MailSummary } from '../../shared/types';
 
+// Column 0..2 selection cursor glyphs (matches pttbbs standard `●`/`>` and custom cursors).
+const MAIL_CURSOR_SRC =
+  '(?:>>|=>|->|[●>＞》◆◇★☆◎■□▲△▼▽►▶▸▹▷→⇒➔➜➤➢➣»❯›※♠♥♣♦•‣⁃◉○◈❖*])';
+
 // Standard pttbbs mail list row (rows 3..22):
 // e.g. "●  125 + 12/26 cmturtle     □ [通知] 測試標題"
+//      "●  125+ 12/26 cmturtle      □ 緊鄰未讀旗標"
 //      "   124    1/05 SYSOP        ◇ 歡迎光臨批踢踢"
-//      "   123 m 12/24 alice        R: 回覆標題"
-const MAIL_ROW_RE =
-  /^\s*[●>]?\s*(\d+)\s+(?:([+MmRrDd*!s])\s+)?(\d{1,2}\/\d{2})\s+(\S+)\s+(.*)$/;
+//      "   123 M 12/24 alice(nick)  R: 未讀標記回覆"
+// Requires whitespace between index and date when no status flag is present.
+const MAIL_ROW_RE = new RegExp(
+  `^(?:\\s{0,2}(${MAIL_CURSOR_SRC}))?\\s*(\\d{1,6})(?:\\s*([+MmRrDd*!s])\\s*|\\s+)(\\d{1,2}\\/\\d{2})\\s+(\\S+)\\s+(.*)$`,
+);
+
+export interface MailListScreenRow extends MailSummary {
+  /** Terminal row index (3..22). */
+  row: number;
+  /** True when PTT's selection cursor glyph highlights this row. */
+  isCursor: boolean;
+  /** Raw single-character status flag (e.g. '+', 'm', 'M', 'r', 'R', 'D', or ''). */
+  flag: string;
+  /** True when marked for deletion (`D` or `d`). */
+  isDeleted: boolean;
+}
+
+export interface ParsedMailListScreen {
+  rows: MailListScreenRow[];
+  cursorEntry: MailListScreenRow | null;
+}
+
+/**
+ * Extracts the bare PTT/mail user ID from strings like `"alice (愛麗絲)"` or `"alice(nick)"`.
+ */
+export function stripMailAuthorNickname(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withoutNick = trimmed.replace(/\(.*$/, '').trim();
+  return (withoutNick || trimmed).split(/\s+/)[0] || '';
+}
+
+function parseMailRow(raw: string, row: number): MailListScreenRow | null {
+  const line = raw.replace(/\s+$/, '');
+  if (!line.trim()) return null;
+  const m = MAIL_ROW_RE.exec(line);
+  if (!m) return null;
+
+  const index = parseInt(m[2], 10);
+  if (!Number.isFinite(index) || index <= 0) return null;
+
+  const isCursor = Boolean(m[1]);
+  const flag = (m[3] || '').trim();
+  const isDeleted = flag === 'D' || flag === 'd';
+  const date = m[4].trim();
+  const rawAuthor = m[5].trim();
+  const author = stripMailAuthorNickname(rawAuthor) || rawAuthor;
+  const rawTitle = m[6].trim();
+  const isReply = /^(?:R:|Re:)/i.test(rawTitle);
+  const title = rawTitle.replace(/^[□◇●]\s*/, '').replace(/^R:\s*/, 'Re: ').trim();
+
+  return {
+    row,
+    isCursor,
+    flag,
+    isDeleted,
+    index,
+    date,
+    author,
+    title: title || '(無標題)',
+    isUnread: flag === '+' || flag === 'M' || flag === 'R',
+    isReplied: flag === 'r' || flag === 'R',
+    isMarked: flag === 'm' || flag === 'M',
+    isReply,
+  };
+}
+
+/**
+ * Parse a full 24x80 pttbbs mail list screen (rows 3..22) including cursor and deleted-row
+ * metadata so callers can strictly verify cursor positioning before opening or deleting a letter.
+ */
+export function parseMailListScreen(lines: readonly string[]): ParsedMailListScreen {
+  const rows: MailListScreenRow[] = [];
+  let cursorEntry: MailListScreenRow | null = null;
+  for (let r = 3; r <= 22; r++) {
+    const parsed = parseMailRow(lines[r] ?? '', r);
+    if (!parsed) continue;
+    if (parsed.isCursor) {
+      cursorEntry = parsed;
+    }
+    if (!parsed.isDeleted) {
+      rows.push(parsed);
+    }
+  }
+  return { rows, cursorEntry };
+}
 
 /**
  * Parse visible mail rows from a pttbbs 80x24 screen (rows 3..22).
@@ -13,33 +101,19 @@ const MAIL_ROW_RE =
 export function parseMailListLines(lines: string[]): MailSummary[] {
   const mails: MailSummary[] = [];
 
-  for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '');
-    if (!line.trim()) continue;
-    const m = MAIL_ROW_RE.exec(line);
-    if (!m) continue;
-
-    const index = parseInt(m[1], 10);
-    if (!Number.isFinite(index) || index <= 0) continue;
-
-    const flag = (m[2] || '').trim();
-    if (flag === 'D' || flag === 'd') continue; // marked for deletion
-
-    const date = m[3].trim();
-    const author = m[4].trim();
-    const rawTitle = m[5].trim();
-    const isReply = /^(?:R:|Re:)/i.test(rawTitle);
-    const title = rawTitle.replace(/^[□◇●]\s*/, '').replace(/^R:\s*/, 'Re: ').trim();
+  for (let i = 0; i < lines.length; i++) {
+    const parsed = parseMailRow(lines[i] ?? '', i);
+    if (!parsed || parsed.isDeleted) continue;
 
     mails.push({
-      index,
-      date,
-      author,
-      title: title || '(無標題)',
-      isUnread: flag === '+',
-      isReplied: flag === 'r' || flag === 'R',
-      isMarked: flag === 'm' || flag === 'M',
-      isReply,
+      index: parsed.index,
+      date: parsed.date,
+      author: parsed.author,
+      title: parsed.title,
+      isUnread: parsed.isUnread,
+      isReplied: parsed.isReplied,
+      isMarked: parsed.isMarked,
+      isReply: parsed.isReply,
     });
   }
 
@@ -60,11 +134,17 @@ export interface MailPagerStatus {
 export function parseMailPagerFooter(footerLine: string): MailPagerStatus {
   const rangeMatch = /第\s*(\d+)\s*~\s*(\d+)\s*行/.exec(footerLine);
   const pctMatch = /\(\s*(\d+)%\s*\)/.exec(footerLine);
+  const pageMatch = /第\s*(\d+)(?:~(\d+))?\s*\/\s*(\d+)\s*頁/.exec(footerLine);
   const startLine = rangeMatch ? parseInt(rangeMatch[1], 10) : null;
   const endLine = rangeMatch ? parseInt(rangeMatch[2], 10) : null;
   const percent = pctMatch ? parseInt(pctMatch[1], 10) : null;
+  const atLastPageWithoutPct =
+    percent === null &&
+    pageMatch !== null &&
+    parseInt(pageMatch[2] ?? pageMatch[1], 10) >= parseInt(pageMatch[3], 10);
   const isEnd =
     percent === 100 ||
+    atLastPageWithoutPct ||
     footerLine.includes('100%') ||
     footerLine.includes('文章已結束');
 
@@ -153,7 +233,8 @@ export function parseMailContent(
   while (bodyLines.length > 0 && bodyLines[0].trim() === '') bodyLines.shift();
   while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') bodyLines.pop();
 
-  const authorId = author.split(/\s+/)[0] || fallback.author || '';
+  const authorId =
+    stripMailAuthorNickname(author) || stripMailAuthorNickname(fallback.author || '');
   return {
     author: author.replace(/\s*\(\s*\)$/, '').trim() || authorId,
     authorId,
