@@ -1,4 +1,5 @@
 import { getNativePlatform } from '../../native/pttNative';
+import { isDemoMode } from '../demoMode';
 
 export type AnalyticsPlatform = 'ios' | 'android' | 'web';
 
@@ -32,6 +33,7 @@ export function setBuildDisabledOverrideForTests(value: boolean | null): void {
 
 export function isAnalyticsDisabledByBuild(): boolean {
   if (buildDisabledOverride !== null) return buildDisabledOverride;
+  if (isDemoMode()) return true;
   try {
     const env = (import.meta as { env?: Record<string, unknown> }).env;
     const raw = env?.VITE_DISABLE_ANALYTICS;
@@ -117,7 +119,7 @@ export function isAnalyticsOptedOut(): boolean {
 }
 
 export function isAnalyticsEnabled(): boolean {
-  return !isAnalyticsDisabledByBuild() && !isAnalyticsOptedOut();
+  return !isDemoMode() && !isAnalyticsDisabledByBuild() && !isAnalyticsOptedOut();
 }
 
 function generateRandomUuid(): string {

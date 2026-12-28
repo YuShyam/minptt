@@ -6,7 +6,24 @@ export interface PttHttpGetOptions {
   timeoutMs?: number;
   /** Optional byte cap (e.g. 49152) to abort reading early for low-data preview fetches */
   maxBytes?: number;
+  /** Optional caller-generated identifier used with `cancelHttpRequest` to abort in-flight native calls */
+  requestId?: string;
 }
+
+export type PttNativeErrorCode =
+  | 'REQUEST_CANCELLED'
+  | 'REQUEST_TIMEOUT'
+  | 'INVALID_URL'
+  | 'NETWORK_ERROR'
+  | 'RESPONSE_TOO_LARGE'
+  | 'TOO_MANY_REDIRECTS'
+  | 'FORBIDDEN_REDIRECT'
+  | 'INVALID_RESPONSE'
+  | 'UNSUPPORTED_CONTENT_TYPE'
+  | 'INVALID_HEADER'
+  | 'INVALID_ARGUMENT'
+  | 'NOT_CONNECTED'
+  | 'SEND_FAILED';
 
 export interface PttHttpResponse {
   status: number;
@@ -83,6 +100,7 @@ export interface NativeDeviceInfo {
 
 export interface PttNativePluginInterface {
   httpGet(options: PttHttpGetOptions): Promise<PttHttpResponse>;
+  cancelHttpRequest(options: { requestId: string }): Promise<void>;
   fetchLinkPreview(options: PttLinkPreviewOptions): Promise<PttLinkPreviewResponse>;
   shortenUrl(options: { url: string }): Promise<PttShortenUrlResult>;
   uploadImage(options: PttUploadImageOptions): Promise<PttUploadImageResult>;
@@ -124,6 +142,22 @@ export function getNativePlatform(): 'ios' | 'android' | 'web' {
   const p = Capacitor.getPlatform();
   if (p === 'ios' || p === 'android') return p;
   return 'web';
+}
+
+/**
+ * Safely cancels an in-flight native `PttNative.httpGet` call identified by `requestId`.
+ * Fire-and-forget; never throws on Web or bridges that do not implement cancellation.
+ */
+export function cancelNativeHttpRequest(requestId: string): void {
+  const trimmed = typeof requestId === 'string' ? requestId.trim() : '';
+  if (!trimmed || !isNativeApp() || typeof PttNative.cancelHttpRequest !== 'function') {
+    return;
+  }
+  try {
+    void Promise.resolve(PttNative.cancelHttpRequest({ requestId: trimmed })).catch(() => {});
+  } catch {
+    // Ignore synchronous bridge errors during best-effort cancellation
+  }
 }
 
 /**

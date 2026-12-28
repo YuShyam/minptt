@@ -133,6 +133,197 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('result["etag"] = etag');
   });
 
+  it('enforces #21 Keychain/Keystore reliability, reinstall sentinel, and Android backup/D2D exclusion contracts', () => {
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    // deleteKeychainVaultLocked returns OSStatus and callers check errSecSuccess / errSecItemNotFound
+    expect(iosPlugin).toContain('private func deleteKeychainVaultLocked() -> OSStatus');
+    expect(iosPlugin).toContain('status == errSecSuccess || status == errSecItemNotFound');
+    // writeCredentialVaultLocked only calls SecItemAdd on errSecItemNotFound and never calls SecItemDelete on update error
+    const iosWriteVault = iosPlugin.slice(
+      iosPlugin.indexOf('private func writeCredentialVaultLocked('),
+      iosPlugin.indexOf('@objc public func saveCredentials('),
+    );
+    expect(iosWriteVault).toContain('guard updateStatus == errSecItemNotFound else');
+    expect(iosWriteVault).toContain('return updateStatus');
+    expect(iosWriteVault).toContain('SecItemAdd(');
+    expect(iosWriteVault).not.toContain('SecItemDelete(');
+    // Upgrade-safe first-launch UserDefaults sentinel checks Library/WebKit/WebsiteData
+    expect(iosPlugin).toContain('override public func load()');
+    expect(iosPlugin).toContain('ensureFreshInstallKeychainCleanupLocked()');
+    expect(iosPlugin).toContain('UserDefaults.standard');
+    expect(iosPlugin).toContain('WebKit/WebsiteData');
+    expect(iosPlugin).toContain('fileExists(atPath: websiteDataUrl.path, isDirectory: &isDir)');
+
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    // deleteSecretKeyLocked deletes KEY_ALIAS and is invoked on key invalidation / unrecoverable errors
+    expect(androidPlugin).toContain('private void deleteSecretKeyLocked()');
+    expect(androidPlugin).toContain('ks.deleteEntry(KEY_ALIAS)');
+    expect(androidPlugin).toContain('UnrecoverableKeyException');
+    const androidReadVault = androidPlugin.slice(
+      androidPlugin.indexOf('private CredentialVault readCredentialVaultLocked('),
+      androidPlugin.indexOf('private void writeCredentialVaultLocked('),
+    );
+    expect(androidReadVault).toContain('KeyPermanentlyInvalidatedException');
+    expect(androidReadVault).toContain('InvalidKeyException');
+    expect(androidReadVault).toContain('UnrecoverableKeyException');
+    expect(androidReadVault).toContain('deleteSecretKeyLocked();');
+    expect(androidReadVault).not.toContain('.apply()');
+    // writeCredentialVaultLocked retries once on key invalidation and uses checked .commit()
+    const androidWriteVault = androidPlugin.slice(
+      androidPlugin.indexOf('private void writeCredentialVaultLocked('),
+      androidPlugin.indexOf('public void saveCredentials('),
+    );
+    expect(androidWriteVault).toContain('deleteSecretKeyLocked();');
+    expect(androidWriteVault).toContain('if (attempt > 0) throw ex;');
+    expect(androidWriteVault).toContain('.commit();');
+    expect(androidWriteVault).toContain('if (!committed)');
+    expect(androidWriteVault).not.toContain('.apply()');
+    // No SharedPreferences .apply() left anywhere in PttNativePlugin.java
+    expect(androidPlugin).not.toContain('.apply()');
+
+    // Android manifest + API < 31 fullBackupContent + API 31+ dataExtractionRules exclude cloud & D2D transfer
+    const manifest = readFileSync(join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    expect(manifest).toContain('android:allowBackup="false"');
+    expect(manifest).toContain('android:fullBackupContent="@xml/backup_rules"');
+    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
+
+    const backupRules = readFileSync(
+      join(root, 'android/app/src/main/res/xml/backup_rules.xml'),
+      'utf8',
+    );
+    expect(backupRules).toContain('<full-backup-content>');
+    expect(backupRules).toContain('<exclude domain="root" path="." />');
+    expect(backupRules).toContain('<exclude domain="sharedpref" path="." />');
+
+    const extractionRules = readFileSync(
+      join(root, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
+      'utf8',
+    );
+    expect(extractionRules).toContain('<cloud-backup>');
+    expect(extractionRules).toContain('<device-transfer>');
+    expect(extractionRules).toContain('<exclude domain="root" path="." />');
+    expect(extractionRules).toContain('<exclude domain="sharedpref" path="." />');
+
+    // Privacy wiki discloses all 5 third-party endpoints, installId, and iOS reinstall sentinel without vX.Y.Z stamps
+    const privacyWiki = readFileSync(join(root, 'docs/wiki/Privacy-and-Security.md'), 'utf8');
+    for (const token of [
+      'freeimage.host',
+      'catbox.moe',
+      'is.gd',
+      'tinyurl.com',
+      'mp-edge.chiehmin18.workers.dev',
+      'installId',
+      'Library/WebKit/WebsiteData',
+      'UserDefaults',
+      'dataExtractionRules',
+    ]) {
+      expect(privacyWiki).toContain(token);
+    }
+    expect(privacyWiki).not.toMatch(/\bv\d+\.\d+\.\d+\b/);
+  });
+
+  it('enforces #22 native HTTP cancellation, streaming delegates, UTF-8 decoding, and WS/URL hardening contracts', () => {
+    const pttNativeTs = readFileSync(join(root, 'src/native/pttNative.ts'), 'utf8');
+    expect(pttNativeTs).toContain('requestId?: string');
+    expect(pttNativeTs).toContain('cancelHttpRequest(options: { requestId: string }): Promise<void>');
+    expect(pttNativeTs).toContain('export function cancelNativeHttpRequest(requestId: string): void');
+
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    expect(iosPlugin).toContain('name: "cancelHttpRequest"');
+    expect(iosPlugin).toContain('@objc public func cancelHttpRequest(');
+    expect(iosPlugin).toContain('var activeHttpTasks: [String: URLSessionDataTask]');
+    expect(iosPlugin).toContain('private let linkPreviewSession: URLSession');
+    expect(iosPlugin).toContain('class MediaToolsSessionDelegate: NSObject, URLSessionDataDelegate');
+    expect(iosPlugin).toContain('maxHttpRedirects = 5');
+    expect(iosPlugin).toContain('decodeTruncatedUtf8(');
+    // Shared URLSession delegates multiplexed by taskIdentifier (no per-call finishTasksAndInvalidate)
+    expect(iosPlugin).toContain('task.taskIdentifier');
+    expect(iosPlugin).not.toContain('finishTasksAndInvalidate()');
+    // UTF-8 branch in fetchLinkPreview no longer falls back to .isoLatin1 on non-Latin1 responses
+    const iosPreviewDelegate = iosPlugin.slice(
+      iosPlugin.indexOf('class LinkPreviewSessionDelegate:'),
+      iosPlugin.indexOf('class MediaToolsSessionDelegate:'),
+    );
+    expect(iosPreviewDelegate).not.toContain('String(data: buffer, encoding: .utf8)');
+    expect(iosPreviewDelegate).toContain('PttNativePlugin.decodeTruncatedUtf8(state.buffer)');
+    // iOS WS lifecycle: pong timeout, max message cap, strict Origin, no swallowing NSURLErrorCancelled when wsTask === task
+    expect(iosPlugin).toContain('private var pongTimer: DispatchSourceTimer?');
+    expect(iosPlugin).toContain('wsPongTimeoutSeconds');
+    expect(iosPlugin).toContain('WebSocket ping timeout');
+    expect(iosPlugin).toContain('maxWsMessageBytes = 1024 * 1024');
+    expect(iosPlugin).toContain('pttWsOrigin = "https://term.ptt.cc"');
+    expect(iosPlugin).toContain('request.setValue(Self.pttWsOrigin, forHTTPHeaderField: "Origin")');
+    const iosWsSection = iosPlugin
+      .slice(
+        iosPlugin.indexOf('private func startPingTimerLocked('),
+        iosPlugin.indexOf('deinit {'),
+      )
+      .replace(/^\s*\/\/.*$/gm, '');
+    expect(iosWsSection).not.toContain('NSURLErrorCancelled');
+    // Port 443 + userinfo guards
+    expect(iosPlugin).toContain('url.user == nil && url.password == nil');
+    expect(iosPlugin).toContain('if let port = url.port, port != 443');
+    // Unified native error codes
+    for (const code of ['REQUEST_CANCELLED', 'REQUEST_TIMEOUT', 'INVALID_URL', 'NETWORK_ERROR']) {
+      expect(iosPlugin).toContain(`"${code}"`);
+    }
+
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    expect(androidPlugin).toContain('public void cancelHttpRequest(PluginCall call)');
+    expect(androidPlugin).toContain('ConcurrentHashMap<String, Call>');
+    expect(androidPlugin).toContain('dispatcher.setMaxRequests(64)');
+    expect(androidPlugin).toContain('dispatcher.setMaxRequestsPerHost(16)');
+    expect(androidPlugin).toContain('.callTimeout(15, TimeUnit.SECONDS)');
+    expect(androidPlugin).toContain('cancelAllActiveHttpCalls()');
+    expect(androidPlugin).toContain('public void load()');
+    // ExposedByteArrayOutputStream avoids O(N^2) out.toByteArray() inside readBoundedHtmlBytes loop
+    expect(androidPlugin).toContain('class ExposedByteArrayOutputStream extends ByteArrayOutputStream');
+    const androidReadHtml = androidPlugin.slice(
+      androidPlugin.indexOf('private static byte[] readBoundedHtmlBytes('),
+      androidPlugin.indexOf('private static boolean isAllowedWsUrl('),
+    );
+    expect(androidReadHtml).toContain('ExposedByteArrayOutputStream');
+    expect(androidReadHtml).toContain('out.buffer(), out.size(), read');
+    expect((androidReadHtml.match(/out\.toByteArray\(\)/g) ?? [])).toHaveLength(1);
+    // Media clients disable redirects
+    const androidShortenClient = androidPlugin.slice(
+      androidPlugin.indexOf('MEDIA_SHORTEN_CLIENT ='),
+      androidPlugin.indexOf('MEDIA_UPLOAD_CLIENT ='),
+    );
+    expect(androidShortenClient).toContain('.followRedirects(false)');
+    expect(androidShortenClient).toContain('.followSslRedirects(false)');
+    const androidUploadClient = androidPlugin.slice(
+      androidPlugin.indexOf('MEDIA_UPLOAD_CLIENT ='),
+      androidPlugin.indexOf('private static final class UploadHandle'),
+    );
+    expect(androidUploadClient).toContain('.followRedirects(false)');
+    expect(androidUploadClient).toContain('.followSslRedirects(false)');
+    // Dynamic header setting wrapped in IllegalArgumentException catch
+    expect(androidPlugin).toContain('catch (IllegalArgumentException ex)');
+    // Port 443 + userinfo guards
+    expect(androidPlugin).toContain('url.port() == 443');
+    expect(androidPlugin).toContain('url.username().isEmpty()');
+    expect(androidPlugin).toContain('url.password().isEmpty()');
+    expect(androidPlugin).toContain('uri.getRawUserInfo() == null');
+    expect(androidPlugin).toContain('(port == -1 || port == 443)');
+    // Strict Origin lock, delayed cancel() after close(), and 1 MiB incoming message cap
+    expect(androidPlugin).toContain('PTT_WS_ORIGIN = "https://term.ptt.cc"');
+    expect(androidPlugin).toContain('.header("Origin", PTT_WS_ORIGIN)');
+    expect(androidPlugin).toContain('WS_CLOSE_CANCEL_DELAY_MS = 1500L');
+    expect(androidPlugin).toContain('closeSocketWithCancelFallback(');
+    expect(androidPlugin).toContain('MAX_WS_MESSAGE_BYTES = 1024 * 1024');
+    // Unified native error codes
+    for (const code of ['REQUEST_CANCELLED', 'REQUEST_TIMEOUT', 'INVALID_URL', 'NETWORK_ERROR']) {
+      expect(androidPlugin).toContain(`"${code}"`);
+    }
+  });
+
   it('Android PttNativePlugin implements full native method parity with Keystore & Custom Tabs', () => {
     const plugin = readFileSync(
       join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),

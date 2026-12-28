@@ -5,6 +5,7 @@ import {
   PROXY_TIMEOUT_MS,
   UMAMI_PRIMARY_ENDPOINT,
   UMAMI_PROXY_ENDPOINT,
+  isAnalyticsEnabled,
 } from './config';
 
 export interface UmamiEventPayload {
@@ -28,6 +29,8 @@ export interface UmamiSendResult {
 
 let sessionCacheToken: string | null = null;
 let proxyStickyUntil = 0;
+let transportGeneration = 0;
+const inFlightControllers = new Set<AbortController>();
 
 function readSessionStickyUntil(): number {
   try {
@@ -64,6 +67,11 @@ function markProxySticky(now: number): void {
   writeSessionStickyUntil(until);
 }
 
+function clearProxySticky(): void {
+  proxyStickyUntil = 0;
+  writeSessionStickyUntil(0);
+}
+
 export function getSessionCacheToken(): string | null {
   return sessionCacheToken;
 }
@@ -72,10 +80,26 @@ export function clearSessionCacheToken(): void {
   sessionCacheToken = null;
 }
 
-export function resetTransportStateForTests(): void {
+/**
+ * Aborts all in-flight telemetry requests and bumps the transport generation so
+ * racing promises cannot trigger proxy failover or write `sessionCacheToken` after opt-out.
+ */
+export function abortInFlightAnalyticsRequests(): void {
+  transportGeneration += 1;
   sessionCacheToken = null;
-  proxyStickyUntil = 0;
-  writeSessionStickyUntil(0);
+  clearProxySticky();
+  for (const controller of Array.from(inFlightControllers)) {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore abort errors on already-settled controllers
+    }
+  }
+  inFlightControllers.clear();
+}
+
+export function resetTransportStateForTests(): void {
+  abortInFlightAnalyticsRequests();
 }
 
 function shouldFallbackToProxy(status: number): boolean {
@@ -129,10 +153,21 @@ async function postToEndpoint(
   endpoint: string,
   body: string,
   timeoutMs: number,
-): Promise<{ ok: boolean; status: number; networkError: boolean; cacheToken: string | null }> {
+  generation: number,
+): Promise<{
+  ok: boolean;
+  status: number;
+  networkError: boolean;
+  aborted: boolean;
+  cacheToken: string | null;
+}> {
+  if (generation !== transportGeneration || !isAnalyticsEnabled()) {
+    return { ok: false, status: 0, networkError: false, aborted: true, cacheToken: null };
+  }
+
   const fetchFn = getSafeFetch();
   if (!fetchFn) {
-    return { ok: false, status: 0, networkError: true, cacheToken: null };
+    return { ok: false, status: 0, networkError: true, aborted: false, cacheToken: null };
   }
 
   const headers: Record<string, string> = {
@@ -142,10 +177,15 @@ async function postToEndpoint(
     headers['x-umami-cache'] = sessionCacheToken;
   }
 
+  let timedOut = false;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (controller !== null) {
+    inFlightControllers.add(controller);
+  }
   const timer =
     controller !== null
       ? globalThis.setTimeout(() => {
+          timedOut = true;
           controller.abort();
         }, timeoutMs)
       : null;
@@ -158,45 +198,86 @@ async function postToEndpoint(
       ...(controller ? { signal: controller.signal } : {}),
     });
 
+    if (generation !== transportGeneration || !isAnalyticsEnabled()) {
+      return { ok: false, status: 0, networkError: false, aborted: true, cacheToken: null };
+    }
+
     if (res.ok) {
       const cacheToken = await extractCacheToken(res);
-      return { ok: true, status: res.status, networkError: false, cacheToken };
+      if (generation !== transportGeneration || !isAnalyticsEnabled()) {
+        return { ok: false, status: 0, networkError: false, aborted: true, cacheToken: null };
+      }
+      return { ok: true, status: res.status, networkError: false, aborted: false, cacheToken };
     }
-    return { ok: false, status: res.status, networkError: false, cacheToken: null };
+    return { ok: false, status: res.status, networkError: false, aborted: false, cacheToken: null };
   } catch {
-    return { ok: false, status: 0, networkError: true, cacheToken: null };
+    if (generation !== transportGeneration || !isAnalyticsEnabled() || (!timedOut && controller?.signal.aborted)) {
+      return { ok: false, status: 0, networkError: false, aborted: true, cacheToken: null };
+    }
+    return { ok: false, status: 0, networkError: true, aborted: false, cacheToken: null };
   } finally {
     if (timer !== null) {
       globalThis.clearTimeout(timer);
     }
+    if (controller !== null) {
+      inFlightControllers.delete(controller);
+    }
   }
+}
+
+function canCommitResult(generation: number): boolean {
+  return generation === transportGeneration && isAnalyticsEnabled();
 }
 
 /**
  * Sends a single Umami `/api/send` payload:
  * - Primary: `https://gateway.umami.is/api/send` (3.5s timeout)
  * - Automatic failover to `https://mp-edge.chiehmin18.workers.dev/np/api/send` (5s timeout)
- *   with a 20-minute session sticky cache on network error, timeout, HTTP 403, 451, or 5xx.
+ *   with a 20-minute session sticky cache (recorded only once the proxy actually succeeds)
+ *   on network error, timeout, HTTP 403, 451, or 5xx.
  * - Captures and forwards `x-umami-cache` to chain pageview + events into one Umami session.
  */
 export async function sendUmamiPayload(
   payload: UmamiEventPayload,
   now = Date.now(),
 ): Promise<UmamiSendResult> {
+  if (!isAnalyticsEnabled()) {
+    return { ok: false, usedProxy: false };
+  }
+
+  const generation = transportGeneration;
   const serialized = JSON.stringify({
     type: 'event',
     payload,
   });
 
   if (isProxySticky(now)) {
-    const proxyRes = await postToEndpoint(UMAMI_PROXY_ENDPOINT, serialized, PROXY_TIMEOUT_MS);
+    const proxyRes = await postToEndpoint(
+      UMAMI_PROXY_ENDPOINT,
+      serialized,
+      PROXY_TIMEOUT_MS,
+      generation,
+    );
+    if (proxyRes.aborted || !canCommitResult(generation)) {
+      return { ok: false, usedProxy: false };
+    }
     if (proxyRes.ok && proxyRes.cacheToken) {
       sessionCacheToken = proxyRes.cacheToken;
+    } else if (proxyRes.networkError || shouldFallbackToProxy(proxyRes.status)) {
+      clearProxySticky();
     }
     return { ok: proxyRes.ok, usedProxy: true, status: proxyRes.status };
   }
 
-  const primaryRes = await postToEndpoint(UMAMI_PRIMARY_ENDPOINT, serialized, PRIMARY_TIMEOUT_MS);
+  const primaryRes = await postToEndpoint(
+    UMAMI_PRIMARY_ENDPOINT,
+    serialized,
+    PRIMARY_TIMEOUT_MS,
+    generation,
+  );
+  if (primaryRes.aborted || !canCommitResult(generation)) {
+    return { ok: false, usedProxy: false };
+  }
   if (primaryRes.ok) {
     if (primaryRes.cacheToken) {
       sessionCacheToken = primaryRes.cacheToken;
@@ -205,10 +286,23 @@ export async function sendUmamiPayload(
   }
 
   if (primaryRes.networkError || shouldFallbackToProxy(primaryRes.status)) {
-    markProxySticky(now);
-    const proxyRes = await postToEndpoint(UMAMI_PROXY_ENDPOINT, serialized, PROXY_TIMEOUT_MS);
-    if (proxyRes.ok && proxyRes.cacheToken) {
-      sessionCacheToken = proxyRes.cacheToken;
+    if (!canCommitResult(generation)) {
+      return { ok: false, usedProxy: false };
+    }
+    const proxyRes = await postToEndpoint(
+      UMAMI_PROXY_ENDPOINT,
+      serialized,
+      PROXY_TIMEOUT_MS,
+      generation,
+    );
+    if (proxyRes.aborted || !canCommitResult(generation)) {
+      return { ok: false, usedProxy: false };
+    }
+    if (proxyRes.ok) {
+      markProxySticky(now);
+      if (proxyRes.cacheToken) {
+        sessionCacheToken = proxyRes.cacheToken;
+      }
     }
     return { ok: proxyRes.ok, usedProxy: true, status: proxyRes.status };
   }

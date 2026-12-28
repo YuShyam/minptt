@@ -26,12 +26,15 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyStore;
+import java.security.UnrecoverableKeyException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -42,7 +45,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -51,6 +58,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.CookieJar;
+import okhttp3.Dispatcher;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -79,6 +87,18 @@ public class PttNativePlugin extends Plugin {
 
     private static final int MAX_HTTP_BYTES = 8 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
+    private static final int MAX_WS_MESSAGE_BYTES = 1024 * 1024;
+    private static final long WS_CLOSE_CANCEL_DELAY_MS = 1500L;
+    private static final String PTT_WS_ORIGIN = "https://term.ptt.cc";
+
+    private static final String ERR_REQUEST_CANCELLED = "REQUEST_CANCELLED";
+    private static final String ERR_REQUEST_TIMEOUT = "REQUEST_TIMEOUT";
+    private static final String ERR_INVALID_URL = "INVALID_URL";
+    private static final String ERR_NETWORK_ERROR = "NETWORK_ERROR";
+    private static final String ERR_RESPONSE_TOO_LARGE = "RESPONSE_TOO_LARGE";
+    private static final String ERR_TOO_MANY_REDIRECTS = "TOO_MANY_REDIRECTS";
+    private static final String ERR_FORBIDDEN_REDIRECT = "FORBIDDEN_REDIRECT";
+    private static final String ERR_INVALID_HEADER = "INVALID_HEADER";
     private static final int LINK_PREVIEW_MAX_REDIRECTS = 4;
     private static final int LINK_PREVIEW_DEFAULT_MAX_BYTES = 98304;
     private static final int LINK_PREVIEW_MIN_MAX_BYTES = 8192;
@@ -128,40 +148,99 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
+    private static final class ResponseTooLargeException extends IOException {
+        ResponseTooLargeException(String message) {
+            super(message);
+        }
+    }
+
+    private static final class TooManyRedirectsException extends IOException {
+        TooManyRedirectsException(String message) {
+            super(message);
+        }
+    }
+
+    private static final class ForbiddenRedirectException extends IOException {
+        ForbiddenRedirectException(String message) {
+            super(message);
+        }
+    }
+
+    private static final class ExposedByteArrayOutputStream extends ByteArrayOutputStream {
+        byte[] buffer() {
+            return this.buf;
+        }
+    }
+
+    private static String classifyIoErrorCode(@Nullable Throwable e, @Nullable Call httpCall) {
+        if (e instanceof ResponseTooLargeException) {
+            return ERR_RESPONSE_TOO_LARGE;
+        }
+        if (e instanceof TooManyRedirectsException) {
+            return ERR_TOO_MANY_REDIRECTS;
+        }
+        if (e instanceof ForbiddenRedirectException) {
+            return ERR_FORBIDDEN_REDIRECT;
+        }
+        if (e instanceof SocketTimeoutException) {
+            return ERR_REQUEST_TIMEOUT;
+        }
+        if (e instanceof InterruptedIOException) {
+            String msg = e.getMessage();
+            if (msg != null && msg.toLowerCase(Locale.ROOT).contains("timeout")) {
+                return ERR_REQUEST_TIMEOUT;
+            }
+        }
+        if (httpCall != null && httpCall.isCanceled()) {
+            return ERR_REQUEST_CANCELLED;
+        }
+        return ERR_NETWORK_ERROR;
+    }
+
     private static boolean isRedirectStatus(int code) {
         return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
     }
 
-    private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .addInterceptor(chain -> {
-            Request currentReq = chain.request();
-            Response response = chain.proceed(currentReq);
-            int redirects = 0;
-            while (isRedirectStatus(response.code())) {
-                String location = response.header("Location");
-                if (location == null || location.isEmpty()) {
-                    return response;
-                }
-                if (++redirects > MAX_REDIRECTS) {
+    private static OkHttpClient createHttpClient() {
+        Dispatcher dispatcher = new Dispatcher();
+        dispatcher.setMaxRequests(64);
+        dispatcher.setMaxRequestsPerHost(16);
+        return new OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(chain -> {
+                Request currentReq = chain.request();
+                Response response = chain.proceed(currentReq);
+                int redirects = 0;
+                while (isRedirectStatus(response.code())) {
+                    String location = response.header("Location");
+                    if (location == null || location.isEmpty()) {
+                        return response;
+                    }
+                    if (++redirects > MAX_REDIRECTS) {
+                        response.close();
+                        throw new TooManyRedirectsException("Too many redirects");
+                    }
+                    HttpUrl nextUrl = currentReq.url().resolve(location);
+                    if (nextUrl == null || !isAllowedHttpUrl(nextUrl) || hasRawUserInfo(location)) {
+                        response.close();
+                        throw new ForbiddenRedirectException("Redirect to disallowed host blocked");
+                    }
                     response.close();
-                    throw new IOException("Too many redirects");
+                    currentReq = currentReq.newBuilder().url(nextUrl).build();
+                    response = chain.proceed(currentReq);
                 }
-                HttpUrl nextUrl = currentReq.url().resolve(location);
-                if (nextUrl == null || !isAllowedHttpUrl(nextUrl)) {
-                    response.close();
-                    throw new IOException("Redirect to disallowed host blocked");
-                }
-                response.close();
-                currentReq = currentReq.newBuilder().url(nextUrl).build();
-                response = chain.proceed(currentReq);
-            }
-            return response;
-        })
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build();
+                return response;
+            })
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build();
+    }
+
+    private static final OkHttpClient HTTP_CLIENT = createHttpClient();
 
     private static final Dns SAFE_PREVIEW_DNS = hostname -> {
         List<InetAddress> addresses = Dns.SYSTEM.lookup(hostname);
@@ -195,12 +274,12 @@ public class PttNativePlugin extends Plugin {
                 }
                 if (++redirects > LINK_PREVIEW_MAX_REDIRECTS) {
                     response.close();
-                    throw new IOException("Too many redirects");
+                    throw new TooManyRedirectsException("Too many redirects");
                 }
                 HttpUrl nextUrl = currentReq.url().resolve(location);
                 if (nextUrl == null || !isAllowedLinkPreviewUrl(nextUrl)) {
                     response.close();
-                    throw new IOException("Redirect to blocked link preview URL");
+                    throw new ForbiddenRedirectException("Redirect to blocked link preview URL");
                 }
                 response.close();
                 currentReq = currentReq.newBuilder().url(nextUrl).build();
@@ -221,6 +300,8 @@ public class PttNativePlugin extends Plugin {
 
     private static final OkHttpClient MEDIA_SHORTEN_CLIENT = new OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .callTimeout(7, TimeUnit.SECONDS)
@@ -228,6 +309,8 @@ public class PttNativePlugin extends Plugin {
 
     private static final OkHttpClient MEDIA_UPLOAD_CLIENT = new OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -244,20 +327,58 @@ public class PttNativePlugin extends Plugin {
     private final Object wsLock = new Object();
     private final Object vaultLock = new Object();
     private final Object uploadLock = new Object();
+    private final ConcurrentHashMap<String, Call> activeHttpCalls = new ConcurrentHashMap<>();
     private final Map<String, UploadHandle> activeUploads = new HashMap<>();
     private final Set<String> pendingCancelledUploads = new LinkedHashSet<>();
+    private final ScheduledExecutorService wsCloseScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "minptt-ws-close");
+        t.setDaemon(true);
+        return t;
+    });
     @Nullable
     private WebSocket activeSocket = null;
+    @Nullable
+    private AtomicBoolean activeSocketClosed = null;
     private long connectionToken = 0L;
+
+    @Override
+    public void load() {
+        super.load();
+        closeSocketInternal(false);
+    }
+
+    private static boolean hasRawUserInfo(@NonNull String rawUrl) {
+        int authorityStart = -1;
+        int schemeIdx = rawUrl.indexOf("://");
+        if (schemeIdx >= 0) {
+            authorityStart = schemeIdx + 3;
+        } else if (rawUrl.startsWith("//")) {
+            authorityStart = 2;
+        }
+        if (authorityStart < 0) return false;
+        int authorityEnd = rawUrl.length();
+        for (int i = authorityStart; i < authorityEnd; i++) {
+            char c = rawUrl.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        int atIdx = rawUrl.indexOf('@', authorityStart);
+        return atIdx >= 0 && atIdx < authorityEnd;
+    }
 
     private static boolean isAllowedHttpUrl(@Nullable HttpUrl url) {
         return url != null
             && "https".equalsIgnoreCase(url.scheme())
-            && "www.ptt.cc".equalsIgnoreCase(url.host());
+            && "www.ptt.cc".equalsIgnoreCase(url.host())
+            && url.port() == 443
+            && url.username().isEmpty()
+            && url.password().isEmpty();
     }
 
     private static boolean isAllowedHttpUrl(@Nullable String rawUrl) {
-        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        if (rawUrl == null || rawUrl.isEmpty() || hasRawUserInfo(rawUrl)) return false;
         return isAllowedHttpUrl(HttpUrl.parse(rawUrl));
     }
 
@@ -442,8 +563,8 @@ public class PttNativePlugin extends Plugin {
             || mime.equals("image/webp");
     }
 
-    private static boolean containsClosingHeadTag(byte[] data, int len) {
-        int window = Math.min(len, 4096);
+    private static boolean containsClosingHeadTag(byte[] data, int len, int recentBytes) {
+        int window = Math.min(len, Math.max(0, recentBytes) + 8);
         if (window < 7) return false;
         String tail = new String(data, len - window, window, StandardCharsets.ISO_8859_1)
             .toLowerCase(Locale.ROOT);
@@ -458,7 +579,7 @@ public class PttNativePlugin extends Plugin {
         if (body == null) return new byte[0];
         int limit = Math.max(LINK_PREVIEW_MIN_MAX_BYTES, Math.min(maxBytes, LINK_PREVIEW_MAX_MAX_BYTES));
         InputStream in = body.byteStream();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ExposedByteArrayOutputStream out = new ExposedByteArrayOutputStream();
         boolean cancelledEarly = false;
         try {
             byte[] buf = new byte[8192];
@@ -476,8 +597,7 @@ public class PttNativePlugin extends Plugin {
                 }
                 out.write(buf, 0, read);
                 total += read;
-                byte[] current = out.toByteArray();
-                if (containsClosingHeadTag(current, current.length)) {
+                if (containsClosingHeadTag(out.buffer(), out.size(), read)) {
                     cancelledEarly = true;
                     httpCall.cancel();
                     break;
@@ -496,10 +616,14 @@ public class PttNativePlugin extends Plugin {
     }
 
     private static boolean isAllowedWsUrl(@Nullable String rawUrl) {
-        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        if (rawUrl == null || rawUrl.isEmpty() || hasRawUserInfo(rawUrl)) return false;
         try {
             URI uri = URI.create(rawUrl);
-            return "wss".equalsIgnoreCase(uri.getScheme()) && "ws.ptt.cc".equalsIgnoreCase(uri.getHost());
+            int port = uri.getPort();
+            return "wss".equalsIgnoreCase(uri.getScheme())
+                && "ws.ptt.cc".equalsIgnoreCase(uri.getHost())
+                && uri.getRawUserInfo() == null
+                && (port == -1 || port == 443);
         } catch (Exception ex) {
             return false;
         }
@@ -556,6 +680,10 @@ public class PttNativePlugin extends Plugin {
     ) throws IOException {
         if (body == null) return new byte[0];
         int limit = Math.max(1024, Math.min(maxBytes, MAX_HTTP_BYTES));
+        if (!truncateAtLimit && body.contentLength() > limit) {
+            httpCall.cancel();
+            throw new ResponseTooLargeException("Response exceeds size safety limit");
+        }
         InputStream in = body.byteStream();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         boolean cancelledEarly = false;
@@ -576,7 +704,7 @@ public class PttNativePlugin extends Plugin {
                     }
                     cancelledEarly = true;
                     httpCall.cancel();
-                    throw new IOException("Response exceeds 8 MB safety limit");
+                    throw new ResponseTooLargeException("Response exceeds size safety limit");
                 }
                 out.write(buf, 0, read);
                 total += read;
@@ -593,6 +721,18 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
+    private void deleteSecretKeyLocked() {
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            ks.load(null);
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS);
+            }
+        } catch (Exception ignored) {
+            // Best-effort cleanup so an invalidated or corrupted key alias can be recreated
+        }
+    }
+
     private SecretKey getOrCreateSecretKey() throws Exception {
         KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
         ks.load(null);
@@ -601,6 +741,7 @@ public class PttNativePlugin extends Plugin {
             if (entry instanceof KeyStore.SecretKeyEntry) {
                 return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
             }
+            ks.deleteEntry(KEY_ALIAS);
         }
         KeyGenerator keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
         KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
@@ -623,10 +764,13 @@ public class PttNativePlugin extends Plugin {
     public void httpGet(PluginCall call) {
         String url = call.getString("url");
         if (url == null || !isAllowedHttpUrl(url)) {
-            call.reject("Only https://www.ptt.cc URLs are permitted", "FORBIDDEN_URL");
+            call.reject("Only https://www.ptt.cc URLs are permitted", ERR_INVALID_URL);
             return;
         }
 
+        String rawRequestId = call.getString("requestId");
+        final String requestId =
+            rawRequestId != null && !rawRequestId.trim().isEmpty() ? rawRequestId.trim() : null;
         int rawTimeoutMs = call.getInt("timeoutMs", 12000);
         int timeoutMs = Math.max(1000, Math.min(rawTimeoutMs, 60000));
         Integer requestedMaxBytes = call.getInt("maxBytes");
@@ -642,9 +786,22 @@ public class PttNativePlugin extends Plugin {
                 String k = keys.next();
                 String v = reqHeaders.getString(k);
                 if (v != null) {
-                    reqBuilder.header(k, v);
+                    try {
+                        reqBuilder.header(k, v);
+                    } catch (IllegalArgumentException ex) {
+                        call.reject("Invalid HTTP header: " + k, ERR_INVALID_HEADER, ex);
+                        return;
+                    }
                 }
             }
+        }
+
+        final Request request;
+        try {
+            request = reqBuilder.build();
+        } catch (IllegalArgumentException ex) {
+            call.reject("Invalid HTTP request", ERR_INVALID_URL, ex);
+            return;
         }
 
         OkHttpClient client = timeoutMs == 12000
@@ -655,19 +812,32 @@ public class PttNativePlugin extends Plugin {
                 .callTimeout(timeoutMs + 3000L, TimeUnit.MILLISECONDS)
                 .build();
 
-        client.newCall(reqBuilder.build()).enqueue(new Callback() {
+        final Call httpCall = client.newCall(request);
+        if (requestId != null) {
+            Call previous = activeHttpCalls.put(requestId, httpCall);
+            if (previous != null) {
+                previous.cancel();
+            }
+        }
+
+        httpCall.enqueue(new Callback() {
             @Override
-            public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+            public void onFailure(@NonNull Call callRef, @NonNull IOException e) {
+                if (requestId != null) {
+                    activeHttpCalls.remove(requestId, callRef);
+                }
+                String code = classifyIoErrorCode(e, callRef);
                 call.reject(
                     "無法連線至 PTT: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()),
+                    code,
                     e
                 );
             }
 
             @Override
-            public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+            public void onResponse(@NonNull Call callRef, @NonNull Response response) {
                 try (Response res = response) {
-                    byte[] raw = readBoundedBytes(httpCall, res.body(), effectiveMaxBytes, truncate);
+                    byte[] raw = readBoundedBytes(callRef, res.body(), effectiveMaxBytes, truncate);
                     JSObject out = new JSObject();
                     out.put("status", res.code());
                     out.put("body", new String(raw, StandardCharsets.UTF_8));
@@ -680,12 +850,44 @@ public class PttNativePlugin extends Plugin {
                     if (etag != null && !etag.isEmpty()) {
                         out.put("etag", etag);
                     }
+                    if (requestId != null) {
+                        activeHttpCalls.remove(requestId, callRef);
+                    }
                     call.resolve(out);
                 } catch (Exception ex) {
-                    call.reject("讀取 PTT 回應失敗: " + ex.getMessage(), ex);
+                    if (requestId != null) {
+                        activeHttpCalls.remove(requestId, callRef);
+                    }
+                    String code = classifyIoErrorCode(ex, callRef);
+                    call.reject("讀取 PTT 回應失敗: " + ex.getMessage(), code, ex);
+                } finally {
+                    if (requestId != null) {
+                        activeHttpCalls.remove(requestId, callRef);
+                    }
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelHttpRequest(PluginCall call) {
+        String rawRequestId = call.getString("requestId");
+        String requestId = rawRequestId != null ? rawRequestId.trim() : "";
+        if (!requestId.isEmpty()) {
+            Call active = activeHttpCalls.remove(requestId);
+            if (active != null) {
+                active.cancel();
+            }
+        }
+        call.resolve();
+    }
+
+    private void cancelAllActiveHttpCalls() {
+        for (Map.Entry<String, Call> entry : activeHttpCalls.entrySet()) {
+            if (activeHttpCalls.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().cancel();
+            }
+        }
     }
 
     @PluginMethod
@@ -693,7 +895,7 @@ public class PttNativePlugin extends Plugin {
         String rawUrl = call.getString("url");
         HttpUrl parsedUrl = rawUrl != null ? HttpUrl.parse(rawUrl.trim()) : null;
         if (!isAllowedLinkPreviewUrl(parsedUrl)) {
-            call.reject("Invalid or blocked link preview URL", "FORBIDDEN_URL");
+            call.reject("Invalid or blocked link preview URL", ERR_INVALID_URL);
             return;
         }
 
@@ -727,7 +929,7 @@ public class PttNativePlugin extends Plugin {
                 call.reject(
                     "Link preview fetch failed: "
                         + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()),
-                    "HTTP_ERROR",
+                    classifyIoErrorCode(e, httpCall),
                     e
                 );
             }
@@ -739,7 +941,7 @@ public class PttNativePlugin extends Plugin {
                     if (isDirectImageContentType(contentType)) {
                         httpCall.cancel();
                         if (!res.isSuccessful()) {
-                            call.reject("HTTP " + res.code(), "HTTP_ERROR");
+                            call.reject("HTTP " + res.code(), ERR_NETWORK_ERROR);
                             return;
                         }
                         JSObject out = new JSObject();
@@ -772,7 +974,11 @@ public class PttNativePlugin extends Plugin {
                     }
                     call.resolve(out);
                 } catch (Exception ex) {
-                    call.reject("Link preview read failed: " + ex.getMessage(), "HTTP_ERROR", ex);
+                    call.reject(
+                        "Link preview read failed: " + ex.getMessage(),
+                        classifyIoErrorCode(ex, httpCall),
+                        ex
+                    );
                 }
             }
         });
@@ -825,24 +1031,24 @@ public class PttNativePlugin extends Plugin {
     public void shortenUrl(PluginCall call) {
         String rawUrl = call.getString("url");
         if (rawUrl == null) {
-            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            call.reject("Invalid or blocked URL", ERR_INVALID_URL);
             return;
         }
         String trimmed = rawUrl.trim();
         if (trimmed.isEmpty() || trimmed.length() > 2048) {
-            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            call.reject("Invalid or blocked URL", ERR_INVALID_URL);
             return;
         }
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
             if (c < 0x20 || c == 0x7f) {
-                call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+                call.reject("Invalid or blocked URL", ERR_INVALID_URL);
                 return;
             }
         }
         HttpUrl parsedTarget = HttpUrl.parse(trimmed);
         if (!isAllowedLinkPreviewUrl(parsedTarget)) {
-            call.reject("Invalid or blocked URL", "FORBIDDEN_URL");
+            call.reject("Invalid or blocked URL", ERR_INVALID_URL);
             return;
         }
         String normalizedTarget = parsedTarget.toString();
@@ -1239,8 +1445,11 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
-    private void deleteVaultLocked() {
-        getVaultPrefs().edit().remove(PREF_IV).remove(PREF_DATA).apply();
+    private void deleteVaultLocked() throws IOException {
+        boolean committed = getVaultPrefs().edit().remove(PREF_IV).remove(PREF_DATA).commit();
+        if (!committed) {
+            throw new IOException("Failed to clear credential vault preferences");
+        }
     }
 
     private CredentialVault readCredentialVaultLocked() throws Exception {
@@ -1305,12 +1514,18 @@ public class PttNativePlugin extends Plugin {
 
             throw new JSONException("Invalid credential vault format");
         } catch (KeyPermanentlyInvalidatedException ex) {
-            // Key permanently invalidated by OS security state change: wipe vault cleanly
-            prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
+            // Key permanently invalidated by OS security state change: delete alias & wipe vault cleanly
+            deleteSecretKeyLocked();
+            deleteVaultLocked();
             return new CredentialVault(null, new ArrayList<>());
-        } catch (AEADBadTagException | InvalidKeyException | JSONException | IllegalArgumentException ex) {
-            // Ciphertext tampered or key/payload permanently corrupted: wipe vault cleanly
-            prefs.edit().remove(PREF_IV).remove(PREF_DATA).apply();
+        } catch (InvalidKeyException | UnrecoverableKeyException ex) {
+            // Key corrupted or unrecoverable: delete alias & wipe vault cleanly so future saves recreate it
+            deleteSecretKeyLocked();
+            deleteVaultLocked();
+            return new CredentialVault(null, new ArrayList<>());
+        } catch (AEADBadTagException | JSONException | IllegalArgumentException ex) {
+            // Ciphertext tampered or payload permanently corrupted: wipe vault cleanly
+            deleteVaultLocked();
             return new CredentialVault(null, new ArrayList<>());
         }
     }
@@ -1336,17 +1551,34 @@ public class PttNativePlugin extends Plugin {
         payload.put("activeUsername", vault.activeUsername != null ? vault.activeUsername : JSONObject.NULL);
         payload.put("accounts", accountsArr);
 
-        SecretKey key = getOrCreateSecretKey();
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        byte[] iv = cipher.getIV();
-        byte[] encrypted = cipher.doFinal(payload.toString().getBytes(StandardCharsets.UTF_8));
+        byte[] plaintext = payload.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] iv;
+        byte[] encrypted;
+        for (int attempt = 0; ; attempt++) {
+            try {
+                SecretKey key = getOrCreateSecretKey();
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                iv = cipher.getIV();
+                encrypted = cipher.doFinal(plaintext);
+                break;
+            } catch (KeyPermanentlyInvalidatedException ex) {
+                if (attempt > 0) throw ex;
+                deleteSecretKeyLocked();
+            } catch (InvalidKeyException | UnrecoverableKeyException ex) {
+                if (attempt > 0) throw ex;
+                deleteSecretKeyLocked();
+            }
+        }
 
-        getVaultPrefs()
+        boolean committed = getVaultPrefs()
             .edit()
             .putString(PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
             .putString(PREF_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .apply();
+            .commit();
+        if (!committed) {
+            throw new IOException("Failed to persist credential vault preferences");
+        }
     }
 
     @PluginMethod
@@ -1354,7 +1586,7 @@ public class PttNativePlugin extends Plugin {
         String rawUsername = call.getString("username");
         String password = call.getString("password");
         if (rawUsername == null || rawUsername.trim().isEmpty() || password == null || password.isEmpty()) {
-            call.reject("Missing username or password");
+            call.reject("Missing username or password", "INVALID_ARGUMENT");
             return;
         }
         String username = rawUsername.trim();
@@ -1426,12 +1658,12 @@ public class PttNativePlugin extends Plugin {
         String requested = rawRequested != null ? rawRequested.trim() : "";
 
         synchronized (vaultLock) {
-            if (!deactivateOnly && requested.isEmpty()) {
-                deleteVaultLocked();
-                call.resolve();
-                return;
-            }
             try {
+                if (!deactivateOnly && requested.isEmpty()) {
+                    deleteVaultLocked();
+                    call.resolve();
+                    return;
+                }
                 CredentialVault vault = readCredentialVaultLocked();
                 if (vault.accounts.isEmpty()) {
                     deleteVaultLocked();
@@ -1491,7 +1723,7 @@ public class PttNativePlugin extends Plugin {
     public void openBrowser(PluginCall call) {
         String safeUrl = sanitizeExternalUrl(call.getString("url"));
         if (safeUrl == null) {
-            call.reject("Invalid external URL");
+            call.reject("Invalid external URL", ERR_INVALID_URL);
             return;
         }
         Activity activity = getActivity();
@@ -1676,25 +1908,40 @@ public class PttNativePlugin extends Plugin {
     @PluginMethod
     public void wsConnect(PluginCall call) {
         String url = call.getString("url", "wss://ws.ptt.cc/bbs");
-        String origin = call.getString("origin", "https://term.ptt.cc");
         if (url == null || !isAllowedWsUrl(url)) {
-            call.reject("Only wss://ws.ptt.cc URLs are permitted", "FORBIDDEN_URL");
+            call.reject("Only wss://ws.ptt.cc URLs are permitted", ERR_INVALID_URL);
+            return;
+        }
+        String rawOrigin = call.getString("origin");
+        if (rawOrigin != null && !rawOrigin.trim().isEmpty()
+            && !PTT_WS_ORIGIN.equalsIgnoreCase(rawOrigin.trim())) {
+            call.reject("Only https://term.ptt.cc Origin is permitted", ERR_INVALID_URL);
             return;
         }
 
-        Request request = new Request.Builder()
-            .url(url)
-            .header("Origin", origin != null ? origin : "https://term.ptt.cc")
-            .header("User-Agent", "Mozilla/5.0 (MinPtt Android)")
-            .build();
+        final Request request;
+        try {
+            request = new Request.Builder()
+                .url(url)
+                .header("Origin", PTT_WS_ORIGIN)
+                .header("User-Agent", "Mozilla/5.0 (MinPtt Android)")
+                .build();
+        } catch (IllegalArgumentException ex) {
+            call.reject("Invalid WebSocket request", ERR_INVALID_URL, ex);
+            return;
+        }
 
         final long token;
         final boolean[] terminated = new boolean[] { false };
+        final AtomicBoolean socketClosed = new AtomicBoolean(false);
         WebSocket oldSocket = null;
+        AtomicBoolean oldClosed = null;
         try {
             synchronized (wsLock) {
                 oldSocket = activeSocket;
+                oldClosed = activeSocketClosed;
                 activeSocket = null;
+                activeSocketClosed = null;
                 token = ++connectionToken;
                 WebSocket ws = WS_CLIENT.newWebSocket(request, new WebSocketListener() {
                     @Override
@@ -1710,6 +1957,19 @@ public class PttNativePlugin extends Plugin {
                         synchronized (wsLock) {
                             if (connectionToken != token || terminated[0]) return;
                         }
+                        if (bytes.size() > MAX_WS_MESSAGE_BYTES) {
+                            synchronized (wsLock) {
+                                if (connectionToken != token || terminated[0]) return;
+                                terminated[0] = true;
+                                activeSocket = null;
+                                activeSocketClosed = null;
+                            }
+                            closeSocketWithCancelFallback(webSocket, socketClosed, 1009, "Message too large");
+                            JSObject ev = new JSObject();
+                            ev.put("message", "WebSocket message exceeds size limit");
+                            notifyListeners("wsError", ev);
+                            return;
+                        }
                         JSObject ev = new JSObject();
                         ev.put("dataBase64", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
                         notifyListeners("wsMessage", ev);
@@ -1720,8 +1980,24 @@ public class PttNativePlugin extends Plugin {
                         synchronized (wsLock) {
                             if (connectionToken != token || terminated[0]) return;
                         }
+                        byte[] utf8 = text.length() > MAX_WS_MESSAGE_BYTES
+                            ? null
+                            : text.getBytes(StandardCharsets.UTF_8);
+                        if (utf8 == null || utf8.length > MAX_WS_MESSAGE_BYTES) {
+                            synchronized (wsLock) {
+                                if (connectionToken != token || terminated[0]) return;
+                                terminated[0] = true;
+                                activeSocket = null;
+                                activeSocketClosed = null;
+                            }
+                            closeSocketWithCancelFallback(webSocket, socketClosed, 1009, "Message too large");
+                            JSObject ev = new JSObject();
+                            ev.put("message", "WebSocket message exceeds size limit");
+                            notifyListeners("wsError", ev);
+                            return;
+                        }
                         JSObject ev = new JSObject();
-                        ev.put("dataBase64", Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+                        ev.put("dataBase64", Base64.encodeToString(utf8, Base64.NO_WRAP));
                         notifyListeners("wsMessage", ev);
                     }
 
@@ -1730,15 +2006,17 @@ public class PttNativePlugin extends Plugin {
                         synchronized (wsLock) {
                             if (connectionToken != token || terminated[0]) return;
                         }
-                        webSocket.close(1000, null);
+                        closeSocketWithCancelFallback(webSocket, socketClosed, 1000, "");
                     }
 
                     @Override
                     public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
+                        socketClosed.set(true);
                         synchronized (wsLock) {
                             if (connectionToken != token || terminated[0]) return;
                             terminated[0] = true;
                             activeSocket = null;
+                            activeSocketClosed = null;
                         }
                         JSObject ev = new JSObject();
                         ev.put("code", code);
@@ -1748,10 +2026,12 @@ public class PttNativePlugin extends Plugin {
 
                     @Override
                     public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
+                        socketClosed.set(true);
                         synchronized (wsLock) {
                             if (connectionToken != token || terminated[0]) return;
                             terminated[0] = true;
                             activeSocket = null;
+                            activeSocketClosed = null;
                         }
                         JSObject ev = new JSObject();
                         String errMsg = t.getMessage();
@@ -1761,15 +2041,12 @@ public class PttNativePlugin extends Plugin {
                 });
                 if (!terminated[0] && connectionToken == token) {
                     activeSocket = ws;
+                    activeSocketClosed = socketClosed;
                 }
             }
         } finally {
             if (oldSocket != null) {
-                try {
-                    oldSocket.close(1000, "Client reconnected");
-                } catch (Exception ignored) {
-                    oldSocket.cancel();
-                }
+                closeSocketWithCancelFallback(oldSocket, oldClosed, 1000, "Client reconnected");
             }
         }
         call.resolve();
@@ -1779,7 +2056,7 @@ public class PttNativePlugin extends Plugin {
     public void wsSend(PluginCall call) {
         String dataBase64 = call.getString("dataBase64");
         if (dataBase64 == null) {
-            call.reject("Missing dataBase64");
+            call.reject("Missing dataBase64", "INVALID_ARGUMENT");
             return;
         }
         byte[] bytes;
@@ -1807,30 +2084,65 @@ public class PttNativePlugin extends Plugin {
 
     @PluginMethod
     public void wsClose(PluginCall call) {
-        closeSocketInternal();
+        closeSocketInternal(false);
         call.resolve();
     }
 
-    private void closeSocketInternal() {
+    private void closeSocketWithCancelFallback(
+        @Nullable WebSocket socket,
+        @Nullable AtomicBoolean closedFlag,
+        int code,
+        @NonNull String reason
+    ) {
+        if (socket == null) return;
+        try {
+            boolean queued = socket.close(code, reason);
+            if (!queued) {
+                if (closedFlag == null || !closedFlag.get()) {
+                    socket.cancel();
+                }
+                return;
+            }
+            wsCloseScheduler.schedule(() -> {
+                if (closedFlag == null || !closedFlag.get()) {
+                    socket.cancel();
+                }
+            }, WS_CLOSE_CANCEL_DELAY_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+            socket.cancel();
+        }
+    }
+
+    private void closeSocketInternal(boolean immediate) {
         WebSocket old;
+        AtomicBoolean oldClosed;
         synchronized (wsLock) {
             connectionToken++;
             old = activeSocket;
+            oldClosed = activeSocketClosed;
             activeSocket = null;
+            activeSocketClosed = null;
         }
         if (old != null) {
-            try {
-                old.close(1000, "Client closed");
-            } catch (Exception ignored) {
+            if (immediate) {
+                try {
+                    old.close(1000, "Client closed");
+                } catch (Exception ignored) {
+                    // Fall through to immediate cancel
+                }
                 old.cancel();
+            } else {
+                closeSocketWithCancelFallback(old, oldClosed, 1000, "Client closed");
             }
         }
     }
 
     @Override
     protected void handleOnDestroy() {
+        cancelAllActiveHttpCalls();
         cancelAllActiveUploads();
-        closeSocketInternal();
+        closeSocketInternal(true);
+        wsCloseScheduler.shutdownNow();
         super.handleOnDestroy();
     }
 }

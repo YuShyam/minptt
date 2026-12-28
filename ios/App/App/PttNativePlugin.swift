@@ -15,6 +15,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "PttNative"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "httpGet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelHttpRequest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fetchLinkPreview", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shortenUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "uploadImage", returnType: CAPPluginReturnPromise),
@@ -34,8 +35,19 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private let keychainService = "dev.cmwang.minptt.ptt"
     private let keychainAccount = "default"
+    private let keychainInstallSentinelKey = "dev.cmwang.minptt.keychain_initialized_v1"
     private let maxSavedAccounts = 20
     private let vaultLock = NSLock()
+    private var vaultInitialized = false
+
+    private let httpLock = NSLock()
+    private var activeHttpTasks: [String: URLSessionDataTask] = [:]
+
+    fileprivate static let pttWsOrigin = "https://term.ptt.cc"
+    fileprivate static let maxHttpRedirects = 5
+    fileprivate static let maxHttpBytes = 8 * 1024 * 1024
+    fileprivate static let maxWsMessageBytes = 1024 * 1024
+    fileprivate static let wsPongTimeoutSeconds: TimeInterval = 10
 
     private final class UploadHandle {
         var cancelled = false
@@ -69,11 +81,31 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 65
-        return URLSession(configuration: cfg, delegate: PttRedirectGuardDelegate(), delegateQueue: nil)
+        return URLSession(configuration: cfg, delegate: BoundedHttpDelegate(), delegateQueue: nil)
     }()
+
+    private var httpDelegate: BoundedHttpDelegate? {
+        return httpSession.delegate as? BoundedHttpDelegate
+    }
+
+    private let linkPreviewSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 12
+        return URLSession(configuration: cfg, delegate: LinkPreviewSessionDelegate(), delegateQueue: nil)
+    }()
+
+    private var linkPreviewDelegate: LinkPreviewSessionDelegate? {
+        return linkPreviewSession.delegate as? LinkPreviewSessionDelegate
+    }
 
     private let mediaToolsSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -83,8 +115,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 20
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: MediaToolsSessionDelegate(), delegateQueue: nil)
     }()
+
+    private var mediaToolsDelegate: MediaToolsSessionDelegate? {
+        return mediaToolsSession.delegate as? MediaToolsSessionDelegate
+    }
 
     private static let maxImageUploadBytes = 10 * 1024 * 1024
     private static let maxMediaResponseBytes = 64 * 1024
@@ -103,10 +139,79 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private var wsSession: URLSession?
     private var wsTask: URLSessionWebSocketTask?
     private var pingTimer: DispatchSourceTimer?
+    private var pongTimer: DispatchSourceTimer?
     private var connectionToken: Int = 0
 
+    override public func load() {
+        super.load()
+        vaultLock.lock()
+        ensureFreshInstallKeychainCleanupLocked()
+        vaultLock.unlock()
+        wsQueue.async { [weak self] in
+            self?.teardownSocketLocked()
+        }
+    }
+
+    fileprivate static func isTimeoutError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        return nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut
+    }
+
+    fileprivate static func isCancelledError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        return nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled
+    }
+
+    /// Strips any trailing incomplete UTF-8 multi-byte sequence so truncated slices
+    /// decode cleanly without mojibake or a trailing replacement character.
+    fileprivate static func decodeTruncatedUtf8(_ data: Data) -> String {
+        guard !data.isEmpty else { return "" }
+        let start = data.startIndex
+        var end = data.count
+        var contCount = 0
+        while end > 0 && contCount < 4 && (data[start + end - 1] & 0xC0) == 0x80 {
+            end -= 1
+            contCount += 1
+        }
+        if end > 0 {
+            let lead = data[start + end - 1]
+            let expectedLen: Int
+            if (lead & 0x80) == 0x00 {
+                expectedLen = 1
+            } else if (lead & 0xE0) == 0xC0 {
+                expectedLen = 2
+            } else if (lead & 0xF0) == 0xE0 {
+                expectedLen = 3
+            } else if (lead & 0xF8) == 0xF0 {
+                expectedLen = 4
+            } else {
+                expectedLen = 1
+            }
+            if 1 + contCount < expectedLen {
+                end -= 1
+            } else {
+                end = data.count
+            }
+        } else {
+            end = data.count
+        }
+        if end == data.count {
+            return String(decoding: data, as: UTF8.self)
+        }
+        return String(decoding: data.prefix(end), as: UTF8.self)
+    }
+
     fileprivate static func isAllowedHttpUrl(_ url: URL) -> Bool {
-        return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.ptt.cc"
+        guard url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.ptt.cc" else {
+            return false
+        }
+        guard url.user == nil && url.password == nil else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        return true
     }
 
     fileprivate static func isBlockedIPv4(_ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8) -> Bool {
@@ -250,7 +355,16 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func isAllowedWsUrl(_ url: URL) -> Bool {
-        return url.scheme?.lowercased() == "wss" && url.host?.lowercased() == "ws.ptt.cc"
+        guard url.scheme?.lowercased() == "wss" && url.host?.lowercased() == "ws.ptt.cc" else {
+            return false
+        }
+        guard url.user == nil && url.password == nil else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        return true
     }
 
     private func isSafeExternalUrl(_ url: URL) -> Bool {
@@ -283,14 +397,26 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         guard let urlStr = call.getString("url"),
               let url = URL(string: urlStr),
               isAllowedHttpUrl(url) else {
-            call.reject("Only https://www.ptt.cc URLs are permitted", "FORBIDDEN_URL")
+            call.reject("Only https://www.ptt.cc URLs are permitted", "INVALID_URL")
             return
         }
 
+        let rawRequestId = (call.getString("requestId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestId: String? = rawRequestId.isEmpty ? nil : rawRequestId
         let rawTimeoutMs = call.getInt("timeoutMs") ?? 12000
         let timeoutMs = max(1000, min(rawTimeoutMs, 60000))
         let timeoutSeconds = Double(timeoutMs) / 1000.0
         let maxBytes = call.getInt("maxBytes")
+        let truncateAtLimit: Bool
+        let effectiveLimit: Int
+        if let cap = maxBytes, cap > 0 {
+            truncateAtLimit = true
+            effectiveLimit = max(1024, min(cap, Self.maxHttpBytes))
+        } else {
+            truncateAtLimit = false
+            effectiveLimit = Self.maxHttpBytes
+        }
+
         var request = URLRequest(
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
@@ -302,64 +428,71 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         if let headers = call.getObject("headers") {
             for (k, v) in headers {
                 if let str = v as? String {
+                    if k.isEmpty || k.contains("\r") || k.contains("\n") || str.contains("\r") || str.contains("\n") {
+                        call.reject("Invalid HTTP header", "INVALID_HEADER")
+                        return
+                    }
                     request.setValue(str, forHTTPHeaderField: k)
                 }
             }
         }
 
-        // Low-data partial fetch path (e.g. 48 KB cap for thumbnail hydration)
-        if let cap = maxBytes, cap > 0 {
-            let limit = max(1024, min(cap, 8 * 1024 * 1024))
-            let delegate = BoundedHttpDelegate(maxBytes: limit, fallbackUrl: urlStr, call: call)
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.httpShouldSetCookies = false
-            cfg.httpCookieAcceptPolicy = .never
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            cfg.timeoutIntervalForRequest = timeoutSeconds
-            cfg.timeoutIntervalForResource = timeoutSeconds + 5.0
-            let partialSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-            let task = partialSession.dataTask(with: request)
-            task.resume()
-            partialSession.finishTasksAndInvalidate()
+        guard let delegate = httpDelegate else {
+            call.reject("HTTP session unavailable", "NETWORK_ERROR")
             return
         }
 
-        let task = httpSession.dataTask(with: request) { data, response, error in
-            if let error = error {
-                call.reject("無法連線至 PTT: \(error.localizedDescription)", "HTTP_ERROR", error)
-                return
+        let task = httpSession.dataTask(with: request)
+        delegate.register(
+            task: task,
+            maxBytes: effectiveLimit,
+            truncateAtLimit: truncateAtLimit,
+            fallbackUrl: urlStr,
+            timeoutSeconds: timeoutSeconds + 5.0,
+            call: call
+        ) { [weak self, weak task] in
+            guard let self = self, let requestId = requestId else { return }
+            self.httpLock.lock()
+            if let existing = self.activeHttpTasks[requestId], existing === task {
+                self.activeHttpTasks.removeValue(forKey: requestId)
             }
-            guard let httpResp = response as? HTTPURLResponse else {
-                call.reject("無效的 HTTP 回應", "INVALID_RESPONSE")
-                return
-            }
-            let bodyData = data ?? Data()
-            if bodyData.count > 8 * 1024 * 1024 {
-                call.reject("PTT 回應超過安全大小限制", "RESPONSE_TOO_LARGE")
-                return
-            }
-            let bodyStr = String(data: bodyData, encoding: .utf8) ?? String(decoding: bodyData, as: UTF8.self)
-            var result: [String: Any] = [
-                "status": httpResp.statusCode,
-                "body": bodyStr,
-                "url": httpResp.url?.absoluteString ?? urlStr
-            ]
-            if let lastModified = httpResp.value(forHTTPHeaderField: "Last-Modified"), !lastModified.isEmpty {
-                result["lastModified"] = lastModified
-            }
-            if let etag = httpResp.value(forHTTPHeaderField: "ETag"), !etag.isEmpty {
-                result["etag"] = etag
-            }
-            call.resolve(result)
+            self.httpLock.unlock()
         }
+
+        if let requestId = requestId {
+            httpLock.lock()
+            let previousTask = activeHttpTasks.updateValue(task, forKey: requestId)
+            httpLock.unlock()
+            if let previousTask = previousTask {
+                delegate.cancel(task: previousTask)
+            }
+        }
+
         task.resume()
+    }
+
+    @objc public func cancelHttpRequest(_ call: CAPPluginCall) {
+        let rawRequestId = (call.getString("requestId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawRequestId.isEmpty {
+            httpLock.lock()
+            let taskToCancel = activeHttpTasks.removeValue(forKey: rawRequestId)
+            httpLock.unlock()
+            if let task = taskToCancel {
+                if let delegate = httpDelegate {
+                    delegate.cancel(task: task)
+                } else {
+                    task.cancel()
+                }
+            }
+        }
+        call.resolve()
     }
 
     @objc public func fetchLinkPreview(_ call: CAPPluginCall) {
         guard let urlStr = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: urlStr),
               Self.isAllowedLinkPreviewUrlSyntax(url) else {
-            call.reject("Invalid or blocked link preview URL", "FORBIDDEN_URL")
+            call.reject("Invalid or blocked link preview URL", "INVALID_URL")
             return
         }
 
@@ -369,9 +502,17 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let rawMaxBytes = call.getInt("maxBytes") ?? 98304
         let maxBytes = max(8192, min(rawMaxBytes, 131072))
 
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else {
+                call.reject("Plugin deallocated", "NETWORK_ERROR")
+                return
+            }
             guard Self.validateLinkPreviewUrlAndDns(url) else {
-                call.reject("Blocked non-public link preview URL", "FORBIDDEN_URL")
+                call.reject("Blocked non-public link preview URL", "INVALID_URL")
+                return
+            }
+            guard let delegate = self.linkPreviewDelegate else {
+                call.reject("Link preview session unavailable", "NETWORK_ERROR")
                 return
             }
 
@@ -389,25 +530,30 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 forHTTPHeaderField: "User-Agent"
             )
 
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.httpShouldSetCookies = false
-            cfg.httpCookieAcceptPolicy = .never
-            cfg.urlCache = nil
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            cfg.timeoutIntervalForRequest = timeoutSeconds
-            cfg.timeoutIntervalForResource = timeoutSeconds + 1.0
-
-            let delegate = LinkPreviewSessionDelegate(
+            let task = self.linkPreviewSession.dataTask(with: request)
+            delegate.register(
+                task: task,
                 maxBytes: maxBytes,
                 maxRedirects: 4,
                 fallbackUrl: url.absoluteString,
+                timeoutSeconds: timeoutSeconds + 1.0,
                 call: call
             )
-            let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-            let task = session.dataTask(with: request)
             task.resume()
-            session.finishTasksAndInvalidate()
         }
+    }
+
+    private func makeMediaToolsTask(
+        with request: URLRequest,
+        completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
+    ) -> URLSessionDataTask {
+        let task = mediaToolsSession.dataTask(with: request)
+        mediaToolsDelegate?.register(
+            taskId: task.taskIdentifier,
+            maxBytes: Self.maxMediaResponseBytes,
+            completion: completion
+        )
+        return task
     }
 
     private static func isBlockedIpLiteral(_ rawHost: String) -> Bool {
@@ -521,7 +667,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
               let host = parsedUrl.host,
               !Self.isBlockedIpLiteral(host),
               let encoded = parsedUrl.absoluteString.addingPercentEncoding(withAllowedCharacters: Self.urlQueryValueAllowed) else {
-            call.reject("Invalid or blocked URL", "FORBIDDEN_URL")
+            call.reject("Invalid or blocked URL", "INVALID_URL")
             return
         }
 
@@ -546,9 +692,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             fallbackReq.setValue("text/plain", forHTTPHeaderField: "Accept")
             fallbackReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
 
-            self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+            self.makeMediaToolsTask(with: fallbackReq) { data, http, error in
                 guard error == nil,
-                      let http = response as? HTTPURLResponse,
+                      let http = http,
                       (200...299).contains(http.statusCode),
                       let data = data,
                       data.count <= Self.maxMediaResponseBytes,
@@ -574,9 +720,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         primaryReq.setValue("application/json", forHTTPHeaderField: "Accept")
         primaryReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
 
-        mediaToolsSession.dataTask(with: primaryReq) { data, response, error in
+        makeMediaToolsTask(with: primaryReq) { data, http, error in
             if error == nil,
-               let http = response as? HTTPURLResponse,
+               let http = http,
                (200...299).contains(http.statusCode),
                let data = data,
                data.count <= Self.maxMediaResponseBytes,
@@ -745,7 +891,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             fallbackReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
             fallbackReq.httpBody = body
 
-            let fallbackTask = self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+            let fallbackTask = self.makeMediaToolsTask(with: fallbackReq) { data, http, error in
                 let cancelled = isUploadCancelled()
                 finishUpload()
                 if cancelled {
@@ -753,7 +899,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
                 guard error == nil,
-                      let http = response as? HTTPURLResponse,
+                      let http = http,
                       (200...299).contains(http.statusCode),
                       let data = data,
                       data.count <= Self.maxMediaResponseBytes,
@@ -768,6 +914,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
             guard attachTask(fallbackTask) else {
+                self.mediaToolsDelegate?.unregister(taskId: fallbackTask.taskIdentifier)
                 finishUpload()
                 call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
                 return
@@ -800,14 +947,14 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         primaryReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
         primaryReq.httpBody = primaryBody
 
-        let primaryTask = mediaToolsSession.dataTask(with: primaryReq) { [weak self] data, response, error in
+        let primaryTask = makeMediaToolsTask(with: primaryReq) { [weak self] data, http, error in
             if isUploadCancelled() {
                 finishUpload()
                 call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
                 return
             }
             if error == nil,
-               let http = response as? HTTPURLResponse,
+               let http = http,
                (200...299).contains(http.statusCode),
                let data = data,
                data.count <= Self.maxMediaResponseBytes,
@@ -836,6 +983,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             tryCatbox()
         }
         guard attachTask(primaryTask) else {
+            mediaToolsDelegate?.unregister(taskId: primaryTask.taskIdentifier)
             call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
             return
         }
@@ -851,8 +999,41 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         ]
     }
 
-    private func deleteKeychainVaultLocked() {
-        SecItemDelete(keychainBaseQuery() as CFDictionary)
+    private func deleteKeychainVaultLocked() -> OSStatus {
+        return SecItemDelete(keychainBaseQuery() as CFDictionary)
+    }
+
+    private static func isKeychainDeleteOk(_ status: OSStatus) -> Bool {
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    /// Upgrade-safe reinstall cleanup: iOS preserves Keychain items across uninstalls,
+    /// so on first launch (sentinel absent) wipe residual Keychain entries ONLY when
+    /// `Library/WebKit/WebsiteData` does not already exist (in-place upgrades keep data).
+    private func ensureFreshInstallKeychainCleanupLocked() {
+        if vaultInitialized {
+            return
+        }
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: keychainInstallSentinelKey) {
+            vaultInitialized = true
+            return
+        }
+        guard let libraryUrl = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let websiteDataUrl = libraryUrl.appendingPathComponent("WebKit/WebsiteData", isDirectory: true)
+        var isDir: ObjCBool = false
+        let hasExistingWebKitData =
+            FileManager.default.fileExists(atPath: websiteDataUrl.path, isDirectory: &isDir) && isDir.boolValue
+        if !hasExistingWebKitData {
+            let delStatus = deleteKeychainVaultLocked()
+            guard Self.isKeychainDeleteOk(delStatus) else {
+                return
+            }
+        }
+        defaults.set(true, forKey: keychainInstallSentinelKey)
+        vaultInitialized = true
     }
 
     private func readCredentialVaultLocked() -> VaultReadResult {
@@ -926,8 +1107,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func writeCredentialVaultLocked(_ vault: CredentialVault) -> OSStatus {
         if vault.accounts.isEmpty {
-            deleteKeychainVaultLocked()
-            return errSecSuccess
+            let delStatus = deleteKeychainVaultLocked()
+            return Self.isKeychainDeleteOk(delStatus) ? errSecSuccess : delStatus
         }
         let accountsJson: [[String: Any]] = vault.accounts.prefix(maxSavedAccounts).map { entry in
             [
@@ -954,8 +1135,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         if updateStatus == errSecSuccess {
             return errSecSuccess
         }
-        if updateStatus != errSecItemNotFound {
-            SecItemDelete(query as CFDictionary)
+        // Only add when the item does not exist; never delete existing accounts on transient errors (e.g. -25308 / errSecIO).
+        guard updateStatus == errSecItemNotFound else {
+            return updateStatus
         }
         var addAttrs = query
         addAttrs[kSecValueData as String] = data
@@ -974,6 +1156,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
         vaultLock.lock()
         defer { vaultLock.unlock() }
+        ensureFreshInstallKeychainCleanupLocked()
 
         var vault: CredentialVault
         switch readCredentialVaultLocked() {
@@ -982,7 +1165,11 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         case .loaded(let existing):
             vault = existing
         case .corrupted:
-            deleteKeychainVaultLocked()
+            let delStatus = deleteKeychainVaultLocked()
+            guard Self.isKeychainDeleteOk(delStatus) else {
+                call.reject("Keychain 清理失敗 (OSStatus \(delStatus))", "KEYCHAIN_ERROR")
+                return
+            }
             vault = CredentialVault(activeUsername: nil, accounts: [])
         case .error(let status):
             call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
@@ -1013,6 +1200,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
         vaultLock.lock()
         defer { vaultLock.unlock() }
+        ensureFreshInstallKeychainCleanupLocked()
 
         let vault: CredentialVault
         switch readCredentialVaultLocked() {
@@ -1023,7 +1211,11 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             ])
             return
         case .corrupted:
-            deleteKeychainVaultLocked()
+            let delStatus = deleteKeychainVaultLocked()
+            guard Self.isKeychainDeleteOk(delStatus) else {
+                call.reject("Keychain 清理失敗 (OSStatus \(delStatus))", "KEYCHAIN_ERROR")
+                return
+            }
             call.resolve([
                 "username": NSNull(),
                 "password": NSNull()
@@ -1072,10 +1264,15 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
         vaultLock.lock()
         defer { vaultLock.unlock() }
+        ensureFreshInstallKeychainCleanupLocked()
 
         if !deactivateOnly && (requestedUsername == nil || requestedUsername!.isEmpty) {
-            deleteKeychainVaultLocked()
-            call.resolve()
+            let delStatus = deleteKeychainVaultLocked()
+            if Self.isKeychainDeleteOk(delStatus) {
+                call.resolve()
+            } else {
+                call.reject("Keychain 清除失敗 (OSStatus \(delStatus))", "KEYCHAIN_ERROR")
+            }
             return
         }
 
@@ -1085,8 +1282,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve()
             return
         case .corrupted:
-            deleteKeychainVaultLocked()
-            call.resolve()
+            let delStatus = deleteKeychainVaultLocked()
+            if Self.isKeychainDeleteOk(delStatus) {
+                call.resolve()
+            } else {
+                call.reject("Keychain 清除失敗 (OSStatus \(delStatus))", "KEYCHAIN_ERROR")
+            }
             return
         case .error(let status):
             call.reject("Keychain 讀取失敗 (OSStatus \(status))", "KEYCHAIN_ERROR")
@@ -1116,6 +1317,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc public func listSavedAccounts(_ call: CAPPluginCall) {
         vaultLock.lock()
         defer { vaultLock.unlock() }
+        ensureFreshInstallKeychainCleanupLocked()
 
         let vault: CredentialVault
         switch readCredentialVaultLocked() {
@@ -1126,7 +1328,11 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             ])
             return
         case .corrupted:
-            deleteKeychainVaultLocked()
+            let delStatus = deleteKeychainVaultLocked()
+            guard Self.isKeychainDeleteOk(delStatus) else {
+                call.reject("Keychain 清理失敗 (OSStatus \(delStatus))", "KEYCHAIN_ERROR")
+                return
+            }
             call.resolve([
                 "accounts": [String](),
                 "activeUsername": NSNull()
@@ -1418,10 +1624,15 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func wsConnect(_ call: CAPPluginCall) {
         let urlStr = call.getString("url") ?? "wss://ws.ptt.cc/bbs"
-        let origin = call.getString("origin") ?? "https://term.ptt.cc"
 
         guard let url = URL(string: urlStr), isAllowedWsUrl(url) else {
-            call.reject("Only wss://ws.ptt.cc URLs are permitted", "FORBIDDEN_URL")
+            call.reject("Only wss://ws.ptt.cc URLs are permitted", "INVALID_URL")
+            return
+        }
+        if let rawOrigin = call.getString("origin")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOrigin.isEmpty,
+           rawOrigin.lowercased() != Self.pttWsOrigin {
+            call.reject("Only https://term.ptt.cc Origin is permitted", "INVALID_URL")
             return
         }
 
@@ -1433,7 +1644,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.teardownSocketLocked()
 
             var request = URLRequest(url: url)
-            request.setValue(origin, forHTTPHeaderField: "Origin")
+            request.setValue(Self.pttWsOrigin, forHTTPHeaderField: "Origin")
             request.setValue("Mozilla/5.0 (MinPtt iOS)", forHTTPHeaderField: "User-Agent")
 
             let cfg = URLSessionConfiguration.ephemeral
@@ -1442,6 +1653,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             let proxy = PttWebSocketDelegateProxy(owner: self)
             let session = URLSession(configuration: cfg, delegate: proxy, delegateQueue: opQueue)
             let task = session.webSocketTask(with: request)
+            task.maximumMessageSize = Self.maxWsMessageBytes
 
             self.wsSession = session
             self.wsTask = task
@@ -1483,6 +1695,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         connectionToken += 1
         pingTimer?.cancel()
         pingTimer = nil
+        pongTimer?.cancel()
+        pongTimer = nil
         if let task = wsTask {
             task.cancel(with: .normalClosure, reason: nil)
             wsTask = nil
@@ -1495,22 +1709,39 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func startPingTimerLocked(task: URLSessionWebSocketTask, token: Int) {
         pingTimer?.cancel()
+        pongTimer?.cancel()
+        pongTimer = nil
         let timer = DispatchSource.makeTimerSource(queue: wsQueue)
         timer.schedule(deadline: .now() + 25, repeating: 25)
         timer.setEventHandler { [weak self] in
             guard let self = self, self.connectionToken == token, self.wsTask === task else { return }
+            if self.pongTimer != nil {
+                return
+            }
+            let timeoutTimer = DispatchSource.makeTimerSource(queue: self.wsQueue)
+            timeoutTimer.schedule(deadline: .now() + Self.wsPongTimeoutSeconds)
+            timeoutTimer.setEventHandler { [weak self] in
+                guard let self = self, self.connectionToken == token, self.wsTask === task else { return }
+                self.teardownSocketLocked()
+                self.notifyListeners("wsError", data: [
+                    "message": "WebSocket ping timeout"
+                ])
+            }
+            self.pongTimer = timeoutTimer
+            timeoutTimer.resume()
+
             task.sendPing { [weak self] error in
-                guard let error = error, let self = self else { return }
+                guard let self = self else { return }
                 self.wsQueue.async {
                     guard self.connectionToken == token, self.wsTask === task else { return }
-                    let nsErr = error as NSError
-                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                        return
+                    self.pongTimer?.cancel()
+                    self.pongTimer = nil
+                    if let error = error {
+                        self.teardownSocketLocked()
+                        self.notifyListeners("wsError", data: [
+                            "message": error.localizedDescription
+                        ])
                     }
-                    self.teardownSocketLocked()
-                    self.notifyListeners("wsError", data: [
-                        "message": error.localizedDescription
-                    ])
                 }
             }
         }
@@ -1534,6 +1765,13 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     @unknown default:
                         rawData = Data()
                     }
+                    if rawData.count > Self.maxWsMessageBytes {
+                        self.teardownSocketLocked()
+                        self.notifyListeners("wsError", data: [
+                            "message": "WebSocket message exceeds size limit"
+                        ])
+                        return
+                    }
                     if !rawData.isEmpty {
                         self.notifyListeners("wsMessage", data: [
                             "dataBase64": rawData.base64EncodedString()
@@ -1541,10 +1779,8 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     self.scheduleReceiveLoop(task: task, token: token)
                 case .failure(let error):
-                    let nsErr = error as NSError
-                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                        return
-                    }
+                    // Intentional wsClose/reconnect already cleared wsTask & bumped connectionToken above.
+                    // If self.wsTask === task, even NSURLErrorCancelled is an external/OS cancellation and must be surfaced.
                     self.teardownSocketLocked()
                     self.notifyListeners("wsError", data: [
                         "message": error.localizedDescription
@@ -1584,10 +1820,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         wsQueue.async { [weak self] in
             guard let self = self, self.wsTask === task else { return }
             if let error = error {
-                let nsErr = error as NSError
-                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                    return
-                }
+                // Intentional wsClose/reconnect clears wsTask first; surface external cancellation here.
                 self.teardownSocketLocked()
                 self.notifyListeners("wsError", data: [
                     "message": error.localizedDescription
@@ -1603,6 +1836,13 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     deinit {
+        httpLock.lock()
+        let tasksToCancel = Array(activeHttpTasks.values)
+        activeHttpTasks.removeAll()
+        httpLock.unlock()
+        for task in tasksToCancel {
+            task.cancel()
+        }
         uploadLock.lock()
         for handle in activeUploads.values {
             handle.cancelled = true
@@ -1613,9 +1853,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         pendingCancelledUploadIds.removeAll()
         uploadLock.unlock()
         httpSession.invalidateAndCancel()
+        linkPreviewSession.invalidateAndCancel()
         mediaToolsSession.invalidateAndCancel()
         pingTimer?.cancel()
         pingTimer = nil
+        pongTimer?.cancel()
+        pongTimer = nil
         wsTask?.cancel(with: .normalClosure, reason: nil)
         wsTask = nil
         wsSession?.invalidateAndCancel()
@@ -1658,52 +1901,117 @@ private final class PttWebSocketDelegateProxy: NSObject, URLSessionWebSocketDele
     }
 }
 
-/// Blocks HTTP redirects that leave https://www.ptt.cc so caller headers are never leaked to other hosts.
-private final class PttRedirectGuardDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        guard let targetUrl = request.url, PttNativePlugin.isAllowedHttpUrl(targetUrl) else {
-            task.cancel()
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
-/// Streams only the first `maxBytes` of a PTT page and cancels immediately to save mobile bandwidth.
+/// Shared taskIdentifier-multiplexed delegate for https://www.ptt.cc HTTP GET calls.
+/// Enforces redirect allowlist & max hops, streaming byte cap (truncate or reject),
+/// per-request total deadline, caller cancellation, and Last-Modified/ETag headers
+/// while reusing TLS/HTTP2 connections across calls.
 private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
-    private let maxBytes: Int
-    private let fallbackUrl: String
-    private let call: CAPPluginCall
-    private var buffer = Data()
-    private var statusCode = 200
-    private var finalUrl: String
-    private var settled = false
-    private var redirectBlocked = false
+    private final class TaskState {
+        let maxBytes: Int
+        let truncateAtLimit: Bool
+        let fallbackUrl: String
+        let call: CAPPluginCall
+        let onComplete: () -> Void
+        var buffer = Data()
+        var statusCode = 200
+        var finalUrl: String
+        var lastModified: String?
+        var etag: String?
+        var redirectCount = 0
+        var receivedResponse = false
+        var timeoutItem: DispatchWorkItem?
 
-    init(maxBytes: Int, fallbackUrl: String, call: CAPPluginCall) {
-        self.maxBytes = maxBytes
-        self.fallbackUrl = fallbackUrl
-        self.finalUrl = fallbackUrl
-        self.call = call
-        super.init()
+        init(
+            maxBytes: Int,
+            truncateAtLimit: Bool,
+            fallbackUrl: String,
+            call: CAPPluginCall,
+            onComplete: @escaping () -> Void
+        ) {
+            self.maxBytes = maxBytes
+            self.truncateAtLimit = truncateAtLimit
+            self.fallbackUrl = fallbackUrl
+            self.finalUrl = fallbackUrl
+            self.call = call
+            self.onComplete = onComplete
+        }
     }
 
-    private func finishSuccess() {
-        guard !settled else { return }
-        settled = true
-        let bodyStr = String(decoding: buffer, as: UTF8.self)
-        call.resolve([
-            "status": statusCode,
+    private let lock = NSLock()
+    private let timeoutQueue = DispatchQueue(label: "dev.cmwang.minptt.http.timeout")
+    private var states: [Int: TaskState] = [:]
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int,
+        truncateAtLimit: Bool,
+        fallbackUrl: String,
+        timeoutSeconds: TimeInterval,
+        call: CAPPluginCall,
+        onComplete: @escaping () -> Void
+    ) {
+        let taskId = task.taskIdentifier
+        let state = TaskState(
+            maxBytes: maxBytes,
+            truncateAtLimit: truncateAtLimit,
+            fallbackUrl: fallbackUrl,
+            call: call,
+            onComplete: onComplete
+        )
+        let timeoutItem = DispatchWorkItem { [weak self, weak task] in
+            guard let self = self else { return }
+            self.reject(taskId: taskId, message: "連線至 PTT 逾時", code: "REQUEST_TIMEOUT")
+            task?.cancel()
+        }
+        state.timeoutItem = timeoutItem
+        lock.lock()
+        states[taskId] = state
+        lock.unlock()
+        timeoutQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+    }
+
+    func cancel(task: URLSessionDataTask) {
+        reject(taskId: task.taskIdentifier, message: "請求已取消", code: "REQUEST_CANCELLED")
+        task.cancel()
+    }
+
+    private func takeState(for taskId: Int) -> TaskState? {
+        lock.lock()
+        let state = states.removeValue(forKey: taskId)
+        let timeoutItem = state?.timeoutItem
+        state?.timeoutItem = nil
+        lock.unlock()
+        timeoutItem?.cancel()
+        return state
+    }
+
+    private func finishSuccess(state: TaskState) {
+        state.onComplete()
+        let bodyStr = state.truncateAtLimit
+            ? PttNativePlugin.decodeTruncatedUtf8(state.buffer)
+            : (String(data: state.buffer, encoding: .utf8) ?? String(decoding: state.buffer, as: UTF8.self))
+        var result: [String: Any] = [
+            "status": state.statusCode,
             "body": bodyStr,
-            "url": finalUrl
-        ])
+            "url": state.finalUrl
+        ]
+        if let lastModified = state.lastModified, !lastModified.isEmpty {
+            result["lastModified"] = lastModified
+        }
+        if let etag = state.etag, !etag.isEmpty {
+            result["etag"] = etag
+        }
+        state.call.resolve(result)
+    }
+
+    private func reject(taskId: Int, message: String, code: String, error: Error? = nil) {
+        guard let state = takeState(for: taskId) else { return }
+        state.onComplete()
+        if let error = error {
+            state.call.reject(message, code, error)
+        } else {
+            state.call.reject(message, code)
+        }
     }
 
     func urlSession(
@@ -1713,13 +2021,31 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        let taskId = task.taskIdentifier
         guard let targetUrl = request.url, PttNativePlugin.isAllowedHttpUrl(targetUrl) else {
-            redirectBlocked = true
+            reject(taskId: taskId, message: "Redirect to disallowed host blocked", code: "FORBIDDEN_REDIRECT")
             task.cancel()
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        state.redirectCount += 1
+        let exceeded = state.redirectCount > PttNativePlugin.maxHttpRedirects
+        lock.unlock()
+        if exceeded {
+            reject(taskId: taskId, message: "Too many redirects", code: "TOO_MANY_REDIRECTS")
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        var sanitized = request
+        sanitized.httpShouldHandleCookies = false
+        completionHandler(sanitized)
     }
 
     func urlSession(
@@ -1728,51 +2054,120 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        if let http = response as? HTTPURLResponse {
-            statusCode = http.statusCode
-            finalUrl = http.url?.absoluteString ?? fallbackUrl
+        let taskId = dataTask.taskIdentifier
+        guard let http = response as? HTTPURLResponse else {
+            reject(taskId: taskId, message: "無效的 HTTP 回應", code: "INVALID_RESPONSE")
+            completionHandler(.cancel)
+            return
+        }
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        state.receivedResponse = true
+        state.statusCode = http.statusCode
+        state.finalUrl = http.url?.absoluteString ?? state.fallbackUrl
+        state.lastModified = http.value(forHTTPHeaderField: "Last-Modified")
+        state.etag = http.value(forHTTPHeaderField: "ETag")
+        let tooLarge = !state.truncateAtLimit && http.expectedContentLength > Int64(state.maxBytes)
+        lock.unlock()
+        if tooLarge {
+            reject(taskId: taskId, message: "PTT 回應超過安全大小限制", code: "RESPONSE_TOO_LARGE")
+            completionHandler(.cancel)
+            return
         }
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !settled else { return }
-        let remaining = maxBytes - buffer.count
-        if remaining > 0 {
-            buffer.append(data.prefix(remaining))
+        let taskId = dataTask.taskIdentifier
+        var completedState: TaskState?
+        var exceededLimit = false
+        lock.lock()
+        if let state = states[taskId] {
+            if state.truncateAtLimit {
+                let remaining = state.maxBytes - state.buffer.count
+                if remaining > 0 {
+                    state.buffer.append(data.prefix(remaining))
+                }
+                if state.buffer.count >= state.maxBytes {
+                    completedState = states.removeValue(forKey: taskId)
+                    completedState?.timeoutItem?.cancel()
+                    completedState?.timeoutItem = nil
+                }
+            } else if state.buffer.count + data.count > state.maxBytes {
+                exceededLimit = true
+                completedState = states.removeValue(forKey: taskId)
+                completedState?.timeoutItem?.cancel()
+                completedState?.timeoutItem = nil
+            } else {
+                state.buffer.append(data)
+            }
         }
-        if buffer.count >= maxBytes {
-            finishSuccess()
+        lock.unlock()
+        if let state = completedState {
+            if exceededLimit {
+                state.onComplete()
+                state.call.reject("PTT 回應超過安全大小限制", "RESPONSE_TOO_LARGE")
+            } else {
+                finishSuccess(state: state)
+            }
             dataTask.cancel()
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard !settled else { return }
-        if redirectBlocked {
-            settled = true
-            call.reject("Redirect to disallowed host blocked", "FORBIDDEN_REDIRECT")
+        guard let state = takeState(for: task.taskIdentifier) else { return }
+        if let error = error {
+            state.onComplete()
+            let code: String
+            if PttNativePlugin.isCancelledError(error) {
+                code = "REQUEST_CANCELLED"
+            } else if PttNativePlugin.isTimeoutError(error) {
+                code = "REQUEST_TIMEOUT"
+            } else {
+                code = "NETWORK_ERROR"
+            }
+            state.call.reject("無法連線至 PTT: \(error.localizedDescription)", code, error)
             return
         }
-        if let error = error {
-            let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && !buffer.isEmpty {
-                finishSuccess()
-                return
-            }
-            settled = true
-            call.reject("無法連線至 PTT: \(error.localizedDescription)", "HTTP_ERROR", error)
-        } else {
-            finishSuccess()
+        if !state.receivedResponse {
+            state.onComplete()
+            state.call.reject("無效的 HTTP 回應", "INVALID_RESPONSE")
+            return
         }
+        finishSuccess(state: state)
     }
 }
 
-/// SSRF-safe bounded HTML / direct-image fetcher for Open Graph link previews.
-/// Validates DNS on every redirect hop (max 4), accepts HTML or direct image
-/// responses (cancelling binary image bodies immediately without downloading),
-/// and cancels HTML streams early once `maxBytes` or `</head>` is reached.
+/// Shared taskIdentifier-multiplexed, SSRF-safe bounded HTML / direct-image fetcher for Open Graph link previews.
+/// Validates DNS on every redirect hop (max 4), accepts HTML or direct image responses
+/// (cancelling binary image bodies immediately without downloading), and cancels HTML
+/// streams early once `maxBytes` or `</head>` is reached.
 private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate {
+    private final class TaskState {
+        let maxBytes: Int
+        let maxRedirects: Int
+        let fallbackUrl: String
+        let call: CAPPluginCall
+        var buffer = Data()
+        var statusCode = 200
+        var finalUrl: String
+        var contentType = ""
+        var redirectCount = 0
+        var timeoutItem: DispatchWorkItem?
+
+        init(maxBytes: Int, maxRedirects: Int, fallbackUrl: String, call: CAPPluginCall) {
+            self.maxBytes = maxBytes
+            self.maxRedirects = maxRedirects
+            self.fallbackUrl = fallbackUrl
+            self.finalUrl = fallbackUrl
+            self.call = call
+        }
+    }
+
     private static func isDirectImageContentType(_ contentType: String) -> Bool {
         let mime = contentType
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
@@ -1785,57 +2180,75 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
             || mime == "image/gif"
             || mime == "image/webp"
     }
-    private let maxBytes: Int
-    private let maxRedirects: Int
-    private let fallbackUrl: String
-    private let call: CAPPluginCall
-    private var buffer = Data()
-    private var statusCode = 200
-    private var finalUrl: String
-    private var contentType = ""
-    private var redirectCount = 0
-    private var settled = false
 
-    init(maxBytes: Int, maxRedirects: Int, fallbackUrl: String, call: CAPPluginCall) {
-        self.maxBytes = maxBytes
-        self.maxRedirects = maxRedirects
-        self.fallbackUrl = fallbackUrl
-        self.finalUrl = fallbackUrl
-        self.call = call
-        super.init()
+    private let lock = NSLock()
+    private let timeoutQueue = DispatchQueue(label: "dev.cmwang.minptt.preview.timeout")
+    private var states: [Int: TaskState] = [:]
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int,
+        maxRedirects: Int,
+        fallbackUrl: String,
+        timeoutSeconds: TimeInterval,
+        call: CAPPluginCall
+    ) {
+        let taskId = task.taskIdentifier
+        let state = TaskState(
+            maxBytes: maxBytes,
+            maxRedirects: maxRedirects,
+            fallbackUrl: fallbackUrl,
+            call: call
+        )
+        let timeoutItem = DispatchWorkItem { [weak self, weak task] in
+            guard let self = self else { return }
+            self.rejectOnce(taskId: taskId, message: "Link preview request timed out", code: "REQUEST_TIMEOUT")
+            task?.cancel()
+        }
+        state.timeoutItem = timeoutItem
+        lock.lock()
+        states[taskId] = state
+        lock.unlock()
+        timeoutQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
     }
 
-    private func rejectOnce(_ message: String, code: String, error: Error? = nil) {
-        guard !settled else { return }
-        settled = true
+    private func takeState(for taskId: Int) -> TaskState? {
+        lock.lock()
+        let state = states.removeValue(forKey: taskId)
+        let timeoutItem = state?.timeoutItem
+        state?.timeoutItem = nil
+        lock.unlock()
+        timeoutItem?.cancel()
+        return state
+    }
+
+    private func rejectOnce(taskId: Int, message: String, code: String, error: Error? = nil) {
+        guard let state = takeState(for: taskId) else { return }
         if let error = error {
-            call.reject(message, code, error)
+            state.call.reject(message, code, error)
         } else {
-            call.reject(message, code)
+            state.call.reject(message, code)
         }
     }
 
-    private func finishSuccess() {
-        guard !settled else { return }
-        settled = true
-        let lowerCt = contentType.lowercased()
+    private func finishSuccess(state: TaskState) {
+        let lowerCt = state.contentType.lowercased()
         let bodyStr: String
         if lowerCt.contains("iso-8859-1") || lowerCt.contains("latin1") {
-            bodyStr = String(data: buffer, encoding: .isoLatin1) ?? String(decoding: buffer, as: UTF8.self)
+            bodyStr = String(data: state.buffer, encoding: .isoLatin1)
+                ?? PttNativePlugin.decodeTruncatedUtf8(state.buffer)
         } else {
-            bodyStr = String(data: buffer, encoding: .utf8)
-                ?? String(data: buffer, encoding: .isoLatin1)
-                ?? String(decoding: buffer, as: UTF8.self)
+            bodyStr = PttNativePlugin.decodeTruncatedUtf8(state.buffer)
         }
         var result: [String: Any] = [
-            "status": statusCode,
+            "status": state.statusCode,
             "body": bodyStr,
-            "url": finalUrl
+            "url": state.finalUrl
         ]
-        if !contentType.isEmpty {
-            result["contentType"] = contentType
+        if !state.contentType.isEmpty {
+            result["contentType"] = state.contentType
         }
-        call.resolve(result)
+        state.call.resolve(result)
     }
 
     private func hasClosingHeadTag(_ data: Data) -> Bool {
@@ -1853,22 +2266,50 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        redirectCount += 1
-        if redirectCount > maxRedirects {
-            rejectOnce("Too many redirects", code: "TOO_MANY_REDIRECTS")
+        let taskId = task.taskIdentifier
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        state.redirectCount += 1
+        let exceeded = state.redirectCount > state.maxRedirects
+        lock.unlock()
+        if exceeded {
+            rejectOnce(taskId: taskId, message: "Too many redirects", code: "TOO_MANY_REDIRECTS")
             task.cancel()
             completionHandler(nil)
             return
         }
-        guard let targetUrl = request.url, PttNativePlugin.validateLinkPreviewUrlAndDns(targetUrl) else {
-            rejectOnce("Redirect to blocked host", code: "FORBIDDEN_REDIRECT")
+        guard let targetUrl = request.url else {
+            rejectOnce(taskId: taskId, message: "Redirect to blocked host", code: "FORBIDDEN_REDIRECT")
             task.cancel()
             completionHandler(nil)
             return
         }
-        var sanitized = request
-        sanitized.httpShouldHandleCookies = false
-        completionHandler(sanitized)
+        DispatchQueue.global(qos: .utility).async { [weak self, weak task] in
+            guard let self = self, let task = task else {
+                completionHandler(nil)
+                return
+            }
+            guard PttNativePlugin.validateLinkPreviewUrlAndDns(targetUrl) else {
+                self.rejectOnce(taskId: taskId, message: "Redirect to blocked host", code: "FORBIDDEN_REDIRECT")
+                task.cancel()
+                completionHandler(nil)
+                return
+            }
+            self.lock.lock()
+            let stillActive = self.states[taskId] != nil
+            self.lock.unlock()
+            guard stillActive else {
+                completionHandler(nil)
+                return
+            }
+            var sanitized = request
+            sanitized.httpShouldHandleCookies = false
+            completionHandler(sanitized)
+        }
     }
 
     func urlSession(
@@ -1877,26 +2318,41 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        let taskId = dataTask.taskIdentifier
         guard let http = response as? HTTPURLResponse else {
-            rejectOnce("Invalid HTTP response", code: "INVALID_RESPONSE")
+            rejectOnce(taskId: taskId, message: "Invalid HTTP response", code: "INVALID_RESPONSE")
             completionHandler(.cancel)
             return
         }
-        statusCode = http.statusCode
-        finalUrl = http.url?.absoluteString ?? fallbackUrl
-        contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let statusCode = http.statusCode
+        let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
         let lowerCt = contentType.lowercased()
+        let finalUrl = http.url?.absoluteString
+
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        state.statusCode = statusCode
+        state.finalUrl = finalUrl ?? state.fallbackUrl
+        state.contentType = contentType
+        lock.unlock()
+
         if Self.isDirectImageContentType(contentType) {
             if (200...299).contains(statusCode) {
-                finishSuccess()
+                if let settled = takeState(for: taskId) {
+                    finishSuccess(state: settled)
+                }
             } else {
-                rejectOnce("HTTP \(statusCode)", code: "HTTP_ERROR")
+                rejectOnce(taskId: taskId, message: "HTTP \(statusCode)", code: "NETWORK_ERROR")
             }
             completionHandler(.cancel)
             return
         }
         guard lowerCt.contains("text/html") || lowerCt.contains("application/xhtml+xml") else {
-            rejectOnce("Unsupported Content-Type", code: "UNSUPPORTED_CONTENT_TYPE")
+            rejectOnce(taskId: taskId, message: "Unsupported Content-Type", code: "UNSUPPORTED_CONTENT_TYPE")
             completionHandler(.cancel)
             return
         }
@@ -1904,28 +2360,152 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !settled else { return }
-        let remaining = maxBytes - buffer.count
-        if remaining > 0 {
-            buffer.append(data.prefix(remaining))
+        let taskId = dataTask.taskIdentifier
+        var completedState: TaskState?
+        lock.lock()
+        if let state = states[taskId] {
+            let remaining = state.maxBytes - state.buffer.count
+            if remaining > 0 {
+                state.buffer.append(data.prefix(remaining))
+            }
+            if state.buffer.count >= state.maxBytes || hasClosingHeadTag(state.buffer) {
+                completedState = states.removeValue(forKey: taskId)
+                completedState?.timeoutItem?.cancel()
+                completedState?.timeoutItem = nil
+            }
         }
-        if buffer.count >= maxBytes || hasClosingHeadTag(buffer) {
-            finishSuccess()
+        lock.unlock()
+        if let state = completedState {
+            finishSuccess(state: state)
             dataTask.cancel()
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard !settled else { return }
+        guard let state = takeState(for: task.taskIdentifier) else { return }
         if let error = error {
-            let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && !buffer.isEmpty {
-                finishSuccess()
-                return
+            let code: String
+            if PttNativePlugin.isCancelledError(error) {
+                code = "REQUEST_CANCELLED"
+            } else if PttNativePlugin.isTimeoutError(error) {
+                code = "REQUEST_TIMEOUT"
+            } else {
+                code = "NETWORK_ERROR"
             }
-            rejectOnce("Link preview fetch failed: \(error.localizedDescription)", code: "HTTP_ERROR", error: error)
+            state.call.reject("Link preview fetch failed: \(error.localizedDescription)", code, error)
         } else {
-            finishSuccess()
+            finishSuccess(state: state)
+        }
+    }
+}
+
+/// Shared delegate for URL shortener & image upload requests: disables redirects and
+/// enforces a strict streaming byte cap on responses instead of buffering unbounded bodies.
+private final class MediaToolsSessionDelegate: NSObject, URLSessionDataDelegate {
+    private final class TaskState {
+        let maxBytes: Int
+        let completion: (Data?, HTTPURLResponse?, Error?) -> Void
+        var response: HTTPURLResponse?
+        var buffer = Data()
+
+        init(maxBytes: Int, completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+        }
+    }
+
+    private let lock = NSLock()
+    private var states: [Int: TaskState] = [:]
+
+    func register(taskId: Int, maxBytes: Int, completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
+        lock.lock()
+        states[taskId] = TaskState(maxBytes: maxBytes, completion: completion)
+        lock.unlock()
+    }
+
+    func unregister(taskId: Int) {
+        lock.lock()
+        states.removeValue(forKey: taskId)
+        lock.unlock()
+    }
+
+    private func takeState(for taskId: Int) -> TaskState? {
+        lock.lock()
+        let state = states.removeValue(forKey: taskId)
+        lock.unlock()
+        return state
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Do not follow redirects on third-party media upload / shortener API calls.
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let taskId = dataTask.taskIdentifier
+        let http = response as? HTTPURLResponse
+        var oversizedState: TaskState?
+        lock.lock()
+        if let state = states[taskId] {
+            state.response = http
+            if let http = http, http.expectedContentLength > Int64(state.maxBytes) {
+                oversizedState = states.removeValue(forKey: taskId)
+            }
+        }
+        lock.unlock()
+        if let state = oversizedState {
+            let err = NSError(
+                domain: "MinPttMediaTools",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Response exceeds size limit"]
+            )
+            state.completion(nil, state.response, err)
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let taskId = dataTask.taskIdentifier
+        var oversizedState: TaskState?
+        lock.lock()
+        if let state = states[taskId] {
+            if state.buffer.count + data.count > state.maxBytes {
+                oversizedState = states.removeValue(forKey: taskId)
+            } else {
+                state.buffer.append(data)
+            }
+        }
+        lock.unlock()
+        if let state = oversizedState {
+            let err = NSError(
+                domain: "MinPttMediaTools",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Response exceeds size limit"]
+            )
+            state.completion(nil, state.response, err)
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let state = takeState(for: task.taskIdentifier) else { return }
+        if let error = error {
+            state.completion(nil, state.response, error)
+        } else {
+            state.completion(state.buffer, state.response, nil)
         }
     }
 }

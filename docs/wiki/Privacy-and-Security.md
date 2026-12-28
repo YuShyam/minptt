@@ -12,9 +12,12 @@ MinPtt 以 **開源透明、憑證本機硬體加密、最小權限邊界** 為�
   - 支援在同一裝置上安全儲存多組 PTT 帳號並記錄目前啟用帳號（`activeUsername`），可隨時於登入面板或設定頁一鍵切換登入。
   - **登出預設安全保留清單**：執行登出時預設僅停用目前工作階段（`deactivateOnly`），保留系統金鑰庫中的已存帳號清單以利快速切回；使用者亦可隨時個別刪除任一已存帳號，或一次清除全部本機憑證。
 - **iOS / iPadOS（`PttNativePlugin.swift`）**：
-  - 使用系統原生 **Apple Keychain**（`kSecClassGenericPassword`，service：`dev.cmwang.minptt.ptt`）加密儲存。
+  - 使用系統原生 **Apple Keychain**（`kSecClassGenericPassword`，service：`dev.cmwang.minptt.ptt`）加密儲存，並限制僅限本裝置（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）。
+  - **重新安裝自動清理（升級安全哨兵）**：因 iOS 系統在解除安裝 App 後不會自動刪除 Keychain 項目，MinPtt 於初次啟動時透過 `UserDefaults` 哨兵旗標檢查既有 `Library/WebKit/WebsiteData` 目錄——僅在哨兵不存在**且** `Library/WebKit/WebsiteData` 不存在（代表全新安裝／移除後重裝）時清除殘留 Keychain 項目；既有使用者原地升級時會完整保留已儲存帳號。
+  - **暫時性錯誤保護**：更新 Keychain 時僅在項目不存在（`errSecItemNotFound`）時改走新增流程；若遭遇裝置鎖定（如 `-25308`）或暫時性 I/O 錯誤會直接回傳錯誤，絕不刪除既有帳號庫。
 - **Android（`PttNativePlugin.java`）**：
-  - 使用硬體支援的 **AndroidKeyStore** 產生對稱金鑰（`AES-256-GCM`），加密後僅存於 App 專屬私密空間，並於 `AndroidManifest.xml` 強制設定 `android:allowBackup="false"` 防止系統雲端備份帶出憑證。
+  - 使用硬體支援的 **AndroidKeyStore** 產生對稱金鑰（`AES-256-GCM`），以同步 `commit()` 寫入 App 專屬私密空間並驗證寫入結果；若系統金鑰遭撤銷或損毀（`KeyPermanentlyInvalidatedException` / `InvalidKeyException` / `UnrecoverableKeyException`），會安全移除並重建金鑰別名以免鎖死。
+  - 於 `AndroidManifest.xml` 同時設定 `android:allowBackup="false"`、`android:fullBackupContent="@xml/backup_rules"` 與 `android:dataExtractionRules="@xml/data_extraction_rules"`，全面排除雲端備份與 Android 裝置間轉移（D2D）複製 App 資料。
 - **連線傳輸**：
   - 登入帳號與密碼直接透過 TLS 加密連線送往批踢踢官方站台（`wss://ws.ptt.cc/bbs`）。
 
@@ -24,7 +27,7 @@ MinPtt 以 **開源透明、憑證本機硬體加密、最小權限邊界** 為�
 
 原生橋接外掛 `PttNative` 對所有網路請求強制套用最小權限白名單：
 
-- **網域白名單鎖死**：原生 HTTP 僅允許連線 `https://www.ptt.cc`，原生 WebSocket 僅允許連線 `wss://ws.ptt.cc`，拒絕任何其他網域、明文 HTTP 或內網位址。
+- **網域、連接埠與 Origin 白名單鎖死**：原生 HTTP 僅允許連線 `https://www.ptt.cc`（僅限預設／443 連接埠，禁止 URL `userinfo`），原生 WebSocket 僅允許連線 `wss://ws.ptt.cc`（僅限預設／443 連接埠，禁止 URL `userinfo`，並強制鎖定 `Origin: https://term.ptt.cc`），拒絕任何其他網域、非標準連接埠、明文 HTTP 或內網位址。
 - **重導向防護**：HTTP 請求停用自動跟隨重導向並逐跳驗證每一次 3xx 目標（最多 5 次），若跳轉離開 `https://www.ptt.cc` 會立即阻斷。
 - **回應大小上限**：單次 HTTP 回應硬性限制最大 8 MB；熱門文章縮圖預載額外限制 `maxBytes` 為 48 KB，兼顧省流量與安全性。
 - **外部連結隔離**：點擊文章內外部網址時，透過系統原生 **SFSafariViewController**（iOS）或 **Chrome Custom Tabs**（Android）開啟，與 App 主程序隔離。
@@ -46,7 +49,22 @@ MinPtt 以 **開源透明、憑證本機硬體加密、最小權限邊界** 為�
 MinPtt **沒有任何廣告，也不包含商業廣告追蹤 SDK**。
 
 - **無 Cookie 匿名彙總統計（Umami）**：僅用於掌握版本分佈與及早發現 PTT 站台改版造成的協議異常。
-  - **僅收集**：App 版本號、作業系統平台（`ios` / `android` / `web`）與粗粒度操作成功／錯誤類型代碼。
+  - **僅收集**：App 版本號、作業系統平台（`ios` / `android` / `web`）、粗粒度操作成功／錯誤類型代碼，以及一組僅存於本機 `localStorage` 的純隨機識別碼 `installId`（UUID v4，用於計算匿名安裝／日活／月活去重，絕非由硬體序號、IP 或 PTT 帳號推導）。
   - **絕不收集**：你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文文字、站內信內容或任何可識別個人身分的資料（零 PII）。
-  - **隨時退出**：可隨時在 App 內 **設定 → 匿名使用統計** 一鍵關閉；自行從原始碼建置時可設定 `VITE_DISABLE_ANALYTICS=true` 於編譯期完全停用。
+  - **備援轉發端點**：預設傳送至 `gateway.umami.is`；僅在主端點遭遇網路失敗、逾時或 HTTP 403／451／5xx 時，自動備援至 `mp-edge.chiehmin18.workers.dev`（Cloudflare Workers 遙測轉發代理），且僅於代理成功回應時暫時快取該工作階段的備援狀態。
+  - **隨時退出與試用模式停用**：可隨時在 App 內 **設定 → 匿名使用統計** 一鍵關閉（會立即中止進行中的統計請求並清除記憶體中的工作階段快取 token）；線上試用（Demo）模式會自動停用統計傳送；自行從原始碼建置時可設定 `VITE_DISABLE_ANALYTICS=true` 於編譯期完全停用。
 - **商店合規的自我更新隔離**：於 App Store / Google Play 建置（`VITE_DISTRIBUTION_CHANNEL=appstore|playstore`）或設定 `VITE_ENABLE_SELF_UPDATE=false` 時，更新模組切換為零網路請求的 `noopUpdateProvider`，不向任何外部端點發送版本查詢。
+
+---
+
+## 5. 選用第三方端點揭露
+
+除批踢踢官方站台（`www.ptt.cc`、`ws.ptt.cc`）與 Umami 主收集端點（`gateway.umami.is`）外，MinPtt 僅於下列情境連線以下第三方端點（圖片上傳與縮網址請求均停用 Cookie 並禁止自動跟隨重導向）：
+
+| 端點 | 用途 | 觸發條件 | 傳送內容 |
+| --- | --- | --- | --- |
+| `freeimage.host` | 圖片上傳（主要圖床） | 僅在使用者於發文／推文列主動選擇上傳圖片時 | 已於本機清除 EXIF／GPS 中繼資料的圖片檔案 |
+| `catbox.moe` | 圖片上傳（自動備援圖床） | 僅在 `freeimage.host` 上傳失敗時 | 同上（已清除中繼資料的圖片檔案） |
+| `is.gd` | 縮網址（主要服務） | 僅在使用者於編輯器主動點擊縮網址時 | 使用者指定縮短的公開網址 |
+| `tinyurl.com` | 縮網址（自動備援服務） | 僅在 `is.gd` 縮網址失敗時 | 同上（使用者指定縮短的公開網址） |
+| `mp-edge.chiehmin18.workers.dev` | 匿名統計備援代理 | 未關閉匿名統計，且 `gateway.umami.is` 無法連線／逾時／回傳 403、451、5xx 時 | 與主端點相同的無 Cookie 匿名統計 payload（含隨機 `installId`，零 PII） |

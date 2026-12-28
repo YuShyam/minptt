@@ -24,6 +24,7 @@ import {
   trackHeartbeat,
 } from './index';
 import { getRawAppVersion, setBuildDisabledOverrideForTests } from './config';
+import { setDemoModeOverrideForTests } from '../demoMode';
 
 interface CapturedRequest {
   url: string;
@@ -104,6 +105,7 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
       writable: true,
     });
     setBuildDisabledOverrideForTests(null);
+    setDemoModeOverrideForTests(null);
     resetAnalyticsStateForTests();
   });
 
@@ -111,6 +113,7 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
     vi.useRealTimers();
     globalThis.fetch = originalFetch;
     setBuildDisabledOverrideForTests(null);
+    setDemoModeOverrideForTests(null);
     resetAnalyticsStateForTests();
   });
 
@@ -521,5 +524,114 @@ describe('MinPtt cookieless Umami analytics + mp-edge fallback proxy', () => {
     });
     expect(ok).toBe(true);
     expect(seenReceiver).toBe(globalThis);
+  });
+
+  it('aborts in-flight requests on setAnalyticsOptOut(true), prevents proxy failover, and blocks sessionCacheToken writes', async () => {
+    let primarySignal: AbortSignal | null | undefined;
+    let resolvePrimary: ((res: Response) => void) | null = null;
+    const fetchMock = mockFetch(async (_url, init) => {
+      primarySignal = init?.signal;
+      return await new Promise<Response>((resolve, reject) => {
+        resolvePrimary = resolve;
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    });
+
+    const pending = trackBbsAction('push', 'ok', undefined, {
+      platform: 'ios',
+      appVersion: '0.4.6',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(primarySignal?.aborted).toBe(false);
+
+    // User opts out while primary is still in flight
+    setAnalyticsOptOut(true);
+    expect(primarySignal?.aborted).toBe(true);
+    const ok = await pending;
+    expect(ok).toBe(false);
+    // Must NOT fail over to proxy or mark proxy sticky
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isProxySticky()).toBe(false);
+    expect(getSessionCacheToken()).toBeNull();
+    void resolvePrimary;
+
+    // Also verify a slow fetch that ignores AbortSignal and resolves later cannot persist sessionCacheToken
+    setAnalyticsOptOut(false);
+    let resolveLate!: (res: Response) => void;
+    fetchMock.mockImplementationOnce(
+      async () =>
+        await new Promise<Response>((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const latePending = trackBbsAction('login', 'ok', undefined, {
+      platform: 'android',
+      appVersion: '0.4.6',
+    });
+    setAnalyticsOptOut(true);
+    // Even if user toggles back on before the stale request finishes, stale response must not write token
+    setAnalyticsOptOut(false);
+    resolveLate(makeOkResponse('stale-token-must-be-ignored'));
+    expect(await latePending).toBe(false);
+    expect(getSessionCacheToken()).toBeNull();
+  });
+
+  it('disables analytics in Demo mode with zero network or storage side effects', async () => {
+    const fetchMock = mockFetch(async () => makeOkResponse('demo-should-not-send'));
+    setDemoModeOverrideForTests({ demoMode: true });
+
+    expect(isAnalyticsEnabled()).toBe(false);
+    const hb = await trackHeartbeat({ platform: 'web', appVersion: '0.4.6' });
+    expect(hb).toEqual({
+      sent: false,
+      events: [],
+      usedProxy: false,
+      skippedReason: 'demo_mode',
+    });
+    expect(await trackBbsAction('push', 'ok')).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(ANALYTICS_INSTALL_ID_KEY)).toBeNull();
+  });
+
+  it('does not mark proxy sticky when both primary and proxy fail offline', async () => {
+    const fetchMock = mockFetch(async () => {
+      throw new TypeError('Offline');
+    });
+
+    const t0 = Date.UTC(2026, 11, 27, 14, 0, 0);
+    const ok = await trackBbsAction('push', 'ok', undefined, {
+      platform: 'ios',
+      appVersion: '0.4.6',
+      now: t0,
+    });
+    expect(ok).toBe(false);
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([
+      UMAMI_PRIMARY_ENDPOINT,
+      UMAMI_PROXY_ENDPOINT,
+    ]);
+    expect(isProxySticky(t0 + 1000)).toBe(false);
+
+    // Once back online, primary is tried first again
+    fetchMock.mockClear();
+    fetchMock.mockImplementationOnce(async () => makeOkResponse('primary-ok'));
+    const recovered = await trackBbsAction('push', 'ok', undefined, {
+      platform: 'ios',
+      appVersion: '0.4.6',
+      now: t0 + 2000,
+    });
+    expect(recovered).toBe(true);
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual([UMAMI_PRIMARY_ENDPOINT]);
+  });
+
+  it('classifies not_authenticated and rate_limited accurately before auth_failed', () => {
+    expect(classifyBbsError(new Error('請先登入 PTT 帳號'))).toBe('not_authenticated');
+    expect(classifyBbsError(new Error('帳號已變更或已登出，已取消操作'))).toBe('not_authenticated');
+    expect(classifyBbsError(new Error('not authenticated'))).toBe('not_authenticated');
+    expect(classifyBbsError(new Error('此帳號登入太頻繁，請稍後再試'))).toBe('rate_limited');
+    expect(classifyBbsError(new Error('登入失敗：PTT 防護系統暫停連線'))).toBe('rate_limited');
+    expect(classifyBbsError(new Error('author mismatch'))).toBe('protocol_error');
+    expect(classifyBbsError(new Error('authentication failed'))).toBe('auth_failed');
   });
 });

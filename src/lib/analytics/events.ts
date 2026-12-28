@@ -22,7 +22,9 @@ import {
   UMAMI_HOSTNAME,
   UMAMI_WEBSITE_ID,
 } from './config';
+import { isDemoMode } from '../demoMode';
 import {
+  abortInFlightAnalyticsRequests,
   clearSessionCacheToken,
   resetTransportStateForTests,
   sendUmamiPayload,
@@ -106,7 +108,7 @@ export interface HeartbeatResult {
   sent: boolean;
   events: string[];
   usedProxy: boolean;
-  skippedReason?: 'disabled_by_build' | 'opted_out' | 'already_tracked';
+  skippedReason?: 'disabled_by_build' | 'demo_mode' | 'opted_out' | 'already_tracked';
 }
 
 export interface BbsActionOptions {
@@ -141,13 +143,16 @@ function buildBasePayload(platform: AnalyticsPlatform): UmamiEventPayload {
 
 /**
  * Sets or clears the user opt-out flag (`minptt_analytics_opt_out`).
- * Immediately clears any in-memory Umami session cache token when opting out.
+ * Immediately aborts in-flight telemetry requests and clears any in-memory
+ * Umami session cache token when opting out.
  */
 export function setAnalyticsOptOut(optOut: boolean): void {
   if (optOut) {
     safeLocalStorageSet(ANALYTICS_OPT_OUT_KEY, '1');
+    abortInFlightAnalyticsRequests();
     clearSessionCacheToken();
     sessionPageviewDay = null;
+    inFlightHeartbeat = null;
   } else {
     safeLocalStorageRemove(ANALYTICS_OPT_OUT_KEY);
   }
@@ -178,17 +183,6 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
     return 'needs_2fa';
   }
   if (
-    msg.includes('密碼') ||
-    msg.includes('帳號') ||
-    msg.includes('登入失敗') ||
-    msg.includes('auth')
-  ) {
-    return 'auth_failed';
-  }
-  if (msg.includes('尚未登入') || msg.includes('請先登入') || msg.includes('未登入')) {
-    return 'not_authenticated';
-  }
-  if (
     msg.includes('過快') ||
     msg.includes('太快') ||
     msg.includes('頻率') ||
@@ -198,9 +192,36 @@ export function classifyBbsError(err: unknown): BbsTelemetryErrorCode {
     msg.includes('ddos') ||
     msg.includes('暫停連線') ||
     msg.includes('限制連線') ||
-    msg.includes('暫停登入')
+    msg.includes('暫停登入') ||
+    msg.includes('rate limit') ||
+    msg.includes('rate_limited') ||
+    msg.includes('too many requests')
   ) {
     return 'rate_limited';
+  }
+  if (
+    msg.includes('尚未登入') ||
+    msg.includes('請先登入') ||
+    msg.includes('未登入') ||
+    msg.includes('已登出') ||
+    msg.includes('not authenticated') ||
+    msg.includes('not_authenticated') ||
+    msg.includes('unauthenticated')
+  ) {
+    return 'not_authenticated';
+  }
+  if (
+    msg.includes('密碼') ||
+    msg.includes('帳號') ||
+    msg.includes('登入失敗') ||
+    msg.includes('authentication') ||
+    msg.includes('auth_failed') ||
+    msg.includes('auth failed') ||
+    msg.includes('invalid credential') ||
+    msg.includes('unauthorized') ||
+    /\bauth\b/.test(msg)
+  ) {
+    return 'auth_failed';
   }
   if (
     msg.includes('水桶') ||
@@ -253,6 +274,9 @@ interface QueuedHeartbeatEvent {
 }
 
 async function runHeartbeat(options?: HeartbeatOptions): Promise<HeartbeatResult> {
+  if (isDemoMode()) {
+    return { sent: false, events: [], usedProxy: false, skippedReason: 'demo_mode' };
+  }
   if (isAnalyticsDisabledByBuild()) {
     return { sent: false, events: [], usedProxy: false, skippedReason: 'disabled_by_build' };
   }
@@ -317,6 +341,14 @@ async function runHeartbeat(options?: HeartbeatOptions): Promise<HeartbeatResult
   if (needsPageview) {
     const pvRes = await sendUmamiPayload(basePayload, now);
     usedProxy = usedProxy || pvRes.usedProxy;
+    if (!isAnalyticsEnabled()) {
+      return {
+        sent: false,
+        events: [],
+        usedProxy: false,
+        skippedReason: isAnalyticsOptedOut() ? 'opted_out' : isDemoMode() ? 'demo_mode' : 'disabled_by_build',
+      };
+    }
     if (!pvRes.ok) {
       return { sent: false, events: [], usedProxy };
     }
@@ -336,7 +368,7 @@ async function runHeartbeat(options?: HeartbeatOptions): Promise<HeartbeatResult
       now,
     );
     usedProxy = usedProxy || res.usedProxy;
-    if (!res.ok) {
+    if (!isAnalyticsEnabled() || !res.ok) {
       break;
     }
     ev.commit();
