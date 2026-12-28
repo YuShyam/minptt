@@ -9,26 +9,42 @@ import { clearAllBackHandlers, dispatchBackButton } from '../lib/backButton';
 import { SHEET_DISMISS_OUT_MS } from '../hooks/useSheetSwipeDismiss';
 
 const mocks = vi.hoisted(() => ({
+  isNativeApp: false,
   bbsSnapshot: {
-    status: 'logged_in' as
+    status: 'logged_in',
+    statusMessage: '已登入',
+    username: 'myuser',
+    savedUsername: 'myuser',
+    effectiveUsername: 'myuser',
+    isAuthenticated: true,
+    isReconnecting: false,
+    accountState: 'connected',
+    hasSavedCredentials: true,
+    savedAccounts: [],
+    isBusy: false,
+    lastError: null,
+    autoLoginBlockedUntil: null,
+  } as {
+    status:
       | 'disconnected'
       | 'connecting'
       | 'logging_in'
       | 'logged_in'
       | 'busy'
       | 'needs_kick_confirm'
-      | 'needs_2fa',
-    statusMessage: '已登入',
-    username: 'myuser' as string | null,
-    savedUsername: 'myuser' as string | null,
-    effectiveUsername: 'myuser' as string | null,
-    isAuthenticated: true,
-    isReconnecting: false,
-    accountState: 'connected' as 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected',
-    hasSavedCredentials: true,
-    savedAccounts: [] as string[],
-    isBusy: false,
-    lastError: null as string | null,
+      | 'needs_2fa';
+    statusMessage: string;
+    username: string | null;
+    savedUsername: string | null;
+    effectiveUsername: string | null;
+    isAuthenticated: boolean;
+    isReconnecting: boolean;
+    accountState: 'logged_out' | 'reconnecting' | 'offline_ready' | 'connected';
+    hasSavedCredentials: boolean;
+    savedAccounts: string[];
+    isBusy: boolean;
+    lastError: string | null;
+    autoLoginBlockedUntil?: number | null;
   },
   cachedMails: [] as MailSummary[],
   fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
@@ -73,8 +89,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
-    isNativePlatform: () => false,
-    getPlatform: () => 'web',
+    isNativePlatform: () => mocks.isNativeApp,
+    getPlatform: () => (mocks.isNativeApp ? 'ios' : 'web'),
   },
   registerPlugin: () => ({}),
   SystemBarsStyle: { Dark: 'DARK', Light: 'LIGHT', Default: 'DEFAULT' },
@@ -159,7 +175,7 @@ vi.mock('../native/pttNative', async () => {
   const actual = await vi.importActual<typeof import('../native/pttNative')>('../native/pttNative');
   return {
     ...actual,
-    isNativeApp: () => false,
+    isNativeApp: () => mocks.isNativeApp,
     getNativeDeviceInfo: () => mocks.getNativeDeviceInfo(),
     shareArticleNative: vi.fn(async () => 'copied'),
     openExternalUrl: vi.fn(async () => {}),
@@ -338,6 +354,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       configurable: true,
       value: createMemoryStorage(),
     });
+    mocks.isNativeApp = false;
     mocks.bbsSnapshot = {
       status: 'logged_in',
       statusMessage: '已登入',
@@ -351,6 +368,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       savedAccounts: [],
       isBusy: false,
       lastError: null,
+      autoLoginBlockedUntil: null,
     };
     mocks.cachedMails = [
       {
@@ -797,6 +815,9 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     const busyDialog = container.querySelector('[role="dialog"][aria-label="PTT 帳號"]') as HTMLElement;
     swipeDown(busyDialog.querySelector('[data-sheet-grabber="true"]')!, 140);
     act(() => busyDialog.click());
+    const closeBtnWhileBusy = busyDialog.querySelector('button[aria-label="關閉"]') as HTMLButtonElement;
+    expect(closeBtnWhileBusy.disabled).toBe(true);
+    act(() => closeBtnWhileBusy.click());
     expect(onCloseLogin).not.toHaveBeenCalled();
 
     unmount();
@@ -1665,6 +1686,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
   });
 
   it('LoginModal renders dedicated reconnecting & offline_ready views without empty credential form', async () => {
+    mocks.isNativeApp = true;
     mocks.bbsSnapshot = {
       status: 'connecting',
       statusMessage: '正在自動重連 PTT…',
@@ -1678,6 +1700,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       savedAccounts: [],
       isBusy: false,
       lastError: null,
+      autoLoginBlockedUntil: null,
     };
 
     const { container, rerender, unmount } = renderWithStore(
@@ -3163,6 +3186,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
   });
 
   it('LoginModal supports 1-tap saved account quick-login, remove, connected account switching, and initialMode="add_account" auto-close on new user', async () => {
+    mocks.isNativeApp = true;
     const onClose = vi.fn();
 
     // 1. Logged out with savedAccounts: renders quick-login list at top, 0-password 1-tap login, remove, divider
@@ -4084,5 +4108,219 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(afterPartial.title).toBe('[測試] 標題 v2');
     expect('body' in afterPartial).toBe(false);
     reopened.unmount();
+  });
+
+  it('LoginModal ignores unrelated background bbs.isBusy, guards X, provides cancel buttons, auto-closes on same-account re-auth, ticks autoLoginBlockedUntil, hides stale add_account error, and uses plain Web logout copy (#28)', async () => {
+    const onClose = vi.fn();
+    mocks.login.mockReset();
+    mocks.login.mockResolvedValue(undefined);
+
+    // 1. Background queue op (status='busy', isBusy=true) does NOT lock LoginModal or X button, and Web logout copy is plain 「登出」
+    mocks.isNativeApp = false;
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'busy',
+      statusMessage: '正在同步最愛看板...',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: false,
+      isBusy: true,
+      lastError: null,
+      autoLoginBlockedUntil: null,
+    };
+    const view1 = renderWithStore(<LoginModal open onClose={onClose} />);
+    const closeBtn1 = view1.container.querySelector('button[aria-label="關閉"]') as HTMLButtonElement;
+    expect(closeBtn1.disabled).toBe(false);
+    expect(view1.container.textContent).not.toContain('登出（保留登入資訊）');
+    const webLogoutBtn = Array.from(view1.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '登出',
+    ) as HTMLButtonElement;
+    expect(webLogoutBtn).toBeTruthy();
+    expect(webLogoutBtn.disabled).toBe(false);
+
+    // Enter addAccountMode while background bbs.isBusy is true -> form inputs stay unlocked
+    const addBtn = Array.from(view1.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('新增其他帳號'),
+    ) as HTMLButtonElement;
+    expect(addBtn.disabled).toBe(false);
+    act(() => addBtn.click());
+    const idInput1 = view1.container.querySelector(
+      'input[placeholder="輸入你的 PTT 帳號"]',
+    ) as HTMLInputElement;
+    expect(idInput1.disabled).toBe(false);
+    expect(view1.container.textContent).not.toContain('連線登入中...');
+    view1.unmount();
+
+    // 2. addAccountMode suppresses stale bbs.lastError before attempt and auto-closes when re-authenticating the SAME account
+    onClose.mockReset();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      statusMessage: '已登入',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: '舊帳號先前連線逾時',
+      autoLoginBlockedUntil: null,
+    };
+    const view2 = renderWithStore(
+      <LoginModal open initialMode="add_account" onClose={onClose} />,
+    );
+    expect(view2.container.textContent).not.toContain('舊帳號先前連線逾時');
+
+    const idInput2 = view2.container.querySelector(
+      'input[placeholder="輸入你的 PTT 帳號"]',
+    ) as HTMLInputElement;
+    const pwdInput2 = view2.container.querySelector(
+      'input[placeholder="輸入密碼"]',
+    ) as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(idInput2, 'alice');
+      setNativeInputValue(pwdInput2, 'secret');
+    });
+    await act(async () => {
+      view2.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.login).toHaveBeenCalledWith('alice', 'secret', { remember: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view2.unmount();
+
+    // 2b. addAccountMode same-account re-auth through true -> false (needs_2fa) -> true auto-closes once authenticated
+    onClose.mockReset();
+    mocks.login.mockReset();
+    mocks.login.mockImplementationOnce(async () => {
+      mocks.bbsSnapshot = {
+        ...mocks.bbsSnapshot,
+        status: 'needs_2fa',
+        username: null,
+        isAuthenticated: false,
+        accountState: 'offline_ready',
+      };
+    });
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+      autoLoginBlockedUntil: null,
+    };
+    const view2b = renderWithStore(
+      <LoginModal open initialMode="add_account" onClose={onClose} />,
+    );
+    act(() => {
+      setNativeInputValue(
+        view2b.container.querySelector('input[placeholder="輸入你的 PTT 帳號"]') as HTMLInputElement,
+        'alice',
+      );
+      setNativeInputValue(
+        view2b.container.querySelector('input[placeholder="輸入密碼"]') as HTMLInputElement,
+        'secret',
+      );
+    });
+    await act(async () => {
+      view2b.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    view2b.rerender(<LoginModal open initialMode="add_account" onClose={onClose} />);
+    expect(onClose).not.toHaveBeenCalled();
+
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      isAuthenticated: true,
+      accountState: 'connected',
+    };
+    view2b.rerender(<LoginModal open initialMode="add_account" onClose={onClose} />);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view2b.unmount();
+
+    // 3. Explicit cancel button works in needs_kick_confirm, needs_2fa, and logging_in (even when X is disabled)
+    for (const [status, testId, expectXDisabled] of [
+      ['needs_kick_confirm', 'login-cancel-kick', false],
+      ['needs_2fa', 'login-cancel-2fa', false],
+      ['logging_in', 'login-cancel-loading', true],
+    ] as const) {
+      onClose.mockReset();
+      mocks.disconnect.mockReset();
+      mocks.bbsSnapshot = {
+        ...mocks.bbsSnapshot,
+        status,
+        username: null,
+        savedUsername: null,
+        effectiveUsername: null,
+        isAuthenticated: false,
+        accountState: 'logged_out',
+        hasSavedCredentials: false,
+        savedAccounts: [],
+        isBusy: false,
+        lastError: null,
+        autoLoginBlockedUntil: null,
+      };
+      const v = renderWithStore(<LoginModal open initialMode="add_account" onClose={onClose} />);
+      const xBtn = v.container.querySelector('button[aria-label="關閉"]') as HTMLButtonElement;
+      expect(xBtn.disabled).toBe(expectXDisabled);
+      const cancelBtn = v.container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement;
+      expect(cancelBtn).not.toBeNull();
+      expect(cancelBtn.disabled).toBe(false);
+      act(() => cancelBtn.click());
+      expect(mocks.disconnect).toHaveBeenCalledWith(false);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      v.unmount();
+    }
+
+    // 4. autoLoginBlockedUntil renders live ticking cooldown countdown and hides when expired
+    onClose.mockReset();
+    const now = Date.now();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      isBusy: false,
+      lastError: null,
+      autoLoginBlockedUntil: now + 62_000,
+    };
+    const view4 = renderWithStore(<LoginModal open onClose={onClose} />);
+    const banner = view4.container.querySelector(
+      '[data-testid="login-cooldown-banner"]',
+    ) as HTMLElement;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('1 分 02 秒');
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(banner.textContent).toContain('59 秒');
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(view4.container.querySelector('[data-testid="login-cooldown-banner"]')).toBeNull();
+    view4.unmount();
   });
 });

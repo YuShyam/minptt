@@ -6,19 +6,44 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+function findExecutableOnPath(name) {
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
   'google-chrome',
+  'google-chrome-stable',
   'chromium',
+  'chromium-browser',
 ].filter(Boolean);
 
-const CHROME = CHROME_CANDIDATES.find((c) => c.includes('/') && existsSync(c)) || CHROME_CANDIDATES[0];
+const CHROME = CHROME_CANDIDATES.map((c) =>
+  c.includes('/') ? (existsSync(c) ? c : null) : findExecutableOnPath(c),
+).find(Boolean);
+
+if (!CHROME) {
+  console.error(
+    'Error: Could not find Chrome or Chromium. Set CHROME_PATH or install google-chrome / chromium.',
+  );
+  process.exit(1);
+}
 const BG_HEX = '#090E1A';
 const BG_RGBA = { r: 9, g: 14, b: 26, a: 1 };
 

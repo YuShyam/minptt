@@ -1,0 +1,95 @@
+name: 錯誤回報（Bug Report）
+description: 回報 MinPtt 使用上的異常、閃退、連線或顯示問題
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝你回報問題！填寫前請先確認：
+        - **切勿貼上 PTT 密碼、兩步驟驗證碼、Cookie 或任何私密金鑰。**
+        - 可先查看 [常見問題與排錯 Wiki](https://github.com/chiehmin/minptt/wiki/Troubleshooting)。
+        - 維護者可依影響範圍加上平台／模組標籤（例如 `ios`、`android`、`desktop`、`bbs`、`ui`）。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 問題描述
+      description: 請簡要說明你遇到的狀況。
+      placeholder: 例如：在信箱點擊「載入更早信件」後下拉重新整理，按鈕一直停在「載入中…」。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟
+      description: 請列出可重現此問題的操作步驟。
+      placeholder: |
+        1. 開啟「…」分頁
+        2. 點擊「…」
+        3. 觀察到…
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 預期結果與實際結果
+      description: 說明原本預期會發生什麼，以及實際上發生了什麼。
+      placeholder: |
+        預期結果：
+        實際結果：
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 使用平台
+      options:
+        - Android (APK)
+        - iOS (IPA / Sideloadly / AltStore / SideStore)
+        - iPadOS (IPA)
+        - Desktop / 自架 Web PWA
+        - 線上試用 Demo
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: 作業系統與裝置型號
+      description: 請提供系統版本與裝置（或瀏覽器）名稱。
+      placeholder: 例如：iOS 18.2 / iPhone 16 Pro 或 Android 15 / Pixel 9
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: MinPtt 版本
+      description: 可於 App 內「設定」頁底查看版本號（Nightly 請附上 build 編號或 commit SHA）。
+      placeholder: 例如：v0.4.6 或 Nightly #107
+    validations:
+      required: true
+
+  - type: dropdown
+    id: login_state
+    attributes:
+      label: 是否已登入 PTT 帳號
+      options:
+        - 未登入（免帳號純瀏覽）
+        - 已登入（單帳號）
+        - 已登入（多帳號切換）
+        - 待命中／自動重連中
+        - 觸發 2FA／重複登入提示／冷卻保護
+        - 不確定
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 截圖、錯誤訊息或補充說明
+      description: 歡迎附上畫面截圖、錯誤提示文字、發生看板或網路環境（Wi-Fi / 5G 切換等）。請確認已遮蔽個人敏感資訊。

@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   cachedUpdatedAt: Date.now(),
   getCachedMailDetail: vi.fn<(index: number) => MailDetail | null>(() => null),
   markCachedMailRead: vi.fn<(index: number) => void>(),
-  fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
+  fetchMailList: vi.fn<(pages?: number) => Promise<MailSummary[]>>(async () => []),
   fetchOlderMails: vi.fn<(minIndex: number) => Promise<MailSummary[]>>(async () => []),
   fetchMailDetail: vi.fn<(index: number, fallback?: unknown) => Promise<MailDetail>>(
     async (index) => ({
@@ -75,7 +75,7 @@ vi.mock('../../bbs/session', () => ({
     getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: mocks.cachedUpdatedAt }),
     getCachedMailDetail: (index: number) => mocks.getCachedMailDetail(index),
     markCachedMailRead: (index: number) => mocks.markCachedMailRead(index),
-    fetchMailList: () => mocks.fetchMailList(),
+    fetchMailList: (pages?: number) => mocks.fetchMailList(pages),
     fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
     fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
     sendMail: (opts: unknown) => mocks.sendMail(opts),
@@ -564,7 +564,12 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     expect(dialog.className).toContain('inset-x-0');
     expect(dialog.className).toContain('top-0');
     expect(dialog.className).toContain('keyboard-inset-overlay');
+    expect(dialog.className).toContain('pt-safe');
     expect(dialog.className).not.toContain('inset-0');
+    const sheet = dialog.querySelector('[class*="max-h-"]') as HTMLElement;
+    expect(sheet).not.toBeNull();
+    expect(sheet.className).toContain('max-h-[min(90dvh,100%)]');
+    expect(sheet.className).not.toContain('max-h-[90dvh]');
 
     view.unmount();
   });
@@ -1296,6 +1301,316 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
 
     vi.useRealTimers();
     view2.unmount();
+    view.unmount();
+  });
+
+  it('clears loadingOlder when loadInbox supersedes an in-flight handleLoadOlder (no deadlock) and surfaces olderError with retry (#28)', async () => {
+    mocks.fetchMailList.mockResolvedValueOnce([
+      makeMail(25, '第 25 封', false),
+      makeMail(21, '第 21 封', false),
+    ]);
+    let resolveStaleOlder!: (items: MailSummary[]) => void;
+    mocks.fetchOlderMails.mockImplementationOnce(
+      () =>
+        new Promise<MailSummary[]>((resolve) => {
+          resolveStaleOlder = resolve;
+        }),
+    );
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const getLoadOlderBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('載入更早信件') || b.textContent?.includes('載入中…'),
+      ) as HTMLButtonElement;
+
+    act(() => getLoadOlderBtn().click());
+    expect(getLoadOlderBtn().textContent).toContain('載入中…');
+    expect(getLoadOlderBtn().disabled).toBe(true);
+
+    // Refresh inbox while fetchOlderMails is still pending -> loadingOlder resets immediately
+    mocks.fetchMailList.mockResolvedValueOnce([
+      makeMail(26, '最新第 26 封', true),
+      makeMail(21, '第 21 封', false),
+    ]);
+    const refreshBtn = view.container.querySelector(
+      'button[aria-label="重新整理信箱"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      refreshBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getLoadOlderBtn().textContent).toContain('載入更早信件');
+    expect(getLoadOlderBtn().disabled).toBe(false);
+
+    // Resolving the stale older request later must neither overwrite the list nor flip loadingOlder
+    await act(async () => {
+      resolveStaleOlder([makeMail(25, '第 25 封', false), makeMail(10, '過期舊信', false)]);
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).not.toContain('過期舊信');
+    expect(view.container.textContent).toContain('最新第 26 封');
+    expect(getLoadOlderBtn().disabled).toBe(false);
+
+    // Failure in handleLoadOlder shows inline olderError with working retry button
+    mocks.fetchOlderMails.mockRejectedValueOnce(new Error('讀取舊信逾時'));
+    await act(async () => {
+      getLoadOlderBtn().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errBox = view.container.querySelector('[data-testid="mail-older-error"]') as HTMLElement;
+    expect(errBox).not.toBeNull();
+    expect(errBox.textContent).toContain('讀取舊信逾時');
+
+    // Logging out clears olderError cleanly
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+    expect(view.container.querySelector('[data-testid="mail-older-error"]')).toBeNull();
+
+    // Re-login and test retry clearing olderError and loading older mails
+    mocks.cachedMails = [makeMail(26, '最新第 26 封', false), makeMail(21, '第 21 封', false)];
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'cmturtle',
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+    expect(view.container.querySelector('[data-testid="mail-older-error"]')).toBeNull();
+
+    mocks.fetchOlderMails
+      .mockRejectedValueOnce(new Error('暫時連線失敗'))
+      .mockResolvedValueOnce([
+        makeMail(26, '最新第 26 封', false),
+        makeMail(21, '第 21 封', false),
+        makeMail(15, '成功載入的舊信', false),
+      ]);
+    await act(async () => {
+      getLoadOlderBtn().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const retryBtn = view.container.querySelector(
+      '[data-testid="mail-older-error"] button',
+    ) as HTMLButtonElement;
+    expect(retryBtn.textContent).toContain('重試');
+    await act(async () => {
+      retryBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector('[data-testid="mail-older-error"]')).toBeNull();
+    expect(view.container.textContent).toContain('成功載入的舊信');
+
+    view.unmount();
+  });
+
+  it('persists compose draft per account, prompts before overwriting on composePrefill, and clears on send or explicit discard (#28)', async () => {
+    mocks.cachedMails = [makeMail(1, '第一封', false)];
+    mocks.cachedUpdatedAt = Date.now();
+    const onConsumePrefill = vi.fn();
+
+    const view = renderMailPanel(
+      <MailPanel onOpenLogin={vi.fn()} onConsumePrefill={onConsumePrefill} />,
+    );
+    const openCompose = () => {
+      const btn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('寫信'),
+      ) as HTMLButtonElement;
+      act(() => btn.click());
+      return view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    };
+
+    const dialog = openCompose();
+    act(() => {
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement, 'bob');
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement, '草稿主旨');
+      setNativeControlValue(dialog.querySelector('textarea') as HTMLTextAreaElement, '尚未寄出的草稿內文');
+    });
+
+    // Save & leave via close confirmation preserves draft in localStorage
+    act(() => {
+      (dialog.querySelector('button[aria-label="關閉撰寫站內信"]') as HTMLButtonElement).click();
+    });
+    const keepLeaveBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      b.textContent?.trim() === '保留並離開',
+    ) as HTMLButtonElement;
+    expect(keepLeaveBtn).toBeTruthy();
+    act(() => keepLeaveBtn.click());
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    // Unmount (simulate tab switch) & remount as same user -> draft is restored
+    view.unmount();
+    const view2 = renderMailPanel(
+      <MailPanel onOpenLogin={vi.fn()} onConsumePrefill={onConsumePrefill} />,
+    );
+    const composeBtn2 = Array.from(view2.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => composeBtn2.click());
+    const restored = view2.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    expect((restored.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('bob');
+    expect((restored.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement).value).toBe('草稿主旨');
+    expect((restored.querySelector('textarea') as HTMLTextAreaElement).value).toBe('尚未寄出的草稿內文');
+
+    // New composePrefill arrives while draft exists -> shows inline overwrite confirmation instead of clobbering
+    view2.rerender(
+      <MailPanel
+        onOpenLogin={vi.fn()}
+        composePrefill={{ to: 'charlie', subject: '新信主旨', nonce: 10 }}
+        onConsumePrefill={onConsumePrefill}
+      />,
+    );
+    expect(onConsumePrefill).toHaveBeenCalledTimes(1);
+    const promptBar = view2.container.querySelector('[data-testid="mail-prefill-confirm-bar"]') as HTMLElement;
+    expect(promptBar).not.toBeNull();
+    expect(promptBar.textContent).toContain('charlie');
+    expect((restored.querySelector('textarea') as HTMLTextAreaElement).value).toBe('尚未寄出的草稿內文');
+
+    // Choosing 保留草稿 keeps existing draft intact
+    act(() => {
+      (view2.container.querySelector('[data-testid="mail-prefill-keep"]') as HTMLButtonElement).click();
+    });
+    expect(view2.container.querySelector('[data-testid="mail-prefill-confirm-bar"]')).toBeNull();
+    expect((restored.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('bob');
+
+    // Another composePrefill -> choosing 覆蓋草稿 replaces draft & clears old saved draft
+    view2.rerender(
+      <MailPanel
+        onOpenLogin={vi.fn()}
+        composePrefill={{ to: 'dana', subject: '覆蓋主旨', nonce: 11 }}
+        onConsumePrefill={onConsumePrefill}
+      />,
+    );
+    act(() => {
+      (view2.container.querySelector('[data-testid="mail-prefill-overwrite"]') as HTMLButtonElement).click();
+    });
+    expect((restored.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('dana');
+    expect((restored.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement).value).toBe('覆蓋主旨');
+    expect((restored.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toBeNull();
+
+    // Typing a new draft then sending clears stored draft
+    act(() => {
+      setNativeControlValue(restored.querySelector('textarea') as HTMLTextAreaElement, '要送出的內容');
+    });
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toContain('要送出的內容');
+    await act(async () => {
+      restored.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toBeNull();
+
+    // Explicit discard also clears stored draft
+    act(() => composeBtn2.click());
+    const dialog3 = view2.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    expect((dialog3.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    act(() => {
+      setNativeControlValue(dialog3.querySelector('textarea') as HTMLTextAreaElement, '準備放棄');
+    });
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toContain('準備放棄');
+    act(() => {
+      (dialog3.querySelector('button[aria-label="關閉撰寫站內信"]') as HTMLButtonElement).click();
+    });
+    act(() => {
+      (Array.from(dialog3.querySelectorAll('button')).find((b) =>
+        b.textContent?.trim() === '放棄草稿',
+      ) as HTMLButtonElement).click();
+    });
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toBeNull();
+
+    // Different account does not read cmturtle's draft
+    window.localStorage.setItem(
+      'minptt_mail_draft_cmturtle',
+      JSON.stringify({ to: 'secret', subject: 's', body: 'only-cmturtle' }),
+    );
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'otheruser',
+      savedUsername: 'otheruser',
+      effectiveUsername: 'otheruser',
+    };
+    view2.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+    const otherComposeBtn = Array.from(view2.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => otherComposeBtn.click());
+    const otherDialog = view2.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]') as HTMLElement;
+    expect((otherDialog.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(window.localStorage.getItem('minptt_mail_draft_cmturtle')).toContain('only-cmturtle');
+
+    view2.unmount();
+  });
+
+  it('preserves previously loaded older mail pages when deleting a mail (#28)', async () => {
+    const twoPages: MailSummary[] = Array.from({ length: 30 }, (_, i) =>
+      makeMail(30 - i, `信件 #${30 - i}`, false),
+    );
+    mocks.cachedMails = twoPages;
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.fetchMailDetail.mockResolvedValueOnce({
+      index: 25,
+      author: 'friend1',
+      authorId: 'friend1',
+      title: '信件 #25',
+      date: '12/27',
+      lines: ['待刪除內文'],
+    });
+    // Simulate session returning only page 1 (20 newest mails: #29..#10) after deleting #25
+    const page1AfterDelete: MailSummary[] = Array.from({ length: 20 }, (_, i) => {
+      const newIdx = 29 - i;
+      const origNum = newIdx >= 25 ? newIdx + 1 : newIdx;
+      return makeMail(newIdx, `信件 #${origNum}`, false);
+    });
+    mocks.fetchMailList.mockResolvedValueOnce(page1AfterDelete);
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    const row25 = view.container.querySelector('[data-testid="mail-row-25"]') as HTMLButtonElement;
+    await act(async () => {
+      row25.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => {
+      (view.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (view.container.querySelector('button[aria-label="確認刪除此封信件"]') as HTMLButtonElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.deleteMail).toHaveBeenCalledWith(25);
+    expect(mocks.fetchMailList).toHaveBeenCalledWith(2);
+    // Deleted #25 is gone, #30 re-indexed to #29, and older mails #9..#1 remain visible!
+    expect(view.container.textContent).not.toContain('信件 #25');
+    expect(view.container.querySelector('[data-testid="mail-row-29"]')?.textContent).toContain('信件 #30');
+    expect(view.container.querySelector('[data-testid="mail-row-9"]')?.textContent).toContain('信件 #9');
+    expect(view.container.querySelector('[data-testid="mail-row-1"]')?.textContent).toContain('信件 #1');
+
     view.unmount();
   });
 });

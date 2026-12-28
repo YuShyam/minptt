@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**A clean, ad-free, open-source PTT app for Android & iOS — built so elevators and Wi-Fi↔5G switches never interrupt your reading.**
+**A clean, ad-free, open-source PTT app for Android & iOS — browse without signing in, and never get interrupted by elevators or Wi-Fi↔5G switches.**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -47,6 +47,8 @@ Powered by a periodically refreshed real PTT snapshot — try MinPtt's layout, H
 
 ## Install
 
+> **Browse without logging in:** Open the app and read boards, articles, and live pushes right away over stateless HTTPS — no PTT account required. Sign in anytime when you want to push, post, check mail, or sync favorites.
+
 ### Android (`.apk` · Obtainium Supported)
 - ✨ **[One-Tap Add to Obtainium (Stable)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D)** · JSON: `https://cmwang.dev/minptt/obtainium-stable.json`
 - 👉 **[Download Latest Signed APK](https://github.com/chiehmin/minptt/releases/latest)**
@@ -66,6 +68,9 @@ A reliable alternative when AltStore has issues:
 - ✨ **[One-Tap Add to AltStore](https://cmwang.dev/minptt/#altstore-source)** (`https://cmwang.dev/minptt/altstore-source.json`)
 - Also works with **SideStore** and **LiveContainer** by importing the `.ipa`.
 
+### Desktop / PC (Optional Self-Hosted Web PWA)
+There is no standalone Windows / macOS / Linux desktop binary yet. To run the 3-pane desktop layout in a desktop browser or on a NAS, deploy the optional lightweight Hono + WebSocket Web PWA — see **[docs/wiki/Architecture-and-Self-Hosting.md](docs/wiki/Architecture-and-Self-Hosting.md)** for architecture and setup details.
+
 <details>
 <summary><b>🧪 Nightly Preview Channel</b> — Obtainium &amp; AltStore</summary>
 
@@ -79,14 +84,15 @@ A reliable alternative when AltStore has issues:
 
 ## Why MinPtt?
 
-In the AI era, there still wasn't an open-source, ad-free PTT app — so I built one. Clean, fast, and built so elevators or Wi-Fi↔5G switches never interrupt your reading.
+I wanted a modern, open-source, ad-free PTT app where elevators and Wi-Fi↔5G switches never interrupt reading — so I built one.
 
 ## Highlights
 
+- **Browse Without Logging In:** Read boards, Hot Feed, articles, and live pushes straight away over stateless HTTPS with no PTT account needed; sign in only when pushing, posting, editing/deleting, using mail, or syncing favorites.
 - **100% Open Source & Ad-Free:** Clean MIT-licensed UI with zero ads or commercial trackers. Credentials stay encrypted locally in Apple Keychain / AndroidKeyStore (opt-out cookieless anonymous aggregate telemetry in Settings, zero PII).
 - **Multi-Account Login & 1-Tap Switching:** Save multiple PTT accounts safely in OS **Apple Keychain / AndroidKeyStore** — saved accounts are preserved on logout for instant one-tap switching.
 - **Ultra-Stable Connection (Stateless HTTPS + On-Demand WSS):** Reading boards, articles, and live push polling run over stateless HTTPS — smooth across elevators, Wi-Fi ↔ 5G switches, and app switches with zero "disconnected" popups. BBS WebSocket (`wss://ws.ptt.cc/bbs`) connects strictly **on demand** when you push, post, edit/delete, check mail, or sync favorites — no unnecessary background connections or reconnect loops, paired with anti-storm cooldown protection and heartbeat keepalive while preserving desktop logins.
-- **Fluid Layout Across Phone, Tablet & Large Screens:** One responsive interface adapts naturally across every screen size — one-handed browsing on iPhone & Android, automatic 2-pane reading on iPad & tablets, and a 3-pane workspace on desktops and large displays.
+- **Fluid Layout Across Phone, Tablet & Large Screens:** One responsive interface adapts naturally across every screen size — one-handed browsing on iPhone & Android, automatic 2-pane reading on iPad & tablets, and a 3-pane workspace on desktops and large displays (via the optional self-hosted Web PWA — see **[Architecture & Self-Hosting Guide](docs/wiki/Architecture-and-Self-Hosting.md)**).
 - **Auto-Detected 80-Column ANSI Board Mode:** Automatically detects ANSI color art, box-drawing tables, and wide multi-column stats (while ignoring signature blocks) — opening NBA boxscores or schedules switches straight into zero-wrap 80-column Board Mode, with one-tap toggle back to clean reading.
 - **Mobile-First Gestures & Custom Reading Flows:** Horizontal swipe across tabs, **native 1:1 full-page interactive swipe-back** (revealing the previous screen with parallax across boards, articles, and mail), Android double-back-to-exit guard at root, mobile **full-bleed push layout**, **optional consecutive same-author push merging** (with burst micro-headers), **one-handed bottom reader dock** (push pill with 1-tap clear + refresh / smart jump / more, configurable left/right handedness), and long-press shortcuts — plus **custom startup page** (Hot Articles / Favorites / Hot Boards / Last Board), optional **reversed board article list** (newest at bottom with bottom pull-up refresh), **mixed or grouped-by-board Hot Feed**, **PTT favorite folders with cross-folder drag reorder**, **continuous font scaling (75%–150%, with optional independent article scale)**, **3-tier list density (comfortable / compact / ultra-compact)**, **read-title contrast (distinct / subtle, incl. pinned notices)**, **classic & modern push color styles**, and Dark / OLED / High-Contrast Light themes.
 - **Rich Reading Previews & Built-in Publishing Tools:** Automatic **Open Graph link preview cards**, **fail-closed EXIF/GIF metadata-stripped image upload (cancellable, with camera capture) & 1-tap URL shortener**, **long-press push actions (context-preserving highlight & jump bar for any ID, 1-tap copy, quote floor)**, **standalone OP inline author-note blocks**, **long-press multi-select batch mail deletion**, clickable **`>>N` floor jumps**, and forward-compatible dual-mode support for **PTT's upcoming new comment (`X`) & independent rating (`%`) systems** (live-verified on PTT2).

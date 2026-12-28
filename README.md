@@ -4,7 +4,7 @@
 
 # MinPtt
 
-**把純淨與流暢還給 PTT 閱讀——開源、無廣告的現代化 Android / iOS PTT App，進電梯或切換 Wi-Fi / 5G 也不斷線。**
+**把純淨與流暢還給 PTT 閱讀——開源、無廣告的現代化 Android / iOS PTT App，免登入即可純瀏覽，進電梯或切換 Wi-Fi / 5G 也不斷線。**
 
 [繁體中文](README.md) · [English](README.en.md)
 
@@ -51,14 +51,15 @@
 
 ## 為什麼要做 MinPtt？
 
-都 AI 時代了，居然還沒有一款開源、無廣告的 PTT App，乾脆自己做一個。
+想找一款介面現代、100% 開源無廣告、且進電梯或切換網路不會動不動斷線的 PTT App，乾脆自己動手做一個。
 
 | 核心亮點 | 說明 |
 |---|---|
+| **免登入即可純瀏覽** | 開啟 App **免 PTT 帳號、免登入**即可透過無狀態 HTTPS 瀏覽全站熱門文章、看板列表、文章內文與即時推文；僅在推文、發文、修刪文、站內信與同步我的最愛時才需登入 |
 | **100% 開源無廣告** | MIT 授權、零廣告與商業追蹤；帳密僅加密存於系統 **Apple Keychain / AndroidKeyStore**（App 內僅提供可於設定一鍵關閉的無 Cookie 匿名使用統計，絕不收集 PTT 帳號、看板或文章內容） |
 | **多帳號登入與一鍵切換** | 支援多組 PTT 帳號加密儲存於系統 **Apple Keychain / AndroidKeyStore**，登出仍安全保留已存帳號清單，隨時一鍵快速切換登入 |
 | **進電梯／切網路不斷線** | **無狀態 HTTPS 閱讀 ＋ 隨需連線（On-Demand）**：閱讀看板、看文章與即時追文全走無狀態 HTTPS，進電梯、切換 Wi-Fi / 5G 或鎖屏切 App 依然順暢不中斷、絕不彈「已斷線」；推文、發文、修刪文、站內信與最愛同步時才**隨需連線（On-Demand）** `wss://ws.ptt.cc/bbs`，背景不維持無謂連線也不頻繁重連，並內建**防風暴冷卻保護**與**自動保留其他登入**（不踢電腦版下線） |
-| **手機、平板與大螢幕自然伸縮** | 一套介面自然適配各種螢幕尺寸：iPhone / Android 單手俐落瀏覽、iPad / 平板自動展開雙欄閱讀、桌面與大螢幕自然伸縮三欄，直拿橫拿或拉動視窗都自然順眼 |
+| **手機、平板與大螢幕自然伸縮** | 一套介面自然適配各種螢幕尺寸：iPhone / Android 單手俐落瀏覽、iPad / 平板自動展開雙欄閱讀、桌面與大螢幕自然伸縮三欄（桌面瀏覽器可透過選配自架 Web PWA 使用，詳見 **[系統架構與自架部署指南](docs/wiki/Architecture-and-Self-Hosting.md)**） |
 | **自動偵測 80 欄 ANSI 看板模式** | 自動偵測 ANSI 色塊／繪圖、製表框線與寬版多欄數據表（並避開簽名檔誤判），點開 NBA Boxscore 或賽程戰績文即自動切換 80 欄零折行原色看板模式，亦可隨時一鍵切回純淨閱讀 |
 | **Mobile-First 原生手勢與自訂閱讀習慣** | 左右滑動流暢切換分頁、**原生 1:1 整頁互動式右滑返回**（看板／文章／信件皆直接揭露上一頁與視差）、Android 首頁雙返回防誤退、手機端**推文全寬滿版**排版與**同作者連續推文合併**（含換時微標頭與開關）、**底部單手常用功能列**（推文膠囊支援一鍵清除＋重整／智慧跳轉／更多，並支援左右手位置切換與長按快捷選單）；支援**自訂啟動首頁**（熱門文章／我的最愛／熱門看板／上次看板）、**看板文章反序排列**（最新在底＋底部上拉更新）、**熱門文章混搭／依看板分區自由切換**、**我的最愛目錄資料夾與跨目錄拖曳排序**、**連續字體縮放（75%–150%，可獨立調整文章字級）**、**三段列表密度（舒適／精簡／極致緊湊）**、**已讀標題色差區分（明顯／柔和，含置底公告）**、**推文原色／現代雙配色**，以及深邃暗黑 / 純黑 OLED / WCAG 高對比淺色三主題 |
 | **豐富閱讀預覽與社群實戰工具** | 內建**網址 Open Graph 預覽卡片**、**去 EXIF／GIF 中繼資料圖片上傳（支援取消與拍照）與一鍵縮網址**、**長按推文保留上下文高亮同 ID 並跳轉／一鍵複製／引用樓層**、**原 PO 推文區作者補充獨立區塊**、**站內信長按多選批次刪除**與 **`>>N` 樓層跳轉**；並已搶先完成 **PTT 新式多行留言（`X`）與獨立評分系統（`%`）**雙模相容（已於 PTT2 實測驗證） |
@@ -70,6 +71,8 @@
 ---
 
 ## 快速安裝
+
+> **免登入即可純瀏覽：** 安裝後開啟即可直接透過無狀態 HTTPS 瀏覽看板、文章與即時推文，無需先註冊或登入 PTT 帳號；需要推文、發文或使用站內信時再登入即可。
 
 ### Android（`.apk` · 支援 Obtainium 自動更新）
 - ✨ **[一鍵加入 Obtainium 正式版自動更新](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Afalse%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D)** · 📋 Obtainium JSON：`https://cmwang.dev/minptt/obtainium-stable.json`
@@ -90,6 +93,9 @@
 #### 方式二：AltStore / SideStore（訂閱官方軟體源）
 - ✨ **[一鍵加入 AltStore 官方軟體源](https://cmwang.dev/minptt/#altstore-source)**（`https://cmwang.dev/minptt/altstore-source.json`）
 - 亦支援 **SideStore** 與 **LiveContainer** 匯入 `.ipa` 安裝。
+
+### 桌面端 / PC（選配自架 Web PWA）
+目前尚未推出獨立打包的 Windows / macOS / Linux 桌面安裝檔；上方展示的桌面三欄介面可透過專案內建的輕量 Hono + WebSocket 服務於本機或 NAS 自架 Web PWA 使用，完整步驟與架構說明請見 **[docs/wiki/Architecture-and-Self-Hosting.md](docs/wiki/Architecture-and-Self-Hosting.md)**。
 
 <details>
 <summary><b>🧪 Nightly 測試版（搶先體驗 main 最新建置）</b> — Obtainium 自動更新 APK &amp; iOS AltStore Nightly 軟體源</summary>

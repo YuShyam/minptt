@@ -17,6 +17,8 @@ export const OBTAINIUM_STABLE_JSON_URL = `${SITE_BASE_URL}/obtainium-stable.json
 export const OBTAINIUM_NIGHTLY_JSON_URL = `${SITE_BASE_URL}/obtainium-nightly.json`;
 export const BUNDLE_ID = 'dev.cmwang.minptt';
 export const MIN_OS_VERSION = '15.0';
+export const IPHONE_SCREENSHOT_WIDTH = 828;
+export const IPHONE_SCREENSHOT_HEIGHT = 1620;
 export const CAMERA_USAGE_DESCRIPTION =
   '允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。';
 
@@ -270,10 +272,26 @@ export function buildAltStoreSource(releases, repo = DEFAULT_REPO) {
     ],
     screenshots: {
       iphone: [
-        { imageURL: `${SITE_BASE_URL}/screenshots/mobile-list.png`, width: 828, height: 1720 },
-        { imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-dark.png`, width: 828, height: 1720 },
-        { imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-light.png`, width: 828, height: 1720 },
-        { imageURL: `${SITE_BASE_URL}/screenshots/mobile-boards.png`, width: 828, height: 1720 },
+        {
+          imageURL: `${SITE_BASE_URL}/screenshots/mobile-list.png`,
+          width: IPHONE_SCREENSHOT_WIDTH,
+          height: IPHONE_SCREENSHOT_HEIGHT,
+        },
+        {
+          imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-dark.png`,
+          width: IPHONE_SCREENSHOT_WIDTH,
+          height: IPHONE_SCREENSHOT_HEIGHT,
+        },
+        {
+          imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-light.png`,
+          width: IPHONE_SCREENSHOT_WIDTH,
+          height: IPHONE_SCREENSHOT_HEIGHT,
+        },
+        {
+          imageURL: `${SITE_BASE_URL}/screenshots/mobile-boards.png`,
+          width: IPHONE_SCREENSHOT_WIDTH,
+          height: IPHONE_SCREENSHOT_HEIGHT,
+        },
       ],
     },
     ...(latest
@@ -395,10 +413,26 @@ export function buildNightlyAltStoreSource({
         ],
         screenshots: {
           iphone: [
-            { imageURL: `${SITE_BASE_URL}/screenshots/mobile-list.png`, width: 828, height: 1720 },
-            { imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-dark.png`, width: 828, height: 1720 },
-            { imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-light.png`, width: 828, height: 1720 },
-            { imageURL: `${SITE_BASE_URL}/screenshots/mobile-boards.png`, width: 828, height: 1720 },
+            {
+              imageURL: `${SITE_BASE_URL}/screenshots/mobile-list.png`,
+              width: IPHONE_SCREENSHOT_WIDTH,
+              height: IPHONE_SCREENSHOT_HEIGHT,
+            },
+            {
+              imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-dark.png`,
+              width: IPHONE_SCREENSHOT_WIDTH,
+              height: IPHONE_SCREENSHOT_HEIGHT,
+            },
+            {
+              imageURL: `${SITE_BASE_URL}/screenshots/mobile-reader-light.png`,
+              width: IPHONE_SCREENSHOT_WIDTH,
+              height: IPHONE_SCREENSHOT_HEIGHT,
+            },
+            {
+              imageURL: `${SITE_BASE_URL}/screenshots/mobile-boards.png`,
+              width: IPHONE_SCREENSHOT_WIDTH,
+              height: IPHONE_SCREENSHOT_HEIGHT,
+            },
           ],
         },
         version: versionEntry.version,
@@ -486,7 +520,25 @@ export function buildNightlyAltStoreSourceFromReleases(
   });
 }
 
-async function fetchJsonWithRetry(fetchImpl, url, token, maxAttempts = 3) {
+const GITHUB_API_ORIGIN = 'https://api.github.com';
+const RELEASES_PER_PAGE = 100;
+const MAX_RELEASE_PAGES = 50;
+
+export function parseNextLinkUrl(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader.trim()) return null;
+  for (const part of linkHeader.split(',')) {
+    const match = part.match(/<([^>]+)>\s*;\s*(.*)/);
+    if (!match) continue;
+    const url = match[1].trim();
+    const params = match[2];
+    if (/(?:^|;)\s*rel="?next"?(?:\s*;|$)/i.test(params)) {
+      return url.startsWith(`${GITHUB_API_ORIGIN}/`) ? url : null;
+    }
+  }
+  return null;
+}
+
+async function fetchJsonPageWithRetry(fetchImpl, url, token, maxAttempts = 3) {
   const headers = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'MinPtt-AltStore-Generator',
@@ -499,9 +551,10 @@ async function fetchJsonWithRetry(fetchImpl, url, token, maxAttempts = 3) {
     const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null;
     try {
       const res = await fetchImpl(url, { headers, signal: controller?.signal });
-      if (res.status === 404) return null;
+      if (res.status === 404) return { data: null, linkHeader: null };
       if (!res.ok) throw new Error(`GitHub API returned HTTP ${res.status}`);
-      return await res.json();
+      const linkHeader = typeof res.headers?.get === 'function' ? res.headers.get('link') : null;
+      return { data: await res.json(), linkHeader };
     } catch (err) {
       lastErr = err;
       if (attempt < maxAttempts) await new Promise((r) => setTimeout(r, attempt * 1000));
@@ -510,6 +563,41 @@ async function fetchJsonWithRetry(fetchImpl, url, token, maxAttempts = 3) {
     }
   }
   throw lastErr ?? new Error('GitHub API request failed');
+}
+
+async function fetchJsonWithRetry(fetchImpl, url, token, maxAttempts = 3) {
+  const { data } = await fetchJsonPageWithRetry(fetchImpl, url, token, maxAttempts);
+  return data;
+}
+
+export async function fetchAllGitHubReleases(
+  fetchImpl,
+  repo,
+  token,
+  { maxAttempts = 3, maxPages = MAX_RELEASE_PAGES } = {},
+) {
+  const allReleases = [];
+  const visited = new Set();
+  let page = 1;
+  let nextUrl = `${GITHUB_API_ORIGIN}/repos/${repo}/releases?per_page=${RELEASES_PER_PAGE}&page=1`;
+
+  while (nextUrl && page <= maxPages && !visited.has(nextUrl)) {
+    visited.add(nextUrl);
+    const { data, linkHeader } = await fetchJsonPageWithRetry(fetchImpl, nextUrl, token, maxAttempts);
+    if (!Array.isArray(data) || data.length === 0) break;
+    allReleases.push(...data);
+
+    if (linkHeader !== null && linkHeader !== undefined && String(linkHeader).trim() !== '') {
+      nextUrl = parseNextLinkUrl(linkHeader);
+    } else if (data.length >= RELEASES_PER_PAGE) {
+      nextUrl = `${GITHUB_API_ORIGIN}/repos/${repo}/releases?per_page=${RELEASES_PER_PAGE}&page=${page + 1}`;
+    } else {
+      nextUrl = null;
+    }
+    page += 1;
+  }
+
+  return allReleases;
 }
 
 export async function generateAltStoreSourceFile(outputPath, options = {}) {
@@ -523,13 +611,9 @@ export async function generateAltStoreSourceFile(outputPath, options = {}) {
 
   let releases = [];
   try {
-    const data = await fetchJsonWithRetry(
-      fetchImpl,
-      `https://api.github.com/repos/${repo}/releases?per_page=100`,
-      token,
-      strict ? 3 : 2,
-    );
-    if (Array.isArray(data)) releases = data;
+    releases = await fetchAllGitHubReleases(fetchImpl, repo, token, {
+      maxAttempts: strict ? 3 : 2,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (strict) {

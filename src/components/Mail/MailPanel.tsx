@@ -53,9 +53,62 @@ interface MailPanelProps {
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
 const MAIL_STALE_MS = 60_000;
+const MAIL_PAGE_SIZE = 20;
+const MAIL_DRAFT_KEY_PREFIX = 'minptt_mail_draft_';
 export const MAIL_LONG_PRESS_DELAY_MS = 450;
 const MAIL_LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 const MAIL_LONG_PRESS_GHOST_CLICK_MS = 450;
+
+interface MailDraft {
+  to: string;
+  subject: string;
+  body: string;
+}
+
+function getMailDraftKey(owner: string): string {
+  return `${MAIL_DRAFT_KEY_PREFIX}${owner}`;
+}
+
+function isNonEmptyMailDraft(draft: MailDraft | null | undefined): draft is MailDraft {
+  return Boolean(draft && (draft.to.trim() || draft.subject.trim() || draft.body.trim()));
+}
+
+function readMailDraft(owner: string): MailDraft | null {
+  try {
+    const raw = window.localStorage.getItem(getMailDraftKey(owner));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MailDraft> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const draft: MailDraft = {
+      to: typeof parsed.to === 'string' ? parsed.to : '',
+      subject: typeof parsed.subject === 'string' ? parsed.subject : '',
+      body: typeof parsed.body === 'string' ? parsed.body : '',
+    };
+    return isNonEmptyMailDraft(draft) ? draft : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMailDraft(owner: string, draft: MailDraft): void {
+  try {
+    if (!isNonEmptyMailDraft(draft)) {
+      window.localStorage.removeItem(getMailDraftKey(owner));
+      return;
+    }
+    window.localStorage.setItem(getMailDraftKey(owner), JSON.stringify(draft));
+  } catch {
+    // ignore storage quota / private-mode errors
+  }
+}
+
+function clearMailDraft(owner: string): void {
+  try {
+    window.localStorage.removeItem(getMailDraftKey(owner));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface MailListRowProps {
   mail: MailSummary;
@@ -366,6 +419,7 @@ export function MailPanel({
   const [loadingList, setLoadingList] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  const [olderError, setOlderError] = useState<string | null>(null);
 
   const [selectedMail, setSelectedMail] = useState<MailSummary | null>(null);
   const [mailDetail, setMailDetail] = useState<MailDetail | null>(null);
@@ -392,6 +446,7 @@ export function MailPanel({
   const [composeBody, setComposeBody] = useState('');
   const [composeInitialTo, setComposeInitialTo] = useState('');
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [pendingPrefill, setPendingPrefill] = useState<MailComposePrefill | null>(null);
   const [confirmDiscardMail, setConfirmDiscardMail] = useState(false);
   const [saveCopy, setSaveCopy] = useState(false);
   const [sending, setSending] = useState(false);
@@ -423,6 +478,17 @@ export function MailPanel({
   const didInitialEmptyConnectRef = useRef(false);
   const mailsCountRef = useRef(mails.length);
   mailsCountRef.current = mails.length;
+  const composeOpenRef = useRef(composeOpen);
+  composeOpenRef.current = composeOpen;
+  const draftOwnerRef = useRef<string | null>(null);
+  const composeDraftRef = useRef({
+    to: '',
+    subject: '',
+    body: '',
+    initialTo: '',
+    initialSubject: '',
+  });
+  const lastHandledPrefillNonceRef = useRef<number | null>(null);
   const batchDeletingRef = useRef(batchDeleting);
   batchDeletingRef.current = batchDeleting;
   const batchDeleteCancelledRef = useRef(false);
@@ -450,6 +516,10 @@ export function MailPanel({
     olderReqSeqRef.current++;
     detailReqSeqRef.current++;
     mailsCountRef.current = 0;
+    inboxScrollTopRef.current = 0;
+    draftOwnerRef.current = null;
+    composeOpenRef.current = false;
+    composeDraftRef.current = { to: '', subject: '', body: '', initialTo: '', initialSubject: '' };
     disarmGhostClickGuard();
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
@@ -459,6 +529,7 @@ export function MailPanel({
     setLoadingList(false);
     setLoadingOlder(false);
     setListError(null);
+    setOlderError(null);
     setSelectedMail(null);
     setMailDetail(null);
     setLoadingDetail(false);
@@ -477,6 +548,7 @@ export function MailPanel({
     setComposeBody('');
     setComposeInitialTo('');
     setComposeInitialSubject('');
+    setPendingPrefill(null);
     setConfirmDiscardMail(false);
     setSaveCopy(false);
     setSending(false);
@@ -504,8 +576,13 @@ export function MailPanel({
   };
 
   const loadInbox = useCallback(
-    async (force = false, opts?: { preserveError?: boolean }) => {
+    async (
+      force = false,
+      opts?: { preserveError?: boolean; preserveOlder?: boolean; pages?: number },
+    ) => {
       const preserveError = Boolean(opts?.preserveError);
+      const preserveOlder = Boolean(opts?.preserveOlder);
+      const pages = Math.max(1, Math.min(5, opts?.pages ?? 1));
       const snap = pttBbsSession.getSnapshot();
       const snapState = snap.isAuthenticated
         ? 'connected'
@@ -521,12 +598,15 @@ export function MailPanel({
       ) {
         setMails(cached.mails);
         if (!preserveError) setListError(null);
+        setOlderError(null);
         clearSelectionState();
         return;
       }
 
       const seq = ++inboxReqSeqRef.current;
       olderReqSeqRef.current++;
+      setLoadingOlder(false);
+      setOlderError(null);
       setLoadingList(true);
       if (!preserveError) setListError(null);
       try {
@@ -540,10 +620,28 @@ export function MailPanel({
             return;
           }
         }
-        // Fast 1-page fetch (~350ms for latest 20 mails); deduplicated & queued inside session
-        const items = await pttBbsSession.fetchMailList(1);
+        // Fast 1-page fetch (~350ms for latest 20 mails) by default; callers after delete may
+        // request additional pages & preserve already-loaded older pages below the fetched range.
+        const items = await pttBbsSession.fetchMailList(pages);
         if (seq !== inboxReqSeqRef.current) return;
-        setMails(items);
+        if (preserveOlder && items.length > 0) {
+          let minFetchedIdx = Infinity;
+          const fetchedIndices = new Set<number>();
+          for (const item of items) {
+            fetchedIndices.add(item.index);
+            if (item.index < minFetchedIdx) minFetchedIdx = item.index;
+          }
+          setMails((prev) => {
+            const older = prev.filter(
+              (m) => m.index < minFetchedIdx && !fetchedIndices.has(m.index),
+            );
+            return older.length > 0
+              ? [...items, ...older].sort((a, b) => b.index - a.index)
+              : items;
+          });
+        } else {
+          setMails(items);
+        }
         if (!preserveError) setListError(null);
         clearSelectionState();
       } catch (err) {
@@ -567,12 +665,25 @@ export function MailPanel({
     const inboxSeq = inboxReqSeqRef.current;
     const olderSeq = ++olderReqSeqRef.current;
     setLoadingOlder(true);
+    setOlderError(null);
     try {
       const updated = await pttBbsSession.fetchOlderMails(minIndex);
       if (inboxSeq !== inboxReqSeqRef.current || olderSeq !== olderReqSeqRef.current) return;
-      setMails(updated);
-    } catch {
-      // keep existing mails
+      setMails((prev) => {
+        const byIndex = new Map<number, MailSummary>();
+        for (const item of updated) {
+          byIndex.set(item.index, item);
+        }
+        for (const existing of prev) {
+          if (existing.index >= minIndex && !byIndex.has(existing.index)) {
+            byIndex.set(existing.index, existing);
+          }
+        }
+        return Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
+      });
+    } catch (err) {
+      if (inboxSeq !== inboxReqSeqRef.current || olderSeq !== olderReqSeqRef.current) return;
+      setOlderError(err instanceof Error && err.message ? err.message : '無法載入更早信件');
     } finally {
       if (olderSeq === olderReqSeqRef.current) {
         setLoadingOlder(false);
@@ -625,14 +736,82 @@ export function MailPanel({
     }
   }, [accountState, currentOwner, bbs.lastError, awaitingInteractiveAuth, loadInbox, resetAllMailState]);
 
+  const setComposeFields = useCallback(
+    (fields: { to: string; subject: string; body: string; initialTo: string; initialSubject: string }) => {
+      composeDraftRef.current = { ...fields };
+      setComposeTo(fields.to);
+      setComposeSubject(fields.subject);
+      setComposeBody(fields.body);
+      setComposeInitialTo(fields.initialTo);
+      setComposeInitialSubject(fields.initialSubject);
+    },
+    [],
+  );
+
+  const openComposeWithPrefill = useCallback(
+    (prefill: MailComposePrefill) => {
+      const savedDraft = currentOwner ? readMailDraft(currentOwner) : null;
+      const cur = composeDraftRef.current;
+      const hasOpenUnsaved =
+        composeOpenRef.current &&
+        (cur.body.trim().length > 0 ||
+          cur.to.trim() !== cur.initialTo.trim() ||
+          cur.subject.trim() !== cur.initialSubject.trim());
+
+      if (hasOpenUnsaved || isNonEmptyMailDraft(savedDraft)) {
+        if (!composeOpenRef.current && isNonEmptyMailDraft(savedDraft)) {
+          draftOwnerRef.current = currentOwner;
+          setComposeFields({
+            to: savedDraft.to,
+            subject: savedDraft.subject,
+            body: savedDraft.body,
+            initialTo: '',
+            initialSubject: '',
+          });
+        }
+        setPendingPrefill({
+          to: prefill.to,
+          subject: prefill.subject || '',
+          nonce: prefill.nonce,
+        });
+        setConfirmDiscardMail(false);
+        setComposeError(null);
+        composeOpenRef.current = true;
+        setComposeOpen(true);
+        return;
+      }
+
+      draftOwnerRef.current = currentOwner;
+      setComposeFields({
+        to: prefill.to,
+        subject: prefill.subject || '',
+        body: '',
+        initialTo: prefill.to,
+        initialSubject: prefill.subject || '',
+      });
+      setPendingPrefill(null);
+      setConfirmDiscardMail(false);
+      setComposeError(null);
+      composeOpenRef.current = true;
+      setComposeOpen(true);
+    },
+    [currentOwner, setComposeFields],
+  );
+
   // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
   useEffect(() => {
-    if (!composePrefill) return;
+    if (!composePrefill) {
+      lastHandledPrefillNonceRef.current = null;
+      return;
+    }
     if (!isSignedIn) {
+      lastHandledPrefillNonceRef.current = null;
       onConsumePrefill?.();
       onOpenLogin();
       return;
     }
+    if (lastHandledPrefillNonceRef.current === composePrefill.nonce) return;
+    lastHandledPrefillNonceRef.current = composePrefill.nonce;
     detailReqSeqRef.current++;
     if (!batchDeletingRef.current) {
       clearSelectionState();
@@ -640,16 +819,9 @@ export function MailPanel({
     setSelectedMail(null);
     setMailDetail(null);
     setLoadingDetail(false);
-    setComposeTo(composePrefill.to);
-    setComposeSubject(composePrefill.subject || '');
-    setComposeInitialTo(composePrefill.to);
-    setComposeInitialSubject(composePrefill.subject || '');
-    setComposeBody('');
-    setConfirmDiscardMail(false);
-    setComposeError(null);
-    setComposeOpen(true);
+    openComposeWithPrefill(composePrefill);
     onConsumePrefill?.();
-  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin, clearSelectionState]);
+  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin, clearSelectionState, openComposeWithPrefill]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
@@ -678,10 +850,21 @@ export function MailPanel({
     composeSubject.trim() !== composeInitialSubject.trim();
 
   const forceCloseCompose = useCallback(() => {
+    draftOwnerRef.current = null;
+    composeOpenRef.current = false;
     setComposeOpen(false);
+    setPendingPrefill(null);
     setConfirmDiscardMail(false);
     setComposeError(null);
   }, []);
+
+  const discardAndCloseCompose = useCallback(() => {
+    if (currentOwner) {
+      clearMailDraft(currentOwner);
+    }
+    setComposeFields({ to: '', subject: '', body: '', initialTo: '', initialSubject: '' });
+    forceCloseCompose();
+  }, [currentOwner, setComposeFields, forceCloseCompose]);
 
   const requestCloseCompose = useCallback(() => {
     if (sending) return;
@@ -942,6 +1125,10 @@ export function MailPanel({
     if (opEpoch !== ownerEpochRef.current || !mountedRef.current) return;
 
     clearSelectionState();
+    const reloadPages = Math.min(
+      5,
+      Math.max(1, Math.ceil(Math.max(0, mailsCountRef.current - deletedCount) / MAIL_PAGE_SIZE)),
+    );
     if (failedReason && failedIndex !== null) {
       setListError(
         deletedCount > 0
@@ -949,7 +1136,7 @@ export function MailPanel({
           : `刪除 #${failedIndex} 失敗：${failedReason}`,
       );
       if (deletedCount > 0) {
-        void loadInbox(true, { preserveError: true });
+        void loadInbox(true, { preserveError: true, preserveOlder: true, pages: reloadPages });
       }
     } else if (wasCancelled) {
       const remaining = targets.length - deletedCount;
@@ -959,24 +1146,67 @@ export function MailPanel({
           : '已取消批次刪除',
       );
       if (deletedCount > 0) {
-        void loadInbox(true);
+        void loadInbox(true, { preserveOlder: true, pages: reloadPages });
       }
     } else {
       showToast(`已刪除 ${deletedCount} 封信件`);
       if (deletedCount > 0) {
-        void loadInbox(true);
+        void loadInbox(true, { preserveOlder: true, pages: reloadPages });
       }
     }
   };
 
+  const persistCurrentComposeDraft = () => {
+    const owner = draftOwnerRef.current;
+    if (!owner || owner !== currentOwner) return;
+    const cur = composeDraftRef.current;
+    const isDirty =
+      cur.body.trim().length > 0 ||
+      cur.to.trim() !== cur.initialTo.trim() ||
+      cur.subject.trim() !== cur.initialSubject.trim();
+    if (!isDirty) {
+      clearMailDraft(owner);
+      return;
+    }
+    writeMailDraft(owner, { to: cur.to, subject: cur.subject, body: cur.body });
+  };
+
+  const handleComposeToChange = (value: string) => {
+    composeDraftRef.current.to = value;
+    setComposeTo(value);
+    persistCurrentComposeDraft();
+  };
+
+  const handleComposeSubjectChange = (value: string) => {
+    composeDraftRef.current.subject = value;
+    setComposeSubject(value);
+    persistCurrentComposeDraft();
+  };
+
+  const handleComposeBodyChange = (value: string) => {
+    composeDraftRef.current.body = value;
+    setComposeBody(value);
+    persistCurrentComposeDraft();
+  };
+
   const handleOpenNewCompose = () => {
-    setComposeTo('');
-    setComposeSubject('');
-    setComposeInitialTo('');
-    setComposeInitialSubject('');
-    setComposeBody('');
+    const saved = currentOwner ? readMailDraft(currentOwner) : null;
+    draftOwnerRef.current = currentOwner;
+    if (isNonEmptyMailDraft(saved)) {
+      setComposeFields({
+        to: saved.to,
+        subject: saved.subject,
+        body: saved.body,
+        initialTo: '',
+        initialSubject: '',
+      });
+    } else {
+      setComposeFields({ to: '', subject: '', body: '', initialTo: '', initialSubject: '' });
+    }
+    setPendingPrefill(null);
     setConfirmDiscardMail(false);
     setComposeError(null);
+    composeOpenRef.current = true;
     setComposeOpen(true);
   };
 
@@ -984,19 +1214,32 @@ export function MailPanel({
     const targetAuthor = mailDetail?.authorId || selectedMail?.author || '';
     const rawTitle = mailDetail?.title || selectedMail?.title || '';
     const subject = /^Re:/i.test(rawTitle) ? rawTitle : `Re: ${rawTitle}`;
-    setComposeTo(targetAuthor);
-    setComposeSubject(subject);
-    setComposeInitialTo(targetAuthor);
-    setComposeInitialSubject(subject);
-    setComposeBody('');
+    openComposeWithPrefill({ to: targetAuthor, subject, nonce: Date.now() });
+  };
+
+  const handleConfirmOverwriteDraft = () => {
+    if (!pendingPrefill) return;
+    if (currentOwner) {
+      clearMailDraft(currentOwner);
+    }
+    draftOwnerRef.current = currentOwner;
+    setComposeFields({
+      to: pendingPrefill.to,
+      subject: pendingPrefill.subject || '',
+      body: '',
+      initialTo: pendingPrefill.to,
+      initialSubject: pendingPrefill.subject || '',
+    });
+    setPendingPrefill(null);
     setConfirmDiscardMail(false);
     setComposeError(null);
-    setComposeOpen(true);
   };
 
   const handleSendMail = async (e: React.FormEvent) => {
     e.preventDefault();
     const opEpoch = ownerEpochRef.current;
+    const sendOwner = currentOwner;
+    const recipient = composeTo.trim();
     setComposeError(null);
     setSending(true);
     try {
@@ -1006,9 +1249,16 @@ export function MailPanel({
         body: composeBody,
         saveCopy,
       });
+      if (sendOwner) {
+        clearMailDraft(sendOwner);
+      }
       if (opEpoch !== ownerEpochRef.current) return;
+      draftOwnerRef.current = null;
+      composeOpenRef.current = false;
+      setComposeFields({ to: '', subject: '', body: '', initialTo: '', initialSubject: '' });
+      setPendingPrefill(null);
       setComposeOpen(false);
-      showToast(`已寄出站內信給 ${composeTo.trim()}`);
+      showToast(`已寄出站內信給 ${recipient}`);
       if (saveCopy) {
         void loadInbox(true);
       }
@@ -1035,6 +1285,10 @@ export function MailPanel({
     try {
       await pttBbsSession.deleteMail(targetIndex);
       if (opEpoch !== ownerEpochRef.current) return;
+      const reloadPages = Math.min(
+        5,
+        Math.max(1, Math.ceil(Math.max(0, mailsCountRef.current - 1) / MAIL_PAGE_SIZE)),
+      );
       setMails((prev) =>
         prev
           .filter((m) => m.index !== targetIndex)
@@ -1044,7 +1298,7 @@ export function MailPanel({
         forceCloseReader();
       }
       showToast('已刪除信件');
-      void loadInbox(true);
+      void loadInbox(true, { preserveOlder: true, pages: reloadPages });
     } catch (err) {
       if (opEpoch === ownerEpochRef.current && deleteSeq === detailReqSeqRef.current) {
         setDetailError(err instanceof Error ? err.message : '刪除失敗');
@@ -1631,7 +1885,24 @@ export function MailPanel({
                   </div>
 
                   {oldestIndex > 1 && (
-                    <div className="p-4 text-center">
+                    <div className="space-y-2 p-4 text-center">
+                      {olderError && (
+                        <div
+                          role="alert"
+                          data-testid="mail-older-error"
+                          className="mx-auto flex max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                        >
+                          <span>{olderError}</span>
+                          <button
+                            type="button"
+                            onClick={handleLoadOlder}
+                            disabled={loadingOlder || batchDeleting}
+                            className="min-h-[2rem] rounded-lg bg-rose-500/20 px-3 py-1 font-medium transition active:scale-95 disabled:opacity-50"
+                          >
+                            重試
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={handleLoadOlder}
@@ -1652,7 +1923,7 @@ export function MailPanel({
       {/* Compose / Reply Modal */}
       {composeOpen && (
         <div
-          className="fixed inset-x-0 top-0 keyboard-inset-overlay z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="撰寫站內信"
@@ -1667,7 +1938,7 @@ export function MailPanel({
             ref={composeSwipe.sheetRef}
             style={composeSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:max-w-lg sm:rounded-2xl sm:border sm:pb-0"
+            className="minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[min(90dvh,100%)] w-full flex-col overflow-hidden rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl sm:max-w-lg sm:rounded-2xl sm:border sm:pb-0"
           >
             <div
               {...composeSwipe.handleProps}
@@ -1706,6 +1977,39 @@ export function MailPanel({
               </button>
             </div>
 
+            {pendingPrefill && (
+              <div
+                role="alertdialog"
+                aria-label="確認覆蓋站內信草稿"
+                data-testid="mail-prefill-confirm-bar"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300"
+              >
+                <span className="font-medium">
+                  {pendingPrefill.to.trim()
+                    ? `尚有未寄出的草稿，要改為寄給 ${pendingPrefill.to.trim()} 嗎？`
+                    : '尚有未寄出的草稿，要以新的信件內容覆蓋嗎？'}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="mail-prefill-keep"
+                    onClick={() => setPendingPrefill(null)}
+                    className="min-h-[2.125rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    保留草稿
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mail-prefill-overwrite"
+                    onClick={handleConfirmOverwriteDraft}
+                    className="min-h-[2.125rem] rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95"
+                  >
+                    覆蓋草稿
+                  </button>
+                </div>
+              </div>
+            )}
+
             {confirmDiscardMail && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">
                 <span className="font-medium">尚有未寄出的信件內容，確定要放棄嗎？</span>
@@ -1720,6 +2024,13 @@ export function MailPanel({
                   <button
                     type="button"
                     onClick={forceCloseCompose}
+                    className="min-h-[2.125rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    保留並離開
+                  </button>
+                  <button
+                    type="button"
+                    onClick={discardAndCloseCompose}
                     className="min-h-[2.125rem] rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
                   >
                     放棄草稿
@@ -1742,7 +2053,7 @@ export function MailPanel({
                   autoCapitalize="none"
                   autoCorrect="off"
                   value={composeTo}
-                  onChange={(e) => setComposeTo(e.target.value)}
+                  onChange={(e) => handleComposeToChange(e.target.value)}
                   placeholder="輸入對方 ID"
                   disabled={sending}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -1756,7 +2067,7 @@ export function MailPanel({
                 <input
                   type="text"
                   value={composeSubject}
-                  onChange={(e) => setComposeSubject(e.target.value)}
+                  onChange={(e) => handleComposeSubjectChange(e.target.value)}
                   placeholder="輸入信件標題"
                   disabled={sending}
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -1770,7 +2081,7 @@ export function MailPanel({
                 <textarea
                   rows={6}
                   value={composeBody}
-                  onChange={(e) => setComposeBody(e.target.value)}
+                  onChange={(e) => handleComposeBodyChange(e.target.value)}
                   placeholder="輸入站內信內文..."
                   disabled={sending}
                   className="w-full flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2.5 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"

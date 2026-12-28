@@ -1,15 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildAltStoreSource,
   buildNightlyAltStoreSource,
   buildNightlyAltStoreSourceFromReleases,
   BUNDLE_ID,
   CAMERA_USAGE_DESCRIPTION,
+  fetchAllGitHubReleases,
   formatAltStoreIsoDate,
+  generateAltStoreSourceFile,
+  IPHONE_SCREENSHOT_HEIGHT,
+  IPHONE_SCREENSHOT_WIDTH,
   NIGHTLY_SOURCE_URL,
+  parseNextLinkUrl,
   SITE_BASE_URL,
   SOURCE_URL,
 } from './generate-altstore-source.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 describe('generate-altstore-source', () => {
   it('formats strict RFC 3339 date without fractional seconds', () => {
@@ -139,5 +150,123 @@ describe('generate-altstore-source', () => {
     expect(m.apps[0].appPermissions.privacy).toEqual({
       NSCameraUsageDescription: CAMERA_USAGE_DESCRIPTION,
     });
+  });
+
+  it('declares iPhone screenshot dimensions matching the actual PNG assets (828x1620)', () => {
+    const stable = buildAltStoreSource([]);
+    const nightly = buildNightlyAltStoreSource({ version: '0.4.6', buildVersion: '1', ipaSize: 1 });
+
+    expect(IPHONE_SCREENSHOT_WIDTH).toBe(828);
+    expect(IPHONE_SCREENSHOT_HEIGHT).toBe(1620);
+
+    for (const manifest of [stable, nightly]) {
+      const shots = manifest.apps[0].screenshots.iphone;
+      expect(shots.length).toBe(4);
+      for (const shot of shots) {
+        expect(shot.width).toBe(828);
+        expect(shot.height).toBe(1620);
+        const filename = shot.imageURL.split('/').pop();
+        const buf = readFileSync(join(root, 'docs/screenshots', filename));
+        expect(buf.readUInt32BE(16)).toBe(shot.width);
+        expect(buf.readUInt32BE(20)).toBe(shot.height);
+      }
+    }
+  });
+
+  it('paginates GitHub releases via Link rel="next" and ignores non-GitHub-API next links', async () => {
+    expect(
+      parseNextLinkUrl(
+        '<https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=3>; rel="last"',
+      ),
+    ).toBe('https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2');
+    expect(
+      parseNextLinkUrl('<https://evil.example.com/releases?page=2>; rel="next"'),
+    ).toBeNull();
+
+    const makeRel = (ver, prerelease = false) => ({
+      tag_name: `v${ver}`,
+      name: `v${ver}`,
+      prerelease,
+      draft: false,
+      published_at: '2026-12-27T00:00:00Z',
+      body: `Release ${ver}`,
+      assets: [
+        {
+          name: `minptt-${ver}-ios-unsigned.ipa`,
+          size: 3000000,
+          browser_download_url: `https://github.com/chiehmin/minptt/releases/download/v${ver}/minptt-${ver}-ios-unsigned.ipa`,
+        },
+      ],
+    });
+
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2>; rel="last"',
+        }),
+        json: async () => [makeRel('0.2.0')],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=1>; rel="prev"',
+        }),
+        json: async () => [makeRel('0.1.0')],
+      });
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'minptt-altstore-test-'));
+    try {
+      const outPath = join(tmpDir, 'altstore-source.json');
+      const { manifest } = await generateAltStoreSourceFile(outPath, {
+        fetchImpl,
+        strict: true,
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(fetchImpl).toHaveBeenNthCalledWith(
+        1,
+        'https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=1',
+        expect.anything(),
+      );
+      expect(fetchImpl).toHaveBeenNthCalledWith(
+        2,
+        'https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2',
+        expect.anything(),
+      );
+      expect(manifest.apps[0].versions.map((v) => v.version)).toEqual(['0.2.0', '0.1.0']);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to page incrementing when Link header is absent and stops when page has < 100 items', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.1.${i}` }));
+    const page2 = [{ tag_name: 'v0.0.1' }];
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => page1,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => page2,
+      });
+
+    const all = await fetchAllGitHubReleases(fetchImpl, 'chiehmin/minptt', '', { maxAttempts: 1 });
+    expect(all).toHaveLength(101);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      'https://api.github.com/repos/chiehmin/minptt/releases?per_page=100&page=2',
+      expect.anything(),
+    );
   });
 });

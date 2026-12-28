@@ -32,6 +32,14 @@ import {
 
 const PTT_SIGNUP_URL = 'https://term.ptt.cc/';
 
+function formatCooldownRemaining(remainingSec: number): string {
+  const clamped = Math.max(1, Math.ceil(remainingSec));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  if (mins <= 0) return `${secs} 秒`;
+  return `${mins} 分 ${String(secs).padStart(2, '0')} 秒`;
+}
+
 interface LoginModalProps {
   open: boolean;
   onClose: () => void;
@@ -56,9 +64,15 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const [quickLoginUser, setQuickLoginUser] = useState<string | null>(null);
   const [removingUser, setRemovingUser] = useState<string | null>(null);
   const [showSignupGuide, setShowSignupGuide] = useState(false);
+  const [attemptedInAddMode, setAttemptedInAddMode] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const openedAsUserRef = useRef<string | null>(null);
   const loginSubmittingRef = useRef(false);
   const loginAttemptSeqRef = useRef(0);
+  const submittedAuthRef = useRef(false);
+  const submittedUserRef = useRef('');
+  const sawUnauthedAfterSubmitRef = useRef(false);
+  const didAutoCloseRef = useRef(false);
 
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -80,9 +94,14 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
       openedAsUserRef.current = authedUser;
       const isAdd = initialMode === 'add_account';
       setAddAccountMode(isAdd);
+      setAttemptedInAddMode(false);
       setLocalError(null);
       loginAttemptSeqRef.current += 1;
       loginSubmittingRef.current = false;
+      submittedAuthRef.current = false;
+      submittedUserRef.current = '';
+      sawUnauthedAfterSubmitRef.current = false;
+      didAutoCloseRef.current = false;
       setLoginSubmitting(false);
       setSubmittingKick(null);
       setSubmitting2fa(false);
@@ -100,22 +119,53 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode]);
 
-  // Auto-close immediately once login succeeds or account switch finishes to a DIFFERENT user
+  // Auto-close immediately once login succeeds, switches to a DIFFERENT user, or re-authenticates the same user
   useEffect(() => {
-    if (!open || !bbs.isAuthenticated) return;
+    if (!open) return;
+    if (!bbs.isAuthenticated) {
+      if (submittedAuthRef.current) {
+        sawUnauthedAfterSubmitRef.current = true;
+      }
+      return;
+    }
+    if (didAutoCloseRef.current) return;
     const currentUser = (bbs.username || bbs.effectiveUsername || '').trim().toLowerCase();
-    if (!openedAsUserRef.current) {
-      onClose();
-    } else if (currentUser && currentUser !== openedAsUserRef.current) {
+    const reauthedSameUser =
+      submittedAuthRef.current &&
+      sawUnauthedAfterSubmitRef.current &&
+      (!submittedUserRef.current || currentUser === submittedUserRef.current);
+    if (
+      !openedAsUserRef.current ||
+      reauthedSameUser ||
+      (currentUser && currentUser !== openedAsUserRef.current)
+    ) {
+      didAutoCloseRef.current = true;
+      submittedAuthRef.current = false;
+      sawUnauthedAfterSubmitRef.current = false;
       onClose();
     }
   }, [open, bbs.isAuthenticated, bbs.username, bbs.effectiveUsername, onClose]);
+
+  const blockedUntil = bbs.autoLoginBlockedUntil ?? null;
+  useEffect(() => {
+    if (!open || blockedUntil === null) return;
+    const current = Date.now();
+    setNowMs(current);
+    if (blockedUntil <= current) return;
+    const timer = window.setInterval(() => {
+      const tick = Date.now();
+      setNowMs(tick);
+      if (tick >= blockedUntil) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, blockedUntil]);
 
   const isBusy =
     !isDemoMode() &&
     (bbs.status === 'connecting' ||
       bbs.status === 'logging_in' ||
-      bbs.isBusy ||
       loginSubmitting ||
       submittingKick !== null ||
       submitting2fa ||
@@ -236,16 +286,36 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     e.preventDefault();
     if (loginSubmittingRef.current || isBusy) return;
     const attemptSeq = ++loginAttemptSeqRef.current;
+    const submittedUser = username.trim().replace(/,$/, '').toLowerCase();
     loginSubmittingRef.current = true;
+    submittedAuthRef.current = true;
+    submittedUserRef.current = submittedUser;
+    sawUnauthedAfterSubmitRef.current = !bbs.isAuthenticated;
+    setAttemptedInAddMode(true);
     setLoginSubmitting(true);
     setLocalError(null);
     try {
       await pttBbsSession.login(username, password, { remember });
       if (loginAttemptSeqRef.current === attemptSeq) {
         setPassword('');
+        const latest = pttBbsSession.getSnapshot();
+        const latestUser = (latest.username || latest.effectiveUsername || '').trim().toLowerCase();
+        if (
+          latest.isAuthenticated &&
+          submittedUser &&
+          latestUser === submittedUser &&
+          !didAutoCloseRef.current
+        ) {
+          didAutoCloseRef.current = true;
+          submittedAuthRef.current = false;
+          sawUnauthedAfterSubmitRef.current = false;
+          onClose();
+        }
       }
     } catch (err) {
       if (loginAttemptSeqRef.current === attemptSeq) {
+        submittedAuthRef.current = false;
+        sawUnauthedAfterSubmitRef.current = false;
         setLocalError(err instanceof Error ? err.message : '登入失敗');
       }
     } finally {
@@ -254,6 +324,25 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
         setLoginSubmitting(false);
       }
     }
+  };
+
+  const handleCancelPendingAuth = () => {
+    loginAttemptSeqRef.current += 1;
+    loginSubmittingRef.current = false;
+    submittedAuthRef.current = false;
+    submittedUserRef.current = '';
+    sawUnauthedAfterSubmitRef.current = false;
+    openedAsUserRef.current = null;
+    setLoginSubmitting(false);
+    setSubmittingKick(null);
+    setSubmitting2fa(false);
+    setReconnectingManual(false);
+    setQuickLoginUser(null);
+    setTwoFaCode('');
+    setLocalError(null);
+    setAttemptedInAddMode(false);
+    pttBbsSession.disconnect(false);
+    onClose();
   };
 
   const handleKickDuplicate = async (kick: boolean) => {
@@ -303,6 +392,11 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   const handleEnterAddAccountMode = () => {
     setLocalError(null);
+    setAttemptedInAddMode(false);
+    submittedAuthRef.current = false;
+    submittedUserRef.current = '';
+    sawUnauthedAfterSubmitRef.current = false;
+    didAutoCloseRef.current = false;
     setUsername('');
     setPassword('');
     setShowSignupGuide(false);
@@ -351,6 +445,17 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const otherSavedAccounts = savedAccounts.filter((u) => u.trim().toLowerCase() !== activeLower);
   const canReturnFromAddMode =
     savedAccounts.length > 0 || accountState === 'connected' || accountState === 'offline_ready';
+  const logoutLabel = isNativeApp() ? '登出（保留登入資訊）' : '登出';
+  const visibleBbsError =
+    addAccountMode && (!attemptedInAddMode || loginSubmitting) ? null : bbs.lastError;
+  const displayError = localError || visibleBbsError;
+  const showCooldownBanner =
+    !addAccountMode &&
+    accountState !== 'connected' &&
+    bbs.status !== 'needs_2fa' &&
+    bbs.status !== 'needs_kick_confirm' &&
+    blockedUntil !== null &&
+    blockedUntil > nowMs;
 
   return (
     <div
@@ -407,23 +512,39 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={isBusy}
+            onClick={() => {
+              if (!isBusy) onClose();
+            }}
             aria-label="關閉"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-40"
           >
             <X className="h-4.5 w-4.5" />
           </button>
         </div>
 
         <div ref={sheetSwipe.scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-5">
+          {showCooldownBanner && (
+            <div
+              role="status"
+              data-testid="login-cooldown-banner"
+              className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-300"
+            >
+              自動登入冷卻保護中，剩餘{' '}
+              <span className="font-mono-num font-semibold">
+                {formatCooldownRemaining((blockedUntil - nowMs) / 1000)}
+              </span>
+              （請勿頻繁重試以免延長限制）
+            </div>
+          )}
           {bbs.status === 'needs_kick_confirm' ? (
             <div className="space-y-4">
               <p className="text-sm font-medium text-[var(--text-primary)]">
                 偵測到其他重複登入的連線，要刪除其他連線嗎？
               </p>
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
               <div className="grid grid-cols-2 gap-2.5">
@@ -446,6 +567,14 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   保留並共存 (N)
                 </button>
               </div>
+              <button
+                type="button"
+                data-testid="login-cancel-kick"
+                onClick={handleCancelPendingAuth}
+                className="flex w-full items-center justify-center rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
+              >
+                取消登入
+              </button>
             </div>
           ) : bbs.status === 'needs_2fa' ? (
             <form onSubmit={handleSubmit2fa} className="space-y-3">
@@ -462,9 +591,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 autoFocus
                 className="font-mono-num w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3.5 py-2.5 text-center text-lg tracking-[0.3em] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
               <button
@@ -474,6 +603,14 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
               >
                 {submitting2fa && <Loader2 className="h-4 w-4 animate-spin" />}
                 {submitting2fa ? '驗證中...' : '提交驗證碼'}
+              </button>
+              <button
+                type="button"
+                data-testid="login-cancel-2fa"
+                onClick={handleCancelPendingAuth}
+                className="flex w-full items-center justify-center rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
+              >
+                取消登入
               </button>
             </form>
           ) : accountState === 'reconnecting' && !addAccountMode ? (
@@ -492,9 +629,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   {bbs.statusMessage || '請稍候，正在等待 PTT 伺服器回應'}
                 </p>
               </div>
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="w-full rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
               <button
@@ -522,11 +659,19 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   請稍候，正在等待 PTT 伺服器回應
                 </p>
               </div>
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="w-full rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
+              <button
+                type="button"
+                data-testid="login-cancel-loading"
+                onClick={handleCancelPendingAuth}
+                className="mt-1 flex w-full items-center justify-center rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
+              >
+                取消登入
+              </button>
             </div>
           ) : accountState === 'connected' && !addAccountMode ? (
             <div className="space-y-4">
@@ -542,9 +687,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 )}
               </div>
 
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
 
@@ -630,7 +775,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 py-2.5 text-sm font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/25 disabled:opacity-50"
                 >
                   <LogOut className="h-4 w-4" />
-                  登出（保留登入資訊）
+                  {logoutLabel}
                 </button>
               </div>
             </div>
@@ -648,9 +793,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   已保留本機加密登入狀態，點擊下方即可立即重連
                 </div>
               </div>
-              {(localError || bbs.lastError) && (
+              {displayError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
-                  {localError || bbs.lastError}
+                  {displayError}
                 </div>
               )}
               {otherSavedAccounts.length > 0 && (
@@ -731,7 +876,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/12 py-2.5 text-xs font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/20 disabled:opacity-50"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  登出（保留登入資訊）
+                  {logoutLabel}
                 </button>
               </div>
             </div>
@@ -744,6 +889,11 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                     disabled={isBusy}
                     onClick={() => {
                       setLocalError(null);
+                      setAttemptedInAddMode(false);
+                      submittedAuthRef.current = false;
+                      submittedUserRef.current = '';
+                      sawUnauthedAfterSubmitRef.current = false;
+                      didAutoCloseRef.current = false;
                       setShowSignupGuide(false);
                       setAddAccountMode(false);
                     }}
@@ -893,8 +1043,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
                 {isNativeApp() && (
                   <div
-                    onClick={() => setRemember((v) => !v)}
-                    className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5"
+                    onClick={() => {
+                      if (!isBusy) setRemember((v) => !v);
+                    }}
+                    className={`flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 ${
+                      isBusy ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                    }`}
                   >
                     <div>
                       <div className="text-xs font-semibold text-[var(--text-primary)]">
@@ -909,9 +1063,10 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                       role="switch"
                       aria-checked={remember}
                       aria-label="記住帳密並自動登入"
+                      disabled={isBusy}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setRemember((v) => !v);
+                        if (!isBusy) setRemember((v) => !v);
                       }}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                         remember ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
@@ -926,9 +1081,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   </div>
                 )}
 
-                {(localError || bbs.lastError) && (
+                {displayError && (
                   <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-relaxed break-words text-rose-300">
-                    {localError || bbs.lastError}
+                    {displayError}
                   </div>
                 )}
 
@@ -950,6 +1105,17 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 >
                   {isBusy ? '連線登入中...' : '登入 PTT'}
                 </button>
+
+                {isBusy && (bbs.status === 'connecting' || loginSubmitting || quickLoginUser !== null) && (
+                  <button
+                    type="button"
+                    data-testid="login-cancel-connecting"
+                    onClick={handleCancelPendingAuth}
+                    className="flex w-full items-center justify-center rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
+                  >
+                    取消登入
+                  </button>
+                )}
 
                 <p
                   data-testid="login-terms-notice"

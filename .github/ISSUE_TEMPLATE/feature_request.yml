@@ -1,0 +1,64 @@
+name: 功能建議（Feature Request）
+description: 提出新功能想法、操作體驗改善或介面建議
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        歡迎分享你對 MinPtt 的想法！
+        - 維護者可依影響範圍加上平台／模組標籤（例如 `ios`、`android`、`desktop`、`bbs`、`ui`）。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決的問題或使用情境
+      description: 請描述在日常瀏覽或互動時遇到的痛點或需求。
+      placeholder: 例如：在閱讀長文推文時，希望可以…
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建議的作法或功能描述
+      description: 請說明你期待的行為、操作方式或設定選項。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 主要使用平台
+      options:
+        - 全平台
+        - Android (APK)
+        - iOS / iPadOS (IPA)
+        - Desktop / 自架 Web PWA
+    validations:
+      required: true
+
+  - type: dropdown
+    id: login_state
+    attributes:
+      label: 是否需要登入 PTT 帳號
+      options:
+        - 否（純瀏覽即可）
+        - 是（涉及推文／發文／站內信／最愛同步等）
+        - 皆可／不確定
+    validations:
+      required: false
+
+  - type: input
+    id: app_version
+    attributes:
+      label: 目前使用的 MinPtt 版本（選填）
+      placeholder: 例如：v0.4.6
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 其他補充說明（選填）
+      description: 可附上示意圖、替代方案或相關討論連結。
