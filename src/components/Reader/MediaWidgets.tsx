@@ -611,6 +611,31 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const suppressClickUntilRef = useRef(0);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isDismissingRef = useRef(false);
+
+  const clearDismissTimer = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+  }, []);
+
+  const closeImmediately = useCallback(() => {
+    clearDismissTimer();
+    isDismissingRef.current = false;
+    setIsDismissing(false);
+    setDragOffset({ x: 0, y: 0 });
+    onCloseRef.current();
+  }, [clearDismissTimer]);
+
+  useEffect(
+    () => () => {
+      clearDismissTimer();
+      isDismissingRef.current = false;
+    },
+    [clearDismissTimer],
+  );
 
   const safeIndex = media.length > 0 ? Math.max(0, Math.min(index, media.length - 1)) : 0;
   const current = media[safeIndex];
@@ -621,14 +646,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
   useEffect(() => {
     if (media.length === 0) {
-      onCloseRef.current();
+      closeImmediately();
       return;
     }
     setIndex((prev) => {
       const clamped = Math.max(0, Math.min(prev, media.length - 1));
       return clamped === prev ? prev : clamped;
     });
-  }, [media.length]);
+  }, [media.length, closeImmediately]);
 
   useEffect(() => {
     setCandidateIdx(0);
@@ -645,6 +670,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   }, []);
 
   const toggleZoom = useCallback((fromImageClick = false) => {
+    if (isDismissingRef.current) return;
     if (fromImageClick && Date.now() < suppressClickUntilRef.current) return;
     if (imgFailed) return;
     if (zoomed) {
@@ -670,20 +696,20 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   }, [zoomed, imgFailed, resetZoom]);
 
   const goPrev = useCallback(() => {
-    if (media.length === 0) return;
+    if (isDismissingRef.current || media.length === 0) return;
     resetZoom();
     setIndex((i) => (i - 1 + media.length) % media.length);
   }, [media.length, resetZoom]);
 
   const goNext = useCallback(() => {
-    if (media.length === 0) return;
+    if (isDismissingRef.current || media.length === 0) return;
     resetZoom();
     setIndex((i) => (i + 1) % media.length);
   }, [media.length, resetZoom]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key === 'Escape') closeImmediately();
       else if (e.key === 'ArrowRight' && media.length > 1) {
         goNext();
       } else if (e.key === 'ArrowLeft' && media.length > 1) {
@@ -692,12 +718,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media.length, goNext, goPrev]);
+  }, [media.length, goNext, goPrev, closeImmediately]);
 
   // Native non-passive touch + mouse swipe-down-to-close (and horizontal album swipe) when zoom <= 1
   useEffect(() => {
     if (!stageEl || zoomed) {
-      setDragOffset({ x: 0, y: 0 });
+      if (!isDismissingRef.current) {
+        setDragOffset({ x: 0, y: 0 });
+      }
       setIsDragging(false);
       setIsSnappingBack(false);
       return;
@@ -712,19 +740,13 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     let samplesY: VelocitySample[] = [];
     let samplesX: VelocitySample[] = [];
     let lastTouchTime = 0;
-    let dismissing = false;
     let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
-    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
     let mouseCleanup: (() => void) | null = null;
 
     const clearTimers = () => {
       if (snapBackTimer !== null) {
         clearTimeout(snapBackTimer);
         snapBackTimer = null;
-      }
-      if (dismissTimer !== null) {
-        clearTimeout(dismissTimer);
-        dismissTimer = null;
       }
     };
 
@@ -768,24 +790,27 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       const velX = cancelled ? 0 : computeRecentVelocity(samplesX, now);
       resetSession();
 
-      if (finalAxis === 'none') return;
+      if (finalAxis === 'none' || isDismissingRef.current) return;
 
       suppressClickUntilRef.current = now + 350;
 
       if (!cancelled && finalAxis === 'y' && shouldDismissSheet(finalDy, velY)) {
-        dismissing = true;
+        isDismissingRef.current = true;
         setIsDragging(false);
         setIsSnappingBack(false);
         const dur = reducedMotion() ? 0 : SHEET_DISMISS_OUT_MS;
         if (dur <= 0) {
-          setDragOffset({ x: 0, y: 0 });
-          onCloseRef.current();
+          closeImmediately();
           return;
         }
         setIsDismissing(true);
         setDragOffset({ x: 0, y: Math.max(finalDy + 120, 220) });
-        dismissTimer = setTimeout(() => {
-          dismissTimer = null;
+        clearDismissTimer();
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null;
+          isDismissingRef.current = false;
+          setIsDismissing(false);
+          setDragOffset({ x: 0, y: 0 });
           onCloseRef.current();
         }, dur);
         return;
@@ -856,7 +881,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
     const onTouchStart = (e: TouchEvent) => {
       lastTouchTime = Date.now();
-      if (dismissing) return;
+      if (isDismissingRef.current) return;
       if (e.touches.length !== 1) {
         if (mode === 'touch' && axis !== 'none') finishGesture(true);
         else resetSession();
@@ -879,7 +904,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode !== 'touch' || dismissing) return;
+      if (mode !== 'touch' || isDismissingRef.current) return;
       if (e.touches.length !== 1) {
         if (axis !== 'none') finishGesture(true);
         else resetSession();
@@ -901,7 +926,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (dismissing || e.button !== 0) return;
+      if (isDismissingRef.current || e.button !== 0) return;
       if (Date.now() - lastTouchTime < 600) return;
       if (e.target instanceof Element && e.target.closest('button, a')) return;
 
@@ -921,7 +946,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       samplesX = [{ y: e.clientX, t: Date.now() }];
 
       const onWinMove = (mv: MouseEvent) => {
-        if (mode !== 'mouse' || dismissing) return;
+        if (mode !== 'mouse' || isDismissingRef.current) return;
         handleMove(mv.clientX, mv.clientY, mv);
       };
       const onWinUp = () => {
@@ -958,7 +983,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       clearTimers();
       resetSession();
     };
-  }, [stageEl, zoomed, media.length, goNext, goPrev]);
+  }, [stageEl, zoomed, media.length, goNext, goPrev, clearDismissTimer, closeImmediately]);
 
   if (!current) return null;
 
@@ -1019,7 +1044,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            disabled={effectiveImgFailed}
+            disabled={effectiveImgFailed || isDismissing}
             onClick={() => toggleZoom(false)}
             aria-label={zoomed ? '縮小圖片' : '放大圖片'}
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20 disabled:opacity-40"
@@ -1034,6 +1059,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
+                if (isDismissingRef.current) return;
                 void openExternalUrl(safeCurrentOriginalUrl);
               }}
               aria-label="開啟原圖"
@@ -1045,7 +1071,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeImmediately}
             aria-label="關閉圖片檢視器"
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
             title="關閉 (Esc)"
@@ -1060,8 +1086,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         {media.length > 1 && (
           <button
             type="button"
+            disabled={isDismissing}
             onClick={goPrev}
             aria-label="上一張圖片"
+            style={{
+              opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
+              pointerEvents: isDismissing ? 'none' : undefined,
+              transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+            }}
             className="absolute left-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronLeft className="h-6 w-6" />
@@ -1075,9 +1107,10 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
             if (
               e.target === e.currentTarget &&
               !zoomed &&
+              !isDismissingRef.current &&
               Date.now() >= suppressClickUntilRef.current
             ) {
-              onClose();
+              closeImmediately();
             }
           }}
           style={{ touchAction: zoomed ? 'pan-x pan-y' : 'pinch-zoom' }}
@@ -1094,6 +1127,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
                   rel="noopener noreferrer"
                   onClick={(e) => {
                     e.preventDefault();
+                    if (isDismissingRef.current) return;
                     void openExternalUrl(safeCurrentOriginalUrl);
                   }}
                   className="inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition active:scale-95 hover:brightness-110"
@@ -1152,8 +1186,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         {media.length > 1 && (
           <button
             type="button"
+            disabled={isDismissing}
             onClick={goNext}
             aria-label="下一張圖片"
+            style={{
+              opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
+              pointerEvents: isDismissing ? 'none' : undefined,
+              transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+            }}
             className="absolute right-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronRight className="h-6 w-6" />
@@ -1167,6 +1207,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           data-testid="lightbox-thumb-strip"
           style={{
             opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
+            pointerEvents: isDismissing ? 'none' : undefined,
             transition: isDragging ? 'none' : 'opacity 160ms ease-out',
           }}
           className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
@@ -1179,9 +1220,11 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
                     thumbRefs.current[idx] = el;
                   }}
                   type="button"
+                  disabled={isDismissing}
                   aria-label={`切換至第 ${idx + 1} 張圖片`}
                   aria-current={idx === safeIndex ? 'true' : undefined}
                   onClick={() => {
+                    if (isDismissingRef.current) return;
                     resetZoom();
                     setIndex(idx);
                   }}

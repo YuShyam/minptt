@@ -7,7 +7,7 @@ export const PUSH_LONG_PRESS_MOVE_THRESHOLD_PX = 10;
 export const PUSH_LONG_PRESS_GHOST_CLICK_MS = 450;
 
 const TOUCH_SKIP_SELECTOR = 'button, input, textarea, [data-no-long-press]';
-const CONTEXT_MENU_SKIP_SELECTOR = 'input, textarea, [data-no-long-press]';
+const CONTEXT_MENU_SKIP_SELECTOR = `a, img, ${TOUCH_SKIP_SELECTOR}`;
 
 function matchesTargetSelector(target: EventTarget | null, selector: string): boolean {
   if (!target || typeof target !== 'object') return false;
@@ -44,6 +44,7 @@ export function usePushRowLongPress({
 }: UsePushRowLongPressOptions): PushRowLongPressHandlers {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const touchActiveRef = useRef(false);
   const longPressFiredRef = useRef(false);
   const suppressClickUntilRef = useRef(0);
 
@@ -61,6 +62,7 @@ export function usePushRowLongPress({
 
   useEffect(() => {
     if (disabled) {
+      touchActiveRef.current = false;
       clearTimer();
       startPosRef.current = null;
     }
@@ -73,11 +75,13 @@ export function usePushRowLongPress({
       // Any fresh deliberate touch clears leftover ghost-click suppression.
       suppressClickUntilRef.current = 0;
       if (disabled || e.touches.length !== 1 || matchesTargetSelector(e.target, TOUCH_SKIP_SELECTOR)) {
+        touchActiveRef.current = false;
         clearTimer();
         startPosRef.current = null;
         return;
       }
       const touch = e.touches[0];
+      touchActiveRef.current = true;
       startPosRef.current = { x: touch.clientX, y: touch.clientY };
       longPressFiredRef.current = false;
       clearTimer();
@@ -122,6 +126,7 @@ export function usePushRowLongPress({
 
   const onTouchEndOrCancel = useCallback(
     (e: React.TouchEvent) => {
+      touchActiveRef.current = false;
       clearTimer();
       startPosRef.current = null;
       if (longPressFiredRef.current) {
@@ -147,14 +152,35 @@ export function usePushRowLongPress({
 
   const onContextMenu = useCallback(
     (e: React.MouseEvent) => {
-      if (disabled || matchesTargetSelector(e.target, CONTEXT_MENU_SKIP_SELECTOR)) return;
-      const selectedText =
-        typeof window !== 'undefined' ? (window.getSelection()?.toString().trim() ?? '') : '';
-      if (selectedText.length > 0) return;
+      if (disabled || matchesTargetSelector(e.target, CONTEXT_MENU_SKIP_SELECTOR)) {
+        if (touchActiveRef.current) {
+          clearTimer();
+          startPosRef.current = null;
+        }
+        return;
+      }
+      const isTouch = touchActiveRef.current;
+      const hadActiveTouchGesture = isTouch && startPosRef.current !== null;
+      const alreadyHandled = longPressFiredRef.current || Date.now() < suppressClickUntilRef.current;
+      if (isTouch && !hadActiveTouchGesture && !alreadyHandled) {
+        return;
+      }
+      if (!isTouch) {
+        const selectedText =
+          typeof window !== 'undefined' ? (window.getSelection()?.toString().trim() ?? '') : '';
+        if (selectedText.length > 0) return;
+      }
       e.preventDefault();
       clearTimer();
       startPosRef.current = null;
-      if (longPressFiredRef.current || Date.now() < suppressClickUntilRef.current) {
+      if (alreadyHandled) {
+        return;
+      }
+      if (isTouch) {
+        longPressFiredRef.current = true;
+        suppressClickUntilRef.current = Date.now() + 700;
+        clearWindowSelection();
+        onOpenRef.current('touch');
         return;
       }
       onOpenRef.current('contextmenu');

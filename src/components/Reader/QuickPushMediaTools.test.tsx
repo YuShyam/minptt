@@ -27,7 +27,9 @@ const mocks = vi.hoisted(() => ({
       options?: { signal?: AbortSignal; maxAutoCooldownSec?: number; maxLines?: number },
     ) => Promise<number>
   >(async () => 1),
-  uploadImageFile: vi.fn<(file: File) => Promise<{ url: string; provider: string }>>(
+  uploadImageFile: vi.fn<
+    (file: File, options?: { signal?: AbortSignal }) => Promise<{ url: string; provider: string }>
+  >(
     async () => ({
       url: 'https://iili.io/abc1234.jpg',
       provider: 'freeimage',
@@ -37,6 +39,7 @@ const mocks = vi.hoisted(() => ({
     (
       text: string,
       minLength?: number,
+      options?: { signal?: AbortSignal },
     ) => Promise<{ text: string; shortenedCount: number; failedCount: number }>
   >(async (text) => ({
     text,
@@ -199,22 +202,28 @@ function renderArticle(article: ArticleDetail) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root: Root = createRoot(container);
+  const buildEl = (target: ArticleDetail) => (
+    <AppStoreProvider>
+      <ArticleReader
+        article={target}
+        loading={false}
+        error={null}
+        onRefresh={() => {}}
+        onSearchInBoard={() => {}}
+        onOpenLogin={() => {}}
+      />
+    </AppStoreProvider>
+  );
   act(() => {
-    root.render(
-      <AppStoreProvider>
-        <ArticleReader
-          article={article}
-          loading={false}
-          error={null}
-          onRefresh={() => {}}
-          onSearchInBoard={() => {}}
-          onOpenLogin={() => {}}
-        />
-      </AppStoreProvider>,
-    );
+    root.render(buildEl(article));
   });
   return {
     container,
+    rerender(nextArticle: ArticleDetail) {
+      act(() => {
+        root.render(buildEl(nextArticle));
+      });
+    },
     unmount() {
       act(() => {
         root.unmount();
@@ -342,7 +351,9 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
       });
 
       expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
-      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`看這篇 ${longUrl}`, 28);
+      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`看這篇 ${longUrl}`, 28, {
+        signal: expect.any(AbortSignal),
+      });
       expect(input.value).toBe(`看這篇 ${shortUrl}`);
       expect(view.container.querySelector('[data-testid="quick-push-shorten-pill"]')).toBeNull();
       expect(
@@ -383,7 +394,9 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
         pill?.click();
       });
 
-      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`${url1}\n${url2}`, 28);
+      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`${url1}\n${url2}`, 28, {
+        signal: expect.any(AbortSignal),
+      });
       expect(textarea?.value).toBe('https://is.gd/one1\nhttps://is.gd/two2');
       expect(view.container.querySelector('[data-testid="quick-push-shorten-pill"]')).toBeNull();
     } finally {
@@ -425,7 +438,9 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
       });
 
       expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
-      expect(mocks.uploadImageFile).toHaveBeenCalledWith(file);
+      expect(mocks.uploadImageFile).toHaveBeenCalledWith(file, {
+        signal: expect.any(AbortSignal),
+      });
       expect(input.value).toBe('附圖支援 https://iili.io/abc1234.jpg');
       expect(document.activeElement).toBe(input);
       expect(
@@ -448,7 +463,9 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
       });
 
       expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
-      expect(mocks.uploadImageFile).toHaveBeenCalledWith(file);
+      expect(mocks.uploadImageFile).toHaveBeenCalledWith(file, {
+        signal: expect.any(AbortSignal),
+      });
       expect(input.value).toBe('https://iili.io/abc1234.jpg');
       expect(
         legacyView.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
@@ -789,12 +806,157 @@ describe('QuickPushBar Media Tools (Image Upload & Contextual URL Shortener)', (
         shortenBtn?.click();
       });
       expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
-      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`分享 ${longUrl}`, 28);
+      expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`分享 ${longUrl}`, 28, {
+        signal: expect.any(AbortSignal),
+      });
       expect(textarea.value).toBe(`分享 ${shortUrl}`);
       expect(view.container.querySelector('[data-testid="quick-push-shorten-badge"]')).toBeNull();
       expect(
         view.container.querySelector('[data-testid="quick-push-feedback"]')?.textContent,
       ).toContain('已縮短網址');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('aborts in-flight image upload and URL shortening on unmount without flashing errors (API-4)', async () => {
+    const longUrl = 'https://example.com/very/long/article/path?abort=unmount123';
+    let uploadSignal: AbortSignal | undefined;
+    let shortenSignal: AbortSignal | undefined;
+    let rejectUpload!: (err: unknown) => void;
+    let rejectShorten!: (err: unknown) => void;
+
+    mocks.uploadImageFile.mockImplementationOnce((_file, options) => {
+      uploadSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        rejectUpload = reject;
+      });
+    });
+    mocks.shortenUrlsInText.mockImplementationOnce((_text, _minLength, options) => {
+      shortenSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        rejectShorten = reject;
+      });
+    });
+
+    const view = renderArticle(createLegacyArticle());
+    const textarea = getLegacyPushInput(view.container);
+    const fileInput = view.container.querySelector<HTMLInputElement>(
+      '[data-testid="quick-push-image-input"]',
+    )!;
+    act(() => {
+      setNativeControlValue(textarea, `待縮短 ${longUrl}`);
+    });
+    const file = new File(['img'], 'pending.jpg', { type: 'image/jpeg' });
+    act(() => {
+      dispatchFileSelection(fileInput, file);
+    });
+    const shortenBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="quick-push-shorten-btn"]',
+    )!;
+    act(() => {
+      shortenBtn.click();
+    });
+
+    // Starting URL shorten concurrently must NOT abort the in-flight image upload (or vice versa)
+    expect(uploadSignal).toBeInstanceOf(AbortSignal);
+    expect(shortenSignal).toBeInstanceOf(AbortSignal);
+    expect(uploadSignal?.aborted).toBe(false);
+    expect(shortenSignal?.aborted).toBe(false);
+
+    view.unmount();
+    expect(uploadSignal?.aborted).toBe(true);
+    expect(shortenSignal?.aborted).toBe(true);
+
+    const abortErr = Object.assign(new Error('已取消'), { name: 'AbortError' });
+    await act(async () => {
+      rejectUpload(abortErr);
+      rejectShorten(abortErr);
+      await Promise.resolve();
+    });
+  });
+
+  it('aborts in-flight media operations on article switch, ignores stale A->B->A settlement, and suppresses AbortError feedback while resetting spinner (API-4)', async () => {
+    const articleA = createLegacyArticle({ id: 'M.1798372886.A.AA1' });
+    const articleB = createLegacyArticle({ id: 'M.1798372886.A.BB2', aid: '#1eLegacy2' });
+    const longUrl = 'https://example.com/very/long/article/path?abort=switch456';
+
+    let uploadSignal1: AbortSignal | undefined;
+    let shortenSignal1: AbortSignal | undefined;
+    let rejectUpload1!: (err: unknown) => void;
+    let rejectShorten1!: (err: unknown) => void;
+    let rejectUpload2!: (err: unknown) => void;
+
+    mocks.uploadImageFile
+      .mockImplementationOnce((_file, options) => {
+        uploadSignal1 = options?.signal;
+        return new Promise((_resolve, reject) => {
+          rejectUpload1 = reject;
+        });
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectUpload2 = reject;
+          }),
+      );
+    mocks.shortenUrlsInText.mockImplementationOnce((_text, _minLength, options) => {
+      shortenSignal1 = options?.signal;
+      return new Promise((_resolve, reject) => {
+        rejectShorten1 = reject;
+      });
+    });
+
+    const view = renderArticle(articleA);
+    try {
+      const textarea = getLegacyPushInput(view.container);
+      const fileInput = view.container.querySelector<HTMLInputElement>(
+        '[data-testid="quick-push-image-input"]',
+      )!;
+      act(() => {
+        setNativeControlValue(textarea, longUrl);
+      });
+      act(() => {
+        dispatchFileSelection(fileInput, new File(['a1'], 'a1.jpg', { type: 'image/jpeg' }));
+      });
+      act(() => {
+        view.container.querySelector<HTMLButtonElement>('[data-testid="quick-push-shorten-btn"]')!.click();
+      });
+      expect(uploadSignal1?.aborted).toBe(false);
+      expect(shortenSignal1?.aborted).toBe(false);
+
+      // Switch A -> B aborts both signals
+      view.rerender(articleB);
+      expect(uploadSignal1?.aborted).toBe(true);
+      expect(shortenSignal1?.aborted).toBe(true);
+
+      // Switch back B -> A and start a second upload before upload1 settles (re-query keyed input)
+      view.rerender(articleA);
+      const fileInputA2 = view.container.querySelector<HTMLInputElement>(
+        '[data-testid="quick-push-image-input"]',
+      )!;
+      act(() => {
+        dispatchFileSelection(fileInputA2, new File(['a2'], 'a2.jpg', { type: 'image/jpeg' }));
+      });
+      expect(mocks.uploadImageFile).toHaveBeenCalledTimes(2);
+      expect(fileInputA2.disabled).toBe(true);
+
+      // Stale upload1 / shorten1 rejecting after A->B->A must NOT flash feedback or clear upload2's spinner
+      await act(async () => {
+        rejectUpload1(new Error('stale network failure'));
+        rejectShorten1(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        await Promise.resolve();
+      });
+      expect(view.container.querySelector('[data-testid="quick-push-feedback"]')).toBeNull();
+      expect(fileInputA2.disabled).toBe(true);
+
+      // Active upload2 rejecting with AbortError suppresses error banner and cleanly resets uploading state
+      await act(async () => {
+        rejectUpload2(Object.assign(new Error('已取消圖片上傳'), { name: 'AbortError' }));
+        await Promise.resolve();
+      });
+      expect(view.container.querySelector('[data-testid="quick-push-feedback"]')).toBeNull();
+      expect(fileInputA2.disabled).toBe(false);
     } finally {
       view.unmount();
     }

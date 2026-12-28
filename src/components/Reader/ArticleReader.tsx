@@ -72,7 +72,7 @@ import {
   DEMO_APP_DOWNLOAD_URL,
   isDemoMode,
 } from '../../lib/demoMode';
-import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
+import { copyTextNative, openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
 import {
   AutoImage,
@@ -120,6 +120,12 @@ const CLASSIC_PUSH_MAX_LINES = 10;
 
 const READER_URL_TOKEN_RE =
   /https?:\/\/[^\s<>"'\u3000\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]+/gi;
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
+}
+
+export const copyTextToClipboard = copyTextNative;
 
 function stripTrailingUrlPunct(raw: string): string {
   let url = raw;
@@ -1398,6 +1404,8 @@ const QuickPushBar = React.memo(
     const pendingCaretRef = useRef<number | null>(null);
     const imageInputRef = useRef<HTMLInputElement | null>(null);
     const pushAbortRef = useRef<AbortController | null>(null);
+    const mediaAbortRef = useRef<AbortController | null>(null);
+    const shortenAbortRef = useRef<AbortController | null>(null);
     const pushFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const activeArticleKeyRef = useRef(articleKey);
     activeArticleKeyRef.current = articleKey;
@@ -1496,6 +1504,10 @@ const QuickPushBar = React.memo(
         pushingRef.current = false;
         pushAbortRef.current?.abort();
         pushAbortRef.current = null;
+        mediaAbortRef.current?.abort();
+        mediaAbortRef.current = null;
+        shortenAbortRef.current?.abort();
+        shortenAbortRef.current = null;
         clearFeedbackTimer();
       };
     }, [clearFeedbackTimer]);
@@ -1504,6 +1516,10 @@ const QuickPushBar = React.memo(
       pushingRef.current = false;
       pushAbortRef.current?.abort();
       pushAbortRef.current = null;
+      mediaAbortRef.current?.abort();
+      mediaAbortRef.current = null;
+      shortenAbortRef.current?.abort();
+      shortenAbortRef.current = null;
       clearFeedbackTimer();
       updatePushText('');
       lastSelectionRef.current = null;
@@ -1644,21 +1660,44 @@ const QuickPushBar = React.memo(
       async (file: File) => {
         if (pushingRef.current || pushing || uploadingImage || demoMode) return;
         const targetArticleKey = articleKey;
+        const controller = new AbortController();
+        mediaAbortRef.current?.abort();
+        mediaAbortRef.current = controller;
         setUploadingImage(true);
         try {
-          const result = await uploadImageFile(file);
-          if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+          const result = await uploadImageFile(file, { signal: controller.signal });
+          if (
+            !mountedRef.current ||
+            controller.signal.aborted ||
+            activeArticleKeyRef.current !== targetArticleKey
+          ) {
+            return;
+          }
           insertUrlIntoPushText(result.url);
           showPushFeedback('ok', '已上傳圖片', 3000);
         } catch (err) {
-          if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+          if (
+            !mountedRef.current ||
+            controller.signal.aborted ||
+            activeArticleKeyRef.current !== targetArticleKey ||
+            isAbortError(err)
+          ) {
+            return;
+          }
           showPushFeedback(
             'err',
             err instanceof Error ? err.message : '圖片上傳失敗，請稍後重試',
             5000,
           );
         } finally {
-          if (mountedRef.current && activeArticleKeyRef.current === targetArticleKey) {
+          if (mediaAbortRef.current === controller) {
+            mediaAbortRef.current = null;
+          }
+          if (
+            mountedRef.current &&
+            !controller.signal.aborted &&
+            activeArticleKeyRef.current === targetArticleKey
+          ) {
             setUploadingImage(false);
           }
         }
@@ -1706,10 +1745,19 @@ const QuickPushBar = React.memo(
         return;
       }
       const targetArticleKey = articleKey;
+      const controller = new AbortController();
+      shortenAbortRef.current?.abort();
+      shortenAbortRef.current = controller;
       setShorteningUrls(true);
       try {
-        const result = await shortenUrlsInText(sourceText, 28);
-        if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+        const result = await shortenUrlsInText(sourceText, 28, { signal: controller.signal });
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          activeArticleKeyRef.current !== targetArticleKey
+        ) {
+          return;
+        }
         if (result.shortenedCount > 0) {
           const liveText = pushTextRef.current;
           if (liveText === sourceText) {
@@ -1747,14 +1795,28 @@ const QuickPushBar = React.memo(
           showPushFeedback('ok', '輸入框內沒有需要縮短的長網址', 2500);
         }
       } catch (err) {
-        if (!mountedRef.current || activeArticleKeyRef.current !== targetArticleKey) return;
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          activeArticleKeyRef.current !== targetArticleKey ||
+          isAbortError(err)
+        ) {
+          return;
+        }
         showPushFeedback(
           'err',
           err instanceof Error ? err.message : '縮短網址失敗，請稍後重試',
           5000,
         );
       } finally {
-        if (mountedRef.current && activeArticleKeyRef.current === targetArticleKey) {
+        if (shortenAbortRef.current === controller) {
+          shortenAbortRef.current = null;
+        }
+        if (
+          mountedRef.current &&
+          !controller.signal.aborted &&
+          activeArticleKeyRef.current === targetArticleKey
+        ) {
           setShorteningUrls(false);
         }
       }
@@ -2404,6 +2466,7 @@ export function ArticleReader({
   const quickPushRef = useRef<QuickPushBarHandle | null>(null);
 
   const [copiedAid, setCopiedAid] = useState(false);
+  const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
   const [sharedToast, setSharedToast] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
@@ -3299,11 +3362,18 @@ export function ArticleReader({
   useBackHandler(isVisible && lightboxIdx !== null, () => {
     setLightboxIdx(null);
   });
+  useBackHandler(isVisible && copyFallbackText !== null, () => {
+    setCopyFallbackText(null);
+  });
 
   useEffect(() => {
-    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu && !showRatingDetails) return;
+    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu && !showRatingDetails && copyFallbackText === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (copyFallbackText !== null) {
+        setCopyFallbackText(null);
+        return;
+      }
       if (showRatingDetails) {
         setShowRatingDetails(false);
       } else if (pushUserSheet) {
@@ -3318,7 +3388,7 @@ export function ArticleReader({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pushUserSheet, showMoreMenu, showAuthorMenu, showRatingDetails, deletingArticle]);
+  }, [pushUserSheet, showMoreMenu, showAuthorMenu, showRatingDetails, deletingArticle, copyFallbackText]);
 
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
@@ -3862,14 +3932,11 @@ export function ArticleReader({
   const handleCopyPush = useCallback(async (target: PushUserSheetTarget) => {
     if (target.pushContent === undefined) return;
     const formatted = `${target.pushTag ? `${target.pushTag} ` : ''}${target.userId}: ${target.pushContent}`;
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(formatted);
+    const copied = await copyTextToClipboard(formatted);
+    if (copied) {
       onNotifyRef.current?.('ok', '已複製推文');
-    } catch {
-      onNotifyRef.current?.('err', '複製推文失敗');
+    } else if (mountedRef.current) {
+      setCopyFallbackText(formatted);
     }
   }, []);
 
@@ -3959,18 +4026,19 @@ export function ArticleReader({
   const handleCopyAid = async () => {
     if (!article?.aid) return;
     const key = articleKey;
-    try {
-      await navigator.clipboard.writeText(`${article.aid} (${article.board})`);
-      if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
-      setCopiedAid(true);
-      if (copiedAidTimerRef.current) clearTimeout(copiedAidTimerRef.current);
-      copiedAidTimerRef.current = setTimeout(() => {
-        copiedAidTimerRef.current = null;
-        if (mountedRef.current) setCopiedAid(false);
-      }, 1800);
-    } catch {
-      // ignore
+    const formatted = `${article.aid} (${article.board})`;
+    const copied = await copyTextToClipboard(formatted);
+    if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
+    if (!copied) {
+      setCopyFallbackText(formatted);
+      return;
     }
+    setCopiedAid(true);
+    if (copiedAidTimerRef.current) clearTimeout(copiedAidTimerRef.current);
+    copiedAidTimerRef.current = setTimeout(() => {
+      copiedAidTimerRef.current = null;
+      if (mountedRef.current) setCopiedAid(false);
+    }, 1800);
   };
 
   const handleShareArticle = async () => {
@@ -6264,6 +6332,45 @@ export function ArticleReader({
           initialIndex={lightboxIdx}
           onClose={() => setLightboxIdx(null)}
         />
+      )}
+
+      {/* Manual-copy fallback dialog for non-HTTPS / clipboard-restricted browsers */}
+      {copyFallbackText !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="手動複製文字"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
+          onClick={() => setCopyFallbackText(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[0.9375rem] font-semibold text-[var(--text-primary)]">
+              手動複製文字
+            </h3>
+            <p className="mt-1 text-[0.75rem] text-[var(--text-muted)]">
+              目前環境不支援自動複製，請長按或全選下方文字複製。
+            </p>
+            <textarea
+              readOnly
+              rows={Math.min(8, Math.max(3, copyFallbackText.split('\n').length + 1))}
+              value={copyFallbackText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="mt-3 w-full select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-[0.875rem] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setCopyFallbackText(null)}
+                className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-fg)]"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

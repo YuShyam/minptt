@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ArticleDetail, BbsAuthStatus, PushItem } from '../../../shared/types';
+import type { ArticleDetail, BbsAuthStatus, MediaItem, PushItem } from '../../../shared/types';
 import { clearAllBackHandlers, dispatchBackButton } from '../../lib/backButton';
 
 const mocks = vi.hoisted(() => ({
@@ -93,11 +93,14 @@ vi.mock('../../store/useAppStore', async () => {
   };
 });
 
+import { SHEET_DISMISS_OUT_MS } from '../../hooks/useSheetSwipeDismiss';
 import { AppStoreProvider } from '../../store/useAppStore';
 import { ArticleReader } from './ArticleReader';
+import { ImageLightbox } from './MediaWidgets';
 import {
   PUSH_LONG_PRESS_DELAY_MS,
   PUSH_LONG_PRESS_GHOST_CLICK_MS,
+  usePushRowLongPress,
 } from './usePushRowLongPress';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -846,5 +849,400 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
     expect(divider).not.toBeNull();
     expect(divider?.className).toContain('px-3');
     expect(divider?.className).toContain('sm:px-3.5');
+  });
+});
+
+describe('RDR-2: Clipboard fallback dialog for handleCopyPush & handleCopyAid (no legacy command API)', () => {
+  it('opens a selectable readOnly manual-copy dialog when navigator.clipboard is undefined', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: undefined,
+      configurable: true,
+    });
+
+    const onNotify = vi.fn();
+    const view = renderReader({
+      article: makeArticle([makePush(1, { userId: 'alice', tag: '推', content: '純 HTTP 測試' })]),
+      onNotify,
+    });
+    const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
+    act(() => {
+      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    await act(async () => {
+      findButtonByText(view.container, '複製這則推文')!.click();
+      await Promise.resolve();
+    });
+
+    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="手動複製文字"]')!;
+    expect(dialog).not.toBeNull();
+    const ta = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(ta.value).toBe('推 alice: 純 HTTP 測試');
+    expect(ta.readOnly).toBe(true);
+    expect(ta.className).toContain('select-text');
+
+    act(() => {
+      findButtonByText(dialog, '關閉')!.click();
+    });
+    expect(view.container.querySelector('[role="dialog"][aria-label="手動複製文字"]')).toBeNull();
+
+    // handleCopyAid also opens manual-copy fallback when clipboard is unavailable
+    const aidBtn = view.container.querySelector<HTMLButtonElement>('button[title="複製文章代碼 (#AID)"]')!;
+    await act(async () => {
+      aidBtn.click();
+      await Promise.resolve();
+    });
+    const aidDialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="手動複製文字"]')!;
+    expect(aidDialog.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('#1eEnhTest (Gossiping)');
+  });
+
+  it('opens the selectable manual-copy dialog when navigator.clipboard.writeText rejects', async () => {
+    writeTextMock.mockRejectedValueOnce(new Error('Permission denied'));
+    const onNotify = vi.fn();
+    const view = renderReader({
+      article: makeArticle([makePush(1, { userId: 'bob', tag: '→', content: '權限被拒' })]),
+      onNotify,
+    });
+    const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
+    act(() => {
+      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    await act(async () => {
+      findButtonByText(view.container, '複製這則推文')!.click();
+      await Promise.resolve();
+    });
+    expect(writeTextMock).toHaveBeenCalledWith('→ bob: 權限被拒');
+    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="手動複製文字"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('→ bob: 權限被拒');
+  });
+});
+
+describe('RDR-3: usePushRowLongPress contextmenu skip targets & Android touch timing race', () => {
+  function mountHookHarness(opts: { onOpen: (src: 'touch' | 'contextmenu') => void; onLongPressTouchEnd: () => void }) {
+    function Harness() {
+      const handlers = usePushRowLongPress(opts);
+      return (
+        <div data-testid="row" {...handlers}>
+          <span data-testid="body-text">一般文字</span>
+          <a data-testid="nested-link" href="https://example.com">
+            連結
+          </a>
+          <img data-testid="nested-img" src="https://example.com/a.jpg" alt="" />
+          <button data-testid="nested-btn" type="button">
+            <img data-testid="btn-img" src="https://example.com/b.jpg" alt="" />
+          </button>
+        </div>
+      );
+    }
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Harness />);
+    });
+    const view = {
+      container,
+      unmount() {
+        act(() => root.unmount());
+        container.remove();
+      },
+    };
+    mountedViews.push(view);
+    return view;
+  }
+
+  it('preserves native desktop contextmenu on <a>, <img>, and <button> without calling preventDefault or onOpen', () => {
+    const onOpen = vi.fn();
+    const onLongPressTouchEnd = vi.fn();
+    const view = mountHookHarness({ onOpen, onLongPressTouchEnd });
+
+    for (const testId of ['nested-link', 'nested-img', 'nested-btn', 'btn-img']) {
+      const el = view.container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
+      const evt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      act(() => {
+        el.dispatchEvent(evt);
+      });
+      expect(evt.defaultPrevented, `expected native menu on ${testId}`).toBe(false);
+    }
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Right-clicking plain row body still opens with 'contextmenu'
+    const body = view.container.querySelector<HTMLElement>('[data-testid="body-text"]')!;
+    const bodyEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      body.dispatchEvent(bodyEvt);
+    });
+    expect(bodyEvt.defaultPrevented).toBe(true);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith('contextmenu');
+  });
+
+  it('routes early touch contextmenu (beating 450ms timer) to onOpen("touch") with touchend & ghost-click suppression and ignores nested buttons', () => {
+    const onOpen = vi.fn();
+    const onLongPressTouchEnd = vi.fn();
+    const removeAllRanges = vi.fn();
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => '',
+      removeAllRanges,
+    } as unknown as Selection);
+    const view = mountHookHarness({ onOpen, onLongPressTouchEnd });
+    const body = view.container.querySelector<HTMLElement>('[data-testid="body-text"]')!;
+    const btn = view.container.querySelector<HTMLElement>('[data-testid="nested-btn"]')!;
+    const link = view.container.querySelector<HTMLElement>('[data-testid="nested-link"]')!;
+
+    // 1. Touch contextmenu at 300ms (Samsung Short / Android 400ms beating 450ms timer)
+    act(() => {
+      body.dispatchEvent(createTouchEvent('touchstart', 40, 40));
+      vi.advanceTimersByTime(300);
+    });
+    const earlyCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      body.dispatchEvent(earlyCtx);
+    });
+    expect(earlyCtx.defaultPrevented).toBe(true);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledWith('touch');
+    expect(removeAllRanges).toHaveBeenCalled();
+
+    // Advancing past 450ms must NOT fire onOpen a second time
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // touchend prevents default and calls onLongPressTouchEnd
+    const endEvt = createTouchEvent('touchend', 40, 40);
+    act(() => {
+      body.dispatchEvent(endEvt);
+    });
+    expect(endEvt.defaultPrevented).toBe(true);
+    expect(onLongPressTouchEnd).toHaveBeenCalledTimes(1);
+
+    // Trailing ghost click is swallowed by onClickCapture
+    const ghostClick = new MouseEvent('click', { bubbles: true, cancelable: true });
+    act(() => {
+      body.dispatchEvent(ghostClick);
+    });
+    expect(ghostClick.defaultPrevented).toBe(true);
+
+    // Wait past ghost-click guard
+    act(() => {
+      vi.advanceTimersByTime(PUSH_LONG_PRESS_GHOST_CLICK_MS + 50);
+    });
+    onOpen.mockClear();
+
+    // 2. Touch contextmenu on nested <button> is ignored (cannot bypass TOUCH_SKIP_SELECTOR)
+    act(() => {
+      btn.dispatchEvent(createTouchEvent('touchstart', 40, 40));
+      vi.advanceTimersByTime(300);
+    });
+    const btnCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      btn.dispatchEvent(btnCtx);
+      btn.dispatchEvent(createTouchEvent('touchend', 40, 40));
+    });
+    expect(btnCtx.defaultPrevented).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // 3. Touch contextmenu on <a> preserves native menu and cancels pending 450ms timer
+    act(() => {
+      link.dispatchEvent(createTouchEvent('touchstart', 40, 40));
+      vi.advanceTimersByTime(300);
+    });
+    const linkCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      link.dispatchEvent(linkCtx);
+      vi.advanceTimersByTime(200);
+      link.dispatchEvent(createTouchEvent('touchend', 40, 40));
+    });
+    expect(linkCtx.defaultPrevented).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // 4. Touch contextmenu after >10px scroll move does not open
+    act(() => {
+      body.dispatchEvent(createTouchEvent('touchstart', 40, 40));
+      body.dispatchEvent(createTouchEvent('touchmove', 40, 70));
+      vi.advanceTimersByTime(300);
+    });
+    const movedCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    act(() => {
+      body.dispatchEvent(movedCtx);
+      body.dispatchEvent(createTouchEvent('touchend', 40, 70));
+    });
+    expect(movedCtx.defaultPrevented).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('arms ghost-click guard on ArticleReader backdrop for early touch contextmenu and skips nested floor-badge and AutoImage buttons', () => {
+    const view = renderReader({
+      article: makeArticle([
+        makePush(1, {
+          userId: 'alice',
+          tag: '推',
+          content: '附圖 https://example.com/pic.jpg',
+          segments: [
+            { type: 'text', text: '附圖 ' },
+            {
+              type: 'image',
+              url: 'https://example.com/pic.jpg',
+              originalUrl: 'https://example.com/pic.jpg',
+            },
+          ],
+          media: [
+            {
+              id: 'm1',
+              url: 'https://example.com/pic.jpg',
+              originalUrl: 'https://example.com/pic.jpg',
+              source: 'push',
+              floor: 1,
+              author: 'alice',
+            },
+          ],
+        }),
+      ]),
+    });
+    const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
+    const floorBtn = row1.querySelector<HTMLButtonElement>('[data-testid="floor-badge-1"]')!;
+    const imgBtn = row1.querySelector<HTMLImageElement>('img')!;
+
+    // Touch contextmenu on floor-badge and AutoImage <img> must not open pushUserSheet
+    for (const target of [floorBtn, imgBtn]) {
+      act(() => {
+        target.dispatchEvent(createTouchEvent('touchstart', 50, 50));
+        vi.advanceTimersByTime(350);
+      });
+      const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      act(() => {
+        target.dispatchEvent(ctx);
+        target.dispatchEvent(createTouchEvent('touchend', 50, 50));
+      });
+      expect(ctx.defaultPrevented).toBe(false);
+      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    }
+
+    // Early touch contextmenu on row1 body opens pushUserSheet and arms backdrop ghost-click guard
+    act(() => {
+      row1.dispatchEvent(createTouchEvent('touchstart', 60, 60));
+      vi.advanceTimersByTime(350);
+    });
+    act(() => {
+      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="alice 操作選單"]')!;
+    expect(dialog).not.toBeNull();
+
+    const endEvt = createTouchEvent('touchend', 60, 60);
+    act(() => {
+      row1.dispatchEvent(endEvt);
+    });
+    expect(endEvt.defaultPrevented).toBe(true);
+
+    // Trailing ghost click on backdrop does NOT dismiss the sheet
+    act(() => {
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(view.container.querySelector('[role="dialog"][aria-label="alice 操作選單"]')).not.toBeNull();
+  });
+});
+
+describe('RDR-5: ImageLightbox dismiss timer survives media.length / zoom interaction during 160ms window', () => {
+  const media2: MediaItem[] = [
+    { id: 'm1', url: 'https://example.com/1.jpg', originalUrl: 'https://example.com/1.jpg', source: 'body' },
+    { id: 'm2', url: 'https://example.com/2.jpg', originalUrl: 'https://example.com/2.jpg', source: 'push', floor: 2, author: 'u2' },
+  ];
+  const media3: MediaItem[] = [
+    ...media2,
+    { id: 'm3', url: 'https://example.com/3.jpg', originalUrl: 'https://example.com/3.jpg', source: 'push', floor: 3, author: 'u3' },
+  ];
+
+  function renderLightbox(media: MediaItem[], onClose: () => void) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(<ImageLightbox media={media} initialIndex={0} onClose={onClose} />);
+    });
+    const view = {
+      container,
+      rerender(nextMedia: MediaItem[]) {
+        act(() => {
+          root.render(<ImageLightbox media={nextMedia} initialIndex={0} onClose={onClose} />);
+        });
+      },
+      unmount() {
+        act(() => root.unmount());
+        container.remove();
+      },
+    };
+    mountedViews.push(view);
+    return view;
+  }
+
+  it('still invokes onClose when media.length changes during the 160ms dismiss animation and blocks zoom/chevrons while dismissing', () => {
+    const onClose = vi.fn();
+    const view = renderLightbox(media2, onClose);
+    const stage = view.container.querySelector<HTMLElement>('[data-testid="lightbox-stage"]')!;
+
+    // Commit downward flick dismiss (do NOT advance past SHEET_DISMISS_OUT_MS yet)
+    act(() => {
+      stage.dispatchEvent(createTouchEvent('touchstart', 180, 120));
+      vi.advanceTimersByTime(50);
+      stage.dispatchEvent(createTouchEvent('touchmove', 180, 260));
+      stage.dispatchEvent(createTouchEvent('touchend', 180, 260));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // During dismiss: ZoomIn and desktop chevrons are disabled, chevrons fade with pointer-events: none
+    const zoomBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="放大圖片"]')!;
+    const prevBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="上一張圖片"]')!;
+    const nextBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="下一張圖片"]')!;
+    expect(zoomBtn.disabled).toBe(true);
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(true);
+    expect(prevBtn.style.opacity).toBe('0');
+    expect(prevBtn.style.pointerEvents).toBe('none');
+    expect(nextBtn.style.opacity).toBe('0');
+    expect(nextBtn.style.pointerEvents).toBe('none');
+
+    // Halfway through 160ms: Live push appends a 3rd image (changing media.length) & user taps zoom/img/backdrop
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    view.rerender(media3);
+    act(() => {
+      zoomBtn.click();
+      stage.querySelector('img')?.click();
+      stage.click();
+    });
+    // Still not zoomed and onClose has not been prematurely double-called or cancelled
+    expect(view.container.querySelector('button[aria-label="縮小圖片"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Complete the 160ms dismiss window -> onClose fires exactly once
+    act(() => {
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS - 60);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // If caller keeps ImageLightbox mounted, dismissing state resets cleanly
+    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="放大圖片"]')?.disabled).toBe(false);
+    expect(view.container.querySelector<HTMLButtonElement>('button[aria-label="上一張圖片"]')?.disabled).toBe(false);
+
+    // Second swipe interrupted by Escape invokes onClose once immediately (no duplicate timer callback)
+    onClose.mockClear();
+    act(() => {
+      stage.dispatchEvent(createTouchEvent('touchstart', 180, 120));
+      vi.advanceTimersByTime(50);
+      stage.dispatchEvent(createTouchEvent('touchmove', 180, 260));
+      stage.dispatchEvent(createTouchEvent('touchend', 180, 260));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(SHEET_DISMISS_OUT_MS + 50);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
