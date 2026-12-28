@@ -1643,62 +1643,122 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     expect(view.container.querySelector('[data-testid="quick-push-collapse-btn"]')).not.toBeNull();
   });
 
-  it('merges consecutive same-author pushes cleanly while preserving timestamps on change, inline non-arrow tags, sentiment splits, and non-adjacent gaps', () => {
+  it('merges consecutive same-author pushes with full-width lines, burst micro-headers, same-day date elision, transitive sentiment splits, and non-adjacent gaps', () => {
     mocks.mergeConsecutivePushes = true;
     const article = makeArticle([
       makePush(1, { userId: 'iku', tag: '推', content: '第一條', ipDatetime: '12/28 18:56' }),
       makePush(2, { userId: 'iku', tag: '→', content: '同分續推', ipDatetime: '12/28 18:56' }),
-      makePush(3, { userId: 'iku', tag: '→', content: '隔分續推', ipDatetime: '12/28 18:57' }),
-      makePush(4, { userId: 'iku', tag: '推', content: '再推一次', ipDatetime: '12/28 18:58' }),
-      makePush(5, { userId: 'iku', tag: '噓', content: '轉噓不合併', ipDatetime: '12/28 18:59' }),
-      makePush(8, { userId: 'iku', tag: '→', content: '跨樓層不合併', ipDatetime: '12/28 19:00' }),
+      makePush(3, { userId: 'iku', tag: '推', content: '隔分再推', ipDatetime: '12/28 18:57' }),
+      makePush(4, { userId: 'iku', tag: '→', content: '隔分續一', ipDatetime: '12/28 18:58' }),
+      makePush(5, { userId: 'iku', tag: '→', content: '隔分續二', ipDatetime: '12/28 18:58' }),
+      makePush(6, { userId: 'iku', tag: '推', content: '同分重推', ipDatetime: '12/28 18:58' }),
+      makePush(7, { userId: 'iku', tag: '→', content: '跨日續推', ipDatetime: '12/29 00:01' }),
+      makePush(8, { userId: 'iku', tag: '噓', content: '隔箭頭轉噓', ipDatetime: '12/29 00:02' }),
+      makePush(11, { userId: 'iku', tag: '→', content: '跨樓層不合併', ipDatetime: '12/29 00:03' }),
     ]);
     const view = renderReader({ article });
 
-    const r1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
-    const r2 = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
-    const r3 = view.container.querySelector<HTMLElement>('#minptt-floor-3')!;
-    const r4 = view.container.querySelector<HTMLElement>('#minptt-floor-4')!;
-    const r5 = view.container.querySelector<HTMLElement>('#minptt-floor-5')!;
-    const r8 = view.container.querySelector<HTMLElement>('#minptt-floor-8')!;
+    const r = (floor: number) => view.container.querySelector<HTMLElement>(`#minptt-floor-${floor}`)!;
 
-    expect(r1.getAttribute('data-merged-continuation')).toBeNull();
-    expect(r1.className).toContain('border-b-0!');
-    expect(findButtonByText(r1, 'iku')).toBeDefined();
+    // 1F: group header shows collapsed burst range 1–2F and removes bottom divider
+    expect(r(1).getAttribute('data-merged-continuation')).toBeNull();
+    expect(r(1).className).toContain('border-b-0!');
+    expect(findButtonByText(r(1), 'iku')).toBeDefined();
+    expect(r(1).querySelector('[data-testid="floor-badge-1"]')?.textContent).toBe('1–2F');
 
-    // 2F: same minute, → tag -> no ID, no → badge, no repeated timestamp, floor badge stays clickable
-    expect(r2.getAttribute('data-merged-continuation')).toBe('true');
-    expect(r2.className).toContain('border-b-0!');
-    expect(findButtonByText(r2, 'iku')).toBeUndefined();
-    expect(r2.querySelector('[data-testid="push-tag-2"]')).toBeNull();
-    expect(r2.textContent).not.toContain('12/28 18:56');
-    expect(r2.querySelector('[data-testid="floor-badge-2"]')?.textContent).toBe('2F');
+    // 2F: same minute, → -> full-width silent continuation (no ID, no sub-header, no right floor badge)
+    expect(r(2).getAttribute('data-merged-continuation')).toBe('true');
+    expect(r(2).className).toContain('border-b-0!');
+    expect(findButtonByText(r(2), 'iku')).toBeUndefined();
+    expect(r(2).querySelector('[data-testid="push-subheader-2"]')).toBeNull();
+    expect(r(2).querySelector('[data-testid="push-tag-2"]')).toBeNull();
+    expect(r(2).querySelector('[data-testid="floor-badge-2"]')).toBeNull();
+    expect(r(2).textContent).toBe('同分續推');
 
-    // 3F: different minute -> keeps timestamp while omitting ID
-    expect(r3.getAttribute('data-merged-continuation')).toBe('true');
-    expect(findButtonByText(r3, 'iku')).toBeUndefined();
-    expect(r3.textContent).toContain('12/28 18:57');
+    // 3F: new minute + 推 -> micro-header with 推 badge, clock-only time (same day), and 3F
+    expect(r(3).getAttribute('data-merged-continuation')).toBe('true');
+    expect(findButtonByText(r(3), 'iku')).toBeUndefined();
+    const sub3 = r(3).querySelector<HTMLElement>('[data-testid="push-subheader-3"]')!;
+    expect(sub3).not.toBeNull();
+    expect(sub3.querySelector('[data-testid="push-tag-3"]')?.textContent).toBe('推');
+    expect(sub3.textContent).toContain('18:57');
+    expect(sub3.textContent).not.toContain('12/28');
+    expect(sub3.querySelector('[data-testid="floor-badge-3"]')?.textContent).toBe('3F');
 
-    // 4F: non-arrow 推 tag -> keeps inline 推 badge while omitting ID; stops border-b-0 before 5F split
-    expect(r4.getAttribute('data-merged-continuation')).toBe('true');
-    expect(r4.className).not.toContain('border-b-0!');
-    expect(findButtonByText(r4, 'iku')).toBeUndefined();
-    expect(r4.querySelector('[data-testid="push-tag-4"]')?.textContent).toBe('推');
+    // 4F–5F: new minute + → -> micro-header without → badge, range 4–5F; 5F stays silent
+    const sub4 = r(4).querySelector<HTMLElement>('[data-testid="push-subheader-4"]')!;
+    expect(sub4).not.toBeNull();
+    expect(sub4.querySelector('[data-testid="push-tag-4"]')).toBeNull();
+    expect(sub4.textContent).toContain('18:58');
+    expect(sub4.querySelector('[data-testid="floor-badge-4"]')?.textContent).toBe('4–5F');
+    expect(r(5).querySelector('[data-testid="push-subheader-5"]')).toBeNull();
+    expect(r(5).textContent).toBe('隔分續二');
 
-    // 5F: opposite sentiment (推 -> 噓) starts a new unmerged row
-    expect(r5.getAttribute('data-merged-continuation')).toBeNull();
-    expect(findButtonByText(r5, 'iku')).toBeDefined();
+    // 6F: same minute + new 推 -> micro-header keeps 推 badge & 6F without repeating 18:58
+    const sub6 = r(6).querySelector<HTMLElement>('[data-testid="push-subheader-6"]')!;
+    expect(sub6).not.toBeNull();
+    expect(sub6.querySelector('[data-testid="push-tag-6"]')?.textContent).toBe('推');
+    expect(sub6.textContent).not.toContain('18:58');
+    expect(sub6.querySelector('[data-testid="floor-badge-6"]')?.textContent).toBe('6F');
 
-    // 8F: non-adjacent floor (gap after 5F) starts a new unmerged row
-    expect(r8.getAttribute('data-merged-continuation')).toBeNull();
-    expect(findButtonByText(r8, 'iku')).toBeDefined();
+    // 7F: crosses midnight -> keeps full date 12/29 00:01; stops border-b-0 before 8F split
+    const sub7 = r(7).querySelector<HTMLElement>('[data-testid="push-subheader-7"]')!;
+    expect(sub7).not.toBeNull();
+    expect(sub7.textContent).toContain('12/29 00:01');
+    expect(r(7).className).not.toContain('border-b-0!');
 
-    // Quote badge on merged 2F inserts >>2 into quick-push-input
+    // 8F: transitive opposite sentiment (推 -> → -> 噓) starts a new unmerged row
+    expect(r(8).getAttribute('data-merged-continuation')).toBeNull();
+    expect(findButtonByText(r(8), 'iku')).toBeDefined();
+    expect(r(8).querySelector('[data-testid="floor-badge-8"]')?.textContent).toBe('8F');
+
+    // 11F: non-adjacent floor (gap after 8F) starts a new unmerged row
+    expect(r(11).getAttribute('data-merged-continuation')).toBeNull();
+    expect(findButtonByText(r(11), 'iku')).toBeDefined();
+
+    // Clicking sub-header range badge 4–5F quotes its start floor (>>4 )
     act(() => {
-      r2.querySelector<HTMLButtonElement>('[data-testid="floor-badge-2"]')!.click();
+      sub4.querySelector<HTMLButtonElement>('[data-testid="floor-badge-4"]')!.click();
     });
     expect(
       view.container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]')!.value,
-    ).toBe('>>2 ');
+    ).toBe('>>4 ');
+
+    // Right-click / long-press on silent continuation 2F still targets exact floor 2F
+    act(() => {
+      r(2).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const quote2Btn = findButtonByText(view.container, '引用 >>2 回覆');
+    expect(quote2Btn).toBeDefined();
+    act(() => {
+      quote2Btn!.click();
+    });
+    expect(
+      view.container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]')!.value,
+    ).toBe('>>4 >>2 ');
+  });
+
+  it('keeps → -> 推 -> → -> 噓 split across the acquired group polarity and restores single floor badges when disabled', () => {
+    mocks.mergeConsecutivePushes = true;
+    const article = makeArticle([
+      makePush(1, { userId: 'iku', tag: '→', content: '先箭頭', ipDatetime: '12/28 19:00' }),
+      makePush(2, { userId: 'iku', tag: '推', content: '補推', ipDatetime: '12/28 19:01' }),
+      makePush(3, { userId: 'iku', tag: '→', content: '再補', ipDatetime: '12/28 19:01' }),
+      makePush(4, { userId: 'iku', tag: '噓', content: '轉噓', ipDatetime: '12/28 19:02' }),
+    ]);
+    const view = renderReader({ article });
+
+    expect(view.container.querySelector('[data-testid="floor-badge-1"]')?.textContent).toBe('1F');
+    expect(view.container.querySelector('#minptt-floor-2')?.getAttribute('data-merged-continuation')).toBe('true');
+    expect(view.container.querySelector('[data-testid="floor-badge-2"]')?.textContent).toBe('2–3F');
+    expect(view.container.querySelector('#minptt-floor-3')?.getAttribute('data-merged-continuation')).toBe('true');
+    expect(view.container.querySelector('#minptt-floor-4')?.getAttribute('data-merged-continuation')).toBeNull();
+    view.unmount();
+
+    mocks.mergeConsecutivePushes = false;
+    const unmerged = renderReader({ article });
+    expect(unmerged.container.querySelector('[data-testid="floor-badge-2"]')?.textContent).toBe('2F');
+    expect(unmerged.container.querySelector('[data-testid="floor-badge-3"]')?.textContent).toBe('3F');
+    expect(unmerged.container.querySelector('[data-testid="push-subheader-2"]')).toBeNull();
   });
 });

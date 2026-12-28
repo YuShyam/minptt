@@ -468,9 +468,35 @@ interface PushUserSheetTarget {
   pushKey?: string;
 }
 
+type PushPolarity = '推' | '噓' | null;
+
+interface PushMergeMeta {
+  mergedWithPrev: boolean;
+  mergedWithNext: boolean;
+  startsSubGroup: boolean;
+  subHeaderTime: string;
+  burstEndFloor: number;
+}
+
 function extractPushTime(ipDatetime: string): string {
   const ipMatch = ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(.+)$/);
-  return ipMatch ? ipMatch[2] : ipDatetime;
+  return (ipMatch ? ipMatch[2] : ipDatetime).trim();
+}
+
+function splitPushDateAndClock(timeStr: string): { date: string; clock: string } {
+  const match = timeStr.match(/^(\S+)\s+(.+)$/);
+  return match ? { date: match[1], clock: match[2] } : { date: '', clock: timeStr };
+}
+
+function formatSubHeaderTime(currTime: string, prevTime: string): string {
+  if (!currTime || currTime === prevTime) return '';
+  const curr = splitPushDateAndClock(currTime);
+  const prev = splitPushDateAndClock(prevTime);
+  return curr.date && curr.date === prev.date ? curr.clock : currTime;
+}
+
+function formatPushFloorLabel(startFloor: number, endFloor: number): string {
+  return endFloor > startFloor ? `${startFloor}–${endFloor}F` : `${startFloor}F`;
 }
 
 function canMergePushWithPrev(
@@ -478,6 +504,7 @@ function canMergePushWithPrev(
   curr: PushItem,
   currIsFirstNew: boolean,
   commentMode?: 'legacy' | 'nest',
+  groupPolarity?: PushPolarity,
 ): boolean {
   if (!prev || currIsFirstNew) return false;
   if (prev.userId !== curr.userId) return false;
@@ -485,13 +512,87 @@ function canMergePushWithPrev(
   if (prev.inlineReplies?.length) return false;
   if (prev.isDeleted || prev.isRemoved || curr.isDeleted || curr.isRemoved) return false;
   if (commentMode === 'nest' || prev.mode === 'nest' || curr.mode === 'nest') return false;
+  const activePolarity: PushPolarity =
+    groupPolarity !== undefined
+      ? groupPolarity
+      : prev.tag === '推' || prev.tag === '噓'
+        ? prev.tag
+        : null;
   if (
-    (prev.tag === '推' && curr.tag === '噓') ||
-    (prev.tag === '噓' && curr.tag === '推')
+    (activePolarity === '推' && curr.tag === '噓') ||
+    (activePolarity === '噓' && curr.tag === '推')
   ) {
     return false;
   }
   return true;
+}
+
+function computePushMergeLayout(
+  pushes: PushItem[],
+  enabled: boolean,
+  commentMode: 'legacy' | 'nest' | undefined,
+  canShowNewDivider: boolean,
+  baselineFloor: number,
+): PushMergeMeta[] {
+  const result: PushMergeMeta[] = new Array(pushes.length);
+  if (!enabled || pushes.length === 0) {
+    for (let i = 0; i < pushes.length; i++) {
+      result[i] = {
+        mergedWithPrev: false,
+        mergedWithNext: false,
+        startsSubGroup: false,
+        subHeaderTime: '',
+        burstEndFloor: pushes[i].floor,
+      };
+    }
+    return result;
+  }
+
+  let groupPolarity: PushPolarity = null;
+  let burstStartIdx = 0;
+  let prevTime = '';
+
+  for (let i = 0; i < pushes.length; i++) {
+    const p = pushes[i];
+    const prev = i > 0 ? pushes[i - 1] : null;
+    const isFirstNew =
+      canShowNewDivider && p.floor > baselineFloor && (!prev || prev.floor <= baselineFloor);
+    const mergedWithPrev = canMergePushWithPrev(prev, p, isFirstNew, commentMode, groupPolarity);
+    const currTime = extractPushTime(p.ipDatetime);
+
+    if (mergedWithPrev) {
+      result[i - 1].mergedWithNext = true;
+      const startsSubGroup = currTime !== prevTime || p.tag !== '→';
+      if (startsSubGroup) {
+        burstStartIdx = i;
+      } else {
+        result[burstStartIdx].burstEndFloor = p.floor;
+      }
+      if (p.tag === '推' || p.tag === '噓') {
+        groupPolarity = p.tag;
+      }
+      result[i] = {
+        mergedWithPrev: true,
+        mergedWithNext: false,
+        startsSubGroup,
+        subHeaderTime: startsSubGroup ? formatSubHeaderTime(currTime, prevTime) : '',
+        burstEndFloor: p.floor,
+      };
+    } else {
+      groupPolarity = p.tag === '推' || p.tag === '噓' ? p.tag : null;
+      burstStartIdx = i;
+      result[i] = {
+        mergedWithPrev: false,
+        mergedWithNext: false,
+        startsSubGroup: false,
+        subHeaderTime: '',
+        burstEndFloor: p.floor,
+      };
+    }
+    prevTime = currTime;
+  }
+
+  return result;
 }
 
 interface PushRowProps {
@@ -503,7 +604,9 @@ interface PushRowProps {
   sameAsPrev: boolean;
   mergedWithPrev: boolean;
   mergedWithNext: boolean;
-  sameTimeAsPrev: boolean;
+  startsSubGroup: boolean;
+  subHeaderTime: string;
+  burstEndFloor: number;
   isFirstNew: boolean;
   newCount: number;
   isNew: boolean;
@@ -902,7 +1005,9 @@ const PushRow = React.memo(function PushRow({
   sameAsPrev,
   mergedWithPrev,
   mergedWithNext,
-  sameTimeAsPrev,
+  startsSubGroup,
+  subHeaderTime,
+  burstEndFloor,
   isFirstNew,
   newCount,
   isNew,
@@ -1043,7 +1148,10 @@ const PushRow = React.memo(function PushRow({
         data-highlighted={isUserHighlighted ? 'true' : undefined}
         data-highlight-active={isUserHighlightActive ? 'true' : undefined}
         {...longPressHandlers}
-        style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
+        style={{
+          contentVisibility: 'auto',
+          containIntrinsicSize: mergedWithPrev && !startsSubGroup ? '28px' : '68px',
+        }}
         className={`no-touch-callout pointer-fine:select-text! px-3 py-2.5 transition sm:px-3.5 ${
           isHighlighted
             ? isUserHighlighted
@@ -1060,16 +1168,14 @@ const PushRow = React.memo(function PushRow({
                     : ''
         } ${
           mergedWithPrev
-            ? 'border-t-0 pt-0.5'
+            ? startsSubGroup
+              ? 'border-t-0 pt-2'
+              : 'border-t-0 pt-0.5'
             : sameAsPrev && !isFirstNew
               ? 'border-t-0 pt-1.5'
               : ''
         } ${
-          mergedWithNext
-            ? mergedWithPrev
-              ? 'border-b-0! pb-0.5'
-              : 'border-b-0! pb-1'
-            : ''
+          mergedWithNext ? 'border-b-0! pb-0.5' : ''
         } ${
           p.inlineReplies && p.inlineReplies.length > 0 ? 'border-b-[var(--border-strong)]' : ''
         }`}
@@ -1084,18 +1190,46 @@ const PushRow = React.memo(function PushRow({
           }`}
         >
           {mergedWithPrev && !editing && !isTombstone ? (
-            <div className="flex items-start gap-2">
-              <div
-                className={`min-w-0 flex-1 break-words ${pushContentColorClass} ${PUSH_TEXT_FONT_CLASS}`}
-              >
-                {p.tag !== '→' && (
-                  <span
-                    data-testid={`push-tag-${p.floor}`}
-                    className={`mr-1.5 inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 align-middle text-[0.6875rem] font-bold leading-none ${tagColor}`}
+            <>
+              {startsSubGroup && (
+                <div
+                  data-testid={`push-subheader-${p.floor}`}
+                  className="mb-0.5 flex items-center gap-1.5 leading-none"
+                >
+                  {p.tag !== '→' && (
+                    <span
+                      data-testid={`push-tag-${p.floor}`}
+                      className={`inline-flex h-[1rem] min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${tagColor}`}
+                    >
+                      {p.tag}
+                    </span>
+                  )}
+                  {subHeaderTime && (
+                    <span
+                      title={p.ipDatetime}
+                      className="font-mono-num shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-muted)]"
+                    >
+                      {subHeaderTime}
+                    </span>
+                  )}
+                  <span aria-hidden="true" className="h-px flex-1 bg-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    data-testid={`floor-badge-${p.floor}`}
+                    onClick={() => onQuoteFloor(p.floor)}
+                    title={
+                      burstEndFloor > p.floor
+                        ? '點擊引用此段首樓（長按任一行可引用單樓）'
+                        : '點擊引用樓層'
+                    }
+                    aria-label={`引用 ${p.floor}F`}
+                    className="no-touch-callout font-mono-num shrink-0 select-none whitespace-nowrap rounded px-1 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
                   >
-                    {p.tag}
-                  </span>
-                )}
+                    {formatPushFloorLabel(p.floor, burstEndFloor)}
+                  </button>
+                </div>
+              )}
+              <div className={`break-words ${pushContentColorClass} ${PUSH_TEXT_FONT_CLASS}`}>
                 {renderRichSegments(
                   p.segments,
                   autoLoadImages,
@@ -1104,27 +1238,7 @@ const PushRow = React.memo(function PushRow({
                   onJumpToFloor,
                 )}
               </div>
-              <span
-                title={p.ipDatetime}
-                className="mt-0.5 ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap"
-              >
-                {!sameTimeAsPrev && (
-                  <span className="font-mono-num text-[0.65625rem] text-[var(--text-muted)]">
-                    {extractPushTime(p.ipDatetime)}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  data-testid={`floor-badge-${p.floor}`}
-                  onClick={() => onQuoteFloor(p.floor)}
-                  title="點擊引用樓層"
-                  aria-label={`引用 ${p.floor}F`}
-                  className="no-touch-callout font-mono-num select-none rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
-                >
-                  {p.floor}F
-                </button>
-              </span>
-            </div>
+            </>
           ) : (
             <>
           <div className="flex items-center gap-1.5 text-xs">
@@ -1180,11 +1294,15 @@ const PushRow = React.memo(function PushRow({
                       type="button"
                       data-testid={`floor-badge-${p.floor}`}
                       onClick={() => onQuoteFloor(p.floor)}
-                      title="點擊引用樓層"
+                      title={
+                        burstEndFloor > p.floor
+                          ? '點擊引用此段首樓（長按任一行可引用單樓）'
+                          : '點擊引用樓層'
+                      }
                       aria-label={`引用 ${p.floor}F`}
                       className="no-touch-callout font-mono-num select-none rounded px-1 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--accent)]/15 hover:text-[var(--accent-strong)] active:scale-95"
                     >
-                      {p.floor}F
+                      {formatPushFloorLabel(p.floor, burstEndFloor)}
                     </button>
                   </span>
                 );
@@ -4015,6 +4133,25 @@ export function ArticleReader({
       ? mergedPushes.length - baselineFloor
       : 0;
 
+  const canShowNewPushDivider = newPushCount > 0 && pushFilter === 'all' && !filterUserId;
+  const pushMergeLayout = useMemo(
+    () =>
+      computePushMergeLayout(
+        renderedPushes,
+        mergeConsecutivePushes,
+        article?.commentMode,
+        canShowNewPushDivider,
+        baselineFloor,
+      ),
+    [
+      renderedPushes,
+      mergeConsecutivePushes,
+      article?.commentMode,
+      canShowNewPushDivider,
+      baselineFloor,
+    ],
+  );
+
   const articleRef = useRef(article);
   articleRef.current = article;
   const articleKeyRef = useRef(articleKey);
@@ -5636,36 +5773,15 @@ export function ArticleReader({
                     <>
                       {renderedPushes.map((p, idx) => {
                         const prev = idx > 0 ? renderedPushes[idx - 1] : null;
-                        const next = idx + 1 < renderedPushes.length ? renderedPushes[idx + 1] : null;
                         const sameAsPrev = Boolean(
                           prev && prev.userId === p.userId && !(prev.inlineReplies?.length),
                         );
                         const isNew = newPushCount > 0 && p.floor > baselineFloor;
                         const isFirstNew =
-                          isNew &&
-                          pushFilter === 'all' &&
-                          !filterUserId &&
+                          canShowNewPushDivider &&
+                          p.floor > baselineFloor &&
                           (!prev || prev.floor <= baselineFloor);
-                        const nextIsFirstNew = Boolean(
-                          next &&
-                            newPushCount > 0 &&
-                            next.floor > baselineFloor &&
-                            pushFilter === 'all' &&
-                            !filterUserId &&
-                            p.floor <= baselineFloor,
-                        );
-                        const mergedWithPrev =
-                          mergeConsecutivePushes &&
-                          canMergePushWithPrev(prev, p, isFirstNew, article.commentMode);
-                        const mergedWithNext =
-                          mergeConsecutivePushes &&
-                          next !== null &&
-                          canMergePushWithPrev(p, next, nextIsFirstNew, article.commentMode);
-                        const sameTimeAsPrev = Boolean(
-                          mergedWithPrev &&
-                            prev &&
-                            extractPushTime(prev.ipDatetime) === extractPushTime(p.ipDatetime),
-                        );
+                        const mergeMeta = pushMergeLayout[idx];
 
                         const canManageOwnComment = Boolean(
                           isNestMode &&
@@ -5694,9 +5810,11 @@ export function ArticleReader({
                             authorId={article.authorId}
                             commentMode={article.commentMode}
                             sameAsPrev={sameAsPrev}
-                            mergedWithPrev={mergedWithPrev}
-                            mergedWithNext={mergedWithNext}
-                            sameTimeAsPrev={sameTimeAsPrev}
+                            mergedWithPrev={mergeMeta.mergedWithPrev}
+                            mergedWithNext={mergeMeta.mergedWithNext}
+                            startsSubGroup={mergeMeta.startsSubGroup}
+                            subHeaderTime={mergeMeta.subHeaderTime}
+                            burstEndFloor={mergeMeta.burstEndFloor}
                             isFirstNew={isFirstNew}
                             newCount={newPushCount}
                             isNew={isNew}
