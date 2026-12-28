@@ -177,10 +177,14 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(superIdx).toBeGreaterThan(regIdx);
   });
 
-  it('App.tsx handles Android backButton on a stable mount listener and never exits the app', () => {
+  it('App.tsx handles Android backButton on a stable mount listener with double-back-to-exit guard', () => {
     const app = readFileSync(join(root, 'src/App.tsx'), 'utf8');
     expect(app).toContain("CapApp.addListener('backButton'");
-    expect(app).not.toContain('exitApp(');
+    expect(app).toContain('EXIT_BACK_CONFIRM_WINDOW_MS = 2000');
+    expect(app).toContain("EXIT_BACK_PROMPT_MESSAGE = '再返回一次即可退出'");
+    const appWithoutLineComments = app.replace(/^\s*\/\/.*$/gm, '');
+    const exitMatches = appWithoutLineComments.match(/CapApp\.exitApp\s*\(/g) ?? [];
+    expect(exitMatches).toHaveLength(1);
   });
 
   it('enforces native redirect host allowlist, backup hardening, and safe WS/VC handling', () => {

@@ -8,6 +8,7 @@ import { clearAllBackHandlers, dispatchBackButton } from '../../lib/backButton';
 const mocks = vi.hoisted(() => ({
   demoMode: false,
   pushColorStyle: 'modern' as 'modern' | 'classic',
+  readerDockSide: 'right' as 'right' | 'left',
   openExternalUrl: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   bbsSnapshot: {
     status: 'logged_in' as BbsAuthStatus,
@@ -87,6 +88,7 @@ vi.mock('../../store/useAppStore', async () => {
         settings: {
           ...store.settings,
           pushColorStyle: mocks.pushColorStyle,
+          readerDockSide: mocks.readerDockSide,
         },
       };
     },
@@ -239,6 +241,7 @@ beforeEach(() => {
   clearAllBackHandlers();
   mocks.demoMode = false;
   mocks.pushColorStyle = 'modern';
+  mocks.readerDockSide = 'right';
   mocks.openExternalUrl.mockReset();
   Object.defineProperty(window, 'localStorage', {
     value: createMemoryStorage(),
@@ -657,6 +660,7 @@ describe('Issue #40: Classic PTT push colors', () => {
 
   it('uses distinct author ID color in modern mode while keeping push body in primary text', () => {
     mocks.pushColorStyle = 'modern';
+  mocks.readerDockSide = 'right';
     const modernPushes = [
       ...pushes,
       makePush(4, { userId: 'opuser', tag: '→', content: '感謝補充', isOp: true }),
@@ -729,10 +733,13 @@ describe('Issue #42: Continuous font scale in Reader', () => {
     expect(body.className).toContain('leading-[1.72]');
 
     const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
-    const scaledPushNodes = Array.from(row1.querySelectorAll<HTMLElement>('div')).filter((el) =>
+    const reply1 = view.container.querySelector<HTMLElement>('[data-testid="inline-reply-1"]')!;
+    expect(row1.nextElementSibling).toBe(reply1);
+    const pushList = view.container.querySelector<HTMLElement>('[data-testid="push-list-container"]')!;
+    const scaledPushNodes = Array.from(pushList.querySelectorAll<HTMLElement>('div')).filter((el) =>
       el.className.includes('text-[length:calc(0.875rem*var(--article-font-scale,1))]'),
     );
-    // Push body + inlineReply body (siblings, not nested -> no double scaling)
+    // Push body + independent OP-insert block body (disjoint siblings -> no double scaling)
     expect(scaledPushNodes.length).toBe(2);
     expect(scaledPushNodes[0].contains(scaledPushNodes[1])).toBe(false);
     expect(scaledPushNodes[1].contains(scaledPushNodes[0])).toBe(false);
@@ -813,11 +820,16 @@ describe('Issue #47: Mobile full-bleed push list & inline push tag header', () =
     expect(row2.firstElementChild?.className).toContain('border-l-2');
     expect(row2.firstElementChild?.className).toContain('border-l-[var(--border-strong)]');
 
-    // inlineReplies is flush on mobile (no unprefixed ml-2) and indented on sm+
+    // OP-inserted text renders as an independent flush peer block (no ml-2 / sm:ml-2)
+    const row3 = view.container.querySelector<HTMLElement>('#minptt-floor-3')!;
     const reply3 = view.container.querySelector<HTMLElement>('[data-testid="inline-reply-3"]')!;
+    expect(row3.nextElementSibling).toBe(reply3);
+    expect(row3.contains(reply3)).toBe(false);
     const replyTokens = reply3.className.split(/\s+/);
     expect(replyTokens).not.toContain('ml-2');
-    expect(replyTokens).toContain('sm:ml-2');
+    expect(replyTokens).not.toContain('sm:ml-2');
+    expect(replyTokens).toContain('bg-[var(--bg-app)]');
+    expect(replyTokens).toContain('border-l-[3px]');
 
     // Highlight bar aligns full-bleed on mobile; highlighted sameAsPrev switches connector to accent tint
     act(() => userBtn1.click());
@@ -1559,5 +1571,61 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     });
     expect(onNotify).toHaveBeenCalledWith('ok', '已複製文章連結');
     expect(view.container.querySelector('[data-testid="reader-more-share"]')).toBeNull();
+  });
+
+  it('mirrors mobile bottom dock action cluster according to readerDockSide setting', () => {
+    const article = makeArticle([], { hasAnsiArt: false });
+    mocks.readerDockSide = 'right';
+    const view = renderReader({ article });
+    const actionsRight = view.container.querySelector<HTMLElement>(
+      '[data-testid="reader-mobile-bottom-actions"]',
+    )!;
+    expect(actionsRight.getAttribute('data-dock-side')).toBe('right');
+    expect(actionsRight.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['order-last', 'flex-row']),
+    );
+
+    mocks.readerDockSide = 'left';
+    view.rerender({ article });
+    const actionsLeft = view.container.querySelector<HTMLElement>(
+      '[data-testid="reader-mobile-bottom-actions"]',
+    )!;
+    expect(actionsLeft.getAttribute('data-dock-side')).toBe('left');
+    expect(actionsLeft.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['order-first', 'flex-row-reverse']),
+    );
+  });
+
+  it('shows a one-click clear (×) button when push text is non-empty without overlapping collapse button', () => {
+    const article = makeArticle([], { hasAnsiArt: false });
+    const view = renderReader({ article });
+    const textarea = view.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="quick-push-input"]',
+    )!;
+    const setTextareaValue = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+
+    expect(view.container.querySelector('[data-testid="quick-push-clear-btn"]')).toBeNull();
+
+    act(() => {
+      textarea.focus();
+      textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      setTextareaValue.call(textarea, '測試推文內容');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const clearBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="quick-push-clear-btn"]',
+    )!;
+    expect(clearBtn).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="quick-push-collapse-btn"]')).toBeNull();
+
+    act(() => {
+      clearBtn.click();
+    });
+    expect(textarea.value).toBe('');
+    expect(view.container.querySelector('[data-testid="quick-push-clear-btn"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="quick-push-collapse-btn"]')).not.toBeNull();
   });
 });

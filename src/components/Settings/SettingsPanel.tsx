@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   Ban,
   Check,
   ChevronDown,
@@ -10,7 +11,9 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  MessageSquare,
   Moon,
+  MoreHorizontal,
   PenSquare,
   Plus,
   RefreshCw,
@@ -34,6 +37,7 @@ import {
   type HotGroupSort,
   type ListDensity,
   type PushColorStyle,
+  type ReaderDockSide,
   type ReadTitleStyle,
   type StartupPage,
 } from '../../store/useAppStore';
@@ -44,6 +48,7 @@ import {
   getPushContentColorClass,
   getPushTagColorClass,
   getPushUserIdColorClass,
+  getReaderMobileDockClusterClass,
   PUSH_OP_BADGE_CLASS,
 } from '../../lib/pushColorClasses';
 import {
@@ -66,7 +71,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.3';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.4';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -693,7 +698,7 @@ export function SettingsPanel({
               </button>
             ))}
           </div>
-          {/* Push Color Style */}
+          {/* Push Color Style & Mobile Reader Bottom Dock Handedness */}
           <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
             <div className="min-w-0">
               <div className="text-[0.8125rem] font-semibold leading-snug">推文配色</div>
@@ -732,35 +737,107 @@ export function SettingsPanel({
                 );
               })}
             </div>
+
+            <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
+              <div className="min-w-0">
+                <div className="text-[0.8125rem] font-semibold leading-snug">底部操作按鈕位置</div>
+                <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                  調整手機文章頁底部重整、跳轉最新推文與更多按鈕的慣用側
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label="底部操作按鈕位置"
+                data-testid="settings-reader-dock-side"
+                className="mt-2.5 grid grid-cols-2 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium"
+              >
+                {(
+                  [
+                    { id: 'left', label: '靠左（左手）' },
+                    { id: 'right', label: '靠右（右手）' },
+                  ] as Array<{ id: ReaderDockSide; label: string }>
+                ).map((opt) => {
+                  const active = settings.readerDockSide === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`settings-reader-dock-side-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => updateSettings({ readerDockSide: opt.id })}
+                      className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                        active
+                          ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Strictly non-interactive combined preview (push colors + mobile reader bottom dock) */}
             <div
-              data-testid="settings-push-color-preview"
-              data-push-color-style={settings.pushColorStyle}
-              className="mt-2.5 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-snug"
+              aria-hidden="true"
+              data-testid="settings-reader-appearance-preview"
+              className="pointer-events-none mt-3 select-none overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
             >
-              {(
-                [
-                  { tag: '推', user: 'minptt', isOp: false, text: '好文推一個，版面很清爽！' },
-                  { tag: '噓', user: 'critic', isOp: false, text: '先觀望一下再說' },
-                  { tag: '→', user: 'author', isOp: true, text: '感謝大家回饋' },
-                ] as const
-              ).map((row) => (
-                <div key={`${row.tag}-${row.user}`} className="flex items-center gap-1.5">
-                  <span
-                    className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${getPushTagColorClass(row.tag, settings.pushColorStyle)}`}
-                  >
-                    {row.tag}
+              <div
+                data-testid="settings-push-color-preview"
+                data-push-color-style={settings.pushColorStyle}
+                className="space-y-1.5 px-3 py-2 text-xs leading-snug"
+              >
+                {(
+                  [
+                    { tag: '推', user: 'minptt', isOp: false, text: '好文推一個，版面很清爽！' },
+                    { tag: '噓', user: 'critic', isOp: false, text: '先觀望一下再說' },
+                    { tag: '→', user: 'author', isOp: true, text: '感謝大家回饋' },
+                  ] as const
+                ).map((row) => (
+                  <div key={`${row.tag}-${row.user}`} className="flex items-center gap-1.5">
+                    <span
+                      className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${getPushTagColorClass(row.tag, settings.pushColorStyle)}`}
+                    >
+                      {row.tag}
+                    </span>
+                    <span
+                      className={`shrink-0 font-semibold ${getPushUserIdColorClass(settings.pushColorStyle, { isOp: row.isOp })}`}
+                    >
+                      {row.user}
+                    </span>
+                    {row.isOp && <span className={PUSH_OP_BADGE_CLASS}>原PO</span>}
+                    <span className={`min-w-0 truncate ${getPushContentColorClass(settings.pushColorStyle)}`}>
+                      {row.text}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div
+                data-testid="settings-reader-dock-preview"
+                data-dock-side={settings.readerDockSide}
+                className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2"
+              >
+                <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-muted)]">
+                  <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                  <span className="truncate">輸入推文…</span>
+                </div>
+                <div
+                  data-testid="settings-reader-dock-actions-preview"
+                  className={`flex shrink-0 items-center gap-0.5 text-[var(--text-secondary)] ${getReaderMobileDockClusterClass(settings.readerDockSide)}`}
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg">
+                    <RefreshCw className="h-3.5 w-3.5" />
                   </span>
-                  <span
-                    className={`shrink-0 font-semibold ${getPushUserIdColorClass(settings.pushColorStyle, { isOp: row.isOp })}`}
-                  >
-                    {row.user}
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg">
+                    <ArrowDownToLine className="h-3.5 w-3.5" />
                   </span>
-                  {row.isOp && <span className={PUSH_OP_BADGE_CLASS}>原PO</span>}
-                  <span className={`min-w-0 truncate ${getPushContentColorClass(settings.pushColorStyle)}`}>
-                    {row.text}
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg">
+                    <MoreHorizontal className="h-3.5 w-3.5" />
                   </span>
                 </div>
-              ))}
+              </div>
             </div>
           </div>
           {/* Read Article Title Contrast */}

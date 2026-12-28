@@ -3,10 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArticleSummary, BoardInfo, MailSummary } from '../shared/types';
-import { clearAllBackHandlers } from './lib/backButton';
+import { clearAllBackHandlers, registerBackHandler } from './lib/backButton';
 
 const appMocks = vi.hoisted(() => ({
   isNative: false,
+  backButtonListeners: new Set<() => void>(),
+  appStateListeners: new Set<(state: { isActive: boolean }) => void>(),
+  exitApp: vi.fn(async () => {}),
   tryAutoLogin: vi.fn(async () => false),
   refreshSavedAccounts: vi.fn(async () => ['myuser']),
   handleAppResume: vi.fn(async () => {}),
@@ -94,7 +97,28 @@ vi.mock('@capacitor/core', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: async () => {} })),
+    addListener: vi.fn(async (eventName: string, cb: (...args: unknown[]) => void) => {
+      if (eventName === 'backButton') {
+        const fn = cb as () => void;
+        appMocks.backButtonListeners.add(fn);
+        return {
+          remove: async () => {
+            appMocks.backButtonListeners.delete(fn);
+          },
+        };
+      }
+      if (eventName === 'appStateChange') {
+        const fn = cb as (state: { isActive: boolean }) => void;
+        appMocks.appStateListeners.add(fn);
+        return {
+          remove: async () => {
+            appMocks.appStateListeners.delete(fn);
+          },
+        };
+      }
+      return { remove: async () => {} };
+    }),
+    exitApp: () => appMocks.exitApp(),
   },
 }));
 
@@ -196,7 +220,12 @@ vi.mock('./lib/update', () => ({
   }),
 }));
 
-import App, { hasExplicitHashRoute, resolveInitialLaunch } from './App';
+import App, {
+  EXIT_BACK_CONFIRM_WINDOW_MS,
+  EXIT_BACK_PROMPT_MESSAGE,
+  hasExplicitHashRoute,
+  resolveInitialLaunch,
+} from './App';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -288,6 +317,10 @@ describe('Unified responsive 4-tab App navigation shell', () => {
   beforeEach(() => {
     clearAllBackHandlers();
     appMocks.isNative = false;
+    appMocks.backButtonListeners.clear();
+    appMocks.appStateListeners.clear();
+    appMocks.exitApp.mockReset();
+    appMocks.exitApp.mockResolvedValue(undefined);
     appMocks.cachedMailUpdatedAt = Date.now();
     appMocks.cachedMails = [
       {
@@ -360,7 +393,10 @@ describe('Unified responsive 4-tab App navigation shell', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     clearAllBackHandlers();
+    appMocks.backButtonListeners.clear();
+    appMocks.appStateListeners.clear();
     document.body.innerHTML = '';
   });
 
@@ -735,5 +771,168 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     expect(appMocks.fetchHotArticles).toHaveBeenCalledTimes(1);
     expect(window.location.hash).toBe('#/_hot');
     unmount();
+  });
+
+  it('Android native back button requires double-back within 2s at root Hot screen, expires cleanly, and resets on navigation/overlay/background', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T10:00:00.000Z'));
+    mockViewport(390);
+    appMocks.isNative = true;
+    const { container, unmount } = await renderApp();
+
+    const triggerBack = async () => {
+      await act(async () => {
+        for (const fn of Array.from(appMocks.backButtonListeners)) {
+          fn();
+        }
+        await Promise.resolve();
+      });
+    };
+
+    expect(appMocks.backButtonListeners.size).toBe(1);
+
+    // 1. LIFO overlay handler intercepts without showing exit prompt or exiting
+    const overlayDismiss = vi.fn(() => true);
+    const unregOverlay = registerBackHandler(overlayDismiss);
+    await triggerBack();
+    expect(overlayDismiss).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+    unregOverlay();
+
+    // 2. First root back shows confirmation toast and does NOT exit
+    await triggerBack();
+    const toast1 = container.querySelector('[data-testid="global-toast"]');
+    expect(toast1?.textContent).toBe(EXIT_BACK_PROMPT_MESSAGE);
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // 3. Waiting full EXIT_BACK_CONFIRM_WINDOW_MS clears toast and disarms exit
+    await act(async () => {
+      vi.advanceTimersByTime(EXIT_BACK_CONFIRM_WINDOW_MS);
+    });
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+
+    // Pressing back right after expiry re-arms instead of exiting
+    await triggerBack();
+    expect(container.querySelector('[data-testid="global-toast"]')?.textContent).toBe(
+      EXIT_BACK_PROMPT_MESSAGE,
+    );
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // 4. Navigating away immediately clears the exit toast and disarms exit
+    const bottomNav = container.querySelector('[data-testid="mobile-bottom-nav"]') as HTMLElement;
+    const settingsBtn = Array.from(bottomNav.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '設定',
+    )!;
+    await act(async () => {
+      settingsBtn.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+
+    // Back from Settings returns to Hot (no exit, no toast)
+    await triggerBack();
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // 5. Arming again and moving app to background disarms exit
+    await triggerBack();
+    expect(container.querySelector('[data-testid="global-toast"]')?.textContent).toBe(
+      EXIT_BACK_PROMPT_MESSAGE,
+    );
+    await act(async () => {
+      for (const fn of Array.from(appMocks.appStateListeners)) {
+        fn({ isActive: false });
+      }
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+
+    // After resume, a single back only re-arms (does not immediately exit)
+    await triggerBack();
+    expect(container.querySelector('[data-testid="global-toast"]')?.textContent).toBe(
+      EXIT_BACK_PROMPT_MESSAGE,
+    );
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // 6. Second back within window exits cleanly and dismisses toast
+    await act(async () => {
+      vi.advanceTimersByTime(800);
+    });
+    await triggerBack();
+    expect(appMocks.exitApp).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="global-toast"]')).toBeNull();
+
+    unmount();
+  });
+
+  it('Android native double-back-to-exit supports custom Boards startup root and tablet navigation hierarchy', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T10:05:00.000Z'));
+
+    // A. Mobile with custom startupPage = 'favorites': Boards root prompts once, exits on 2nd back
+    mockViewport(390);
+    appMocks.isNative = true;
+    window.history.replaceState(null, '', window.location.pathname);
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { startupPage: 'favorites' } }),
+    );
+    const mobileView = await renderApp();
+    const fireBack = async () => {
+      await act(async () => {
+        for (const fn of Array.from(appMocks.backButtonListeners)) {
+          fn();
+        }
+        await Promise.resolve();
+      });
+    };
+
+    await fireBack();
+    expect(mobileView.container.querySelector('[data-testid="global-toast"]')?.textContent).toBe(
+      EXIT_BACK_PROMPT_MESSAGE,
+    );
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    await fireBack();
+    expect(appMocks.exitApp).toHaveBeenCalledTimes(1);
+    mobileView.unmount();
+
+    // B. Tablet (1024px) with default startupPage = 'hot': NBA drill -> Boards -> Hot -> prompt -> exit
+    appMocks.exitApp.mockClear();
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '#/NBA');
+    mockViewport(1024);
+    const tabletView = await renderApp();
+
+    // Back 1: NBA drill -> Boards list
+    await fireBack();
+    expect(tabletView.container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(tabletView.container.querySelector('[data-testid="global-toast"]')).toBeNull();
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // Back 2: Boards list -> Hot Articles root
+    await fireBack();
+    expect(tabletView.container.querySelector('[data-testid="boards-pane"]')).toBeNull();
+    expect(tabletView.container.querySelector('[data-testid="global-toast"]')).toBeNull();
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // Back 3: Hot Articles root -> toast prompt
+    await fireBack();
+    expect(tabletView.container.querySelector('[data-testid="global-toast"]')?.textContent).toBe(
+      EXIT_BACK_PROMPT_MESSAGE,
+    );
+    expect(appMocks.exitApp).not.toHaveBeenCalled();
+
+    // Back 4 within window: exits
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    await fireBack();
+    expect(appMocks.exitApp).toHaveBeenCalledTimes(1);
+    tabletView.unmount();
   });
 });

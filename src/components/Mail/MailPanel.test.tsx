@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailDetail, MailSummary } from '../../../shared/types';
-import { clearAllBackHandlers } from '../../lib/backButton';
+import { clearAllBackHandlers, dispatchBackButton } from '../../lib/backButton';
 
 const mocks = vi.hoisted(() => ({
   bbsSnapshot: {
@@ -104,7 +104,7 @@ vi.mock('../../native/pttNative', async () => {
 });
 
 import { AppStoreProvider } from '../../store/useAppStore';
-import { MailPanel } from './MailPanel';
+import { MAIL_LONG_PRESS_DELAY_MS, MailPanel } from './MailPanel';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1114,6 +1114,188 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     expect(mocks.reconnectNow).not.toHaveBeenCalled();
     expect(view.container.textContent).toContain('alice 信件');
 
+    view.unmount();
+  });
+
+  it('supports long-press multi-select, descending-order batch delete, marked warning, back dismissal, and stops on error or cancel', async () => {
+    vi.useFakeTimers();
+    const initialMails: MailSummary[] = [
+      makeMail(5, '最新信 5', true),
+      makeMail(4, '信件 4', false),
+      { ...makeMail(3, '標記保護信 3', false), isMarked: true },
+      makeMail(2, '信件 2', false),
+      makeMail(1, '最舊信 1', false),
+    ];
+    mocks.cachedMails = initialMails;
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'cmturtle',
+      savedUsername: 'cmturtle',
+      effectiveUsername: 'cmturtle',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      lastError: null,
+    };
+    const deleteOrder: number[] = [];
+    mocks.deleteMail.mockImplementation(async (index: number) => {
+      deleteOrder.push(index);
+    });
+    mocks.fetchMailList.mockResolvedValue([makeMail(2, '信件 4', false), makeMail(1, '信件 2', false)]);
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Long-pressing row 1 for 450ms enters selection mode with #1 selected and does NOT open it
+    const row1 = view.container.querySelector<HTMLButtonElement>('[data-testid="mail-row-1"]')!;
+    const createTouchEvent = (type: string, clientX: number, clientY: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(ev, 'touches', { value: [{ clientX, clientY }] });
+      return ev;
+    };
+
+    // Moving >10px cancels long-press
+    act(() => {
+      row1.dispatchEvent(createTouchEvent('touchstart', 50, 50));
+      row1.dispatchEvent(createTouchEvent('touchmove', 80, 50));
+      vi.advanceTimersByTime(MAIL_LONG_PRESS_DELAY_MS + 50);
+    });
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')).toBeNull();
+
+    // Stationary long-press enters selection mode
+    act(() => {
+      row1.dispatchEvent(createTouchEvent('touchstart', 50, 50));
+      vi.advanceTimersByTime(MAIL_LONG_PRESS_DELAY_MS);
+    });
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')?.textContent).toBe('已選 1 封');
+    expect(row1.getAttribute('data-selected')).toBe('true');
+    expect(mocks.fetchMailDetail).not.toHaveBeenCalled();
+
+    // Tap row 5 and marked row 3 in non-sorted order -> confirm bar warns about marked mail
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-row-5"]')!.click();
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-row-3"]')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')?.textContent).toBe('已選 3 封');
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-btn"]')!.click();
+    });
+    const confirmBar = view.container.querySelector('[data-testid="mail-batch-delete-confirm-bar"]')!;
+    expect(confirmBar.textContent).toContain('3 封信件');
+    expect(confirmBar.textContent).toContain('含 1 封已標記 m');
+
+    // Back button closes confirm bar first while staying in selection mode
+    act(() => {
+      expect(dispatchBackButton()).toBe(true);
+    });
+    expect(view.container.querySelector('[data-testid="mail-batch-delete-confirm-bar"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')?.textContent).toBe('已選 3 封');
+
+    // Re-open confirm bar and confirm -> calls deleteMail in strictly descending order [5, 3, 1]
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-btn"]')!.click();
+    });
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-confirm"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deleteOrder).toEqual([5, 3, 1]);
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')).toBeNull();
+    expect(view.container.textContent).toContain('已刪除 3 封信件');
+
+    // Partial failure stops immediately and keeps error banner visible after inbox refresh
+    deleteOrder.length = 0;
+    mocks.deleteMail
+      .mockImplementationOnce(async (index: number) => {
+        deleteOrder.push(index);
+      })
+      .mockImplementationOnce(async (index: number) => {
+        deleteOrder.push(index);
+        throw new Error('信件受保護');
+      });
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(1, '信件 2', false)]);
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-select-mode-btn"]')!.click();
+    });
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-select-all-btn"]')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="mail-select-count"]')?.textContent).toBe('已選 2 封');
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-btn"]')!.click();
+    });
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-confirm"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deleteOrder).toEqual([2, 1]);
+    expect(view.container.textContent).toContain('已刪除 1 封信件；刪除 #1 失敗：信件受保護');
+
+    // Stopping mid-batch completes the in-flight delete and skips remaining mails
+    deleteOrder.length = 0;
+    let resolveFirst!: () => void;
+    mocks.deleteMail
+      .mockImplementationOnce(
+        (index: number) =>
+          new Promise<void>((res) => {
+            deleteOrder.push(index);
+            resolveFirst = res;
+          }),
+      )
+      .mockImplementationOnce(async (index: number) => {
+        deleteOrder.push(index);
+      });
+    mocks.cachedMails = [makeMail(3, '信件 C', false), makeMail(2, '信件 B', false), makeMail(1, '信件 A', false)];
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(2, '信件 B', false), makeMail(1, '信件 A', false)]);
+    const view2 = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      view2.container.querySelector<HTMLButtonElement>('[data-testid="mail-select-mode-btn"]')!.click();
+    });
+    act(() => {
+      view2.container.querySelector<HTMLButtonElement>('[data-testid="mail-select-all-btn"]')!.click();
+    });
+    act(() => {
+      view2.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-btn"]')!.click();
+    });
+    act(() => {
+      view2.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-confirm"]')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(deleteOrder).toEqual([3]);
+    act(() => {
+      view2.container.querySelector<HTMLButtonElement>('[data-testid="mail-batch-delete-stop"]')!.click();
+    });
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deleteOrder).toEqual([3]);
+    expect(view2.container.textContent).toContain('已刪除 1 封信件，已取消其餘 2 封');
+
+    vi.useRealTimers();
+    view2.unmount();
     view.unmount();
   });
 });

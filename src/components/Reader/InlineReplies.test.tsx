@@ -206,7 +206,7 @@ describe('ArticleReader push.inlineReplies', () => {
     document.body.innerHTML = '';
   });
 
-  it('renders inlineReplies right beneath the target floor with 原 PO 回覆 and clickable links', () => {
+  it('renders inlineReplies as an independent peer block beneath the target floor without reply styling, leaking long-press, or leaking highlights', () => {
     const view = renderNode(
       <AppStoreProvider>
         <ArticleReader
@@ -222,15 +222,43 @@ describe('ArticleReader push.inlineReplies', () => {
 
     const floor2 = view.container.querySelector('#minptt-floor-2');
     expect(floor2).not.toBeNull();
-    const replyBlock = floor2?.querySelector('[data-testid="inline-reply-2"]');
+    const replyBlock = view.container.querySelector('[data-testid="inline-reply-2"]');
     expect(replyBlock).not.toBeNull();
-    expect(replyBlock?.textContent).toContain('原 PO 回覆');
+    // Independent sibling immediately after #minptt-floor-2 (NOT nested inside floor2)
+    expect(floor2?.contains(replyBlock)).toBe(false);
+    expect(floor2?.nextElementSibling).toBe(replyBlock);
+    expect(replyBlock?.className).toContain('bg-[var(--bg-app)]');
+    expect(replyBlock?.className).toContain('border-l-[3px]');
+    expect(replyBlock?.className).toContain('border-l-[var(--accent)]');
+    expect(replyBlock?.className).not.toMatch(/\b(?:sm:)?ml-/);
+    expect(replyBlock?.textContent).toContain('原PO');
+    expect(replyBlock?.textContent).toContain('Gorilla1234');
+    expect(replyBlock?.textContent).toContain('作者補充');
+    expect(replyBlock?.textContent).not.toContain('原 PO 回覆');
     expect(replyBlock?.textContent).toContain('感謝分享跟提醒！');
     expect(replyBlock?.textContent).toContain('參考連結：');
 
     // Other floors without inlineReplies should not render an inline reply block
     expect(view.container.querySelector('[data-testid="inline-reply-1"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="inline-reply-3"]')).toBeNull();
+
+    // Right-clicking the OP inserted block must NOT open the preceding commenter's user sheet
+    act(() => {
+      replyBlock?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(view.container.textContent).not.toContain('只看此 ID 在本篇的所有推文');
+
+    // Highlighting the preceding commenter must NOT highlight the OP inserted block
+    const floor2UserBtn = Array.from(floor2!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'abccbaandy',
+    )!;
+    act(() => floor2UserBtn.click());
+    const highlightBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('凸顯此 ID 推文（保留上下文）'),
+    )!;
+    act(() => highlightBtn.click());
+    expect(floor2?.getAttribute('data-highlighted')).toBe('true');
+    expect(replyBlock?.getAttribute('data-highlighted')).toBeNull();
 
     // Link inside inline reply is clickable and routes through openExternalUrl
     const link = replyBlock?.querySelector<HTMLAnchorElement>('a');
@@ -299,7 +327,7 @@ describe('ArticleReader push.inlineReplies', () => {
 
     const replyBlock = view.container.querySelector('[data-testid="inline-reply-2"]');
     expect(replyBlock).not.toBeNull();
-    expect(replyBlock?.textContent).toContain('原 PO 回覆');
+    expect(replyBlock?.textContent).toContain('作者補充');
     expect(replyBlock?.textContent).toContain('感謝分享跟提醒！');
 
     view.unmount();

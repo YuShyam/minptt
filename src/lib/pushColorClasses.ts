@@ -1,7 +1,16 @@
-import type { PushColorStyle } from '../store/useAppStore';
+import type { PushColorStyle, ReaderDockSide } from '../store/useAppStore';
 
 export const PUSH_OP_BADGE_CLASS =
   'shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]';
+
+/**
+ * Shared flex ordering classes for the mobile reader idle bottom action cluster
+ * (`ArticleReader` `QuickPushBar` and `SettingsPanel` non-interactive preview)
+ * so left/right-handed button layout stays strictly in sync.
+ */
+export function getReaderMobileDockClusterClass(side: ReaderDockSide): string {
+  return side === 'left' ? 'order-first flex-row-reverse' : 'order-last flex-row';
+}
 
 /**
  * Shared push tag (`推` / `噓` / `→`) color classes used by both `PushRow` in `ArticleReader`

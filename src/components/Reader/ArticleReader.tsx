@@ -61,7 +61,7 @@ import { getImageFallbackCandidates } from '../../../shared/pttParserCore';
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, type ReaderDockSide } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import {
   pttBbsSession,
@@ -78,6 +78,7 @@ import {
   getPushContentColorClass,
   getPushTagColorClass,
   getPushUserIdColorClass,
+  getReaderMobileDockClusterClass,
   PUSH_OP_BADGE_CLASS,
 } from '../../lib/pushColorClasses';
 import {
@@ -471,6 +472,7 @@ interface PushRowProps {
   push: PushItem;
   pushIndex: number;
   pushKey: string;
+  authorId?: string;
   commentMode?: 'legacy' | 'nest';
   sameAsPrev: boolean;
   isFirstNew: boolean;
@@ -479,6 +481,8 @@ interface PushRowProps {
   isHighlighted: boolean;
   isUserHighlighted: boolean;
   isUserHighlightActive: boolean;
+  isOpInsertHighlighted: boolean;
+  isOpInsertHighlightActive: boolean;
   pushColorStyle: PushColorStyle;
   canManageOwnComment: boolean;
   autoLoadImages: boolean;
@@ -864,6 +868,7 @@ const PushRow = React.memo(function PushRow({
   push: p,
   pushIndex,
   pushKey,
+  authorId,
   commentMode,
   sameAsPrev,
   isFirstNew,
@@ -872,6 +877,8 @@ const PushRow = React.memo(function PushRow({
   isHighlighted,
   isUserHighlighted,
   isUserHighlightActive,
+  isOpInsertHighlighted,
+  isOpInsertHighlightActive,
   pushColorStyle,
   canManageOwnComment,
   autoLoadImages,
@@ -890,6 +897,7 @@ const PushRow = React.memo(function PushRow({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!canManageOwnComment || p.isDeleted || p.isRemoved) {
@@ -1017,7 +1025,9 @@ const PushRow = React.memo(function PushRow({
                   : p.isOp
                     ? 'bg-emerald-500/[0.04]'
                     : ''
-        } ${sameAsPrev && !isFirstNew ? 'border-t-0 pt-1.5' : ''}`}
+        } ${sameAsPrev && !isFirstNew ? 'border-t-0 pt-1.5' : ''} ${
+          p.inlineReplies && p.inlineReplies.length > 0 ? 'border-b-[var(--border-strong)]' : ''
+        }`}
       >
         <div
           className={`min-w-0 ${
@@ -1111,23 +1121,45 @@ const PushRow = React.memo(function PushRow({
                 data-testid={`edit-comment-box-${p.floor}`}
                 className="mt-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-app)] p-2.5"
               >
-                <textarea
-                  data-testid={`edit-comment-input-${p.floor}`}
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault();
-                      void handleSaveEdit();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      if (!savingEdit) setEditing(false);
-                    }
-                  }}
-                  rows={3}
-                  disabled={savingEdit}
-                  className="w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs"
-                />
+                <div className="relative">
+                  <textarea
+                    ref={editInputRef}
+                    data-testid={`edit-comment-input-${p.floor}`}
+                    value={editText}
+                    onChange={(e) => setEditText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        void handleSaveEdit();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        if (!savingEdit) setEditing(false);
+                      }
+                    }}
+                    rows={3}
+                    disabled={savingEdit}
+                    className={`w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-2.5 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:text-xs ${
+                      editText.length > 0 && !savingEdit ? 'pr-9' : 'pr-2.5'
+                    }`}
+                  />
+                  {editText.length > 0 && !savingEdit && (
+                    <button
+                      type="button"
+                      data-testid={`edit-comment-clear-btn-${p.floor}`}
+                      aria-label="清空編輯文字"
+                      title="清空文字"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setEditText('');
+                        setEditError(null);
+                        editInputRef.current?.focus();
+                      }}
+                      className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
                 {editError && (
                   <p className="mt-1 text-xs text-rose-400">{editError}</p>
                 )}
@@ -1270,38 +1302,57 @@ const PushRow = React.memo(function PushRow({
               </div>
             )}
         </div>
-
-        {p.inlineReplies && p.inlineReplies.length > 0 && (
-          <div
-            data-testid={`inline-reply-${p.floor}`}
-            className="mt-2 rounded-r-lg border-l-2 border-[var(--accent)]/60 bg-[var(--accent)]/5 px-3 py-2 sm:ml-2"
-          >
-            <div className="mb-1 text-xs font-semibold text-[var(--accent-strong)]">
-              原 PO 回覆
-            </div>
-            <div
-              className={`space-y-0.5 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)] ${PUSH_TEXT_FONT_CLASS}`}
-            >
-              {p.inlineReplies.map((line, lineIdx) => {
-                if (line.segments.length === 0) {
-                  return <div key={lineIdx} className="h-2.5" />;
-                }
-                return (
-                  <div key={lineIdx} className="min-h-[1.25em]">
-                    {renderRichSegments(
-                      line.segments,
-                      autoLoadImages,
-                      onOpenLightbox,
-                      true,
-                      onJumpToFloor,
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </div>
+
+      {p.inlineReplies && p.inlineReplies.length > 0 && (
+        <div
+          data-testid={`inline-reply-${p.floor}`}
+          data-highlighted={isOpInsertHighlighted ? 'true' : undefined}
+          data-highlight-active={isOpInsertHighlightActive ? 'true' : undefined}
+          style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
+          className={`border-b-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] py-3 pr-3 pl-[0.5625rem] sm:pr-3.5 sm:pl-[0.6875rem] ${
+            isOpInsertHighlightActive
+              ? 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/45'
+              : isOpInsertHighlighted
+                ? 'bg-[var(--accent)]/10'
+                : 'bg-[var(--bg-app)]'
+          }`}
+        >
+          <div className="mb-1.5 flex items-center gap-1.5 text-xs">
+            <span className={PUSH_OP_BADGE_CLASS}>原PO</span>
+            {authorId && (
+              <span
+                className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(pushColorStyle, { isOp: true })}`}
+              >
+                {authorId}
+              </span>
+            )}
+            <span className="ml-auto shrink-0 text-[0.65625rem] font-medium text-[var(--text-muted)]">
+              作者補充
+            </span>
+          </div>
+          <div
+            className={`space-y-0.5 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)] ${PUSH_TEXT_FONT_CLASS}`}
+          >
+            {p.inlineReplies.map((line, lineIdx) => {
+              if (line.segments.length === 0) {
+                return <div key={lineIdx} className="h-2.5" />;
+              }
+              return (
+                <div key={lineIdx} className="min-h-[1.25em]">
+                  {renderRichSegments(
+                    line.segments,
+                    autoLoadImages,
+                    onOpenLightbox,
+                    true,
+                    onJumpToFloor,
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </React.Fragment>
   );
 });
@@ -1317,6 +1368,7 @@ interface QuickPushBarProps {
   authorId: string;
   commentMode?: 'legacy' | 'nest';
   pushColorStyle?: PushColorStyle;
+  readerDockSide?: ReaderDockSide;
   isVisible?: boolean;
   onOpenLogin: () => void;
   onScrollTop: () => void;
@@ -1348,6 +1400,7 @@ const QuickPushBar = React.memo(
       authorId,
       commentMode,
       pushColorStyle = 'modern',
+      readerDockSide = 'right',
       isVisible = true,
       onOpenLogin,
       onScrollTop,
@@ -2275,7 +2328,7 @@ const QuickPushBar = React.memo(
                     ? expanded
                       ? 'relative order-2 min-w-0 flex-1 sm:order-1 sm:w-full sm:flex-none'
                       : 'relative order-2 min-w-0 flex-1'
-                    : 'order-1 w-full'
+                    : 'relative order-1 w-full'
                 }
               >
                 {mobileIdle && (
@@ -2355,9 +2408,29 @@ const QuickPushBar = React.memo(
                             ? 'sm:h-auto sm:max-h-28 sm:overflow-y-auto sm:text-sm'
                             : 'sm:text-xs'
                         }`
-                      : 'max-h-28 overflow-y-auto rounded-xl bg-[var(--bg-app)] px-3 py-2 text-[0.9375rem] leading-snug sm:text-sm'
+                      : `max-h-28 overflow-y-auto rounded-xl bg-[var(--bg-app)] py-2 pl-3 text-[0.9375rem] leading-snug sm:text-sm ${
+                          pushText.length > 0 && !pushing ? 'pr-9' : 'pr-3'
+                        }`
                   }`}
                 />
+                {!mobileIdle && pushText.length > 0 && !pushing && (
+                  <button
+                    type="button"
+                    data-testid="quick-push-clear-btn"
+                    aria-label={isNestMode ? '清空留言文字' : '清空推文文字'}
+                    title="清空文字"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      updatePushText('');
+                      lastSelectionRef.current = null;
+                      pendingCaretRef.current = 0;
+                      pushInputRef.current?.focus();
+                    }}
+                    className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
               {/* Toolbar Right: Crisp Counter + Send */}
@@ -2445,7 +2518,8 @@ const QuickPushBar = React.memo(
           {showMobileDock && (
             <div
               data-testid="reader-mobile-bottom-actions"
-              className="flex shrink-0 items-center gap-0.5 sm:hidden"
+              data-dock-side={readerDockSide}
+              className={`flex shrink-0 items-center gap-0.5 sm:hidden ${getReaderMobileDockClusterClass(readerDockSide)}`}
             >
               {onMobileRefresh && (
                 <button
@@ -3053,6 +3127,7 @@ export function ArticleReader({
     setLastReadFloor,
   } = useAppStore();
   const pushColorStyle: PushColorStyle = settings.pushColorStyle ?? 'modern';
+  const readerDockSide: ReaderDockSide = settings.readerDockSide ?? 'right';
 
   const handlePtrRefresh = useCallback(() => {
     clearPostPushTimers();
@@ -5489,20 +5564,35 @@ export function ArticleReader({
                         );
 
                         const rowKey = `${articleKey}-${p.floor}`;
+                        const isOpHighlighted = Boolean(
+                          highlightUserId &&
+                            article.authorId &&
+                            highlightUserId.toLowerCase() === article.authorId.toLowerCase(),
+                        );
+                        const hasInlineReplies = Boolean(p.inlineReplies?.length);
+                        const rowHighlighted = highlightedPushIndexSet.has(idx);
+                        const rowHighlightActive = idx === activeHighlightedPushIndex;
                         return (
                           <PushRow
                             key={rowKey}
                             push={p}
                             pushIndex={idx}
                             pushKey={rowKey}
+                            authorId={article.authorId}
                             commentMode={article.commentMode}
                             sameAsPrev={sameAsPrev}
                             isFirstNew={isFirstNew}
                             newCount={newPushCount}
                             isNew={isNew}
                             isHighlighted={highlightedFloor === p.floor}
-                            isUserHighlighted={highlightedPushIndexSet.has(idx)}
-                            isUserHighlightActive={idx === activeHighlightedPushIndex}
+                            isUserHighlighted={rowHighlighted}
+                            isUserHighlightActive={rowHighlightActive}
+                            isOpInsertHighlighted={Boolean(
+                              hasInlineReplies && isOpHighlighted && rowHighlighted,
+                            )}
+                            isOpInsertHighlightActive={Boolean(
+                              hasInlineReplies && isOpHighlighted && rowHighlightActive,
+                            )}
                             pushColorStyle={pushColorStyle}
                             canManageOwnComment={canManageOwnComment}
                             autoLoadImages={settings.autoLoadImages}
@@ -5725,6 +5815,7 @@ export function ArticleReader({
             authorId={article.authorId}
             commentMode={article.commentMode}
             pushColorStyle={pushColorStyle}
+            readerDockSide={readerDockSide}
             isVisible={
               isVisible &&
               lightboxIdx === null &&

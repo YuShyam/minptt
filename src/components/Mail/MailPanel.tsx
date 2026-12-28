@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CheckSquare,
   Download,
   Loader2,
   Mail,
@@ -26,6 +27,7 @@ import {
 import { useBackHandler } from '../../lib/backButton';
 import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
+import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import {
   PullToRefreshIndicator,
   SwipeBackEdgeBadge,
@@ -48,6 +50,247 @@ interface MailPanelProps {
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
 const MAIL_STALE_MS = 60_000;
+export const MAIL_LONG_PRESS_DELAY_MS = 450;
+const MAIL_LONG_PRESS_MOVE_THRESHOLD_PX = 10;
+const MAIL_LONG_PRESS_GHOST_CLICK_MS = 450;
+
+interface MailListRowProps {
+  mail: MailSummary;
+  selectionMode: boolean;
+  isSelected: boolean;
+  disabled: boolean;
+  onOpen: (mail: MailSummary) => void;
+  onToggleSelect: (index: number) => void;
+  onEnterSelect: (index: number) => void;
+  onLongPressTouchEnd: () => void;
+  isGhostClickSuppressed: () => boolean;
+}
+
+const MailListRow = React.memo(function MailListRow({
+  mail,
+  selectionMode,
+  isSelected,
+  disabled,
+  onOpen,
+  onToggleSelect,
+  onEnterSelect,
+  onLongPressTouchEnd,
+  isGhostClickSuppressed,
+}: MailListRowProps) {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const touchActiveRef = useRef(false);
+  const longPressFiredRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    if (disabled || selectionMode) {
+      touchActiveRef.current = false;
+      clearTimer();
+      startPosRef.current = null;
+    }
+  }, [disabled, selectionMode, clearTimer]);
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent) => {
+      suppressClickUntilRef.current = 0;
+      if (disabled || selectionMode || e.touches.length !== 1) {
+        touchActiveRef.current = false;
+        clearTimer();
+        startPosRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      touchActiveRef.current = true;
+      startPosRef.current = { x: touch.clientX, y: touch.clientY };
+      longPressFiredRef.current = false;
+      clearTimer();
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        longPressFiredRef.current = true;
+        suppressClickUntilRef.current = Date.now() + 700;
+        clearWindowSelection();
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(12);
+          }
+        } catch {
+          // ignore unsupported haptics
+        }
+        onEnterSelect(mail.index);
+      }, MAIL_LONG_PRESS_DELAY_MS);
+    },
+    [disabled, selectionMode, clearTimer, onEnterSelect, mail.index],
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent) => {
+      if (timerRef.current === null || !startPosRef.current) return;
+      if (e.touches.length !== 1) {
+        clearTimer();
+        startPosRef.current = null;
+        return;
+      }
+      const dx = e.touches[0].clientX - startPosRef.current.x;
+      const dy = e.touches[0].clientY - startPosRef.current.y;
+      if (
+        dx * dx + dy * dy >
+        MAIL_LONG_PRESS_MOVE_THRESHOLD_PX * MAIL_LONG_PRESS_MOVE_THRESHOLD_PX
+      ) {
+        clearTimer();
+        startPosRef.current = null;
+      }
+    },
+    [clearTimer],
+  );
+
+  const handleTouchEndOrCancel = useCallback(
+    (e: React.TouchEvent) => {
+      touchActiveRef.current = false;
+      clearTimer();
+      startPosRef.current = null;
+      if (longPressFiredRef.current) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        suppressClickUntilRef.current = Date.now() + MAIL_LONG_PRESS_GHOST_CLICK_MS;
+        longPressFiredRef.current = false;
+        onLongPressTouchEnd();
+      }
+    },
+    [clearTimer, onLongPressTouchEnd],
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      if (disabled) return;
+      const isTouch = touchActiveRef.current;
+      const alreadyHandled =
+        longPressFiredRef.current || Date.now() < suppressClickUntilRef.current;
+      if (isTouch && !startPosRef.current && !alreadyHandled) {
+        return;
+      }
+      e.preventDefault();
+      clearTimer();
+      startPosRef.current = null;
+      if (alreadyHandled) return;
+      if (selectionMode) {
+        onToggleSelect(mail.index);
+      } else {
+        if (isTouch) {
+          longPressFiredRef.current = true;
+          suppressClickUntilRef.current = Date.now() + 700;
+          clearWindowSelection();
+        }
+        onEnterSelect(mail.index);
+      }
+    },
+    [disabled, clearTimer, selectionMode, onToggleSelect, onEnterSelect, mail.index],
+  );
+
+  const handleClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (
+        disabled ||
+        longPressFiredRef.current ||
+        Date.now() < suppressClickUntilRef.current ||
+        isGhostClickSuppressed()
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        longPressFiredRef.current = false;
+        suppressClickUntilRef.current = 0;
+        return;
+      }
+      if (selectionMode) {
+        onToggleSelect(mail.index);
+      } else {
+        onOpen(mail);
+      }
+    },
+    [disabled, isGhostClickSuppressed, selectionMode, onToggleSelect, onOpen, mail],
+  );
+
+  return (
+    <button
+      type="button"
+      data-testid={`mail-row-${mail.index}`}
+      data-selected={selectionMode && isSelected ? 'true' : undefined}
+      aria-pressed={selectionMode ? isSelected : undefined}
+      disabled={disabled}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEndOrCancel}
+      onTouchCancel={handleTouchEndOrCancel}
+      onContextMenu={handleContextMenu}
+      onClick={handleClick}
+      className={`no-touch-callout flex w-full select-none items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] disabled:opacity-60 ${
+        selectionMode && isSelected
+          ? 'bg-[var(--accent-soft)]/55 hover:bg-[var(--accent-soft)]/70'
+          : 'hover:bg-[var(--bg-hover)]'
+      }`}
+    >
+      {selectionMode ? (
+        <span
+          aria-hidden="true"
+          className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+            isSelected
+              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+          }`}
+        >
+          {isSelected && <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
+        </span>
+      ) : (
+        <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
+          {mail.isUnread && (
+            <span className="h-2 w-2 rounded-full bg-[var(--accent-strong)]" />
+          )}
+        </div>
+      )}
+      <div className="min-w-0 flex-1">
+        <div
+          className={`truncate text-[length:calc(0.90625rem*var(--list-font-scale,1))] leading-snug ${
+            mail.isUnread
+              ? 'font-bold text-[var(--text-primary)]'
+              : 'font-medium text-[var(--text-secondary)]'
+          }`}
+        >
+          {mail.title}
+        </div>
+        <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
+          <span className="truncate font-medium text-[var(--text-secondary)]">
+            {mail.author}
+          </span>
+          <span className="font-mono-num shrink-0">{mail.date}</span>
+          {mail.isReplied && (
+            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-sky-400">
+              已回
+            </span>
+          )}
+          {mail.isMarked && (
+            <span
+              title="已標記保護 (m)"
+              className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-amber-400"
+            >
+              m
+            </span>
+          )}
+          <span className="font-mono-num ml-auto opacity-60">#{mail.index}</span>
+        </div>
+      </div>
+    </button>
+  );
+});
 
 function renderMailLine(line: string) {
   if (!line.trim()) return <div className="h-3" />;
@@ -128,6 +371,17 @@ export function MailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // Batch multi-select & delete
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMailIndices, setSelectedMailIndices] = useState<Set<number>>(() => new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchDeleteStopping, setBatchDeleteStopping] = useState(false);
+  const [batchDeleteProgress, setBatchDeleteProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+
   // Compose / Reply sheet
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeTo, setComposeTo] = useState('');
@@ -151,16 +405,34 @@ export function MailPanel({
   const didInitialEmptyConnectRef = useRef(false);
   const mailsCountRef = useRef(mails.length);
   mailsCountRef.current = mails.length;
+  const batchDeletingRef = useRef(batchDeleting);
+  batchDeletingRef.current = batchDeleting;
+  const batchDeleteCancelledRef = useRef(false);
+  const mountedRef = useRef(true);
+  const {
+    arm: armGhostClickGuard,
+    disarm: disarmGhostClickGuard,
+    isSuppressed: isGhostClickSuppressed,
+  } = useGhostClickGuard();
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unreadCount = mails.filter((m) => m.isUnread).length;
 
+  const clearSelectionState = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedMailIndices(new Set());
+    setConfirmBatchDelete(false);
+    setBatchDeleteStopping(false);
+  }, []);
+
   const resetAllMailState = useCallback(() => {
     didInitialEmptyConnectRef.current = false;
+    batchDeleteCancelledRef.current = true;
     ownerEpochRef.current++;
     inboxReqSeqRef.current++;
     olderReqSeqRef.current++;
     detailReqSeqRef.current++;
     mailsCountRef.current = 0;
+    disarmGhostClickGuard();
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
@@ -175,6 +447,12 @@ export function MailPanel({
     setDetailError(null);
     setConfirmDelete(false);
     setDeleting(false);
+    setSelectionMode(false);
+    setSelectedMailIndices(new Set());
+    setConfirmBatchDelete(false);
+    setBatchDeleting(false);
+    setBatchDeleteStopping(false);
+    setBatchDeleteProgress(null);
     setComposeOpen(false);
     setComposeTo('');
     setComposeSubject('');
@@ -186,14 +464,17 @@ export function MailPanel({
     setSending(false);
     setComposeError(null);
     setToast(null);
-  }, []);
+  }, [disarmGhostClickGuard]);
 
   useEffect(() => {
     onUnreadCountChange?.(unreadCount);
   }, [unreadCount, onUnreadCountChange]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      batchDeleteCancelledRef.current = true;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -205,7 +486,8 @@ export function MailPanel({
   };
 
   const loadInbox = useCallback(
-    async (force = false) => {
+    async (force = false, opts?: { preserveError?: boolean }) => {
+      const preserveError = Boolean(opts?.preserveError);
       const snap = pttBbsSession.getSnapshot();
       const snapState = snap.isAuthenticated
         ? 'connected'
@@ -220,19 +502,20 @@ export function MailPanel({
         Date.now() - cached.updatedAt < MAIL_STALE_MS
       ) {
         setMails(cached.mails);
-        setListError(null);
+        if (!preserveError) setListError(null);
+        clearSelectionState();
         return;
       }
 
       const seq = ++inboxReqSeqRef.current;
       olderReqSeqRef.current++;
       setLoadingList(true);
-      setListError(null);
+      if (!preserveError) setListError(null);
       try {
         if (snapState === 'offline_ready') {
           const ok = await pttBbsSession.reconnectNow();
           if (!ok) {
-            if (seq === inboxReqSeqRef.current) {
+            if (seq === inboxReqSeqRef.current && !preserveError) {
               const latest = pttBbsSession.getSnapshot();
               setListError(latest.lastError || '自動重連失敗，請稍後再試');
             }
@@ -243,17 +526,20 @@ export function MailPanel({
         const items = await pttBbsSession.fetchMailList(1);
         if (seq !== inboxReqSeqRef.current) return;
         setMails(items);
-        setListError(null);
+        if (!preserveError) setListError(null);
+        clearSelectionState();
       } catch (err) {
         if (seq !== inboxReqSeqRef.current) return;
-        setListError(err instanceof Error ? err.message : '無法讀取站內信');
+        if (!preserveError) {
+          setListError(err instanceof Error ? err.message : '無法讀取站內信');
+        }
       } finally {
         if (seq === inboxReqSeqRef.current) {
           setLoadingList(false);
         }
       }
     },
-    [],
+    [clearSelectionState],
   );
 
   const handleLoadOlder = async () => {
@@ -330,6 +616,9 @@ export function MailPanel({
       return;
     }
     detailReqSeqRef.current++;
+    if (!batchDeletingRef.current) {
+      clearSelectionState();
+    }
     setSelectedMail(null);
     setMailDetail(null);
     setLoadingDetail(false);
@@ -342,13 +631,13 @@ export function MailPanel({
     setComposeError(null);
     setComposeOpen(true);
     onConsumePrefill?.();
-  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin]);
+  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin, clearSelectionState]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
     onRefresh: () => loadInbox(true),
     refreshing: loadingList,
-    enabled: isSignedIn && !selectedMail && !composeOpen,
+    enabled: isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
 
   const forceCloseReader = useCallback(() => {
@@ -399,7 +688,7 @@ export function MailPanel({
   });
 
   useEffect(() => {
-    if (!composeOpen && !selectedMail) return;
+    if (!composeOpen && !selectedMail && !selectionMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (composeOpen) {
@@ -409,6 +698,15 @@ export function MailPanel({
       } else if (selectedMail) {
         if (deleting) return;
         handleCloseReader();
+      } else if (selectionMode) {
+        if (batchDeletingRef.current) {
+          batchDeleteCancelledRef.current = true;
+          setBatchDeleteStopping(true);
+        } else if (confirmBatchDelete) {
+          setConfirmBatchDelete(false);
+        } else {
+          clearSelectionState();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -417,10 +715,13 @@ export function MailPanel({
     composeOpen,
     confirmDiscardMail,
     selectedMail,
+    selectionMode,
+    confirmBatchDelete,
     deleting,
     sending,
     handleCloseReader,
     requestCloseCompose,
+    clearSelectionState,
   ]);
 
   const swipeBack = useSwipeBack({
@@ -430,10 +731,22 @@ export function MailPanel({
     edgeOnly: false,
   });
 
-  // Android back-button sub-views in priority order (compose > delete confirm > mail detail)
+  // Android back-button sub-views in priority order (compose > delete confirm > selection > mail detail)
   useBackHandler(Boolean(selectedMail), () => {
     if (deleting) return;
     handleCloseReader();
+  });
+  useBackHandler(selectionMode && !selectedMail && !composeOpen, () => {
+    if (batchDeletingRef.current) {
+      batchDeleteCancelledRef.current = true;
+      setBatchDeleteStopping(true);
+      return;
+    }
+    if (confirmBatchDelete) {
+      setConfirmBatchDelete(false);
+    } else {
+      clearSelectionState();
+    }
   });
   useBackHandler(confirmDelete, () => {
     if (deleting) return;
@@ -448,7 +761,8 @@ export function MailPanel({
     }
   });
 
-  const handleOpenMail = async (mail: MailSummary) => {
+  const handleOpenMail = useCallback(async (mail: MailSummary) => {
+    if (batchDeletingRef.current) return;
     const reqSeq = ++detailReqSeqRef.current;
     setSelectedMail(mail);
     setDetailError(null);
@@ -487,6 +801,142 @@ export function MailPanel({
     } finally {
       if (reqSeq === detailReqSeqRef.current) {
         setLoadingDetail(false);
+      }
+    }
+  }, []);
+
+  const handleEnterSelect = useCallback((index: number) => {
+    if (batchDeletingRef.current) return;
+    setSelectionMode(true);
+    setConfirmBatchDelete(false);
+    setSelectedMailIndices(new Set([index]));
+  }, []);
+
+  const handleToggleSelect = useCallback((index: number) => {
+    if (batchDeletingRef.current) return;
+    setConfirmBatchDelete(false);
+    setSelectedMailIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }, []);
+
+  const handleLongPressTouchEnd = useCallback(() => {
+    armGhostClickGuard(MAIL_LONG_PRESS_GHOST_CLICK_MS);
+  }, [armGhostClickGuard]);
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (batchDeletingRef.current) return;
+    setConfirmBatchDelete(false);
+    setSelectedMailIndices((prev) => {
+      if (mails.length > 0 && mails.every((m) => prev.has(m.index))) {
+        return new Set();
+      }
+      return new Set(mails.map((m) => m.index));
+    });
+  }, [mails]);
+
+  const handleExitSelectionMode = useCallback(() => {
+    if (batchDeletingRef.current) {
+      batchDeleteCancelledRef.current = true;
+      setBatchDeleteStopping(true);
+      return;
+    }
+    clearSelectionState();
+  }, [clearSelectionState]);
+
+  const handleBatchDelete = async () => {
+    if (batchDeletingRef.current) return;
+    // Delete strictly in descending index order so lower PTT .DIR indices never shift mid-batch.
+    const targets = Array.from(selectedMailIndices)
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .sort((a, b) => b - a);
+    if (targets.length === 0) return;
+
+    const opEpoch = ownerEpochRef.current;
+    batchDeleteCancelledRef.current = false;
+    batchDeletingRef.current = true;
+    setBatchDeleting(true);
+    setBatchDeleteStopping(false);
+    setConfirmBatchDelete(false);
+    setListError(null);
+    setBatchDeleteProgress({ current: 1, total: targets.length });
+
+    let deletedCount = 0;
+    let failedIndex: number | null = null;
+    let failedReason: string | null = null;
+    let wasCancelled = false;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        if (batchDeleteCancelledRef.current || opEpoch !== ownerEpochRef.current || !mountedRef.current) {
+          wasCancelled = batchDeleteCancelledRef.current;
+          break;
+        }
+        const targetIndex = targets[i];
+        setBatchDeleteProgress({ current: i + 1, total: targets.length });
+        try {
+          await pttBbsSession.deleteMail(targetIndex);
+        } catch (err) {
+          failedIndex = targetIndex;
+          failedReason = err instanceof Error ? err.message : '刪除失敗';
+          break;
+        }
+        if (opEpoch !== ownerEpochRef.current || !mountedRef.current) {
+          return;
+        }
+        deletedCount++;
+        setMails((prev) =>
+          prev
+            .filter((m) => m.index !== targetIndex)
+            .map((m) => (m.index > targetIndex ? { ...m, index: m.index - 1 } : m)),
+        );
+        setSelectedMailIndices((prev) => {
+          const next = new Set(prev);
+          next.delete(targetIndex);
+          return next;
+        });
+      }
+      if (!failedReason && batchDeleteCancelledRef.current && deletedCount < targets.length) {
+        wasCancelled = true;
+      }
+    } finally {
+      batchDeletingRef.current = false;
+      if (opEpoch === ownerEpochRef.current && mountedRef.current) {
+        setBatchDeleting(false);
+        setBatchDeleteStopping(false);
+        setBatchDeleteProgress(null);
+      }
+    }
+
+    if (opEpoch !== ownerEpochRef.current || !mountedRef.current) return;
+
+    clearSelectionState();
+    if (failedReason && failedIndex !== null) {
+      setListError(
+        deletedCount > 0
+          ? `已刪除 ${deletedCount} 封信件；刪除 #${failedIndex} 失敗：${failedReason}`
+          : `刪除 #${failedIndex} 失敗：${failedReason}`,
+      );
+      if (deletedCount > 0) {
+        void loadInbox(true, { preserveError: true });
+      }
+    } else if (wasCancelled) {
+      const remaining = targets.length - deletedCount;
+      showToast(
+        deletedCount > 0
+          ? `已刪除 ${deletedCount} 封信件，已取消其餘 ${remaining} 封`
+          : '已取消批次刪除',
+      );
+      if (deletedCount > 0) {
+        void loadInbox(true);
+      }
+    } else {
+      showToast(`已刪除 ${deletedCount} 封信件`);
+      if (deletedCount > 0) {
+        void loadInbox(true);
       }
     }
   };
@@ -580,6 +1030,12 @@ export function MailPanel({
   };
 
   const oldestIndex = mails.length > 0 ? mails[mails.length - 1].index : 1;
+  const selectedCount = selectedMailIndices.size;
+  const allLoadedSelected =
+    mails.length > 0 && mails.every((m) => selectedMailIndices.has(m.index));
+  const selectedMarkedCount = selectionMode
+    ? mails.filter((m) => selectedMailIndices.has(m.index) && m.isMarked).length
+    : 0;
 
   const panelBody = (
     <div
@@ -747,72 +1203,220 @@ export function MailPanel({
         <>
           <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
             <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <h1 className="truncate text-base font-bold">PTT 信箱</h1>
-                  {unreadCount > 0 && (
-                    <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[0.65625rem] font-bold text-rose-400">
-                      {unreadCount} 未讀
-                    </span>
+            {selectionMode ? (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="mail-select-cancel-btn"
+                    onClick={handleExitSelectionMode}
+                    aria-label={batchDeleting ? '停止批次刪除' : '取消多選'}
+                    title={batchDeleting ? '停止' : '取消'}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                  >
+                    <X className="h-4.5 w-4.5" />
+                  </button>
+                  <span
+                    data-testid="mail-select-count"
+                    className="font-mono-num truncate text-sm font-bold"
+                  >
+                    {batchDeleting
+                      ? !isAuthenticated
+                        ? '等待自動重連…'
+                        : batchDeleteProgress
+                          ? `刪除中 ${batchDeleteProgress.current}/${batchDeleteProgress.total}`
+                          : '刪除中…'
+                      : `已選 ${selectedCount} 封`}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="mail-select-all-btn"
+                    disabled={batchDeleting || mails.length === 0}
+                    onClick={handleToggleSelectAll}
+                    className="inline-flex h-9 items-center rounded-xl bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    {allLoadedSelected ? '取消全選' : '全選'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mail-batch-delete-btn"
+                    disabled={batchDeleting || selectedCount === 0}
+                    onClick={() => setConfirmBatchDelete(true)}
+                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-rose-500 px-3 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-40"
+                  >
+                    {batchDeleting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>刪除</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <h1 className="truncate text-base font-bold">PTT 信箱</h1>
+                      {unreadCount > 0 && (
+                        <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[0.65625rem] font-bold text-rose-400">
+                          {unreadCount} 未讀
+                        </span>
+                      )}
+                    </div>
+                    {isSignedIn && displayUsername && (
+                      <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                        {displayUsername}
+                        {isReconnecting
+                          ? ' · 自動重連中…'
+                          : isOfflineReady
+                            ? bbs.lastError
+                              ? ' · 已離線'
+                              : ' · 待命中'
+                            : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  {isSignedIn && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenNewCompose}
+                        title="寫新信"
+                        className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
+                      >
+                        <PenSquare className="h-3.5 w-3.5" />
+                        寫信
+                      </button>
+                      {mails.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="mail-select-mode-btn"
+                          disabled={loadingList || isReconnecting}
+                          onClick={() => {
+                            setSelectionMode(true);
+                            setSelectedMailIndices(new Set());
+                            setConfirmBatchDelete(false);
+                          }}
+                          title="批次選取信件"
+                          aria-label="批次選取信件"
+                          className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <CheckSquare className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void loadInbox(true)}
+                        disabled={loadingList || isReconnecting}
+                        title="重新整理信箱"
+                        aria-label="重新整理信箱"
+                        className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
+                      >
+                        <RefreshCw className={`h-4 w-4 ${loadingList || isReconnecting ? 'animate-spin' : ''}`} />
+                      </button>
+                    </>
+                  )}
+                  {onClose && (
+                    <button
+                      type="button"
+                      disabled={deleting || batchDeleting || sending}
+                      onClick={() => {
+                        if (!deleting && !batchDeleting && !sending) onClose();
+                      }}
+                      aria-label="關閉信箱"
+                      className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      <X className="h-4.5 w-4.5" />
+                    </button>
                   )}
                 </div>
-                {isSignedIn && displayUsername && (
-                  <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
-                    {displayUsername}
-                    {isReconnecting
-                      ? ' · 自動重連中…'
-                      : isOfflineReady
-                        ? bbs.lastError
-                          ? ' · 已離線'
-                          : ' · 待命中'
-                        : ''}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1">
-              {isSignedIn && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleOpenNewCompose}
-                    title="寫新信"
-                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
-                  >
-                    <PenSquare className="h-3.5 w-3.5" />
-                    寫信
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void loadInbox(true)}
-                    disabled={loadingList || isReconnecting}
-                    title="重新整理信箱"
-                    aria-label="重新整理信箱"
-                    className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${loadingList || isReconnecting ? 'animate-spin' : ''}`} />
-                  </button>
-                </>
-              )}
-              {onClose && (
-                <button
-                  type="button"
-                  disabled={deleting || sending}
-                  onClick={() => {
-                    if (!deleting && !sending) onClose();
-                  }}
-                  aria-label="關閉信箱"
-                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                >
-                  <X className="h-4.5 w-4.5" />
-                </button>
-              )}
-            </div>
+              </>
+            )}
             </div>
           </div>
+
+          {selectionMode && batchDeleting && (
+            <div
+              role="status"
+              data-testid="mail-batch-delete-progress-bar"
+              className="shrink-0 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-300"
+            >
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span className="truncate">
+                    {!isAuthenticated
+                      ? '等待自動重連 PTT 並刪除信件…'
+                      : batchDeleteStopping
+                        ? '正在完成目前這封並停止…'
+                        : batchDeleteProgress
+                          ? `正在刪除第 ${batchDeleteProgress.current}/${batchDeleteProgress.total} 封信件…`
+                          : '正在刪除信件…'}
+                  </span>
+                </span>
+                {!batchDeleteStopping &&
+                  batchDeleteProgress &&
+                  batchDeleteProgress.current < batchDeleteProgress.total && (
+                    <button
+                      type="button"
+                      data-testid="mail-batch-delete-stop"
+                      onClick={() => {
+                        batchDeleteCancelledRef.current = true;
+                        setBatchDeleteStopping(true);
+                      }}
+                      className="shrink-0 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 transition active:scale-95"
+                    >
+                      停止剩餘
+                    </button>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {selectionMode && !batchDeleting && confirmBatchDelete && selectedCount > 0 && (
+            <div
+              role="alertdialog"
+              aria-label="確認批次刪除信件"
+              data-testid="mail-batch-delete-confirm-bar"
+              className="shrink-0 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300"
+            >
+              <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  確定刪除已選取的 {selectedCount} 封信件？此操作無法復原。
+                  {selectedMarkedCount > 0
+                    ? `（含 ${selectedMarkedCount} 封已標記 m 的信件，PTT 可能無法刪除）`
+                    : ''}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="mail-batch-delete-cancel"
+                    onClick={() => setConfirmBatchDelete(false)}
+                    className="min-h-[2.125rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mail-batch-delete-confirm"
+                    onClick={() => void handleBatchDelete()}
+                    className="min-h-[2.125rem] rounded-lg bg-rose-500 px-3 py-1 text-xs font-bold text-white transition active:scale-95"
+                  >
+                    確認刪除
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {!isSignedIn ? (
             <div className="flex flex-1 items-center justify-center p-6">
@@ -967,41 +1571,18 @@ export function MailPanel({
                 <>
                   <div className="divide-y divide-[var(--border-subtle)]">
                     {mails.map((mail) => (
-                      <button
+                      <MailListRow
                         key={mail.index}
-                        type="button"
-                        onClick={() => void handleOpenMail(mail)}
-                        className="no-touch-callout flex w-full select-none items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <div className="mt-1.5 flex w-2.5 shrink-0 justify-center">
-                          {mail.isUnread && (
-                            <span className="h-2 w-2 rounded-full bg-[var(--accent-strong)]" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className={`truncate text-[length:calc(0.90625rem*var(--list-font-scale,1))] leading-snug ${
-                              mail.isUnread
-                                ? 'font-bold text-[var(--text-primary)]'
-                                : 'font-medium text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {mail.title}
-                          </div>
-                          <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-[var(--text-muted)]">
-                            <span className="truncate font-medium text-[var(--text-secondary)]">
-                              {mail.author}
-                            </span>
-                            <span className="font-mono-num shrink-0">{mail.date}</span>
-                            {mail.isReplied && (
-                              <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-sky-400">
-                                已回
-                              </span>
-                            )}
-                            <span className="font-mono-num ml-auto opacity-60">#{mail.index}</span>
-                          </div>
-                        </div>
-                      </button>
+                        mail={mail}
+                        selectionMode={selectionMode}
+                        isSelected={selectedMailIndices.has(mail.index)}
+                        disabled={batchDeleting}
+                        onOpen={handleOpenMail}
+                        onToggleSelect={handleToggleSelect}
+                        onEnterSelect={handleEnterSelect}
+                        onLongPressTouchEnd={handleLongPressTouchEnd}
+                        isGhostClickSuppressed={isGhostClickSuppressed}
+                      />
                     ))}
                   </div>
 
@@ -1010,7 +1591,7 @@ export function MailPanel({
                       <button
                         type="button"
                         onClick={handleLoadOlder}
-                        disabled={loadingOlder}
+                        disabled={loadingOlder || batchDeleting}
                         className="min-h-[2.5rem] w-full max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition active:scale-[0.98] hover:bg-[var(--bg-elevated)] disabled:opacity-50"
                       >
                         {loadingOlder ? '載入中…' : '載入更早信件'}

@@ -143,6 +143,8 @@ export const RECENTLY_EDITED_TTL_MS = 900_000;
 export const RECENTLY_PUSHED_TTL_MS = 15 * 60_000;
 const BBS_AUTO_TAIL_SYNC_COOLDOWN_MS = 10_000;
 export const HOT_UPDATE_SCROLL_DEFER_THRESHOLD = 120;
+export const EXIT_BACK_CONFIRM_WINDOW_MS = 2000;
+export const EXIT_BACK_PROMPT_MESSAGE = '再返回一次即可退出';
 
 export interface RecentlyDeletedEntry {
   deletedAt: number;
@@ -1252,7 +1254,10 @@ function MinPttAppShell() {
     bbsAccountState === 'logged_out'
       ? 'logged_out'
       : (anchoredAccountUser || '').trim().toLowerCase() || 'guest';
-  const [globalToast, setGlobalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [globalToast, setGlobalToast] = useState<{
+    kind: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -1316,6 +1321,7 @@ function MinPttAppShell() {
   }, []);
 
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastExitBackAtRef = useRef<number | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const deleteReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -1394,13 +1400,23 @@ function MinPttAppShell() {
     clearDeleteReloadTimers,
   ]);
 
-  const showGlobalToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
-    setGlobalToast({ kind, text: msg });
-    if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
-    globalToastTimerRef.current = setTimeout(
-      () => setGlobalToast((cur) => (cur?.text === msg ? null : cur)),
-      kind === 'err' ? 4200 : 3000,
-    );
+  const showGlobalToast = useCallback(
+    (msg: string, kind: 'ok' | 'err' | 'info' = 'ok', durationMs?: number) => {
+      setGlobalToast({ kind, text: msg });
+      if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
+      const timeoutMs = durationMs ?? (kind === 'err' ? 4200 : 3000);
+      globalToastTimerRef.current = setTimeout(
+        () => setGlobalToast((cur) => (cur?.text === msg ? null : cur)),
+        timeoutMs,
+      );
+    },
+    [],
+  );
+
+  const clearExitBackArm = useCallback(() => {
+    if (lastExitBackAtRef.current === null) return;
+    lastExitBackAtRef.current = null;
+    setGlobalToast((cur) => (cur?.text === EXIT_BACK_PROMPT_MESSAGE ? null : cur));
   }, []);
 
   const handleNotify = useCallback(
@@ -3386,6 +3402,7 @@ function MinPttAppShell() {
 
     let stateHandle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('appStateChange', ({ isActive }) => {
+      clearExitBackArm();
       if (isActive) {
         void pttBbsSession.handleAppResume();
         void trackHeartbeat();
@@ -3403,7 +3420,7 @@ function MinPttAppShell() {
       active = false;
       stateHandle?.remove().catch(() => {});
     };
-  }, [clearPttFavorites]);
+  }, [clearPttFavorites, clearExitBackArm]);
 
   // Unified workspace visibility flags across Phone (< md), Tablet (md..xl), and Desktop (xl+)
   const isBrowsing = activeSection === 'hot' || activeSection === 'boards';
@@ -3617,16 +3634,49 @@ function MinPttAppShell() {
     loadArticle,
   ]);
 
+  // Reset pending double-back exit confirmation whenever the user navigates or changes view state.
+  useEffect(() => {
+    clearExitBackArm();
+  }, [
+    activeSection,
+    selectedBoard,
+    boardDrillOpen,
+    boardTab,
+    hotMode,
+    mobileView,
+    activeQuery,
+    loginOpen,
+    composerTarget,
+    clearExitBackArm,
+  ]);
+
   // Android hardware / gesture back button handling in Capacitor native shell.
   // Registered ONCE on mount via a ref so rapid back presses never hit an
-  // unregister/re-register gap, and never exits the app when reaching the root feed.
+  // unregister/re-register gap; at the root screen requires a second back press
+  // within EXIT_BACK_CONFIRM_WINDOW_MS before calling CapApp.exitApp().
   const backHandlerRef = useRef<() => void>(() => {});
   backHandlerRef.current = () => {
     if (dispatchBackButton()) {
+      clearExitBackArm();
       return;
     }
+
+    const handleRootBackExit = () => {
+      const now = Date.now();
+      const last = lastExitBackAtRef.current;
+      if (last !== null && now - last >= 0 && now - last < EXIT_BACK_CONFIRM_WINDOW_MS) {
+        lastExitBackAtRef.current = null;
+        setGlobalToast((cur) => (cur?.text === EXIT_BACK_PROMPT_MESSAGE ? null : cur));
+        void CapApp.exitApp().catch(() => {});
+        return;
+      }
+      lastExitBackAtRef.current = now;
+      showGlobalToast(EXIT_BACK_PROMPT_MESSAGE, 'info', EXIT_BACK_CONFIRM_WINDOW_MS);
+    };
+
     const isBoardsRoot = settings.startupPage !== 'hot';
     if (activeSection === 'mail' || activeSection === 'settings') {
+      clearExitBackArm();
       if (selectedBoard === HOT_ARTICLES_BOARD) {
         if (isBoardsRoot && deferInitialHotFetchRef.current) {
           setActiveSection('boards');
@@ -3642,40 +3692,61 @@ function MinPttAppShell() {
       return;
     }
     if (isDesktopViewportRef.current) {
-      if (!isXlViewportRef.current && activeSection === 'boards' && boardDrillOpen) {
-        if (activeQuery) {
-          setActiveQuery('');
-        } else {
-          setBoardDrillOpen(false);
+      if (!isXlViewportRef.current && activeSection === 'boards') {
+        if (boardDrillOpen) {
+          clearExitBackArm();
+          if (activeQuery) {
+            setActiveQuery('');
+          } else {
+            setBoardDrillOpen(false);
+          }
+          return;
         }
+        if (!isBoardsRoot) {
+          clearExitBackArm();
+          if (selectedBoard !== HOT_ARTICLES_BOARD || deferInitialHotFetchRef.current) {
+            handleSelectBoard(HOT_ARTICLES_BOARD);
+          } else {
+            setActiveQuery('');
+            setActiveSection('hot');
+          }
+          return;
+        }
+      } else if (activeQuery) {
+        clearExitBackArm();
+        setActiveQuery('');
+        return;
       }
+      handleRootBackExit();
       return;
     }
     if (mobileView === 'reader') {
+      clearExitBackArm();
       clearArticleSelection();
       setMobileView('list');
     } else if (activeSection === 'boards') {
       if (boardDrillOpen) {
+        clearExitBackArm();
         if (activeQuery) {
           setActiveQuery('');
         } else {
           setBoardDrillOpen(false);
         }
       } else if (isBoardsRoot) {
-        boardsContainerRef.current
-          ?.querySelector('.overflow-y-auto')
-          ?.scrollTo({ top: 0, behavior: 'smooth' });
-      } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
+        handleRootBackExit();
+      } else if (selectedBoard !== HOT_ARTICLES_BOARD || deferInitialHotFetchRef.current) {
+        clearExitBackArm();
         handleSelectBoard(HOT_ARTICLES_BOARD);
       } else {
+        clearExitBackArm();
         setActiveQuery('');
         setActiveSection('hot');
       }
     } else if (activeQuery) {
+      clearExitBackArm();
       setActiveQuery('');
     } else {
-      // Already at root Hot Articles feed: scroll back to top, never exit the app
-      setListScrollTopTick((n) => n + 1);
+      handleRootBackExit();
     }
   };
 
@@ -4295,10 +4366,14 @@ function MinPttAppShell() {
       {globalToast && (
         <div
           role="status"
+          aria-live="polite"
+          data-testid="global-toast"
           className={`minptt-fade-in pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
             globalToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
-              : 'border-emerald-500/35 text-emerald-300'
+              : globalToast.kind === 'info'
+                ? 'border-[var(--border-strong)] text-[var(--text-primary)]'
+                : 'border-emerald-500/35 text-emerald-300'
           }`}
         >
           {globalToast.text}

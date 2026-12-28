@@ -932,6 +932,40 @@ describe('Hot Articles Grouped-by-Board View', () => {
     expect(previewPush.innerHTML).toContain('--ansi-f3-hl');
     expect(previewPush.innerHTML).toContain('--ansi-f3');
 
+    // 3b. Mobile reader bottom dock handedness selector & strictly non-interactive combined preview
+    const combinedPreview = view.container.querySelector<HTMLElement>(
+      '[data-testid="settings-reader-appearance-preview"]',
+    )!;
+    expect(combinedPreview).not.toBeNull();
+    expect(combinedPreview.getAttribute('aria-hidden')).toBe('true');
+    expect(combinedPreview.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['pointer-events-none', 'select-none']),
+    );
+    expect(
+      combinedPreview.querySelectorAll('button, input, textarea, a, select, [tabindex]').length,
+    ).toBe(0);
+
+    const dockPreview = view.container.querySelector<HTMLElement>(
+      '[data-testid="settings-reader-dock-preview"]',
+    )!;
+    const dockActionsPreview = view.container.querySelector<HTMLElement>(
+      '[data-testid="settings-reader-dock-actions-preview"]',
+    )!;
+    expect(dockPreview.getAttribute('data-dock-side')).toBe('right');
+    expect(dockActionsPreview.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['order-last', 'flex-row']),
+    );
+
+    act(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-reader-dock-side-left"]')!
+        .click();
+    });
+    expect(dockPreview.getAttribute('data-dock-side')).toBe('left');
+    expect(dockActionsPreview.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['order-first', 'flex-row-reverse']),
+    );
+
     // 4. List density 3-segment control & nested ultra thumbnail toggle
     const densityGroup = view.container.querySelector('[data-testid="settings-list-density"]')!;
     expect(

@@ -44,7 +44,7 @@ MinPtt 以單一共享的四分頁導覽模型（`熱門` · `看板` · `信箱
   - 鎖定外層 `WKWebView` 的縮放與捲動（`bouncesZoom = false`、`maximumZoomScale = 1.0`、`isScrollEnabled = false`、`bounces = false`、`contentInsetAdjustmentBehavior = .never`），並以 KVO 監看 `scrollView.contentOffset` 即時歸零，徹底防止 iOS 鍵盤彈出時整個頁面被推偏。
   - 直接監聽 UIKit `keyboardWillChangeFrameNotification` / `keyboardWillHideNotification`，將精準鍵盤高度寫入 `--keyboard-height` 與 `data-keyboard-open`（並標記 `data-native-keyboard="ios"`；Web / Safari PWA 則由 `src/lib/keyboardInset.ts` 以 `visualViewport` 補位）。
   - 即時同步系統 Dynamic Type 字級（`--ios-root-font-size`，全站採 `rem` 比例縮放），並於 `AppDelegate.swift` 停用搖晃復原（`applicationSupportsShakeToEdit = false`）。
-- **Android 返回鍵防誤退**：使用 LIFO 覆蓋層堆疊（`src/lib/backButton.ts`）管理燈箱、表單與文章頁返回，在首頁按返回僅捲回頂部而不意外退出 App。
+- **Android 返回鍵雙次確認防誤退**：使用 LIFO 覆蓋層堆疊（`src/lib/backButton.ts`）管理燈箱、表單與文章頁返回；回到首頁根畫面後，首次返回僅顯示「再返回一次即可退出」提示，2 秒內再次返回才退出 App，兼顧防誤觸與原生手勢習慣。
 - **行動手勢**：支援左右滑動切換分頁（`全站熱門 ⇄ 最愛熱門`、`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`，避開 iOS 左緣 28px 返回手勢與橫向捲動區塊）、下拉同步最愛與右滑返回。
 
 更多多帳號硬體加密、網域白名單與隱私細節請見 **[隱私與安全性](Privacy-and-Security)**。
