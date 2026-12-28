@@ -44,7 +44,7 @@
     <link rel="alternate" hreflang="en" href="https://cmwang.dev/minptt/en/" />
     <link rel="alternate" hreflang="x-default" href="https://cmwang.dev/minptt/" />
     <!-- __SEO_JSONLD_START__ -->
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","name":"MinPtt","alternateName":"MinPtt 批踢踢實業坊 App","applicationCategory":"CommunicationApplication","operatingSystem":"Android, iOS, iPadOS, Web","softwareVersion":"__LATEST_VERSION__","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"TWD"},"inLanguage":"zh-Hant","url":"https://cmwang.dev/minptt/","downloadUrl":"https://github.com/chiehmin/minptt/releases/latest","installUrl":"https://cmwang.dev/minptt/#download","image":"https://cmwang.dev/minptt/icon-512.png","screenshot":["https://cmwang.dev/minptt/og-image.png","https://cmwang.dev/minptt/screenshots/desktop.png","https://cmwang.dev/minptt/screenshots/mobile-board-mode.png","https://cmwang.dev/minptt/screenshots/mobile-reader-dark.png"],"codeRepository":"https://github.com/chiehmin/minptt","license":"https://github.com/chiehmin/minptt/blob/main/LICENSE","description":"免費開源、無廣告的現代化批踢踢實業坊 PTT App（支援 iOS / Android / 平板 / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，自動偵測 80 欄 ANSI 看板模式、即時推文與流暢單手手勢，免安裝即可線上試用。","author":{"@type":"Person","name":"Chieh-Min Wang","url":"https://cmwang.dev"}},{"@type":"FAQPage","inLanguage":"zh-Hant","mainEntity":[{"@type":"Question","name":"進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。閱讀看板、看文章與即時追文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 依然順暢不中斷、絕不彈「已斷線」視窗。推文、發文、修刪文、站內信與最愛同步時才隨需連線（On-Demand）wss://ws.ptt.cc/bbs，背景不維持無謂連線也不頻繁重連，搭配防風暴冷卻保護與心跳保活，且自動保留其他登入，不會把電腦版踢下線。"}},{"@type":"Question","name":"我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？","acceptedAnswer":{"@type":"Answer","text":"完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。"}},{"@type":"Question","name":"iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？","acceptedAnswer":{"@type":"Answer","text":"老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定 Sideloadly 或 AltStore、手動信任開發者憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，現階段先透過側載讓願意嘗鮮的朋友幫忙測試與提供意見；如果大家反饋不錯、穩定度也更成熟，我們就會考慮正式上架 App Store（以及 Google Play）。現階段想先試用的話，建議優先用 Sideloadly（接電腦拖入 .ipa 安裝，支援同區網 Wi-Fi 自動續簽），或搭配 AltStore / SideStore 訂閱 https://cmwang.dev/minptt/altstore-source.json。"}},{"@type":"Question","name":"每次重新打開 App 都要重新輸入帳號密碼嗎？","acceptedAnswer":{"@type":"Answer","text":"不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，平時維持輕量待機、互動操作時才隨需連線（On-Demand）並搭配防風暴冷卻保護，支援完整 2FA 與重複登入提示處理。"}},{"@type":"Question","name":"Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。"}},{"@type":"Question","name":"MinPtt 會收集我的使用資料嗎？隱私如何保障？","acceptedAnswer":{"@type":"Answer","text":"MinPtt 零廣告與商業追蹤，也絕不收集你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容。App 與官網僅採用無 Cookie 的開源 Umami 進行匿名彙總統計（版本號、作業系統平台與操作成功／失敗代碼），你可隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。"}},{"@type":"Question","name":"還沒有 PTT 帳號怎麼註冊？","acceptedAnswer":{"@type":"Answer","text":"請前往 https://term.ptt.cc/，在帳號欄輸入 new 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需推文與發文權限，登入後於主選單進入 (U)ser → (R)egister 完成手機簡訊認證，完成後即可直接登入 MinPtt（若只想純瀏覽文章也可免帳號直接使用）。"}}]}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","name":"MinPtt","alternateName":"MinPtt 批踢踢實業坊 App","applicationCategory":"CommunicationApplication","operatingSystem":"Android, iOS, iPadOS, Web","softwareVersion":"__LATEST_VERSION__","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"TWD"},"inLanguage":"zh-Hant","url":"https://cmwang.dev/minptt/","downloadUrl":"https://github.com/chiehmin/minptt/releases/latest","installUrl":"https://cmwang.dev/minptt/#download","image":"https://cmwang.dev/minptt/icon-512.png","screenshot":["https://cmwang.dev/minptt/og-image.png","https://cmwang.dev/minptt/screenshots/desktop.png","https://cmwang.dev/minptt/screenshots/duo-inner-dark.png","https://cmwang.dev/minptt/screenshots/duo-outer-dark.png","https://cmwang.dev/minptt/screenshots/mobile-board-mode.png","https://cmwang.dev/minptt/screenshots/mobile-reader-dark.png"],"codeRepository":"https://github.com/chiehmin/minptt","license":"https://github.com/chiehmin/minptt/blob/main/LICENSE","description":"免費開源、無廣告的現代化批踢踢實業坊 PTT App（支援 iOS / Android / 平板 / Web）。進電梯或切換 Wi-Fi / 5G 也不斷線，自動偵測 80 欄 ANSI 看板模式、即時推文與流暢單手手勢，免安裝即可線上試用。","author":{"@type":"Person","name":"Chieh-Min Wang","url":"https://cmwang.dev"}},{"@type":"FAQPage","inLanguage":"zh-Hant","mainEntity":[{"@type":"Question","name":"進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。看文章與追推文不依賴容易斷掉的長連線，進電梯、切換 Wi-Fi / 5G 或鎖屏回來都能順暢接著看，也不會跳出「已斷線」彈窗。只有推文、發文或收發信時才會自動連上，而且不會把電腦版踢下線。"}},{"@type":"Question","name":"我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？","acceptedAnswer":{"@type":"Answer","text":"安全。MinPtt 100% 開源，直接與 PTT 官方連線，密碼絕不會上傳到任何第三方伺服器；勾選記住登入時，只會加密存在你手機的系統安全儲存區裡。"}},{"@type":"Question","name":"iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？","acceptedAnswer":{"@type":"Answer","text":"老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定、手動信任憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，先透過側載讓願意嘗鮮的朋友幫忙測試與回報問題；等穩定度更成熟、大家反應不錯，就會考慮正式上架 App Store 與 Google Play。"}},{"@type":"Question","name":"每次重新打開 App 都要重新輸入帳號密碼嗎？","acceptedAnswer":{"@type":"Answer","text":"不需要。登入時勾選記住帳號就會加密存在本機，也支援同時儲存多組帳號（登出後仍保留清單），隨時一鍵切換，並完整支援二階段驗證與重複登入提示。"}},{"@type":"Question","name":"Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？","acceptedAnswer":{"@type":"Answer","text":"不會。透過 Obtainium 升級會直接覆蓋安裝，所有最愛看板、書籤、瀏覽紀錄與黑名單都會完整保留。"}},{"@type":"Question","name":"MinPtt 會收集我的使用資料嗎？隱私如何保障？","acceptedAnswer":{"@type":"Answer","text":"MinPtt 沒有廣告，也不會收集你的 PTT 帳號、密碼、逛過的看板、文章或推文內容。只會透過開源工具記錄不含個人身分的基礎統計（例如 App 版本與系統平台），你也可以隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。"}},{"@type":"Question","name":"還沒有 PTT 帳號怎麼註冊？","acceptedAnswer":{"@type":"Answer","text":"請前往 https://term.ptt.cc/，在帳號欄輸入 new 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需要推文與發文權限，登入後於主選單進入 (U)ser → (R)egister 完成手機簡訊認證即可（只想純看文章也可以免帳號直接使用）。"}}]}]}</script>
     <!-- __SEO_JSONLD_END__ -->
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -655,30 +655,33 @@
           radial-gradient(640px 320px at 14% 12%, color-mix(in srgb, var(--amber) 11%, transparent), transparent 65%),
           var(--card);
       }
-      .rank-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-      .rank-formula {
+      .rank-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+      .rank-step {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
         padding: 12px 14px;
         border-radius: 12px;
         border: 1px solid var(--rc-divider);
         background: var(--rc-lane-bg);
-        font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      }
+      .rank-step-num {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
         font-size: 12.5px;
-        line-height: 1.65;
-        color: var(--rc-text);
-        overflow-x: auto;
+        font-weight: 800;
+        background: color-mix(in srgb, var(--amber) 18%, transparent);
+        color: var(--amber);
+        border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent);
+        margin-top: 1px;
       }
-      .rank-formula .rf-key { color: var(--emerald); font-weight: 700; }
-      .rank-formula .rf-dim { color: var(--rc-muted); }
-      .rank-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-      @media (max-width: 520px) { .rank-grid { grid-template-columns: 1fr; } }
-      .rank-stat {
-        padding: 10px 12px;
-        border-radius: 12px;
-        border: 1px solid var(--rc-divider);
-        background: var(--rc-lane-bg);
-      }
-      .rank-stat strong { display: block; font-size: 13px; color: var(--rc-text); margin-bottom: 2px; }
-      .rank-stat span { font-size: 12px; color: var(--rc-muted); line-height: 1.45; }
+      [data-theme='light'] .rank-step-num { color: #b45309; }
+      .rank-step strong { display: block; font-size: 13.5px; color: var(--rc-text); margin-bottom: 2px; }
+      .rank-step span { font-size: 12.5px; color: var(--rc-muted); line-height: 1.5; }
       .roam-head {
         display: flex;
         align-items: center;
@@ -992,7 +995,9 @@
         .roam-foot { padding: 9px 10px; font-size: 11px; }
       }
 
-      /* iPhone Duo Real Simulator Showcase */
+      /* iPhone Duo Showcase (secondary visual right below main mobile preview) */
+      #iphone-duo { padding-top: 24px; }
+      #iphone-duo h2 { font-size: clamp(22px, 3vw, 30px); }
       .duo-toolbar {
         margin-top: 24px;
         display: flex;
@@ -1027,7 +1032,7 @@
         grid-template-columns: minmax(0, 1fr) minmax(0, 2.068fr);
         gap: 28px;
         align-items: start;
-        max-width: 1040px;
+        max-width: 900px;
         margin-inline: auto;
       }
       .duo-stage figure { margin: 0; }
@@ -1483,10 +1488,9 @@
         </a>
 
         <div class="nav-links">
-          <a href="#why"><span lang="zh-TW">為什麼做</span><span lang="en">Why</span></a>
           <a href="#features"><span lang="zh-TW">功能亮點</span><span lang="en">Features</span></a>
-          <a href="#direct-engine"><span lang="zh-TW">不斷線架構</span><span lang="en">Reliability</span></a>
           <a href="#preview"><span lang="zh-TW">介面預覽</span><span lang="en">Preview</span></a>
+          <a href="#direct-engine"><span lang="zh-TW">不斷線設計</span><span lang="en">Reliability</span></a>
           <a href="./demo/" target="_blank" rel="noopener noreferrer" data-umami-event="minptt-nav-demo"><span lang="zh-TW">線上試用</span><span lang="en">Live Demo</span></a>
           <a href="#download"><span lang="zh-TW">下載安裝</span><span lang="en">Download</span></a>
           <a href="#faq">FAQ</a>
@@ -1513,8 +1517,8 @@
       <div class="wrap">
         <div class="pill">
           <span class="dot"></span>
-          <span lang="zh-TW">純淨開源 · 免登入即可純瀏覽 · 進電梯切網路也不斷線</span>
-          <span lang="en">Open Source · Browse Without Login · No Elevator or Wi-Fi/5G Disconnects</span>
+          <span lang="zh-TW">開源無廣告 · 免登入直接看 · 進電梯不斷線</span>
+          <span lang="en">Open Source · Browse Without Login · Never Drops</span>
         </div>
 
         <h1>
@@ -1524,10 +1528,10 @@
 
         <p class="lead">
           <span lang="zh-TW">
-            想找一款介面現代、開源無廣告的 PTT App，乾脆自己做一個。支援 iOS、Android 與平板，開啟即可免登入純瀏覽，也提供免安裝線上試用；進電梯或切換 Wi-Fi / 5G 也不動不動斷線重連。
+            想找一款介面現代、乾淨無廣告的 PTT App，乾脆自己做一個。支援 iOS、Android 與平板，打開就能直接逛，進電梯或切換 Wi-Fi / 5G 也不會動不動斷線重連。
           </span>
           <span lang="en">
-            A modern, open-source, ad-free PTT app built for iOS, Android &amp; tablets. Browse right away without signing in or try the instant Live Demo — engineered so elevators and Wi-Fi↔5G switches never interrupt your reading.
+            I wanted a modern, clean, ad-free PTT app, so I built one. Available for iOS, Android, and tablets — open and start reading right away, without disconnects in elevators or on Wi-Fi↔5G switches.
           </span>
         </p>
 
@@ -1539,18 +1543,14 @@
           </a>
           <a class="btn btn-ghost" href="./demo/" target="_blank" rel="noopener noreferrer" data-umami-event="minptt-hero-demo">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-            <span lang="zh-TW">免安裝線上試用</span>
+            <span lang="zh-TW">線上試用</span>
             <span lang="en">Try Live Demo</span>
-          </a>
-          <a class="btn btn-ghost" href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">
-            <span lang="zh-TW">技術與協議 Wiki</span>
-            <span lang="en">Architecture Wiki</span>
           </a>
         </div>
 
         <p class="hero-note">
-          <span lang="zh-TW">線上試用內建定期更新的真實 PTT 靜態快照，免安裝即可體驗介面、左右滑動與 80 欄 NBA 看板模式（登入、推文、發文與站內信請下載 App）</span>
-          <span lang="en">Live Demo runs on a periodically refreshed real PTT snapshot — try the UI, swipe tabs &amp; 80-col NBA Board Mode with zero install (download the App for login, pushes, posting &amp; mail)</span>
+          <span lang="zh-TW">內建近期真實 PTT 文章，點開免安裝就能滑（推文、發文與站內信請下載 App）</span>
+          <span lang="en">Loaded with recent real PTT posts — try it right in your browser (download the App to push, post &amp; check mail)</span>
         </p>
       </div>
 
@@ -1561,7 +1561,7 @@
             <div class="browser">
               <div class="bar">
                 <i></i><i></i><i></i>
-                <span class="bar-url"><span lang="zh-TW">MinPtt · 桌面雙欄 / 平板・摺疊機 / 手機單欄</span><span lang="en">MinPtt · Desktop 2-Pane / Tablet &amp; Foldable / Phone</span></span>
+                <span class="bar-url"><span lang="zh-TW">MinPtt · 手機單欄 / 平板與桌面雙欄</span><span lang="en">MinPtt · Phone / Tablet &amp; Desktop 2-Pane</span></span>
               </div>
               <div class="shot">
                 <picture>
@@ -1584,135 +1584,243 @@
       </div>
     </header>
 
-    <!-- Why MinPtt -->
-    <section id="why">
-      <div class="wrap">
-        <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">為什麼要做 MinPtt</span><span lang="en">Why MinPtt</span></div>
-          <h2>
-            <span lang="zh-TW">打造一款開源無廣告、順手又不輕易斷線的現代化 PTT App</span>
-            <span lang="en">Built for a modern, open-source, ad-free PTT experience that stays smooth</span>
-          </h2>
-          <p class="sub">
-            <span lang="zh-TW">就這麼簡單。沒有廣告、沒有商業追蹤，而且進電梯、切換 Wi-Fi / 5G 也不會動不動斷線重連。</span>
-            <span lang="en">Simple as that. Open source, ad-free, and built so elevators or Wi-Fi↔5G switches never interrupt your reading.</span>
-          </p>
-        </div>
-      </div>
-    </section>
-
     <!-- Core Features -->
     <section id="features">
       <div class="wrap">
         <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">為什麼選 MinPtt</span><span lang="en">What Sets MinPtt Apart</span></div>
-          <h2><span lang="zh-TW">真正有感的 6 個核心體驗</span><span lang="en">Six things you notice immediately</span></h2>
+          <div class="eyebrow"><span lang="zh-TW">功能亮點</span><span lang="en">Highlights</span></div>
+          <h2><span lang="zh-TW">打開就有感的 6 個好體驗</span><span lang="en">Six things you notice right away</span></h2>
         </div>
 
         <div class="grid">
           <div class="feat" style="--c:var(--emerald)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
-            <h3><span lang="zh-TW">100% 開源無廣告・安全多帳號</span><span lang="en">100% Open Source &amp; Multi-Account</span></h3>
-            <p><span lang="zh-TW">MIT 完整開源、零廣告與商業追蹤；支援多組 PTT 帳號加密存放於本機 Apple Keychain / AndroidKeyStore，登出仍安全保留清單、隨時一鍵切換登入。</span><span lang="en">MIT open source with zero ads or trackers. Save multiple PTT accounts encrypted locally in Apple Keychain / AndroidKeyStore — preserved on logout for instant 1-tap switching.</span></p>
+            <h3><span lang="zh-TW">開源無廣告，安心切多帳號</span><span lang="en">Open Source, Ad-Free &amp; Multi-Account</span></h3>
+            <p><span lang="zh-TW">沒有廣告與商業追蹤。可記住多組 PTT 帳號加密存在手機裡，登出仍保留清單，隨時一鍵切換。</span><span lang="en">MIT open source with zero ads or trackers. Save multiple PTT accounts safely on your device and switch with a single tap.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--cyan)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
-            <h3><span lang="zh-TW">免登入即可純瀏覽・切網路也不斷線</span><span lang="en">Browse Without Login · Never Drops</span></h3>
-            <p><span lang="zh-TW">免帳號登入即可直接開啟 App 純瀏覽——閱讀看板、看文章與即時追文全走無狀態 HTTPS，進電梯、切 Wi-Fi / 5G 依然順暢不中斷；推文、發文、站內信與最愛同步時才隨需連線（On-Demand），背景不維持無謂連線也不頻繁重連，並保留電腦版不踢下線。</span><span lang="en">Browse right away with no account required — reading &amp; live pushes run over stateless HTTPS, smooth across elevators and Wi-Fi↔5G switches with zero "disconnected" popups. Interactive actions connect strictly on demand with no unnecessary background connections, keeping desktop logins alive.</span></p>
+            <h3><span lang="zh-TW">免登入就能看，切網路不斷線</span><span lang="en">Read Without Login &amp; Stay Smooth</span></h3>
+            <p><span lang="zh-TW">不用帳號就能逛看板、看文章與追即時推文；進電梯或換網路都不中斷，推文也不會踢掉電腦版。</span><span lang="en">Browse boards, articles, and live pushes right away. Elevators and network switches never interrupt reading, and desktop logins stay intact.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--indigo)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg></div>
-            <h3><span lang="zh-TW">手機、iPhone Duo、平板與大螢幕自適應</span><span lang="en">Phone, iPhone Duo, Tablet &amp; Desktop Ready</span></h3>
-            <p><span lang="zh-TW">一套介面流暢適配各種螢幕尺寸：手機單手俐落瀏覽；在 <a href="#iphone-duo">iPhone Duo</a> 合蓋時自動將選單收進右側邊欄、展開即切換為雙欄並列閱讀；iPad 與桌面瀏覽器亦透過選配自架 Web PWA 享受完整雙欄體驗（詳見 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">架構與自架部署指南</a>）。</span><span lang="en">One adaptive interface across every screen: effortless one-handed browsing on phones, a right-side menu when <a href="#iphone-duo">iPhone Duo</a> is closed and spacious side-by-side reading when unfolded — alongside iPad, tablets, and the optional self-hosted desktop Web PWA (see the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>).</span></p>
+            <h3><span lang="zh-TW">手機、平板與 iPhone Duo 都順手</span><span lang="en">Made for Phone, Tablet &amp; iPhone Duo</span></h3>
+            <p><span lang="zh-TW">手機單手俐落好滑；平板與大螢幕自動切換雙欄閱讀，<a href="#iphone-duo">iPhone Duo</a> 還能合蓋右側選單、展開雙欄看。</span><span lang="en">One-handed on phones, side-by-side on tablets — and on <a href="#iphone-duo">iPhone Duo</a>, a right-side menu when closed and 2-pane reading when open.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--amber)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg></div>
-            <h3><span lang="zh-TW">自動偵測 80 欄 ANSI 看板模式</span><span lang="en">Auto-Detected 80-Col ANSI Board Mode</span></h3>
-            <p><span lang="zh-TW">自動偵測 ANSI 色塊／繪圖、製表框線與寬版多欄數據表（並避開簽名檔誤判），點開 NBA Boxscore 或賽程戰績文即自動切換 80 欄原色零折行檢視，亦可隨時一鍵切回純淨閱讀。</span><span lang="en">Automatically detects ANSI color art, box-drawing tables, and wide multi-column stats (ignoring signature blocks) — opening NBA boxscores or standings switches straight to zero-wrap 80-column mode, with one-tap toggle back to clean reading.</span></p>
+            <h3><span lang="zh-TW">自動切換 80 欄看板模式</span><span lang="en">Auto 80-Column Board Mode</span></h3>
+            <p><span lang="zh-TW">遇到色塊畫作、對齊表格或 NBA 戰績計分板會自動切換成 80 欄原色不折行，隨時也能一鍵切回閱讀模式。</span><span lang="en">Automatically switches to crisp, zero-wrap 80-column view for color art, tables, and NBA boxscores — with one-tap toggle back.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--violet)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></div>
-            <h3><span lang="zh-TW">貼近鄉民習慣的原生手勢體驗</span><span lang="en">Mobile-First Gestures &amp; Custom Flows</span></h3>
-            <p><span lang="zh-TW">左右滑動流暢切換分頁、右滑返回與長按選單；支援看板文章反序排列（最新在底＋底部上拉更新）、熱門文章混搭／依看板分區自由切換，以及我的最愛目錄資料夾。</span><span lang="en">Swipe left/right across tabs, swipe-right back, and long-press menus — plus optional reversed board lists (newest at bottom with bottom pull-up refresh), mixed or grouped-by-board Hot Feed, and PTT favorite folders.</span></p>
+            <h3><span lang="zh-TW">貼近直覺的手勢與排版</span><span lang="en">Natural Gestures &amp; Custom Layout</span></h3>
+            <p><span lang="zh-TW">左右滑換分頁、右滑跟手返回上一頁；支援最新文章排在最底、熱門文章依看板分區，以及最愛資料夾。</span><span lang="en">Swipe across tabs and swipe back naturally. Optional newest-at-bottom lists, grouped Hot Feed, and favorite folders.</span></p>
           </div>
 
           <div class="feat" style="--c:var(--rose)">
             <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" fill-opacity="0.22"/><path d="M12 3v18"/></svg></div>
-            <h3><span lang="zh-TW">媒體預覽、去 EXIF 圖床與一鍵縮網址</span><span lang="en">Rich Previews, EXIF-Free Uploads &amp; Short URLs</span></h3>
-            <p><span lang="zh-TW">發文／推文內建去 EXIF／GIF 中繼資料圖片上傳（支援取消）與一鍵縮網址，搭配網址 Open Graph 預覽卡片、相冊燈箱、長按保留上下文高亮同 ID 推文與跳轉、<code>&gt;&gt;N</code> 樓層跳轉，以及三主題、三段密度與 75%–150% 連續字體縮放。</span><span lang="en">Built-in EXIF/GIF-stripped image upload (cancellable) &amp; 1-tap URL shortener, plus Open Graph link cards, photo lightbox, context-preserving ID push highlight &amp; jump, <code>&gt;&gt;N</code> floor jumps, 3 themes, 3-tier density &amp; 75%–150% continuous font scaling.</span></p>
+            <h3><span lang="zh-TW">看圖傳圖、縮網址一次搞定</span><span lang="en">Rich Media, Uploads &amp; Short Links</span></h3>
+            <p><span lang="zh-TW">文章內自動顯示圖片與連結預覽；推文與發文內建自動移除定位個資的傳圖工具與一鍵縮網址。</span><span lang="en">Inline images and link preview cards while reading, plus privacy-safe photo uploads and 1-tap URL shortening when posting.</span></p>
           </div>
         </div>
 
         <div class="everyday-box">
           <div class="everyday-head">
-            <h3><span lang="zh-TW">完整 PTT 日常功能一覽</span><span lang="en">Complete Everyday PTT Toolkit</span></h3>
-            <p><span lang="zh-TW">依據 PTT 社群實戰回饋持續補齊</span><span lang="en">All the everyday essentials, shaped by real PTT user feedback</span></p>
+            <h3><span lang="zh-TW">更多日常必備功能</span><span lang="en">More Everyday Essentials</span></h3>
+            <p><span lang="zh-TW">依據 PTT 鄉民回饋持續補齊</span><span lang="en">Shaped by real PTT user feedback</span></p>
           </div>
           <ul class="everyday-list">
-            <li><span lang="zh-TW">多帳號加密儲存與一鍵切換</span><span lang="en">Multi-account encrypted 1-tap switch</span></li>
-            <li><span lang="zh-TW">即時 Live 長輪詢追文與 BBS 尾端補抓</span><span lang="en">Real-time Live long-polling &amp; BBS tail sync</span></li>
-            <li><span lang="zh-TW">推／噓／→ 即時推文（原色／現代配色、自動分段、手機滿版）</span><span lang="en">Live pushes (classic/modern colors, auto-split, full-bleed)</span></li>
-            <li><span lang="zh-TW">去 EXIF／GIF 中繼資料圖片上傳（可取消）與一鍵縮網址</span><span lang="en">EXIF/GIF-stripped image upload (cancellable) &amp; short URLs</span></li>
-            <li><span lang="zh-TW">發文、回文、修改標題與內文、刪文</span><span lang="en">Post, reply, edit title/body &amp; delete</span></li>
-            <li><span lang="zh-TW">PTT 站內信收發與管理</span><span lang="en">PTT Mailbox</span></li>
-            <li><span lang="zh-TW">我的最愛目錄資料夾、跨目錄拖曳排序與同步</span><span lang="en">Favorite folders, drag reorder &amp; sync</span></li>
-            <li><span lang="zh-TW">本機計算全站／最愛熱門文章，混搭／分區切換（6h / 24h / 3天）· <a href="https://github.com/chiehmin/minptt/wiki/On-Device-Hot-Ranking" target="_blank" rel="noopener">演算法</a></span><span lang="en">On-device All-Site &amp; Favorites hot feed (6h / 24h / 3d) · <a href="https://github.com/chiehmin/minptt/wiki/On-Device-Hot-Ranking" target="_blank" rel="noopener">Formula</a></span></li>
-            <li><span lang="zh-TW">看板文章反序排列、三段列表密度與 75%–150% 字體縮放</span><span lang="en">Reversed list, 3-tier density &amp; 75%–150% font scale</span></li>
-            <li><span lang="zh-TW">長按高亮同 ID 推文跳轉／複製、原 PO 插行回覆與 &gt;&gt;N 引用</span><span lang="en">Highlight/jump/copy ID pushes, OP replies &amp; &gt;&gt;N quotes</span></li>
-            <li><span lang="zh-TW">圖片預覽、網址 OG 預覽卡片與集中燈箱</span><span lang="en">Image previews, OG link cards &amp; lightbox</span></li>
-            <li><span lang="zh-TW">全站看板／文章搜尋與 #AID 直達</span><span lang="en">Board/article search &amp; #AID jump</span></li>
-            <li><span lang="zh-TW">PTT 新式多行留言與獨立評分系統雙模預備</span><span lang="en">Dual-mode PTT new comments &amp; rating ready</span></li>
-            <li><span lang="zh-TW">書籤、100 篇紀錄、同標題串與黑名單</span><span lang="en">Bookmarks, history, threads &amp; mute</span></li>
+            <li><span lang="zh-TW">發文、回文、修改標題內文與刪文</span><span lang="en">Post, reply, edit title/body &amp; delete</span></li>
+            <li><span lang="zh-TW">PTT 站內信收發與長按批次刪除</span><span lang="en">PTT mailbox with long-press batch delete</span></li>
+            <li><span lang="zh-TW">即時追推文，推／噓／→ 長文自動分段</span><span lang="en">Live push updates &amp; auto-split long pushes</span></li>
+            <li><span lang="zh-TW">長按推文高亮同 ID 並跳轉、只看原 PO</span><span lang="en">Highlight same-author pushes &amp; OP-only filter</span></li>
+            <li><span lang="zh-TW">點擊 &gt;&gt;N 直接跳轉樓層與引用回覆</span><span lang="en">Tap &gt;&gt;N to jump to floors &amp; quote replies</span></li>
+            <li><span lang="zh-TW">全站看板與文章搜尋、#AID 直達</span><span lang="en">Full-site board/article search &amp; #AID jump</span></li>
+            <li><span lang="zh-TW">最愛資料夾整理、分隔線與拖曳排序</span><span lang="en">Favorite folders, dividers &amp; drag reorder</span></li>
+            <li><span lang="zh-TW">深色／純黑／淺色三主題與自訂字體大小</span><span lang="en">Dark, OLED &amp; Light themes with custom text size</span></li>
+            <li><span lang="zh-TW">書籤收藏、瀏覽紀錄、同標題串讀與黑名單</span><span lang="en">Bookmarks, history, thread view &amp; mute list</span></li>
           </ul>
         </div>
       </div>
     </section>
 
-    <!-- Zero-Drop Connection Architecture Spotlight -->
+    <!-- 4-Phone Mobile Gallery (moved right below Features) -->
+    <section id="preview">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">實機介面預覽</span><span lang="en">App Preview</span></div>
+          <h2><span lang="zh-TW">從 NBA 計分板到日常閱讀，一眼看懂</span><span lang="en">From NBA Boxscores to Everyday Reading</span></h2>
+          <p class="sub">
+            <span lang="zh-TW">擷取自真實 PTT 看板與文章，涵蓋 80 欄看板模式、熱門文章、最愛同步與日間淺色主題。</span>
+            <span lang="en">Captured from real PTT boards — 80-column Board Mode, Hot Feed, synced Favorites, and High-Contrast Light theme.</span>
+          </p>
+        </div>
+
+        <div class="gallery">
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-board-mode.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-board-mode.png" alt="MinPtt 80 欄 ANSI 看板模式 — NBA Boxscore 計分板原色零折行" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">80 欄看板模式 · 計分板零折行</span><span lang="en">80-Col Board Mode · Zero Wrap</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-list.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-list.png" alt="MinPtt 熱門文章與 6 小時／24 小時即時篩選列表" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">熱門文章 · 左右滑動切換</span><span lang="en">Hot Feed &amp; Swipe Tabs</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-boards.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-boards.png" alt="MinPtt 我的最愛看板自動同步與最近瀏覽紀錄" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">我的最愛自動同步與紀錄</span><span lang="en">Synced Favorites &amp; History</span></figcaption>
+          </figure>
+          <figure>
+            <div class="frame light-frame">
+              <div>
+                <picture>
+                  <source srcset="./screenshots/mobile-reader-light.webp" type="image/webp" />
+                  <img src="./screenshots/mobile-reader-light.png" alt="MinPtt 日間高對比淺色主題手機文章閱讀與推文討論" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption><span lang="zh-TW">高對比日間淺色閱讀</span><span lang="en">High-Contrast Light Reader</span></figcaption>
+          </figure>
+        </div>
+        <p class="gallery-hint">
+          <span lang="zh-TW">← 左右滑動瀏覽更多畫面 →</span>
+          <span lang="en">← Swipe to browse more screens →</span>
+        </p>
+      </div>
+    </section>
+
+    <!-- iPhone Duo Showcase (secondary visual right below main preview) -->
+    <section id="iphone-duo">
+      <div class="wrap">
+        <div class="center">
+          <div class="eyebrow"><span lang="zh-TW">iPhone Duo 摺疊適配</span><span lang="en">Also Ready for iPhone Duo</span></div>
+          <h2><span lang="zh-TW">合上順手單手滑，展開直接雙欄看</span><span lang="en">One-Handed Closed, Two-Pane Open</span></h2>
+          <p class="sub">
+            <span lang="zh-TW">合蓋時選單自然收進右側，保留完整的上下閱讀空間；展開後自動切換左列右文雙欄，開合之間流暢無縫。</span>
+            <span lang="en">Folded shut, navigation tucks along the right edge for more room to read. Unfolded, MinPtt smoothly expands into a side-by-side list and reader.</span>
+          </p>
+          <div class="duo-toolbar">
+            <div class="duo-toggle" role="group" aria-label="iPhone Duo 截圖主題切換">
+              <button type="button" class="is-active" data-duo-theme-btn="dark" aria-pressed="true">
+                <span lang="zh-TW">深色主題</span><span lang="en">Dark Mode</span>
+              </button>
+              <button type="button" data-duo-theme-btn="light" aria-pressed="false">
+                <span lang="zh-TW">高對比淺色</span><span lang="en">Light Mode</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="duo-stage" id="duoStage" data-duo-theme="dark">
+          <figure class="duo-outer-figure">
+            <div class="duo-frame duo-frame-outer">
+              <div class="duo-screen">
+                <picture class="duo-shot-dark">
+                  <source srcset="./screenshots/duo-outer-dark.webp" type="image/webp" />
+                  <img src="./screenshots/duo-outer-dark.png" alt="MinPtt iPhone Duo 合蓋外螢幕實機截圖 — 右側共享垂直導覽列與深色熱門文章" loading="lazy" />
+                </picture>
+                <picture class="duo-shot-light">
+                  <source srcset="./screenshots/duo-outer-light.webp" type="image/webp" />
+                  <img src="./screenshots/duo-outer-light.png" alt="MinPtt iPhone Duo 合蓋外螢幕淺色實機截圖 — 右側垂直導覽列與看板清單" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption>
+              <strong><span lang="zh-TW">合蓋外螢幕</span><span lang="en">Outer Display</span></strong>
+              <span lang="zh-TW">選單收進右側，單手拇指輕鬆切換</span>
+              <span lang="en">Right-edge menu for effortless one-handed browsing</span>
+            </figcaption>
+          </figure>
+
+          <figure>
+            <div class="duo-frame duo-frame-inner">
+              <div class="duo-screen">
+                <picture class="duo-shot-dark">
+                  <source srcset="./screenshots/duo-inner-dark.webp" type="image/webp" />
+                  <img src="./screenshots/duo-inner-dark.png" alt="MinPtt iPhone Duo 展開內螢幕深色實機截圖 — 雙欄並列文章閱讀與右側垂直導覽列" loading="lazy" />
+                </picture>
+                <picture class="duo-shot-light">
+                  <source srcset="./screenshots/duo-inner-light.webp" type="image/webp" />
+                  <img src="./screenshots/duo-inner-light.png" alt="MinPtt iPhone Duo 展開內螢幕淺色實機截圖 — 高對比雙欄閱讀與右側垂直導覽列" loading="lazy" />
+                </picture>
+              </div>
+            </div>
+            <figcaption>
+              <strong><span lang="zh-TW">展開大螢幕</span><span lang="en">Unfolded Display</span></strong>
+              <span lang="zh-TW">左邊看列表、右邊讀文章與推文</span>
+              <span lang="en">Browse lists on the left while reading on the right</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Zero-Drop Reliability Spotlight -->
     <section id="direct-engine">
       <div class="wrap">
         <div class="spotlight-box">
           <div>
-            <div class="eyebrow"><span lang="zh-TW">不斷線連線架構</span><span lang="en">Zero-Drop Architecture</span></div>
-            <h2><span lang="zh-TW">進電梯、切 Wi-Fi / 5G，閱讀與互動依然順暢</span><span lang="en">Stay Connected Through Elevators &amp; Wi-Fi ↔ 5G</span></h2>
+            <div class="eyebrow"><span lang="zh-TW">不斷線設計</span><span lang="en">Built to Stay Connected</span></div>
+            <h2><span lang="zh-TW">看文不用一直連著線，需要互動時再連上</span><span lang="en">Read Without Drops. Connect Only When Needed.</span></h2>
             <p class="sub" style="font-size:15.5px;">
               <span lang="zh-TW">
-                閱讀看板、看文章與即時追文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切換 Wi-Fi / 5G 或鎖屏切 App 依然順暢不中斷、不彈「已斷線」。推文、發文、修刪文、站內信與最愛同步時才<strong>隨需連線（On-Demand）</strong> <code>wss://ws.ptt.cc/bbs</code>，背景不維持無謂連線也不頻繁重連，搭配心跳保活、防風暴冷卻保護（自動保留其他登入、不踢電腦版）與系統 Keychain / Keystore 加密儲存。
+                把「看文章」和「推文互動」拆開處理：滑看板、讀文章與追推文不綁定容易中斷的長連線，進電梯、切換 Wi-Fi / 5G 或鎖屏切 App 都不會跳出「已斷線」打斷你。只有要推文、發文、收發信或同步最愛時才會自動連上，省電、不亂重連，也不會把你的電腦版踢下線。
               </span>
               <span lang="en">
-                Reading boards, articles, and live pushes runs over stateless HTTPS — no fragile BBS long-connection means smooth reading across elevators and Wi-Fi↔5G switches with zero "disconnected" dialogs. BBS WebSocket (<code>wss://ws.ptt.cc/bbs</code>) connects strictly <strong>on demand</strong> when you push, post, edit/delete, check mail, or sync favorites — no unnecessary background connections or reconnect loops, paired with heartbeat keepalive, anti-storm cooldown protection (preserving desktop sessions), and OS Keychain / Keystore encrypted credentials.
+                Reading and interacting work separately. Browsing boards, reading posts, and following live pushes never rely on a fragile persistent connection — so elevators, Wi-Fi↔5G switches, and app hopping won't interrupt you with disconnect popups. MinPtt connects automatically only when you push, post, check mail, or sync favorites, saving battery and keeping your desktop session signed in.
               </span>
             </p>
             <div class="chips">
-              <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">免登入即可純瀏覽</span><span lang="en">Browse Without Login</span></span>
-              <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">無狀態 HTTPS 不斷線</span><span lang="en">Stateless HTTPS Reading</span></span>
-              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">WSS 隨需連線</span><span lang="en">On-Demand WSS</span></span>
-              <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">不踢電腦版下線</span><span lang="en">Keeps Desktop Login</span></span>
-              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">防風暴冷卻保護</span><span lang="en">Anti-Storm Cooldown</span></span>
+              <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">不彈斷線視窗</span><span lang="en">No Disconnect Popups</span></span>
+              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">進電梯照樣順</span><span lang="en">Elevator-Proof</span></span>
+              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">省電不亂重連</span><span lang="en">No Idle Reconnects</span></span>
+              <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">不踢電腦版</span><span lang="en">Keeps Desktop Login</span></span>
             </div>
             <div style="margin-top:20px;">
               <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/PTT-Protocol-and-Engine" target="_blank" rel="noopener">
-                <span lang="zh-TW">閱讀 PTT 協議與引擎技術文件 (Wiki)&#160;→</span>
-                <span lang="en">Read PTT Protocol &amp; Engine Docs (Wiki)&#160;→</span>
+                <span lang="zh-TW">想看技術細節？閱讀架構說明 (Wiki)&#160;→</span>
+                <span lang="en">Curious how it works? Read the Wiki&#160;→</span>
               </a>
             </div>
           </div>
 
-          <div class="roam-card" aria-label="MinPtt Split-Transport Roaming Flow">
+          <div class="roam-card" aria-label="MinPtt seamless network switching flow">
             <div class="roam-head">
               <span class="roam-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-                <span lang="zh-TW">Roaming 網路切換示意</span>
-                <span lang="en">Seamless Roaming Flow</span>
+                <span lang="zh-TW">網路切換時會發生什麼事？</span>
+                <span lang="en">What happens when signal drops?</span>
               </span>
               <span class="roam-status">
                 <span class="roam-status-dot" aria-hidden="true"></span>
                 <span lang="zh-TW">0 斷線彈窗</span>
-                <span lang="en">Zero Interruptions</span>
+                <span lang="en">0 Popups</span>
               </span>
             </div>
 
@@ -1754,70 +1862,70 @@
                 </div>
               </div>
 
-              <!-- Lane 1: Reading Layer (Stateless HTTPS) -->
+              <!-- Lane 1: Reading -->
               <div class="roam-lane is-https">
                 <div class="roam-lane-head">
                   <span class="roam-lane-name">
                     <span class="roam-lane-dot" aria-hidden="true"></span>
-                    <span lang="zh-TW">瀏覽層 · 無狀態 HTTPS</span>
-                    <span lang="en">Reading · Stateless HTTPS</span>
+                    <span lang="zh-TW">看文章與追推文</span>
+                    <span lang="en">Reading &amp; Live Pushes</span>
                   </span>
                   <span class="roam-lane-scope">
-                    <span lang="zh-TW">看板 / 文章 / 即時推文</span>
-                    <span lang="en">Boards / Articles / Live Pushes</span>
+                    <span lang="zh-TW">看板・文章・即時推文</span>
+                    <span lang="en">Boards · Articles · Pushes</span>
                   </span>
                 </div>
                 <div class="roam-https-track">
                   <span class="roam-https-rail" aria-hidden="true"></span>
                   <span class="roam-https-pill">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                    <span lang="zh-TW">全程不斷線 · 0 彈窗</span>
-                    <span lang="en">Always Connected · 0 Popups</span>
+                    <span lang="zh-TW">全程不中斷・不跳彈窗</span>
+                    <span lang="en">Uninterrupted · No Popups</span>
                   </span>
                 </div>
               </div>
 
-              <!-- Lane 2: Interactive Layer (WSS Smart Keepalive) -->
+              <!-- Lane 2: Interactive -->
               <div class="roam-lane is-wss">
                 <div class="roam-lane-head">
                   <span class="roam-lane-name">
                     <span class="roam-lane-dot" aria-hidden="true"></span>
-                    <span lang="zh-TW">互動層 · WSS 隨需連線</span>
-                    <span lang="en">Interactive · On-Demand WSS</span>
+                    <span lang="zh-TW">推文與站內信</span>
+                    <span lang="en">Pushing &amp; Mail</span>
                   </span>
                   <span class="roam-lane-scope">
-                    <span lang="zh-TW">推文 / 發文 / 信箱 / 最愛</span>
-                    <span lang="en">Push / Post / Mail / Favorites</span>
+                    <span lang="zh-TW">推文・發文・信箱・最愛</span>
+                    <span lang="en">Push · Post · Mail · Favorites</span>
                   </span>
                 </div>
                 <div class="roam-wss-grid">
                   <div class="roam-seg is-live">
                     <span class="roam-seg-bar" aria-hidden="true"></span>
                     <span class="roam-seg-main">
-                      <span lang="zh-TW">在線保活</span>
-                      <span lang="en">Live Keepalive</span>
+                      <span lang="zh-TW">正常連線</span>
+                      <span lang="en">Connected</span>
                     </span>
                     <span class="roam-seg-sub">
-                      <span lang="zh-TW">心跳維持</span>
-                      <span lang="en">Heartbeat</span>
+                      <span lang="zh-TW">操作即時送出</span>
+                      <span lang="en">Instant send</span>
                     </span>
                   </div>
                   <div class="roam-seg is-paused">
                     <span class="roam-seg-bar" aria-hidden="true"></span>
                     <span class="roam-seg-main">
-                      <span lang="zh-TW">暫時離線</span>
+                      <span lang="zh-TW">暫時休眠</span>
                       <span lang="en">Paused</span>
                     </span>
                     <span class="roam-seg-sub">
-                      <span lang="zh-TW">不干擾閱讀</span>
+                      <span lang="zh-TW">不打擾你看文</span>
                       <span lang="en">Reading intact</span>
                     </span>
                   </div>
                   <div class="roam-seg is-reconnect">
                     <span class="roam-seg-bar" aria-hidden="true"></span>
                     <span class="roam-seg-main">
-                      <span lang="zh-TW">隨需連線</span>
-                      <span lang="en">On-Demand Connect</span>
+                      <span lang="zh-TW">自動接回</span>
+                      <span lang="en">Auto-Resume</span>
                     </span>
                     <span class="roam-seg-sub">
                       <span lang="zh-TW">不踢電腦版</span>
@@ -1830,215 +1938,81 @@
 
             <div class="roam-foot">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-              <span lang="zh-TW">隨需連線（On-Demand） · Keychain 加密 · 防風暴冷卻保護</span>
-              <span lang="en">On-Demand Connect · Keychain Encrypted · Anti-Storm Cooldown</span>
+              <span lang="zh-TW">帳號密碼僅加密存在本機，不會上傳至任何伺服器</span>
+              <span lang="en">Credentials stay encrypted on your device — never uploaded anywhere</span>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- On-Device Hot Articles Ranking Spotlight -->
+    <!-- On-Device Hot Articles Ranking Spotlight (Plan A: plain 3-step explanation) -->
     <section id="hot-ranking">
       <div class="wrap">
         <div class="spotlight-box">
-          <div class="roam-card" aria-label="MinPtt On-Device Hot Ranking Pipeline">
+          <div class="roam-card" aria-label="How MinPtt ranks hot articles on your device">
             <div class="roam-head">
               <span class="roam-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
-                <span lang="zh-TW">本機排行引擎 · shared/hotRank.ts</span>
-                <span lang="en">On-Device Ranker · shared/hotRank.ts</span>
+                <span lang="zh-TW">熱門文章怎麼算出來的？</span>
+                <span lang="en">How Hot Feeds Are Ranked</span>
               </span>
-              <span class="roam-status"><span lang="zh-TW">零雲端</span><span lang="en">Local Only</span></span>
+              <span class="roam-status"><span lang="zh-TW">100% 本機</span><span lang="en">On-Device</span></span>
             </div>
             <div class="rank-body">
-              <div class="rank-formula">
-                <div><span class="rf-key">baseScore</span> = pushWeight / (ageHours + 2.0)<sup>1.35</sup></div>
-                <div><span class="rf-key">hotScore</span>&#160; = baseScore × max(0.38, decay<sup>count</sup>)</div>
-                <div class="rf-dim"><span lang="zh-TW">// 爆文 = 125 · 全站 decay = 0.86 · 最愛 = 0.90</span><span lang="en">// burst = 125 · all decay = 0.86 · fav = 0.90</span></div>
-              </div>
-              <div class="rank-grid">
-                <div class="rank-stat">
-                  <strong><span lang="zh-TW">統一掃描池（≤ 32 板）</span><span lang="en">Unified Pool (≤ 32 boards)</span></strong>
-                  <span><span lang="zh-TW">全站前 16 ＋ 人氣最愛前 18，前 6 最愛首批優先回填</span><span lang="en">Top 16 global + top 18 active favorites; first 6 front-loaded</span></span>
-                </div>
-                <div class="rank-stat">
-                  <strong><span lang="zh-TW">自適應推文門檻</span><span lang="en">Adaptive Thresholds</span></strong>
-                  <span><span lang="zh-TW">依即時人數自動選 recommend:30 / 10 / 5，大小板皆兼顧</span><span lang="en">recommend:30 / 10 / 5 by live traffic so small boards aren't starved</span></span>
-                </div>
-                <div class="rank-stat">
-                  <strong><span lang="zh-TW">保底配額機制</span><span lang="en">Guaranteed Quotas</span></strong>
-                  <span><span lang="zh-TW">前 240 篇外補齊一般板 ≥ 4 篇、最愛板 ≥ 8 篇（上限 400）</span><span lang="en">Top 240 plus ≥ 4 per board &amp; ≥ 8 per favorite (up to 400)</span></span>
-                </div>
-                <div class="rank-stat">
-                  <strong><span lang="zh-TW">48 KB 縮圖預載</span><span lang="en">48 KB Thumbnails</span></strong>
-                  <span><span lang="zh-TW">串流讀前 48 KB 即中止，切換 6h/24h/3天 零額外請求</span><span lang="en">Aborts at 48 KB; 6h/24h/3d &amp; scope switches hit 0 network</span></span>
+              <div class="rank-step">
+                <span class="rank-step-num" aria-hidden="true">1</span>
+                <div>
+                  <strong><span lang="zh-TW">直接從 PTT 抓公開文章</span><span lang="en">Fetched straight from PTT</span></strong>
+                  <span><span lang="zh-TW">不經過任何開發者伺服器或爬蟲，也不會上傳你的最愛看板清單。</span><span lang="en">No middleman server or crawler — your favorite boards never leave your phone.</span></span>
                 </div>
               </div>
+              <div class="rank-step">
+                <span class="rank-step-num" aria-hidden="true">2</span>
+                <div>
+                  <strong><span lang="zh-TW">在手機裡即時排序</span><span lang="en">Ranked right on your device</span></strong>
+                  <span><span lang="zh-TW">同時考量推文熱度、發文時間與看板平衡，大板不會洗版，小板好文也有機會上榜。</span><span lang="en">Balances push count, freshness, and board variety so big boards don't drown out smaller ones.</span></span>
+                </div>
+              </div>
+              <div class="rank-step">
+                <span class="rank-step-num" aria-hidden="true">3</span>
+                <div>
+                  <strong><span lang="zh-TW">切換篩選瞬間完成</span><span lang="en">Instant filter switching</span></strong>
+                  <span><span lang="zh-TW">在「全站／我的最愛」、「6 小時／24 小時／3 天」與「分區／混搭」之間切換都不用重新等待。</span><span lang="en">Jump between All/Favorites, 6h/24h/3d, and Grouped/Mixed views with zero reload wait.</span></span>
+                </div>
+              </div>
+            </div>
+            <div class="roam-foot">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              <span lang="zh-TW">公開透明・沒有廣告置頂，也無需擔心伺服器當機</span>
+              <span lang="en">Transparent &amp; ad-free — no promoted posts, no backend downtime</span>
             </div>
           </div>
 
           <div>
-            <div class="eyebrow"><span lang="zh-TW">本機運算熱門排行（非雲端）</span><span lang="en">On-Device Hot Ranking (No Cloud)</span></div>
-            <h2><span lang="zh-TW">全站與我的最愛熱門，100% 在你的手機上即時算出</span><span lang="en">All-Site &amp; Favorite Hot Feeds, Computed 100% on Your Device</span></h2>
+            <div class="eyebrow"><span lang="zh-TW">本機計算熱門排行</span><span lang="en">On-Device Hot Ranking</span></div>
+            <h2><span lang="zh-TW">全站與我的最愛熱門，全在你的手機裡算出</span><span lang="en">All-Site &amp; Favorite Hot Feeds, Ranked on Your Device</span></h2>
             <p class="sub" style="font-size:15.5px;">
               <span lang="zh-TW">
-                不依賴任何開發者爬蟲或雲端推薦伺服器，也不會上傳你的最愛看板清單與閱讀偏好。原生 App 直接以無狀態 HTTPS 抓取 PTT 公開搜尋頁，在裝置端以完全開源的時間衰減公式與看板多樣性降權即時排序，無暗箱置頂、無單點故障；切換<strong>全站／我的最愛</strong>、<strong>6h / 24h / 3天</strong>與<strong>分區／混搭</strong>皆為零網路瞬間完成。
+                沒有背後運作的雲端推薦伺服器，更不會把你的最愛看板與閱讀習慣傳到外面。熱門排行直接在你的裝置上即時整理完成，沒有商業置頂、不會因為中繼站掛掉而看不了，每次打開都是最新討論。
               </span>
               <span lang="en">
-                No developer crawler, no cloud recommendation backend, and your favorite boards or reading tastes never leave your device. The native app fetches public PTT search pages directly over stateless HTTPS and ranks them locally with a transparent, open-source time-decay and per-board diversity formula — zero promoted posts, zero backend downtime, and instant zero-network switching across <strong>All / Favorites</strong>, <strong>6h / 24h / 3d</strong>, and <strong>Grouped / Mixed</strong> views.
+                No hidden cloud recommendation server, and your favorite boards or reading tastes stay completely private. Hot feeds are sorted right on your device in real time — no paid promotions, no relay downtime, just fresh discussions.
               </span>
             </p>
             <div class="chips">
-              <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">100% 本機計算</span><span lang="en">100% Local Compute</span></span>
+              <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">100% 本機計算</span><span lang="en">100% On-Device</span></span>
               <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">不上傳最愛清單</span><span lang="en">Favorites Stay Private</span></span>
-              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">演算法開源透明</span><span lang="en">Open-Source Formula</span></span>
-              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">無雲端單點故障</span><span lang="en">Zero Cloud Downtime</span></span>
+              <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">沒有廣告置頂</span><span lang="en">No Promoted Posts</span></span>
+              <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">公開透明演算法</span><span lang="en">Open Formula</span></span>
             </div>
             <div style="margin-top:20px;">
               <a class="btn btn-ghost btn-sm" href="https://github.com/chiehmin/minptt/wiki/On-Device-Hot-Ranking" target="_blank" rel="noopener">
-                <span lang="zh-TW">查看完整權重與排行演算法 (Wiki)&#160;→</span>
-                <span lang="en">Read Full Ranking Algorithm &amp; Weights (Wiki)&#160;→</span>
+                <span lang="zh-TW">查看完整權重與演算法 (Wiki)&#160;→</span>
+                <span lang="en">View Full Ranking Formula (Wiki)&#160;→</span>
               </a>
             </div>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4-Phone Mobile Gallery -->
-    <section id="preview">
-      <div class="wrap">
-        <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">實機介面預覽</span><span lang="en">Real App Screenshots</span></div>
-          <h2><span lang="zh-TW">從 80 欄 NBA 計分板到日常閱讀，一眼看懂</span><span lang="en">From 80-Col NBA Boxscores to Everyday Reading</span></h2>
-          <p class="sub">
-            <span lang="zh-TW">直接擷取自真實 PTT 看板與文章，涵蓋 80 欄 ANSI 看板模式、熱門文章、最愛自動同步與高對比淺色主題。</span>
-            <span lang="en">Captured live from real PTT boards — including 80-col ANSI Board Mode, Hot Feed, auto-synced Favorites, and High-Contrast Light theme.</span>
-          </p>
-        </div>
-
-        <div class="gallery">
-          <figure>
-            <div class="frame">
-              <div>
-                <picture>
-                  <source srcset="./screenshots/mobile-board-mode.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-board-mode.png" alt="MinPtt 80 欄 ANSI 看板模式 — NBA Boxscore 計分板原色零折行" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption><span lang="zh-TW">80 欄看板模式 · NBA 計分板零折行</span><span lang="en">80-Col Board Mode · NBA Boxscore</span></figcaption>
-          </figure>
-          <figure>
-            <div class="frame">
-              <div>
-                <picture>
-                  <source srcset="./screenshots/mobile-list.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-list.png" alt="MinPtt 熱門文章與 6 小時／24 小時即時篩選列表" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption><span lang="zh-TW">熱門文章與左右滑動切換</span><span lang="en">Hot Feed &amp; Swipe Tabs</span></figcaption>
-          </figure>
-          <figure>
-            <div class="frame">
-              <div>
-                <picture>
-                  <source srcset="./screenshots/mobile-boards.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-boards.png" alt="MinPtt 我的最愛看板自動同步與最近瀏覽紀錄" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption><span lang="zh-TW">最愛自動同步與看板紀錄</span><span lang="en">Auto-Synced Favorites &amp; Boards</span></figcaption>
-          </figure>
-          <figure>
-            <div class="frame light-frame">
-              <div>
-                <picture>
-                  <source srcset="./screenshots/mobile-reader-light.webp" type="image/webp" />
-                  <img src="./screenshots/mobile-reader-light.png" alt="MinPtt 日間高對比淺色主題手機文章閱讀與推文討論" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption><span lang="zh-TW">日間高對比淺色閱讀與推文</span><span lang="en">High-Contrast Light Reader</span></figcaption>
-          </figure>
-        </div>
-        <p class="gallery-hint">
-          <span lang="zh-TW">← 左右滑動瀏覽更多畫面 →</span>
-          <span lang="en">← Swipe to browse more screens →</span>
-        </p>
-      </div>
-    </section>
-
-    <!-- iPhone Duo Foldable Showcase (Real iOS 27.3 Simulator Captures) -->
-    <section id="iphone-duo">
-      <div class="wrap">
-        <div class="center">
-          <div class="eyebrow"><span lang="zh-TW">為 iPhone Duo 量身打造</span><span lang="en">Designed for iPhone Duo</span></div>
-          <h2><span lang="zh-TW">合上順手單手滑，展開直接雙欄看</span><span lang="en">One-Handed When Closed, Two-Pane When Open</span></h2>
-          <p class="sub">
-            <span lang="zh-TW">貼合 iPhone Duo 的使用習慣：合蓋時將導覽選單自然收進右側，保留完整的上下閱讀空間；展開後自動切換為左列右文雙欄介面，一邊挑文章、一邊看推文，開合之間流暢無縫。</span>
-            <span lang="en">Tailored to how iPhone Duo naturally feels in your hand. Folded shut, navigation tucks neatly along the right edge for effortless thumb reach and more room to read. Unfolded, MinPtt opens smoothly into a spacious side-by-side list and reader.</span>
-          </p>
-          <div class="chips" style="justify-content:center;">
-            <span class="chip" style="--c:var(--emerald)"><span lang="zh-TW">右側垂直選單</span><span lang="en">Right-Side Menu</span></span>
-            <span class="chip" style="--c:var(--cyan)"><span lang="zh-TW">開合無縫切換</span><span lang="en">Seamless Fold &amp; Unfold</span></span>
-            <span class="chip" style="--c:var(--indigo)"><span lang="zh-TW">雙欄並列閱讀</span><span lang="en">Side-by-Side Reading</span></span>
-            <span class="chip" style="--c:var(--amber)"><span lang="zh-TW">深淺主題隨切</span><span lang="en">Dark &amp; Light Themes</span></span>
-          </div>
-          <div class="duo-toolbar">
-            <div class="duo-toggle" role="group" aria-label="iPhone Duo 截圖主題切換">
-              <button type="button" class="is-active" data-duo-theme-btn="dark" aria-pressed="true">
-                <span lang="zh-TW">深色主題</span><span lang="en">Dark Mode</span>
-              </button>
-              <button type="button" data-duo-theme-btn="light" aria-pressed="false">
-                <span lang="zh-TW">高對比淺色</span><span lang="en">Light Mode</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="duo-stage" id="duoStage" data-duo-theme="dark">
-          <figure class="duo-outer-figure">
-            <div class="duo-frame duo-frame-outer">
-              <div class="duo-screen">
-                <picture class="duo-shot-dark">
-                  <source srcset="./screenshots/duo-outer-dark.webp" type="image/webp" />
-                  <img src="./screenshots/duo-outer-dark.png" alt="MinPtt iPhone Duo 合蓋外螢幕實機截圖 — 右側共享垂直導覽列與深色熱門文章" loading="lazy" />
-                </picture>
-                <picture class="duo-shot-light">
-                  <source srcset="./screenshots/duo-outer-light.webp" type="image/webp" />
-                  <img src="./screenshots/duo-outer-light.png" alt="MinPtt iPhone Duo 合蓋外螢幕淺色實機截圖 — 右側垂直導覽列與看板清單" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption>
-              <strong><span lang="zh-TW">合蓋外螢幕</span><span lang="en">Outer Display</span></strong>
-              <span lang="zh-TW">選單收進右側，單手拇指輕鬆切換，畫面更寬敞</span>
-              <span lang="en">Navigation stays along the right edge for effortless one-handed browsing</span>
-            </figcaption>
-          </figure>
-
-          <figure>
-            <div class="duo-frame duo-frame-inner">
-              <div class="duo-screen">
-                <picture class="duo-shot-dark">
-                  <source srcset="./screenshots/duo-inner-dark.webp" type="image/webp" />
-                  <img src="./screenshots/duo-inner-dark.png" alt="MinPtt iPhone Duo 展開內螢幕深色實機截圖 — 雙欄並列文章閱讀與右側垂直導覽列" loading="lazy" />
-                </picture>
-                <picture class="duo-shot-light">
-                  <source srcset="./screenshots/duo-inner-light.webp" type="image/webp" />
-                  <img src="./screenshots/duo-inner-light.png" alt="MinPtt iPhone Duo 展開內螢幕淺色實機截圖 — 高對比雙欄閱讀與右側垂直導覽列" loading="lazy" />
-                </picture>
-              </div>
-            </div>
-            <figcaption>
-              <strong><span lang="zh-TW">展開大螢幕</span><span lang="en">Unfolded Display</span></strong>
-              <span lang="zh-TW">左邊看列表、右邊讀文章與推文，切換自如</span>
-              <span lang="en">Browse lists on the left while reading articles and pushes on the right</span>
-            </figcaption>
-          </figure>
         </div>
       </div>
     </section>
@@ -2069,13 +2043,13 @@
                 <span class="ver-pill">__LATEST_APK_VERSION__</span>
               </div>
               <p class="platform-desc">
-                <span lang="zh-TW">採用固定簽章金鑰打包的獨立 APK，未來新版可直接覆蓋升級並完整保留最愛看板與黑名單。</span>
-                <span lang="en">Signed with a fixed release key for seamless in-place upgrades via Obtainium without losing favorites or settings.</span>
+                <span lang="zh-TW">獨立安裝的 APK，之後有新版可直接覆蓋升級，完整保留最愛看板與黑名單。</span>
+                <span lang="en">Standalone APK that upgrades cleanly in place via Obtainium without losing your favorites or mute list.</span>
               </p>
               <ol class="mini-steps">
-                <li><span class="n">1</span><span lang="zh-TW">推薦安裝 <strong>Obtainium</strong> 後點擊下方一鍵訂閱按鈕</span><span lang="en">Tap <strong>Add to Obtainium</strong> for automatic release tracking</span></li>
-                <li><span class="n">2</span><span lang="zh-TW">或直接下載 <code>minptt-*-android.apk</code> 手動安裝</span><span lang="en">Or download the direct signed <code>.apk</code> manually</span></li>
-                <li><span class="n">3</span><span lang="zh-TW">開啟即可<strong>免登入純瀏覽</strong> PTT（透過無狀態 HTTPS）；需要推文、發文或站內信時再登入，登入後自動同步我的最愛</span><span lang="en">Open to <strong>browse PTT right away without signing in</strong> (via stateless HTTPS); sign in anytime to push, post, or check mail, and your favorites sync automatically</span></li>
+                <li><span class="n">1</span><span lang="zh-TW">推薦安裝 <strong>Obtainium</strong> 後點擊下方一鍵訂閱按鈕</span><span lang="en">Tap <strong>Add to Obtainium</strong> for automatic updates</span></li>
+                <li><span class="n">2</span><span lang="zh-TW">或直接下載 <code>minptt-*-android.apk</code> 手動安裝</span><span lang="en">Or download the <code>.apk</code> file manually</span></li>
+                <li><span class="n">3</span><span lang="zh-TW">開啟就能<strong>免登入直接逛 PTT</strong>；需要推文、發文或收發信時再登入，登入後自動同步我的最愛</span><span lang="en">Open and <strong>browse PTT right away without signing in</strong>; sign in anytime to push, post, or check mail, and your favorites sync automatically</span></li>
               </ol>
             </div>
             <div class="platform-btns">
@@ -2124,8 +2098,8 @@
             <div class="ios-panel" role="tabpanel" id="panel-sideloadly" aria-labelledby="tab-sideloadly" data-ios-panel="sideloadly">
               <div class="platform-body">
                 <p class="platform-desc">
-                  <span lang="zh-TW">早期 Alpha 側載試用版（未簽章 ARM64 <code>.ipa</code>，iOS 15.0+）；使用免費 Apple ID 需每 7 天續簽，免架設 AltServer，支援 Windows / macOS。</span>
-                  <span lang="en">Early Alpha sideload build (unsigned ARM64 <code>.ipa</code>, iOS 15.0+); free Apple IDs require 7-day re-signing. Works on Windows / macOS with no AltServer needed.</span>
+                  <span lang="zh-TW">早期 Alpha 側載試用版（iOS 15 以上）；免費 Apple ID 需每 7 天續簽，支援 Windows / macOS，不用額外架設 AltServer。</span>
+                  <span lang="en">Early Alpha sideload build (iOS 15+); free Apple IDs require 7-day re-signing. Works on Windows / macOS with no AltServer needed.</span>
                 </p>
                 <ol class="mini-steps">
                   <li>
@@ -2210,8 +2184,8 @@
         </div>
 
         <p class="hero-note" style="margin-top:20px;text-align:center;">
-          <span lang="zh-TW">電腦／桌面端目前尚未推出獨立原生版；如需在桌面瀏覽器或 NAS 使用雙欄介面，可參考 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">系統架構與自架部署指南</a> 自架選配 Web PWA。</span>
-          <span lang="en">No standalone desktop app is packaged yet. To use the 2-pane workspace in a desktop browser or on a NAS, deploy the optional self-hosted Web PWA via the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>.</span>
+          <span lang="zh-TW">電腦端目前尚未推出獨立版；如果想在電腦瀏覽器或 NAS 使用雙欄介面，可參考 <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">系統架構與自架部署指南</a> 自行架設網頁版。</span>
+          <span lang="en">No standalone desktop app yet. To use the 2-pane layout in a desktop browser or on a NAS, follow the <a href="https://github.com/chiehmin/minptt/wiki/Architecture-and-Self-Hosting" target="_blank" rel="noopener">Architecture &amp; Self-Hosting Guide</a>.</span>
         </p>
 
         <!-- Collapsible Nightly Channel -->
@@ -2219,13 +2193,13 @@
           <summary>
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px;font-weight:700;">
-                <span lang="zh-TW">🧪 Nightly 預覽測試通道（搶先體驗 main 最新建置）</span>
-                <span lang="en">🧪 Nightly Preview Channel (Latest main builds)</span>
+                <span lang="zh-TW">🧪 Nightly 預覽測試版（搶先體驗最新改動）</span>
+                <span lang="en">🧪 Nightly Preview Channel (Try the latest updates early)</span>
                 <span class="nightly-pill">Pre-release</span>
               </div>
               <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
-                <span lang="zh-TW">每次推送至 main 自動打包 APK 與 build-pinned IPA，共用相同 Bundle ID（dev.cmwang.minptt）</span>
-                <span lang="en">Auto-built on every main push with build-pinned Nightly IPA and same Bundle ID (dev.cmwang.minptt)</span>
+                <span lang="zh-TW">每次更新自動打包最新一版 APK 與 IPA，與正式版共用同一個 App，可直接覆蓋測試</span>
+                <span lang="en">Auto-built on every update — installs right over the stable app for quick testing</span>
               </p>
             </div>
             <span class="nightly-chevron">
@@ -2237,7 +2211,7 @@
             <div class="nightly-col">
               <div>
                 <h3>Android Nightly · Obtainium</h3>
-                <p><span lang="zh-TW">與正式版使用相同固定簽章金鑰，可直接無痛升級測試。</span><span lang="en">Signed with the same fixed release keystore for clean in-place testing.</span></p>
+                <p><span lang="zh-TW">可直接覆蓋升級測試，不用先移除正式版。</span><span lang="en">Upgrades right in place — no need to uninstall the stable version.</span></p>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
                 <a class="btn btn-violet btn-xs" data-umami-event="minptt-obtainium-nightly" href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.cmwang.minptt%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fchiehmin%252Fminptt%2522%252C%2522author%2522%253A%2522chiehmin%2522%252C%2522name%2522%253A%2522MinPtt%2520Nightly%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522includePrereleases%255C%2522%253Atrue%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255ENightly%2520Preview%255C%2522%252C%255C%2522releaseTitleAsVersion%255C%2522%253Atrue%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B%255C%255C%255C%255C.%255B0-9%255D%252B-nightly%255C%255C%255C%255C%252B%255B0-9%255D%252B%255C%2522%252C%255C%2522versionDetection%255C%2522%253Atrue%252C%255C%2522refreshBeforeDownload%255C%2522%253Atrue%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522minptt-nightly-android%255C%255C%255C%255C.apk%2524%255C%2522%257D%2522%257D">Obtainium Nightly</a>
@@ -2248,7 +2222,7 @@
             <div class="nightly-col">
               <div>
                 <h3>iOS Nightly · AltStore</h3>
-                <p><span lang="zh-TW">指向 build-pinned IPA，下拉重整絕不發生版號衝突。</span><span lang="en">Points to immutable build-pinned IPAs to prevent AltStore cache mismatches.</span></p>
+                <p><span lang="zh-TW">永遠指向最新一版預覽，適合想搶先試用新功能的人。</span><span lang="en">Always points to the latest rolling preview build for early testing.</span></p>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
                 <a class="btn btn-violet btn-xs" data-umami-event="minptt-altstore-nightly" href="altstore://source?url=https%3A%2F%2Fcmwang.dev%2Fminptt%2Faltstore-nightly-source.json">AltStore Nightly</a>
@@ -2259,7 +2233,7 @@
             <div class="nightly-col">
               <div>
                 <h3><span lang="zh-TW">網頁版 Nightly Demo</span><span lang="en">Web Demo Nightly</span></h3>
-                <p><span lang="zh-TW">內建定期更新的真實 PTT 靜態快照，每次推送至 main 自動部署最新介面，免安裝即可搶先檢驗左右滑動與 80 欄 NBA 看板模式（登入推文請下載 App）。</span><span lang="en">Powered by a periodically refreshed real PTT snapshot and auto-deployed on every main push — preview the latest UI, swipe gestures &amp; 80-col NBA Board Mode right in your browser (login &amp; pushes require the App).</span></p>
+                <p><span lang="zh-TW">每次更新自動同步最新介面，免安裝就能在瀏覽器搶先體驗（登入與推文請下載 App）。</span><span lang="en">Automatically synced with the latest UI — preview new changes right in your browser (login &amp; pushes require the App).</span></p>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px;">
                 <a class="btn btn-violet btn-xs" data-umami-event="minptt-demo-nightly" href="./demo/nightly/" target="_blank" rel="noopener noreferrer"><span lang="zh-TW">開啟 Nightly Demo</span><span lang="en">Open Nightly Demo</span></a>
@@ -2270,7 +2244,7 @@
             <div class="nightly-col">
               <div>
                 <h3>GitHub Nightly Release</h3>
-                <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA（可搭配 Sideloadly 安裝）或檢視建置記錄。</span><span lang="en">Download pre-release APK / IPA (compatible with Sideloadly) or inspect CI build logs.</span></p>
+                <p><span lang="zh-TW">手動下載最新預覽版 APK / IPA（可搭配 Sideloadly 安裝）。</span><span lang="en">Download the latest pre-release APK / IPA manually (works with Sideloadly).</span></p>
               </div>
               <div>
                 <a class="btn btn-ghost btn-xs" data-umami-event="minptt-nightly-release" href="https://github.com/chiehmin/minptt/releases/tag/nightly" target="_blank" rel="noopener">Nightly Release →</a>
@@ -2289,31 +2263,31 @@
         <div class="faq-list">
           <details class="faq-item">
             <summary><span lang="zh-TW">進電梯、切換 Wi-Fi / 5G 或鎖屏回來會動不動斷線重連嗎？</span><span lang="en">Will MinPtt disconnect in elevators or when switching Wi-Fi ↔ 5G?</span></summary>
-            <p><span lang="zh-TW">不會。閱讀看板、看文章與即時追文全走無狀態 HTTPS，不綁定傳統 BBS 長連線，進電梯、切 Wi-Fi / 5G 或鎖屏切 App 依然順暢不中斷、絕不彈「已斷線」視窗。推文、發文、修刪文、站內信與最愛同步時才隨需連線（On-Demand） <code>wss://ws.ptt.cc/bbs</code>，背景不維持無謂連線也不頻繁重連，搭配防風暴冷卻保護與心跳保活，且自動保留其他登入，不會把電腦版踢下線。</span><span lang="en">No. Reading boards, articles, and live push polling run over stateless HTTPS with no fragile BBS long-connection — smooth across elevators, Wi-Fi↔5G switches, and app switching with zero "disconnected" popups. BBS WebSocket (<code>wss://ws.ptt.cc/bbs</code>) connects strictly on demand when you push, post, edit/delete, check mail, or sync favorites — no unnecessary background connections or reconnect loops, paired with anti-storm cooldown protection and heartbeat keepalive while automatically preserving desktop logins.</span></p>
+            <p><span lang="zh-TW">不會。看文章與追推文不依賴容易斷掉的長連線，進電梯、切換 Wi-Fi / 5G 或鎖屏回來都能順暢接著看，也不會跳出「已斷線」彈窗。只有推文、發文或收發信時才會自動連上，而且不會把電腦版踢下線。</span><span lang="en">No. Reading posts and following live pushes never rely on a fragile persistent connection, so elevators, Wi-Fi↔5G switches, and app hopping won't trigger disconnect popups. MinPtt connects automatically only when you push, post, or check mail, keeping your desktop login signed in.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">我的 PTT 帳號密碼安全嗎？資料會經過第三方嗎？</span><span lang="en">Are my PTT credentials safe?</span></summary>
-            <p><span lang="zh-TW">完全安全。MinPtt 程式碼 100% 開源透明，所有連線皆透過 TLS 加密與批踢踢官方站台通訊，絕不將密碼上傳雲端；記住登入時僅加密存放於本機 Apple Keychain（iOS）或硬體支援的 AndroidKeyStore（Android）。</span><span lang="en">Yes. MinPtt is 100% open source and communicates over TLS with PTT's official endpoints — credentials are never uploaded to any cloud, and saved logins are encrypted locally in Apple Keychain (iOS) or hardware-backed AndroidKeyStore (Android).</span></p>
+            <p><span lang="zh-TW">安全。MinPtt 100% 開源，直接與 PTT 官方連線，密碼絕不會上傳到任何第三方伺服器；勾選記住登入時，只會加密存在你手機的系統安全儲存區裡。</span><span lang="en">Yes. MinPtt is 100% open source and talks directly to PTT — your password is never sent to any third-party server, and saved logins stay encrypted inside your phone's secure storage.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">iOS 沒有上架 App Store，用免費 Apple ID 側載會很麻煩嗎？</span><span lang="en">Why isn't MinPtt on the App Store yet? Is iOS sideloading a hassle?</span></summary>
-            <p><span lang="zh-TW">老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定 Sideloadly 或 AltStore、手動信任開發者憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，現階段先透過側載讓願意嘗鮮的朋友幫忙測試與提供意見；如果大家反饋不錯、穩定度也更成熟，我們就會考慮正式上架 <strong>App Store</strong>（以及 Google Play）。現階段想先試用的話，建議優先用 <strong>Sideloadly</strong>（接電腦拖入 <code>.ipa</code> 安裝，支援同區網 Wi-Fi 自動續簽），或搭配 <strong>AltStore / SideStore</strong> 訂閱 <code>https://cmwang.dev/minptt/altstore-source.json</code>。</span><span lang="en">Honestly, yes — it is a hassle right now. Sideloading with a free Apple ID requires a computer for Sideloadly or AltStore setup, trusting a developer certificate, and dealing with Apple's 7-day re-signing limit. MinPtt is currently in early Alpha, so sideloading is just for early testing and feedback — if community feedback is positive and stability matures, we plan to consider an official <strong>App Store</strong> (and Google Play) release. In the meantime, <strong>Sideloadly</strong> is the easiest way to try it (drag the <code>.ipa</code> over USB with optional same-network Wi-Fi refresh), or subscribe via <strong>AltStore / SideStore</strong> at <code>https://cmwang.dev/minptt/altstore-source.json</code>.</span></p>
+            <p><span lang="zh-TW">老實說，確實蠻麻煩的。免費 Apple ID 側載需要接電腦設定、手動信任憑證，還有每 7 天要重新續簽的限制，對一般使用者門檻不低。因為 MinPtt 目前還在早期 Alpha 階段，先透過側載讓願意嘗鮮的朋友幫忙測試與回報問題；等穩定度更成熟、大家反應不錯，就會考慮正式上架 <strong>App Store</strong> 與 Google Play。</span><span lang="en">Honestly, yes — it is a hassle right now. Sideloading with a free Apple ID requires a computer setup, trusting a certificate, and re-signing every 7 days. Because MinPtt is still in early Alpha, sideloading is just for early testing and feedback; as stability matures, we plan to consider an official <strong>App Store</strong> and Google Play release.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">每次重新打開 App 都要重新輸入帳號密碼嗎？</span><span lang="en">Do I have to type my PTT password every time I open the app?</span></summary>
-            <p><span lang="zh-TW">不需要。登入時預設勾選記住帳號，Android 會透過硬體支援的 AndroidKeyStore（AES-256-GCM）、iOS 會透過 Apple Keychain 安全加密儲存於本機，並支援儲存多組 PTT 帳號（登出仍保留清單）一鍵快速切換，平時維持輕量待機、互動操作時才隨需連線（On-Demand）並搭配防風暴冷卻保護，支援完整 2FA 與重複登入提示處理。</span><span lang="en">No. Credentials are stored encrypted locally in Apple Keychain (iOS) or AndroidKeyStore AES-256-GCM (Android), with multi-account storage (preserved on logout) and 1-tap switching — staying calmly in standby while reading and connecting strictly on demand when you interact, with anti-storm cooldown protection and full 2FA support.</span></p>
+            <p><span lang="zh-TW">不需要。登入時勾選記住帳號就會加密存在本機，也支援同時儲存多組帳號（登出後仍保留清單），隨時一鍵切換，並完整支援二階段驗證與重複登入提示。</span><span lang="en">No. Check "remember me" to store credentials encrypted on your device. You can also save multiple accounts (kept on logout) for 1-tap switching, with full 2FA and duplicate-login prompt support.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">Android 透過 Obtainium 更新時，我的最愛看板與黑名單會不見嗎？</span><span lang="en">Will updating Android APK via Obtainium wipe my favorites or blacklist?</span></summary>
-            <p><span lang="zh-TW">不會。正式版與 Nightly APK 都使用相同的固定簽章金鑰建置，透過 Obtainium 升級會直接覆蓋安裝，完整保留所有最愛看板、收藏書籤、已讀紀錄與黑名單。</span><span lang="en">No. Both Stable and Nightly APKs are signed with the same persistent release keystore so Obtainium upgrades in-place cleanly while preserving all local settings, favorites, bookmarks, and mute lists.</span></p>
+            <p><span lang="zh-TW">不會。透過 Obtainium 升級會直接覆蓋安裝，所有最愛看板、書籤、瀏覽紀錄與黑名單都會完整保留。</span><span lang="en">No. Obtainium upgrades right in place and keeps all your favorites, bookmarks, history, and mute list intact.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">MinPtt 會收集我的使用資料嗎？隱私如何保障？</span><span lang="en">Does MinPtt collect personal data or track my PTT activity?</span></summary>
-            <p><span lang="zh-TW">MinPtt 零廣告與商業追蹤，也絕不收集你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容。App 與官網僅採用無 Cookie 的開源 Umami 進行匿名彙總統計（版本號、作業系統平台與操作成功／失敗代碼），你可隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。</span><span lang="en">MinPtt has zero ads and zero commercial trackers, and never collects your PTT credentials, boards, articles, comments, or mail. It uses cookieless open-source Umami for anonymous aggregate counts (app version, OS platform, and coarse reliability codes), which can be turned off anytime in Settings → Anonymous Usage Statistics.</span></p>
+            <p><span lang="zh-TW">MinPtt 沒有廣告，也不會收集你的 PTT 帳號、密碼、逛過的看板、文章或推文內容。只會透過開源工具記錄不含個人身分的基礎統計（例如 App 版本與系統平台），你也可以隨時在 App 內「設定 → 匿名使用統計」一鍵關閉。</span><span lang="en">MinPtt has no ads and never collects your PTT account, password, boards, articles, or comments. It only records anonymous aggregate stats (such as app version and OS platform), which you can switch off anytime in Settings → Anonymous Usage Statistics.</span></p>
           </details>
           <details class="faq-item">
             <summary><span lang="zh-TW">還沒有 PTT 帳號怎麼註冊？</span><span lang="en">How do I register a new PTT account?</span></summary>
-            <p><span lang="zh-TW">請前往 <a href="https://term.ptt.cc/" target="_blank" rel="noopener"><code>https://term.ptt.cc/</code></a>，在帳號欄輸入 <code>new</code> 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需推文與發文權限，登入後於主選單進入 <strong>(U)ser → (R)egister</strong> 完成手機簡訊認證，完成後即可直接登入 MinPtt（若只想純瀏覽文章也可免帳號直接使用）。</span><span lang="en">Visit <a href="https://term.ptt.cc/" target="_blank" rel="noopener"><code>https://term.ptt.cc/</code></a>, enter <code>new</code> at the username prompt to create an account, then complete SMS verification under <strong>(U)ser → (R)egister</strong> to unlock posting and pushing before signing in on MinPtt (read-only browsing works without an account).</span></p>
+            <p><span lang="zh-TW">請前往 <a href="https://term.ptt.cc/" target="_blank" rel="noopener"><code>https://term.ptt.cc/</code></a>，在帳號欄輸入 <code>new</code> 並按 Enter，依畫面完成條款、信箱驗證與基本資料設定；若需要推文與發文權限，登入後於主選單進入 <strong>(U)ser → (R)egister</strong> 完成手機簡訊認證即可（只想純看文章也可以免帳號直接使用）。</span><span lang="en">Visit <a href="https://term.ptt.cc/" target="_blank" rel="noopener"><code>https://term.ptt.cc/</code></a>, enter <code>new</code> at the username prompt to create an account, then complete SMS verification under <strong>(U)ser → (R)egister</strong> to unlock posting and pushing (read-only browsing works without an account).</span></p>
           </details>
         </div>
       </div>
