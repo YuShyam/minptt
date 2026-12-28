@@ -280,6 +280,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(iosPlugin).toContain('cfg.httpCookieAcceptPolicy = .never');
     expect(iosPlugin).toContain('cfg.urlCache = nil');
     expect(iosPlugin).toContain('UNSUPPORTED_CONTENT_TYPE');
+    expect(iosPlugin).toContain('isDirectImageContentType(');
     expect(iosPlugin).toContain('hasClosingHeadTag(');
 
     const androidPlugin = readFileSync(
@@ -305,6 +306,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(androidPlugin).toContain('isAllowedLinkPreviewUrl(');
     expect(androidPlugin).toContain('LINK_PREVIEW_MAX_REDIRECTS = 4');
     expect(androidPlugin).toContain('UNSUPPORTED_CONTENT_TYPE');
+    expect(androidPlugin).toContain('isDirectImageContentType(');
     expect(androidPlugin).toContain('containsClosingHeadTag(');
   });
 

@@ -5,9 +5,13 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   CornerDownRight,
   Flame,
+  Folder,
+  FolderOpen,
   GripVertical,
   Loader2,
   RefreshCw,
@@ -16,7 +20,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { BoardInfo, BoardPageResponse } from '../../../shared/types';
+import type {
+  BoardInfo,
+  BoardPageResponse,
+  FavoriteBoardItem,
+  FavoriteFolderItem,
+  FavoriteTreeNode,
+} from '../../../shared/types';
 import { isValidBoardName, parseArticleJumpTarget } from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { fetchBoardPage } from '../../api/pttApi';
@@ -217,12 +227,21 @@ function measureFavoriteRows(
     const cur = rawRects[i];
     if (prev && cur && prev.height > 0 && cur.height > 0) {
       const diff = cur.top - prev.top;
-      if (diff > 0) {
+      // Only treat as adjacent-row stride when no folder sits between prev and cur
+      if (diff >= prev.height && diff <= prev.height + 12) {
         measuredStride = diff;
         break;
       }
     }
   }
+
+  const firstMeasuredHeight = rawRects.find((r) => r !== null && r.height > 0)?.height ?? 0;
+  const fallbackStride =
+    measuredStride > 0
+      ? measuredStride
+      : firstMeasuredHeight > 0
+        ? firstMeasuredHeight + 2
+        : DEFAULT_FAV_ROW_STRIDE_PX;
 
   const rows: MeasuredRowSlot[] = rawRects.map((rect, i) => {
     if (rect && rect.height > 0) {
@@ -235,7 +254,6 @@ function measureFavoriteRows(
         midY: top + rect.height / 2,
       };
     }
-    const fallbackStride = measuredStride || DEFAULT_FAV_ROW_STRIDE_PX;
     const localTop = i * fallbackStride;
     return {
       top: localTop,
@@ -245,10 +263,7 @@ function measureFavoriteRows(
     };
   });
 
-  const stride =
-    measuredStride > 0
-      ? measuredStride
-      : (rows[0]?.height ?? DEFAULT_FAV_ROW_HEIGHT_PX) + 2;
+  const stride = fallbackStride;
 
   return { rows, stride };
 }
@@ -350,6 +365,18 @@ interface BoardsPanelProps {
   onRefreshFavorites?: (opts?: { force?: boolean }) => void | Promise<void>;
 }
 
+function countFavoriteFolderBoards(folder: FavoriteFolderItem): number {
+  let count = 0;
+  for (const item of folder.items) {
+    if (item.kind === 'board') {
+      count += 1;
+    } else {
+      count += countFavoriteFolderBoards(item);
+    }
+  }
+  return count;
+}
+
 function getHotnessColor(nuser: number, raw: string): string {
   if (raw === '爆' || nuser >= 5000) return 'text-fuchsia-400 bg-fuchsia-500/15';
   if (nuser >= 1000) return 'text-rose-400 bg-rose-500/15';
@@ -384,6 +411,7 @@ export function BoardsPanel({
 
   const [filter, setFilter] = useState('');
   const [batchReorderMode, setBatchReorderMode] = useState(false);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [actionSheetBoard, setActionSheetBoard] = useState<string | null>(null);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [dragState, setDragState] = useState<ActiveDragVisualState | null>(null);
@@ -408,6 +436,8 @@ export function BoardsPanel({
 
   const {
     favorites,
+    favoriteTree,
+    pttFavoritesOwner,
     isPttFavorites,
     bookmarks,
     history,
@@ -420,6 +450,23 @@ export function BoardsPanel({
     removeHistoryItem,
     clearHistory,
   } = useAppStore();
+  const hasFavoriteFolders = Boolean(favoriteTree?.some((node) => node.kind === 'folder'));
+  const reorderableFavorites = useMemo(() => {
+    if (!hasFavoriteFolders || !favoriteTree) return favorites;
+    return favoriteTree
+      .filter((node): node is FavoriteBoardItem => node.kind === 'board')
+      .map((node) => node.board);
+  }, [hasFavoriteFolders, favoriteTree, favorites]);
+  const toggleFolderExpanded = useCallback((folderKey: string) => {
+    setExpandedFolders((prev) => ({ ...prev, [folderKey]: !prev[folderKey] }));
+  }, []);
+  const prevFavOwnerRef = useRef(pttFavoritesOwner);
+  useEffect(() => {
+    if (prevFavOwnerRef.current !== pttFavoritesOwner) {
+      prevFavOwnerRef.current = pttFavoritesOwner;
+      setExpandedFolders({});
+    }
+  }, [pttFavoritesOwner]);
   const favoriteSyncState = useFavoriteSyncState();
   const fontScale = getBoardFontScaleClasses(settings.fontSize);
   const bbs = useBbsSession();
@@ -434,6 +481,8 @@ export function BoardsPanel({
   const isSignedIn = accountState !== 'logged_out';
   const favoritesRef = useRef(favorites);
   favoritesRef.current = favorites;
+  const reorderableFavoritesRef = useRef(reorderableFavorites);
+  reorderableFavoritesRef.current = reorderableFavorites;
   const reorderFavoriteRef = useRef(reorderFavorite);
   reorderFavoriteRef.current = reorderFavorite;
 
@@ -584,7 +633,25 @@ export function BoardsPanel({
 
       if (session.maxAbsDragDy >= FAV_DRAG_COMMIT_THRESHOLD_PX) {
         if (session.fromIndex !== session.toIndex) {
-          reorderFavoriteRef.current(session.fromIndex, session.toIndex);
+          const reorderable = reorderableFavoritesRef.current;
+          const flatFavs = favoritesRef.current;
+          if (reorderable === flatFavs) {
+            reorderFavoriteRef.current(session.fromIndex, session.toIndex);
+          } else {
+            const fromBoard = reorderable[session.fromIndex];
+            const toBoard = reorderable[session.toIndex];
+            if (fromBoard && toBoard) {
+              const flatFrom = flatFavs.findIndex(
+                (b) => b.toLowerCase() === fromBoard.toLowerCase(),
+              );
+              const flatTo = flatFavs.findIndex(
+                (b) => b.toLowerCase() === toBoard.toLowerCase(),
+              );
+              if (flatFrom >= 0 && flatTo >= 0 && flatFrom !== flatTo) {
+                reorderFavoriteRef.current(flatFrom, flatTo);
+              }
+            }
+          }
         }
       } else if (!session.fromBatchHandle) {
         setActionSheetBoard(session.board);
@@ -772,7 +839,7 @@ export function BoardsPanel({
       clientY: number;
       fromBatchHandle: boolean;
     }) => {
-      const currentFavs = favoritesRef.current;
+      const currentFavs = reorderableFavoritesRef.current;
       if (
         params.fromIndex < 0 ||
         params.fromIndex >= currentFavs.length ||
@@ -913,12 +980,12 @@ export function BoardsPanel({
     const session = activeDragRef.current;
     if (!session) return;
     if (
-      session.fromIndex >= favorites.length ||
-      favorites[session.fromIndex]?.toLowerCase() !== session.board.toLowerCase()
+      session.fromIndex >= reorderableFavorites.length ||
+      reorderableFavorites[session.fromIndex]?.toLowerCase() !== session.board.toLowerCase()
     ) {
       cancelAllDrag();
     }
-  }, [favorites, cancelAllDrag]);
+  }, [reorderableFavorites, cancelAllDrag]);
 
   useEffect(() => {
     if (!isVisible) {
@@ -1200,12 +1267,12 @@ export function BoardsPanel({
   };
 
   useEffect(() => {
-    if (tab !== 'favorites' || isBoardSearchMode || favorites.length === 0) {
+    if (tab !== 'favorites' || isBoardSearchMode || reorderableFavorites.length === 0) {
       cancelAllDrag();
       setBatchReorderMode(false);
       setActionSheetBoard(null);
     }
-  }, [tab, isBoardSearchMode, favorites.length, cancelAllDrag]);
+  }, [tab, isBoardSearchMode, reorderableFavorites.length, cancelAllDrag]);
 
   const isFavoriteSyncActive =
     syncingFavorites ||
@@ -1335,7 +1402,7 @@ export function BoardsPanel({
             {tab === 'favorites' &&
               !isBoardSearchMode &&
               batchReorderMode &&
-              favorites.length > 0 && (
+              reorderableFavorites.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1720,174 +1787,65 @@ export function BoardsPanel({
           </div>
         )}
 
-        {tab === 'favorites' && !isBoardSearchMode && (
-          <div ref={favListRef} className="no-touch-callout relative select-none space-y-0.5">
-            {batchReorderMode && favorites.length > 0 && (
-              <div className="px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
-                拖曳左側把手調整順序，或點右側 × 移出最愛
-              </div>
-            )}
-            {dragState && (
-              <div
-                aria-hidden="true"
-                data-drag-target-slot={dragState.toIndex}
-                style={{
-                  top: `${dragState.targetSlotTop}px`,
-                  height: `${dragState.draggedHeight}px`,
-                  transition: 'top 160ms cubic-bezier(0.22, 1, 0.36, 1)',
-                }}
-                className="pointer-events-none absolute inset-x-0 z-0 rounded-xl border border-dashed border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 motion-reduce:transition-none"
-              />
-            )}
-            {favorites.length === 0 ? (
-              syncingFavorites && !isPttFavorites ? (
-                <div className="space-y-2 p-2">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="h-12 animate-pulse rounded-xl bg-[var(--bg-elevated)]"
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className="px-4 py-12 text-center">
-                  <Star className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    {isSignedIn || isPttFavorites
-                      ? 'PTT 我的最愛目前沒有看板'
-                      : '尚未加入最愛看板'}
-                  </p>
-                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                    可至熱門看板或搜尋頁點擊 ★ 加入
-                  </p>
-                </div>
-              )
-            ) : (
-              favorites.map((name, idx) => {
-                const info = hotMap.get(name.toLowerCase()) ?? getDirectoryBoard(name);
-                const displayName = info?.name || name;
-                const active = selectedBoard.toLowerCase() === name.toLowerCase();
-                const isDraggedRow = dragState !== null && dragState.fromIndex === idx;
+        {tab === 'favorites' && !isBoardSearchMode && (() => {
+          const renderTopLevelFavoriteBoardRow = (name: string, idx: number, rowKey = name) => {
+            const info = hotMap.get(name.toLowerCase()) ?? getDirectoryBoard(name);
+            const displayName = info?.name || name;
+            const active = selectedBoard.toLowerCase() === name.toLowerCase();
+            const isDraggedRow = dragState !== null && dragState.fromIndex === idx;
 
-                let siblingShiftY = 0;
-                if (dragState !== null && !isDraggedRow) {
-                  if (
-                    dragState.fromIndex < dragState.toIndex &&
-                    idx > dragState.fromIndex &&
-                    idx <= dragState.toIndex
-                  ) {
-                    siblingShiftY = -dragState.draggedStride;
-                  } else if (
-                    dragState.fromIndex > dragState.toIndex &&
-                    idx >= dragState.toIndex &&
-                    idx < dragState.fromIndex
-                  ) {
-                    siblingShiftY = dragState.draggedStride;
-                  }
+            let siblingShiftY = 0;
+            if (dragState !== null && !isDraggedRow) {
+              if (
+                dragState.fromIndex < dragState.toIndex &&
+                idx > dragState.fromIndex &&
+                idx <= dragState.toIndex
+              ) {
+                siblingShiftY = -dragState.draggedStride;
+              } else if (
+                dragState.fromIndex > dragState.toIndex &&
+                idx >= dragState.toIndex &&
+                idx < dragState.fromIndex
+              ) {
+                siblingShiftY = dragState.draggedStride;
+              }
+            }
+
+            const rowTransformStyle: React.CSSProperties = isDraggedRow
+              ? {
+                  transform: `translate3d(0, ${dragState.translateY}px, 0) scale(1.015)`,
+                  transition: 'none',
+                  zIndex: 30,
+                  position: 'relative',
+                  willChange: 'transform',
+                  WebkitTouchCallout: 'none',
+                  WebkitUserSelect: 'none',
+                  userSelect: 'none',
                 }
+              : dragState !== null
+                ? {
+                    transform: `translate3d(0, ${siblingShiftY}px, 0)`,
+                    transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    zIndex: 1,
+                    position: 'relative',
+                    WebkitTouchCallout: 'none',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                  }
+                : {
+                    WebkitTouchCallout: 'none',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                  };
 
-                const rowTransformStyle: React.CSSProperties = isDraggedRow
-                  ? {
-                      transform: `translate3d(0, ${dragState.translateY}px, 0) scale(1.015)`,
-                      transition: 'none',
-                      zIndex: 30,
-                      position: 'relative',
-                      willChange: 'transform',
-                      WebkitTouchCallout: 'none',
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                    }
-                  : dragState !== null
-                    ? {
-                        transform: `translate3d(0, ${siblingShiftY}px, 0)`,
-                        transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
-                        zIndex: 1,
-                        position: 'relative',
-                        WebkitTouchCallout: 'none',
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                      }
-                    : {
-                        WebkitTouchCallout: 'none',
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                      };
-
-                const rowPressHandlers = batchReorderMode
-                  ? {}
-                  : {
-                      onTouchStart: (e: React.TouchEvent) => {
-                        if (e.touches.length !== 1) {
-                          cancelPendingHold();
-                          return;
-                        }
-                        lastTouchTimeRef.current = Date.now();
-                        const touch = e.touches[0];
-                        startFavoritePress({
-                          board: name,
-                          index: idx,
-                          channel: 'touch',
-                          pointerId: null,
-                          touchId: typeof touch.identifier === 'number' ? touch.identifier : null,
-                          clientX: touch.clientX,
-                          clientY: touch.clientY,
-                          immediate: false,
-                        });
-                      },
-                      onPointerDown: (e: React.PointerEvent) => {
-                        if (e.pointerType === 'touch' || e.button !== 0) return;
-                        lastPointerDownAtRef.current = Date.now();
-                        startFavoritePress({
-                          board: name,
-                          index: idx,
-                          channel: 'pointer',
-                          pointerId: e.pointerId,
-                          touchId: null,
-                          clientX: e.clientX,
-                          clientY: e.clientY,
-                          immediate: false,
-                        });
-                      },
-                      onMouseDown: (e: React.MouseEvent) => {
-                        if (
-                          e.button !== 0 ||
-                          activeDragRef.current !== null ||
-                          pendingHoldRef.current !== null ||
-                          Date.now() - lastTouchTimeRef.current < 600 ||
-                          Date.now() - lastPointerDownAtRef.current < 50
-                        ) {
-                          return;
-                        }
-                        startFavoritePress({
-                          board: name,
-                          index: idx,
-                          channel: 'mouse',
-                          pointerId: null,
-                          touchId: null,
-                          clientX: e.clientX,
-                          clientY: e.clientY,
-                          immediate: false,
-                        });
-                      },
-                      onContextMenu: (e: React.MouseEvent) => {
-                        e.preventDefault();
-                        // Suppress touch-synthesized Android/iOS contextmenu during or right after touch hold/drag
-                        if (
-                          activeDragRef.current !== null ||
-                          pendingHoldRef.current !== null ||
-                          Date.now() - lastTouchTimeRef.current < 800
-                        ) {
-                          return;
-                        }
-                        clearWindowSelection();
-                        setActionSheetBoard(name);
-                      },
-                    };
-
-                const handleDragStartProps = {
+            const rowPressHandlers = batchReorderMode
+              ? {}
+              : {
                   onTouchStart: (e: React.TouchEvent) => {
-                    if (e.touches.length !== 1) return;
-                    e.stopPropagation();
+                    if (e.touches.length !== 1) {
+                      cancelPendingHold();
+                      return;
+                    }
                     lastTouchTimeRef.current = Date.now();
                     const touch = e.touches[0];
                     startFavoritePress({
@@ -1898,13 +1856,11 @@ export function BoardsPanel({
                       touchId: typeof touch.identifier === 'number' ? touch.identifier : null,
                       clientX: touch.clientX,
                       clientY: touch.clientY,
-                      immediate: true,
+                      immediate: false,
                     });
                   },
                   onPointerDown: (e: React.PointerEvent) => {
                     if (e.pointerType === 'touch' || e.button !== 0) return;
-                    e.preventDefault();
-                    e.stopPropagation();
                     lastPointerDownAtRef.current = Date.now();
                     startFavoritePress({
                       board: name,
@@ -1914,20 +1870,19 @@ export function BoardsPanel({
                       touchId: null,
                       clientX: e.clientX,
                       clientY: e.clientY,
-                      immediate: true,
+                      immediate: false,
                     });
                   },
                   onMouseDown: (e: React.MouseEvent) => {
                     if (
                       e.button !== 0 ||
                       activeDragRef.current !== null ||
+                      pendingHoldRef.current !== null ||
                       Date.now() - lastTouchTimeRef.current < 600 ||
                       Date.now() - lastPointerDownAtRef.current < 50
                     ) {
                       return;
                     }
-                    e.preventDefault();
-                    e.stopPropagation();
                     startFavoritePress({
                       board: name,
                       index: idx,
@@ -1936,142 +1891,425 @@ export function BoardsPanel({
                       touchId: null,
                       clientX: e.clientX,
                       clientY: e.clientY,
-                      immediate: true,
+                      immediate: false,
                     });
+                  },
+                  onContextMenu: (e: React.MouseEvent) => {
+                    e.preventDefault();
+                    // Suppress touch-synthesized Android/iOS contextmenu during or right after touch hold/drag
+                    if (
+                      activeDragRef.current !== null ||
+                      pendingHoldRef.current !== null ||
+                      Date.now() - lastTouchTimeRef.current < 800
+                    ) {
+                      return;
+                    }
+                    clearWindowSelection();
+                    setActionSheetBoard(name);
                   },
                 };
 
-                return (
-                  <div
-                    key={name}
-                    ref={(el) => {
-                      const k = name.toLowerCase();
-                      if (el) {
-                        favRowElsRef.current.set(k, el);
-                      } else {
-                        favRowElsRef.current.delete(k);
-                      }
-                    }}
-                    data-favorite-board={name}
-                    data-dragging={isDraggedRow ? 'true' : undefined}
-                    style={rowTransformStyle}
-                    {...rowPressHandlers}
-                    className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 motion-reduce:transition-none ${fontScale.rowPadding} ${
-                      isDraggedRow
-                        ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
-                        : active && !batchReorderMode
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] transition-colors'
-                          : 'transition-colors hover:bg-[var(--bg-hover)]'
-                    }`}
+            const handleDragStartProps = {
+              onTouchStart: (e: React.TouchEvent) => {
+                if (e.touches.length !== 1) return;
+                e.stopPropagation();
+                lastTouchTimeRef.current = Date.now();
+                const touch = e.touches[0];
+                startFavoritePress({
+                  board: name,
+                  index: idx,
+                  channel: 'touch',
+                  pointerId: null,
+                  touchId: typeof touch.identifier === 'number' ? touch.identifier : null,
+                  clientX: touch.clientX,
+                  clientY: touch.clientY,
+                  immediate: true,
+                });
+              },
+              onPointerDown: (e: React.PointerEvent) => {
+                if (e.pointerType === 'touch' || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                lastPointerDownAtRef.current = Date.now();
+                startFavoritePress({
+                  board: name,
+                  index: idx,
+                  channel: 'pointer',
+                  pointerId: e.pointerId,
+                  touchId: null,
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  immediate: true,
+                });
+              },
+              onMouseDown: (e: React.MouseEvent) => {
+                if (
+                  e.button !== 0 ||
+                  activeDragRef.current !== null ||
+                  Date.now() - lastTouchTimeRef.current < 600 ||
+                  Date.now() - lastPointerDownAtRef.current < 50
+                ) {
+                  return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                startFavoritePress({
+                  board: name,
+                  index: idx,
+                  channel: 'mouse',
+                  pointerId: null,
+                  touchId: null,
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  immediate: true,
+                });
+              },
+            };
+
+            return (
+              <div
+                key={rowKey}
+                ref={(el) => {
+                  const k = name.toLowerCase();
+                  if (el) {
+                    favRowElsRef.current.set(k, el);
+                  } else {
+                    favRowElsRef.current.delete(k);
+                  }
+                }}
+                data-favorite-board={name}
+                data-dragging={isDraggedRow ? 'true' : undefined}
+                style={rowTransformStyle}
+                {...rowPressHandlers}
+                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 motion-reduce:transition-none ${fontScale.rowPadding} ${
+                  isDraggedRow
+                    ? 'border border-[var(--accent)] bg-[var(--bg-segment-active)] shadow-lg shadow-black/25 ring-2 ring-[var(--accent)]/25'
+                    : active && !batchReorderMode
+                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)] transition-colors'
+                      : 'transition-colors hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {batchReorderMode && (
+                  <button
+                    type="button"
+                    data-drag-handle={name}
+                    data-no-gesture="true"
+                    data-no-swipe="true"
+                    style={{ touchAction: 'none' }}
+                    title="拖曳調整順序"
+                    aria-label={`拖曳排序 ${displayName}`}
+                    {...handleDragStartProps}
+                    className="no-touch-callout -ml-1 flex h-9 w-8 shrink-0 cursor-grab select-none items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] active:cursor-grabbing active:text-[var(--accent-strong)]"
                   >
-                    {batchReorderMode && (
-                      <button
-                        type="button"
-                        data-drag-handle={name}
-                        data-no-gesture="true"
-                        data-no-swipe="true"
-                        style={{ touchAction: 'none' }}
-                        title="拖曳調整順序"
-                        aria-label={`拖曳排序 ${displayName}`}
-                        {...handleDragStartProps}
-                        className="no-touch-callout -ml-1 flex h-9 w-8 shrink-0 cursor-grab select-none items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] active:cursor-grabbing active:text-[var(--accent-strong)]"
-                      >
-                        <GripVertical className="h-4 w-4" />
-                      </button>
-                    )}
+                    <GripVertical className="h-4 w-4" />
+                  </button>
+                )}
 
-                    {batchReorderMode ? (
-                      <div className="no-touch-callout min-w-0 flex-1 select-none text-left">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`min-w-0 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
-                          >
-                            {displayName}
-                          </span>
-                          {info?.className && (
-                            <span
-                              className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
-                            >
-                              {info.className}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                        >
-                          {info?.title || '自訂最愛看板'}
-                        </p>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          if (
-                            isRowClickSuppressed() ||
-                            activeDragRef.current !== null
-                          ) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            return;
-                          }
-                          onSelectBoard(displayName);
-                        }}
-                        className="no-touch-callout min-w-0 flex-1 select-none text-left"
+                {batchReorderMode ? (
+                  <div className="no-touch-callout min-w-0 flex-1 select-none text-left">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`min-w-0 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
                       >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
-                              active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {displayName}
-                          </span>
-                          {info?.className && (
-                            <span
-                              className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
-                            >
-                              {info.className}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                        {displayName}
+                      </span>
+                      {info?.className && (
+                        <span
+                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
                         >
-                          {info?.title || '自訂最愛看板'}
-                        </p>
-                      </button>
-                    )}
-
-                    <div className="ml-1 flex shrink-0 items-center">
-                      {batchReorderMode ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleFavorite(name)}
-                          title="移出我的最愛"
-                          aria-label={`移出我的最愛 ${displayName}`}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400 md:h-8 md:w-8"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      ) : (
-                        info?.nuserRaw && (
-                          <span
-                            className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
-                              info.nuser,
-                              info.nuserRaw,
-                            )}`}
-                          >
-                            {info.nuserRaw}
-                          </span>
-                        )
+                          {info.className}
+                        </span>
                       )}
                     </div>
+                    <p
+                      className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                    >
+                      {info?.title || '自訂最愛看板'}
+                    </p>
                   </div>
-                );
-              })
-            )}
-          </div>
-        )}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      if (
+                        isRowClickSuppressed() ||
+                        activeDragRef.current !== null
+                      ) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                      }
+                      onSelectBoard(displayName);
+                    }}
+                    className="no-touch-callout min-w-0 flex-1 select-none text-left"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                          active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {displayName}
+                      </span>
+                      {info?.className && (
+                        <span
+                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                        >
+                          {info.className}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                    >
+                      {info?.title || '自訂最愛看板'}
+                    </p>
+                  </button>
+                )}
+
+                <div className="ml-1 flex shrink-0 items-center">
+                  {batchReorderMode ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(name)}
+                      title="移出我的最愛"
+                      aria-label={`移出我的最愛 ${displayName}`}
+                      className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/15 hover:text-rose-400 md:h-8 md:w-8"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  ) : (
+                    info?.nuserRaw && (
+                      <span
+                        className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
+                          info.nuser,
+                          info.nuserRaw,
+                        )}`}
+                      >
+                        {info.nuserRaw}
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            );
+          };
+
+          const renderNestedTreeNode = (
+            node: FavoriteTreeNode,
+            pathKey: string,
+            stableFolderKey?: string,
+          ): React.ReactNode => {
+            if (node.kind === 'folder') {
+              return renderFavoriteFolderNode(node, pathKey, stableFolderKey ?? `${node.title}#0`);
+            }
+            const info = hotMap.get(node.board.toLowerCase()) ?? getDirectoryBoard(node.board);
+            const displayName = info?.name || node.board;
+            const active = selectedBoard.toLowerCase() === node.board.toLowerCase();
+            return (
+              <div
+                key={`nested-board-${pathKey}-${node.board}`}
+                data-favorite-board={node.board}
+                data-favorite-nested="true"
+                className={`group no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl px-2.5 transition-colors ${fontScale.rowPadding} ${
+                  active
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectBoard(displayName)}
+                  className="no-touch-callout min-w-0 flex-1 select-none text-left"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                        active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {displayName}
+                    </span>
+                    {info?.className && (
+                      <span
+                        className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                      >
+                        {info.className}
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                  >
+                    {info?.title || '自訂最愛看板'}
+                  </p>
+                </button>
+                {info?.nuserRaw && (
+                  <div className="ml-1 flex shrink-0 items-center">
+                    <span
+                      className={`font-mono-num shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold ${fontScale.badge} ${getHotnessColor(
+                        info.nuser,
+                        info.nuserRaw,
+                      )}`}
+                    >
+                      {info.nuserRaw}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          const renderFavoriteFolderNode = (
+            folder: FavoriteFolderItem,
+            pathKey: string,
+            stableFolderKey: string,
+          ): React.ReactNode => {
+            const isExpanded = Boolean(expandedFolders[stableFolderKey]);
+            const boardCount = countFavoriteFolderBoards(folder);
+            const childTitleOrdinals = new Map<string, number>();
+            return (
+              <div key={`folder-${stableFolderKey}`} className="space-y-1">
+                <button
+                  type="button"
+                  data-testid={`fav-folder-${pathKey}`}
+                  data-folder-title={folder.title}
+                  data-folder-key={stableFolderKey}
+                  aria-expanded={isExpanded}
+                  onClick={() => toggleFolderExpanded(stableFolderKey)}
+                  className={`no-touch-callout group flex min-h-[2.75rem] w-full select-none items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                    isExpanded
+                      ? 'bg-[var(--bg-elevated)]/80 text-[var(--text-primary)]'
+                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+                      {isExpanded ? (
+                        <FolderOpen className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <Folder className="h-4 w-4 shrink-0" />
+                      )}
+                    </span>
+                    <span
+                      className={`min-w-0 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
+                    >
+                      {folder.title}
+                    </span>
+                  </div>
+                  <div className="ml-1 flex shrink-0 items-center gap-1.5">
+                    <span
+                      className={`font-mono-num shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 font-medium text-[var(--text-muted)] ${fontScale.badge}`}
+                    >
+                      {boardCount} 板
+                    </span>
+                    {isExpanded ? (
+                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform" />
+                    )}
+                  </div>
+                </button>
+
+                {isExpanded && (
+                  <div
+                    data-testid={`fav-folder-items-${pathKey}`}
+                    className="ml-3 space-y-1 border-l-2 border-[var(--border-subtle)]/70 pl-2.5"
+                  >
+                    {folder.items.length === 0 ? (
+                      <div
+                        className={`no-touch-callout select-none rounded-xl px-2.5 py-2 text-[var(--text-muted)] ${fontScale.subtitle}`}
+                      >
+                        此目錄目前沒有看板
+                      </div>
+                    ) : (
+                      folder.items.map((child, childIdx) => {
+                        let childStableKey: string | undefined;
+                        if (child.kind === 'folder') {
+                          const ord = childTitleOrdinals.get(child.title) ?? 0;
+                          childTitleOrdinals.set(child.title, ord + 1);
+                          childStableKey = `${stableFolderKey}/${child.title}#${ord}`;
+                        }
+                        return renderNestedTreeNode(child, `${pathKey}-${childIdx}`, childStableKey);
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          let topBoardCursor = 0;
+          const topFolderTitleOrdinals = new Map<string, number>();
+
+          return (
+            <div ref={favListRef} className="no-touch-callout relative select-none space-y-0.5">
+              {batchReorderMode && reorderableFavorites.length > 0 && (
+                <div className="px-2.5 pb-1 text-[0.6875rem] text-[var(--text-muted)]">
+                  {hasFavoriteFolders
+                    ? '拖曳左側把手調整頂層看板順序，或點右側 × 移出最愛（自訂目錄會保留於 PTT 中）'
+                    : '拖曳左側把手調整順序，或點右側 × 移出最愛'}
+                </div>
+              )}
+              {dragState && (
+                <div
+                  aria-hidden="true"
+                  data-drag-target-slot={dragState.toIndex}
+                  style={{
+                    top: `${dragState.targetSlotTop}px`,
+                    height: `${dragState.draggedHeight}px`,
+                    transition: 'top 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                  className="pointer-events-none absolute inset-x-0 z-0 rounded-xl border border-dashed border-[var(--accent)]/60 bg-[var(--accent-soft)]/50 motion-reduce:transition-none"
+                />
+              )}
+              {favorites.length === 0 && !hasFavoriteFolders ? (
+                syncingFavorites && !isPttFavorites ? (
+                  <div className="space-y-2 p-2">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="h-12 animate-pulse rounded-xl bg-[var(--bg-elevated)]"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="px-4 py-12 text-center">
+                    <Star className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)] opacity-40" />
+                    <p className="text-xs font-medium text-[var(--text-secondary)]">
+                      {isSignedIn || isPttFavorites
+                        ? 'PTT 我的最愛目前沒有看板'
+                        : '尚未加入最愛看板'}
+                    </p>
+                    <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                      可至熱門看板或搜尋頁點擊 ★ 加入
+                    </p>
+                  </div>
+                )
+              ) : hasFavoriteFolders && !batchReorderMode && favoriteTree ? (
+                favoriteTree.map((node, treeIdx) => {
+                  if (node.kind === 'folder') {
+                    const ord = topFolderTitleOrdinals.get(node.title) ?? 0;
+                    topFolderTitleOrdinals.set(node.title, ord + 1);
+                    return renderFavoriteFolderNode(
+                      node,
+                      String(treeIdx),
+                      `${node.title}#${ord}`,
+                    );
+                  }
+                  const idx = topBoardCursor++;
+                  return renderTopLevelFavoriteBoardRow(
+                    node.board,
+                    idx,
+                    `top-board-${treeIdx}-${node.board}`,
+                  );
+                })
+              ) : (
+                reorderableFavorites.map((name, idx) => renderTopLevelFavoriteBoardRow(name, idx))
+              )}
+            </div>
+          );
+        })()}
 
         {tab === 'hot' && !isBoardSearchMode && (
           <div className="space-y-0.5">
@@ -2323,8 +2561,11 @@ export function BoardsPanel({
         const info = hotMap.get(boardName.toLowerCase()) ?? getDirectoryBoard(boardName);
         const displayName = info?.name || boardName;
         const subtitle = info?.title || '自訂最愛看板';
-        const showMoveToTop = boardIdx > 0;
-        const showBatchReorder = favorites.length > 1;
+        const reorderableIdx = reorderableFavorites.findIndex(
+          (b) => b.toLowerCase() === boardName.toLowerCase(),
+        );
+        const showMoveToTop = hasFavoriteFolders ? reorderableIdx > 0 : boardIdx > 0;
+        const showBatchReorder = reorderableFavorites.length > 1;
 
         return (
           <div

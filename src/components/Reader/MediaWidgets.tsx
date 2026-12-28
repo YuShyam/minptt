@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import type { MediaItem } from '../../../shared/types';
 import { isPreviewableUrl, type LinkPreviewData } from '../../../shared/linkPreview';
+import {
+  getImageFallbackCandidates,
+  upgradeKnownHttpsImageUrl,
+} from '../../../shared/pttParserCore';
 import { fetchLinkPreview, getCachedLinkPreview } from '../../api/linkPreview';
 import { openExternalUrl } from '../../native/pttNative';
 import {
@@ -66,26 +70,38 @@ export function AutoImage({
   compact = false,
 }: AutoImageProps) {
   const [expanded, setExpanded] = useState(autoLoad);
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
-  const safeImgUrl = safeHttpUrl(url);
+  const candidates = useMemo(
+    () => getImageFallbackCandidates(url, originalUrl),
+    [url, originalUrl],
+  );
+  const activeImgUrl = !failed && candidateIdx < candidates.length ? candidates[candidateIdx] : undefined;
   const safeOriginalUrl = safeHttpUrl(originalUrl);
 
   useEffect(() => {
     setExpanded(autoLoad);
+    setCandidateIdx(0);
     setFailed(false);
     setLoaded(false);
-  }, [autoLoad, url]);
+  }, [autoLoad, url, originalUrl]);
 
   useLayoutEffect(() => {
-    if (expanded && !failed && safeImgUrl && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+    if (
+      expanded &&
+      !failed &&
+      activeImgUrl &&
+      imgRef.current?.complete &&
+      imgRef.current.naturalWidth > 0
+    ) {
       setLoaded(true);
     }
-  }, [expanded, failed, safeImgUrl, url]);
+  }, [expanded, failed, activeImgUrl]);
 
-  if (failed || !safeImgUrl) {
+  if (failed || !activeImgUrl) {
     if (!safeOriginalUrl) {
       return (
         <span className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs text-[var(--text-muted)]">
@@ -127,7 +143,7 @@ export function AutoImage({
     <div className={`my-2 ${compact ? 'max-w-sm' : 'max-w-full'}`}>
       <button
         type="button"
-        onClick={() => onOpenLightbox(url)}
+        onClick={() => onOpenLightbox(activeImgUrl)}
         className={`group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left ${
           !loaded
             ? compact
@@ -146,12 +162,19 @@ export function AutoImage({
         )}
         <img
           ref={imgRef}
-          src={safeImgUrl}
+          src={activeImgUrl}
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          onError={() => {
+            if (candidateIdx + 1 < candidates.length) {
+              setLoaded(false);
+              setCandidateIdx((prev) => prev + 1);
+            } else {
+              setFailed(true);
+            }
+          }}
           className={`block h-auto object-contain transition-opacity duration-200 group-hover:brightness-105 ${
             loaded ? 'opacity-100' : 'opacity-0'
           } ${compact ? 'max-h-56 max-w-full' : 'max-h-[520px] max-w-full'}`}
@@ -268,7 +291,10 @@ export function LinkPreviewCard({
     url,
     data: eligible ? getCachedLinkPreview(url) : undefined,
   }));
-  const [failedImgUrl, setFailedImgUrl] = useState<string | null>(null);
+  const [imgFallback, setImgFallback] = useState<{ src: string; idx: number }>({
+    src: '',
+    idx: 0,
+  });
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const cachedSync = eligible ? getCachedLinkPreview(url) : undefined;
@@ -276,6 +302,12 @@ export function LinkPreviewCard({
     previewState.url === url && previewState.data !== undefined
       ? previewState.data
       : cachedSync;
+
+  const previewImgKey = preview?.image ?? '';
+  const imgCandidates = useMemo(() => {
+    if (!previewImgKey) return [];
+    return getImageFallbackCandidates(upgradeKnownHttpsImageUrl(previewImgKey));
+  }, [previewImgKey]);
 
   useEffect(() => {
     if (!eligible) return;
@@ -343,8 +375,10 @@ export function LinkPreviewCard({
     return null;
   }
 
-  const safeImgUrl = safeHttpUrl(preview.image);
-  const showImage = Boolean(safeImgUrl && failedImgUrl !== safeImgUrl);
+  const activeImgIdx = imgFallback.src === previewImgKey ? imgFallback.idx : 0;
+  const activeImgUrl =
+    activeImgIdx < imgCandidates.length ? imgCandidates[activeImgIdx] : undefined;
+  const showImage = Boolean(activeImgUrl);
   const hasContent = Boolean(preview.title || preview.description || showImage);
   if (!hasContent) {
     return null;
@@ -364,18 +398,23 @@ export function LinkPreviewCard({
         compact ? 'max-w-sm' : 'max-w-xl'
       } overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 text-left whitespace-normal no-underline transition hover:border-[var(--accent)]/60`}
     >
-      {showImage && safeImgUrl && (
+      {showImage && activeImgUrl && (
         <div
           className={`aspect-[1.91/1] ${
             compact ? 'max-h-40' : 'max-h-52'
           } w-full overflow-hidden border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]`}
         >
           <img
-            src={safeImgUrl}
+            src={activeImgUrl}
             alt=""
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setFailedImgUrl(safeImgUrl)}
+            onError={() =>
+              setImgFallback({
+                src: previewImgKey,
+                idx: activeImgIdx + 1,
+              })
+            }
             className="h-full w-full object-cover"
           />
         </div>
@@ -391,12 +430,47 @@ export function LinkPreviewCard({
             {preview.description}
           </div>
         )}
-        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+        <div
+          className={`${
+            preview.title || preview.description ? 'mt-1.5' : ''
+          } flex items-center gap-1.5 text-xs text-[var(--text-muted)]`}
+        >
           <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span className="truncate">{preview.url || safeTargetUrl}</span>
         </div>
       </div>
     </a>
+  );
+}
+
+function LightboxThumbImage({ url, originalUrl }: { url: string; originalUrl: string }) {
+  const candidates = useMemo(
+    () => getImageFallbackCandidates(url, originalUrl),
+    [url, originalUrl],
+  );
+  const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    setIdx(0);
+  }, [url, originalUrl]);
+
+  const activeUrl = idx < candidates.length ? candidates[idx] : undefined;
+  if (!activeUrl) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-white/10 text-slate-400">
+        <ImageIcon className="h-4 w-4" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={activeUrl}
+      alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setIdx((prev) => prev + 1)}
+      className="h-full w-full object-cover"
+    />
   );
 }
 
@@ -410,6 +484,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomed, setZoomed] = useState(false);
   const [zoomWidth, setZoomWidth] = useState<number | null>(null);
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -424,6 +499,10 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
   const safeIndex = media.length > 0 ? Math.max(0, Math.min(index, media.length - 1)) : 0;
   const current = media[safeIndex];
+  const currentCandidates = useMemo(
+    () => (current ? getImageFallbackCandidates(current.url, current.originalUrl) : []),
+    [current?.url, current?.originalUrl],
+  );
 
   useEffect(() => {
     if (media.length === 0) {
@@ -437,12 +516,13 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   }, [media.length]);
 
   useEffect(() => {
+    setCandidateIdx(0);
     setImgFailed(false);
     const activeThumb = thumbRefs.current[safeIndex];
     if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
       activeThumb.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }
-  }, [safeIndex, current?.url]);
+  }, [safeIndex, current?.url, current?.originalUrl]);
 
   const resetZoom = useCallback(() => {
     setZoomed(false);
@@ -767,9 +847,12 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
   if (!current) return null;
 
-  const safeCurrentUrl = safeHttpUrl(current.url);
+  const activeCurrentUrl =
+    !imgFailed && candidateIdx < currentCandidates.length
+      ? currentCandidates[candidateIdx]
+      : undefined;
   const safeCurrentOriginalUrl = safeHttpUrl(current.originalUrl);
-  const effectiveImgFailed = imgFailed || !safeCurrentUrl;
+  const effectiveImgFailed = imgFailed || !activeCurrentUrl;
 
   const refHeight = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.6) : 480;
   const backdropOpacity = isDismissing
@@ -908,14 +991,18 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           ) : (
             <img
               ref={imgRef}
-              src={safeCurrentUrl}
+              src={activeCurrentUrl}
               alt=""
               draggable={false}
               referrerPolicy="no-referrer"
               onClick={() => toggleZoom(true)}
               onError={() => {
-                resetZoom();
-                setImgFailed(true);
+                if (candidateIdx + 1 < currentCandidates.length) {
+                  setCandidateIdx((prev) => prev + 1);
+                } else {
+                  resetZoom();
+                  setImgFailed(true);
+                }
               }}
               style={{
                 ...(zoomed && zoomWidth
@@ -970,9 +1057,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
         >
           <div className="mx-auto flex w-max items-center gap-2 px-4 py-2.5">
-            {media.map((m, idx) => {
-              const safeThumbUrl = safeHttpUrl(m.url);
-              return (
+            {media.map((m, idx) => (
                 <button
                   key={m.id}
                   ref={(el) => {
@@ -991,21 +1076,9 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
                       : 'border-transparent opacity-50 hover:opacity-80'
                   }`}
                 >
-                  {safeThumbUrl ? (
-                    <img
-                      src={safeThumbUrl}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-white/10 text-slate-400">
-                      <ImageIcon className="h-4 w-4" />
-                    </div>
-                  )}
+                  <LightboxThumbImage url={m.url} originalUrl={m.originalUrl} />
                 </button>
-              );
-            })}
+            ))}
           </div>
         </div>
       )}

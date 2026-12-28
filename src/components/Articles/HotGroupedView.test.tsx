@@ -380,9 +380,88 @@ describe('Hot Articles Grouped-by-Board View', () => {
     view.unmount();
   });
 
-  it('orders sections by user favorites order in favorites mode and by highest hotScore (tie-break article count) in all mode', () => {
+  it('defaults hotGroupSort to "hot" and orders sections by highest hotScore (tie-break article count) in both favorites and all modes', () => {
+    seedPersistedState({
+      favorites: ['Soft_Job', 'Tech_Job', 'Baseball'],
+    });
+
+    const articles: HotArticleItem[] = [
+      makeHotArticle('Tech_Job', 1, { hotScore: 300 }),
+      makeHotArticle('Stock', 2, { hotScore: 500 }),
+      makeHotArticle('Soft_Job', 3, { hotScore: 120 }),
+      makeHotArticle('Tech_Job', 4, { hotScore: 200 }),
+      makeHotArticle('Baseball', 5, { hotScore: 300 }),
+    ];
+
+    let observedSort: string | undefined;
+    function SortInspector() {
+      const { settings } = useAppStore();
+      observedSort = settings.hotGroupSort;
+      return null;
+    }
+
+    const favView = renderWithStore(
+      <>
+        <SortInspector />
+        <ArticleList
+          {...makeDefaultListProps({
+            articles,
+            hotMode: 'favorites',
+          })}
+        />
+      </>,
+    );
+
+    expect(observedSort).toBe('hot');
+
+    const favSections = Array.from(
+      favView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    // Default 'hot' sort: Tech_Job (300, 2 articles) -> Baseball (300, 1 article) -> Soft_Job (120)
+    expect(favSections).toEqual([
+      'hot-board-section-Tech_Job',
+      'hot-board-section-Baseball',
+      'hot-board-section-Soft_Job',
+    ]);
+    // Thumbnail hydrator receives grouped-order articles (Tech_Job first)
+    const lastHydrateCall =
+      mocks.hydrateHotThumbnails.mock.calls[mocks.hydrateHotThumbnails.mock.calls.length - 1]?.[0];
+    expect(lastHydrateCall?.articles.map((a) => a.board)).toEqual([
+      'Tech_Job',
+      'Tech_Job',
+      'Baseball',
+      'Soft_Job',
+    ]);
+
+    favView.unmount();
+
+    const allView = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          articles,
+          hotMode: 'all',
+        })}
+      />,
+    );
+
+    const allSections = Array.from(
+      allView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    // In 'all' mode: Stock (500) -> Tech_Job (300, 2 articles) -> Baseball (300, 1 article) -> Soft_Job (120)
+    expect(allSections).toEqual([
+      'hot-board-section-Stock',
+      'hot-board-section-Tech_Job',
+      'hot-board-section-Baseball',
+      'hot-board-section-Soft_Job',
+    ]);
+
+    allView.unmount();
+  });
+
+  it('orders sections by favorite order in favorites mode and falls back to maxHotScore in all mode when hotGroupSort is "favorites"', () => {
     seedPersistedState({
       favorites: ['Soft_Job', 'Tech_Job'],
+      settings: { hotGroupSort: 'favorites' },
     });
 
     const articles: HotArticleItem[] = [
@@ -418,9 +497,9 @@ describe('Hot Articles Grouped-by-Board View', () => {
       'Tech_Job',
       'Tech_Job',
     ]);
-
     favView.unmount();
 
+    // In 'all' mode, 'favorites' sort gracefully falls back to maxHotScore / articles.length
     const allView = renderWithStore(
       <ArticleList
         {...makeDefaultListProps({
@@ -429,18 +508,79 @@ describe('Hot Articles Grouped-by-Board View', () => {
         })}
       />,
     );
-
     const allSections = Array.from(
       allView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
     ).map((el) => el.getAttribute('data-testid'));
-    // In 'all' mode: Stock (500) -> Tech_Job (300, 2 articles) -> Baseball (300, 1 article) -> Soft_Job (120)
     expect(allSections).toEqual([
       'hot-board-section-Stock',
       'hot-board-section-Tech_Job',
       'hot-board-section-Baseball',
       'hot-board-section-Soft_Job',
     ]);
+    allView.unmount();
+  });
 
+  it('orders sections by hotBoards nuser descending (case-insensitive, tie-breaking by maxHotScore/count) when hotGroupSort is "popularity"', () => {
+    seedPersistedState({
+      favorites: ['Soft_Job', 'Tech_Job', 'Stock'],
+      settings: { hotGroupSort: 'popularity' },
+    });
+
+    const hotBoards: BoardInfo[] = [
+      { name: 'tech_job', title: '科技業工作板', className: '工作', nuser: 1200, nuserRaw: '1200' },
+      { name: 'SOFT_JOB', title: '軟體工程師板', className: '工作', nuser: 900, nuserRaw: '900' },
+      { name: 'stock', title: '股票投資板', className: '理財', nuser: 4500, nuserRaw: '4500' },
+      { name: 'Baseball', title: '棒球板', className: '運動', nuser: 1200, nuserRaw: '1200' },
+    ];
+
+    const articles: HotArticleItem[] = [
+      makeHotArticle('Soft_Job', 1, { hotScore: 900 }),
+      makeHotArticle('Tech_Job', 2, { hotScore: 150 }),
+      makeHotArticle('Stock', 3, { hotScore: 100 }),
+      makeHotArticle('Baseball', 4, { hotScore: 400 }),
+      makeHotArticle('UnknownBoard', 5, { hotScore: 999 }),
+    ];
+
+    // Favorites mode: Stock (4500) -> Tech_Job (1200) -> Soft_Job (900)
+    const favView = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          articles,
+          hotBoards,
+          hotMode: 'favorites',
+        })}
+      />,
+    );
+    const favSections = Array.from(
+      favView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(favSections).toEqual([
+      'hot-board-section-Stock',
+      'hot-board-section-Tech_Job',
+      'hot-board-section-Soft_Job',
+    ]);
+    favView.unmount();
+
+    // All mode: Stock (4500) -> Baseball (1200, hotScore 400) -> Tech_Job (1200, hotScore 150) -> Soft_Job (900) -> UnknownBoard (no nuser)
+    const allView = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          articles,
+          hotBoards,
+          hotMode: 'all',
+        })}
+      />,
+    );
+    const allSections = Array.from(
+      allView.container.querySelectorAll('[data-testid^="hot-board-section-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(allSections).toEqual([
+      'hot-board-section-Stock',
+      'hot-board-section-Baseball',
+      'hot-board-section-Tech_Job',
+      'hot-board-section-Soft_Job',
+      'hot-board-section-UnknownBoard',
+    ]);
     allView.unmount();
   });
 
@@ -559,5 +699,71 @@ describe('Hot Articles Grouped-by-Board View', () => {
     expect(view.container.textContent).not.toContain('熱門文章排版');
 
     view.unmount();
+  });
+
+  it('SettingsPanel renders 熱門分區看板排序 segmented control and toggles + persists hotGroupSort', () => {
+    vi.useFakeTimers();
+    seedPersistedState({
+      favorites: ['Tech_Job', 'Soft_Job'],
+    });
+
+    const view = renderWithStore(<SettingsPanel open={true} />);
+
+    expect(view.container.textContent).toContain('熱門分區看板排序');
+    expect(view.container.textContent).toContain('分區檢視下各看板區塊的排列順序');
+
+    const group = view.container.querySelector('[data-testid="settings-hot-group-sort"]')!;
+    expect(group).not.toBeNull();
+    const buttons = Array.from(group.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['文章熱度', '最愛順序', '看板人氣']);
+
+    const hotBtn = view.container.querySelector(
+      '[data-testid="settings-hot-group-sort-hot"]',
+    ) as HTMLButtonElement;
+    const favBtn = view.container.querySelector(
+      '[data-testid="settings-hot-group-sort-favorites"]',
+    ) as HTMLButtonElement;
+    const popBtn = view.container.querySelector(
+      '[data-testid="settings-hot-group-sort-popularity"]',
+    ) as HTMLButtonElement;
+
+    expect(hotBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(favBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(popBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Switch to 'favorites'
+    act(() => {
+      favBtn.click();
+    });
+    expect(hotBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(favBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(popBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Switch to 'popularity'
+    act(() => {
+      popBtn.click();
+    });
+    expect(hotBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(favBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(popBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Flush debounced localStorage persistence
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    const saved = JSON.parse(window.localStorage.getItem('minptt_state_v1') || '{}') as {
+      settings?: { hotGroupSort?: string };
+    };
+    expect(saved.settings?.hotGroupSort).toBe('popularity');
+
+    view.unmount();
+
+    // Hydrates cleanly on fresh mount
+    const view2 = renderWithStore(<SettingsPanel open={true} />);
+    const popBtn2 = view2.container.querySelector(
+      '[data-testid="settings-hot-group-sort-popularity"]',
+    ) as HTMLButtonElement;
+    expect(popBtn2.getAttribute('aria-pressed')).toBe('true');
+    view2.unmount();
   });
 });

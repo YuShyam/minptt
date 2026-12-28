@@ -118,7 +118,15 @@ vi.mock('./bbs/session', () => ({
     subscribe: () => () => {},
     getLastUsername: () => 'myuser',
     getCachedFavorites: () => ['NBA', 'Gossiping'],
+    getCachedFavoriteTree: vi.fn(() => null),
     fetchFavorites: vi.fn(async () => ['NBA', 'Gossiping']),
+    fetchFavoriteTree: vi.fn(async () => ({
+      boards: ['NBA', 'Gossiping'],
+      tree: [
+        { kind: 'board' as const, board: 'NBA' },
+        { kind: 'board' as const, board: 'Gossiping' },
+      ],
+    })),
     addFavoriteBoard: vi.fn(async () => {}),
     removeFavoriteBoard: vi.fn(async () => {}),
     moveFavoriteBoard: vi.fn(async () => {}),

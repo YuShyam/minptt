@@ -1,3 +1,5 @@
+import { upgradeKnownHttpsImageUrl } from './pttParserCore.js';
+
 export interface LinkPreviewData {
   url: string;
   title?: string;
@@ -14,6 +16,14 @@ const MAX_SITE_NAME_LENGTH = 80;
 
 const NON_HTML_EXTENSION_RE =
   /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico|mp4|mov|webm|mp3|wav|pdf|zip|rar|7z|tar|gz|apk|ipa|exe|dmg)$/i;
+
+const DIRECT_IMAGE_CONTENT_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+]);
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -244,7 +254,7 @@ export function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
-export function isPreviewableUrl(raw: string): boolean {
+export function isSafeLinkPreviewUrlSyntax(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return false;
@@ -267,12 +277,35 @@ export function isPreviewableUrl(raw: string): boolean {
     return false;
   }
 
+  return true;
+}
+
+export function isPreviewableUrl(raw: string): boolean {
+  if (!isSafeLinkPreviewUrlSyntax(raw)) return false;
+  const parsed = new URL(raw.trim());
   const pathname = parsed.pathname.toLowerCase();
   if (NON_HTML_EXTENSION_RE.test(pathname)) {
     return false;
   }
-
   return true;
+}
+
+export function isDirectImageContentType(contentType: string | null | undefined): boolean {
+  if (!contentType) return false;
+  const mime = contentType.split(';', 1)[0].trim().toLowerCase();
+  return DIRECT_IMAGE_CONTENT_TYPES.has(mime);
+}
+
+export function buildDirectImageLinkPreview(finalUrl: string): LinkPreviewData | null {
+  if (!isSafeLinkPreviewUrlSyntax(finalUrl)) return null;
+  const parsed = new URL(finalUrl.trim());
+  const safeUrl = upgradeKnownHttpsImageUrl(parsed.toString());
+  const domain = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  return {
+    url: safeUrl,
+    domain,
+    image: safeUrl,
+  };
 }
 
 export function decodeHtmlEntities(input: string): string {
@@ -338,7 +371,7 @@ function resolveSafeImageUrl(raw: string | undefined, baseUrl: string): string |
     if (isBlockedHostname(resolved.hostname)) {
       return undefined;
     }
-    return resolved.toString();
+    return upgradeKnownHttpsImageUrl(resolved.toString());
   } catch {
     return undefined;
   }

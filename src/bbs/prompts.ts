@@ -1344,6 +1344,8 @@ export interface FavoriteScreenEntry {
   kind: 'board' | 'folder' | 'separator';
   /** Canonical PTT board ID when `kind === 'board'`, otherwise `null` */
   board: string | null;
+  /** Clean folder display title when `kind === 'folder'` */
+  folderTitle?: string;
 }
 
 export interface ParsedFavoritesScreen {
@@ -1405,11 +1407,18 @@ export function isFavoritesScreen(lines: string[]): boolean {
       (footer.includes('增加看板') ||
         footer.includes('刪除') ||
         footer.includes('新增目錄') ||
+        footer.includes('移動位置') ||
         footer.includes('回上層') ||
+        footer.includes('離開') ||
+        footer.includes('(←)') ||
         footer.includes('(a)') ||
-        footer.includes('(d)'))) ||
+        footer.includes('(d)') ||
+        footer.includes('(g)'))) ||
     (line0.includes('【我的最愛】') &&
-      (footer.includes('我的最愛') || footer.includes('增加看板') || footer.includes('回上層')));
+      (footer.includes('我的最愛') ||
+        footer.includes('增加看板') ||
+        footer.includes('回上層') ||
+        footer.includes('離開')));
 
   return hasHeader && hasFavoritesFooter;
 }
@@ -1470,12 +1479,33 @@ const NUMBERED_FAV_ROW_RE =
 const COUNT_FAV_ROW_RE =
   /^\s*([●>])?\s*(?:HOT|爆!?|\d{1,6}|-)(?:[Xx!+*ˇ●☆◎★◆◇‧·]+\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*|\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(?:[Xx]\s+(?=[A-Za-z0-9_.-]))?)(\S+)(?:\s+(.*))?$/;
 
+const COUNT_FAV_FOLDER_ROW_RE =
+  /^(?:\s{0,2}([●>]))?\s+(?:[ˇ●☆◎★◆◇‧·!+*]\s+)*(MyFavFolder|我的最愛目錄|\[目錄\]|目錄)(?:\s+(.*))?$/i;
+
 const UNNUMBERED_SEPARATOR_RE = /^\s*([●>])?\s*(?:[-_=─━═]{3,}|分隔線)(?:\s|$)/;
+
+const DEFAULT_FAV_FOLDER_TITLE = '我的最愛目錄';
+const FOLDER_COL_LABEL_RE =
+  /^(?:MyFavFolder|我的最愛目錄|我的最愛|\[目錄\]|目錄)(?=\s|$|[Σ◆◇◎●□■▽▼])\s*/i;
+const FOLDER_GLYPH_MARKER_RE = /^[Σ◆◇◎●□■▽▼]\s*/;
+
+function extractFavoriteFolderTitle(token: string, rest: string): string {
+  let title = rest.trim();
+  const tokenIsColumnLabel =
+    token === '目錄' || token === '[目錄]' || token === '我的最愛目錄';
+  if (!tokenIsColumnLabel) {
+    // Strip at most ONE leading PTT folder column label so literal names like `目錄 1` or `我的最愛 投資` stay intact.
+    title = title.replace(FOLDER_COL_LABEL_RE, '').trim();
+  }
+  // Strip at most ONE leading PTT folder glyph marker (Σ / ◆ / ◇ / ◎ / ● / □ / ■ / ▽ / ▼).
+  title = title.replace(FOLDER_GLYPH_MARKER_RE, '').trim();
+  return title || DEFAULT_FAV_FOLDER_TITLE;
+}
 
 function classifyFavoriteToken(
   token: string,
   rest: string,
-): { kind: 'board' | 'folder' | 'separator'; board: string | null } {
+): { kind: 'board' | 'folder' | 'separator'; board: string | null; folderTitle?: string } {
   const trimmedRest = rest.trim();
   const firstRestToken = trimmedRest.split(/\s+/)[0] ?? '';
 
@@ -1499,7 +1529,11 @@ function classifyFavoriteToken(
     firstRestToken.startsWith('Σ') ||
     trimmedRest.startsWith('Σ')
   ) {
-    return { kind: 'folder', board: null };
+    return {
+      kind: 'folder',
+      board: null,
+      folderTitle: extractFavoriteFolderTitle(token, trimmedRest),
+    };
   }
 
   if (/^[A-Za-z0-9_.-]{1,24}$/.test(token) && /[A-Za-z0-9]/.test(token)) {
@@ -1558,20 +1592,21 @@ export function parseFavoritesScreen(lines: string[]): ParsedFavoritesScreen {
       token = m[4];
       rest = m[5] ?? '';
     } else {
-      const m = COUNT_FAV_ROW_RE.exec(line);
+      const m = COUNT_FAV_ROW_RE.exec(line) ?? COUNT_FAV_FOLDER_ROW_RE.exec(line);
       if (!m) continue;
       isCursor = Boolean(m[1]);
       token = m[2];
       rest = m[3] ?? '';
     }
 
-    const { kind, board } = classifyFavoriteToken(token, rest);
+    const { kind, board, folderTitle } = classifyFavoriteToken(token, rest);
     const entry: FavoriteScreenEntry = {
       index,
       row: r,
       isCursor,
       kind,
       board,
+      ...(folderTitle !== undefined ? { folderTitle } : {}),
     };
     entries.push(entry);
     if (entry.isCursor) cursorEntry = entry;

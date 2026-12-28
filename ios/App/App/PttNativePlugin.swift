@@ -1617,10 +1617,23 @@ private final class BoundedHttpDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
-/// SSRF-safe bounded HTML fetcher for Open Graph link previews.
-/// Validates DNS on every redirect hop (max 4), enforces HTML Content-Type,
-/// and cancels early once `maxBytes` or `</head>` is reached.
+/// SSRF-safe bounded HTML / direct-image fetcher for Open Graph link previews.
+/// Validates DNS on every redirect hop (max 4), accepts HTML or direct image
+/// responses (cancelling binary image bodies immediately without downloading),
+/// and cancels HTML streams early once `maxBytes` or `</head>` is reached.
 private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate {
+    private static func isDirectImageContentType(_ contentType: String) -> Bool {
+        let mime = contentType
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return mime == "image/jpeg"
+            || mime == "image/jpg"
+            || mime == "image/png"
+            || mime == "image/gif"
+            || mime == "image/webp"
+    }
     private let maxBytes: Int
     private let maxRedirects: Int
     private let fallbackUrl: String
@@ -1722,6 +1735,15 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
         finalUrl = http.url?.absoluteString ?? fallbackUrl
         contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
         let lowerCt = contentType.lowercased()
+        if Self.isDirectImageContentType(contentType) {
+            if (200...299).contains(statusCode) {
+                finishSuccess()
+            } else {
+                rejectOnce("HTTP \(statusCode)", code: "HTTP_ERROR")
+            }
+            completionHandler(.cancel)
+            return
+        }
         guard lowerCt.contains("text/html") || lowerCt.contains("application/xhtml+xml") else {
             rejectOnce("Unsupported Content-Type", code: "UNSUPPORTED_CONTENT_TYPE")
             completionHandler(.cancel)

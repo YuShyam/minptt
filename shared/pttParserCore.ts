@@ -6,10 +6,66 @@ export const DIRECT_IMAGE_REGEX =
   /(?:\.(?:jpe?g|png|gif|webp)(?:\?.*)?$|^https?:\/\/pbs\.twimg\.com\/media\/[A-Za-z0-9_-]+(?:\?.*)?$)/i;
 export const IMGUR_SINGLE_REGEX =
   /^https?:\/\/(?:www\.|m\.)?imgur\.com\/([A-Za-z0-9]{5,10})(?:\/)?(?:\?.*)?$/i;
+export const IMGUR_APEX_DIRECT_REGEX =
+  /^https?:\/\/(?:www\.|m\.)?imgur\.com\/([A-Za-z0-9]{5,10})\.(jpe?g|png|gif|webp)(?:\?.*)?$/i;
+export const IMGUR_GIFV_REGEX =
+  /^https?:\/\/(?:i\.|www\.|m\.)?imgur\.com\/([A-Za-z0-9]+)\.gifv(?:\?.*)?$/i;
 export const IMGUR_DIRECT_REGEX =
   /^https?:\/\/i\.imgur\.com\/([A-Za-z0-9]+)\.(?:jpe?g|png|gif|webp)(?:\?.*)?$/i;
+export const MEEE_DIRECT_REGEX =
+  /^https?:\/\/(?:www\.)?meee\.com\.tw\/([A-Za-z0-9]{5,12})\.(jpe?g|png|gif|webp)(?:\?.*)?$/i;
+export const MEEE_PAGE_REGEX =
+  /^https?:\/\/(?:www\.)?meee\.com\.tw\/([A-Za-z0-9]{5,12})(?:\/)?(?:\?.*)?$/i;
+export const DUK_PAGE_REGEX =
+  /^https?:\/\/(?:www\.)?duk\.tw\/([A-Za-z0-9]{4,12})(?:\/)?(?:\?.*)?$/i;
 export const YOUTUBE_REGEX =
   /^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
+
+export const KNOWN_HTTPS_IMAGE_HOSTS = new Set([
+  'i.imgur.com',
+  'imgur.com',
+  'www.imgur.com',
+  'm.imgur.com',
+  'i.meee.com.tw',
+  'meee.com.tw',
+  'www.meee.com.tw',
+  'pbs.twimg.com',
+  'iili.io',
+  'files.catbox.moe',
+  'i.redd.it',
+  'preview.redd.it',
+  'i.ibb.co',
+  'i.postimg.cc',
+  'upload.cc',
+  'i.ytimg.com',
+  'cdn.discordapp.com',
+  'media.discordapp.net',
+  'duk.tw',
+  'www.duk.tw',
+]);
+
+const RESERVED_IMAGE_HOST_PATHS = new Set([
+  'about',
+  'terms',
+  'privacy',
+  'upload',
+  'login',
+  'register',
+  'signin',
+  'albums',
+  'gallery',
+  'api',
+  'static',
+  'assets',
+  'search',
+  'explore',
+  'faq',
+  'contact',
+  'report',
+]);
+
+const MAX_IMAGE_FALLBACK_CANDIDATES = 4;
+const EXTENSIONLESS_FALLBACK_EXTENSIONS = ['.png', '.webp', '.gif'] as const;
 
 export const ALLOWED_ANSI_CLASSES = new Set([
   'f0',
@@ -307,6 +363,114 @@ export function extractPageNumberFromHref(
   return m ? parseInt(m[1], 10) : null;
 }
 
+/**
+ * Upgrades `http://` to `https://` for known HTTPS-capable image hosts so
+ * iOS ATS and Android HTTPS WebView do not block cleartext image requests.
+ */
+export function upgradeKnownHttpsImageUrl(url: string): string {
+  if (typeof url !== 'string' || !url) return url;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol === 'http:' &&
+      !parsed.port &&
+      KNOWN_HTTPS_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return url;
+}
+
+function isExtensionlessNormalizedImagePage(originalUrl?: string): boolean {
+  if (!originalUrl || typeof originalUrl !== 'string') return false;
+  const trimmed = originalUrl.trim();
+  const meeeMatch = MEEE_PAGE_REGEX.exec(trimmed);
+  if (meeeMatch && !RESERVED_IMAGE_HOST_PATHS.has(meeeMatch[1].toLowerCase())) {
+    return true;
+  }
+  const dukMatch = DUK_PAGE_REGEX.exec(trimmed);
+  if (dukMatch && !RESERVED_IMAGE_HOST_PATHS.has(dukMatch[1].toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Builds a deterministic, deduplicated, bounded (max 4) list of safe `http(s)`
+ * candidate image URLs:
+ * 1. If `url` is `http://` (without a custom port), tries `https://` first so
+ *    iOS ATS / Android HTTPS WebView load cleanly, then falls back to `http://`.
+ * 2. If `originalUrl` was an extensionless `meee.com.tw/<id>` or `duk.tw/<id>`
+ *    page link normalized to `.jpg`, appends `.png`, `.webp`, `.gif` candidates.
+ */
+export function getImageFallbackCandidates(url: string, originalUrl?: string): string[] {
+  if (typeof url !== 'string') return [];
+  const trimmed = url.trim();
+  if (!trimmed) return [];
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return [];
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return [];
+  }
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string) => {
+    if (candidates.length >= MAX_IMAGE_FALLBACK_CANDIDATES) return;
+    try {
+      const p = new URL(candidate);
+      if (p.protocol !== 'http:' && p.protocol !== 'https:') return;
+      const href = p.href;
+      if (!seen.has(href)) {
+        seen.add(href);
+        candidates.push(href);
+      }
+    } catch {
+      // ignore invalid candidate
+    }
+  };
+
+  let primary = parsed;
+  if (parsed.protocol === 'http:' && !parsed.port) {
+    const upgraded = new URL(parsed.href);
+    upgraded.protocol = 'https:';
+    add(upgraded.href);
+    primary = upgraded;
+    if (!isExtensionlessNormalizedImagePage(originalUrl)) {
+      add(parsed.href);
+    }
+  } else {
+    add(parsed.href);
+  }
+
+  if (
+    isExtensionlessNormalizedImagePage(originalUrl) &&
+    /\.jpg$/i.test(primary.pathname)
+  ) {
+    for (const ext of EXTENSIONLESS_FALLBACK_EXTENSIONS) {
+      const alt = new URL(primary.href);
+      alt.pathname = primary.pathname.replace(/\.jpg$/i, ext);
+      add(alt.href);
+    }
+  }
+
+  if (parsed.protocol === 'http:' && !parsed.port) {
+    add(parsed.href);
+  }
+
+  return candidates;
+}
+
 export function classifyUrl(rawUrl: string): RichSegment {
   const url = rawUrl.replace(/[.,;:!?)]+$/, '');
   try {
@@ -323,18 +487,70 @@ export function classifyUrl(rawUrl: string): RichSegment {
     return { type: 'youtube', videoId: ytMatch[1], url };
   }
 
+  const imgurApexDirect = IMGUR_APEX_DIRECT_REGEX.exec(url);
+  if (imgurApexDirect) {
+    const [, id, ext] = imgurApexDirect;
+    return {
+      type: 'image',
+      url: `https://i.imgur.com/${id}.${ext.toLowerCase()}`,
+      originalUrl: url,
+    };
+  }
+
+  const imgurGifv = IMGUR_GIFV_REGEX.exec(url);
+  if (imgurGifv) {
+    return {
+      type: 'image',
+      url: `https://i.imgur.com/${imgurGifv[1]}.gif`,
+      originalUrl: url,
+    };
+  }
+
+  const meeeDirect = MEEE_DIRECT_REGEX.exec(url);
+  if (meeeDirect) {
+    const [, id, ext] = meeeDirect;
+    return {
+      type: 'image',
+      url: `https://i.meee.com.tw/${id}.${ext.toLowerCase()}`,
+      originalUrl: url,
+    };
+  }
+
   if (IMGUR_DIRECT_REGEX.test(url) || DIRECT_IMAGE_REGEX.test(url)) {
-    return { type: 'image', url, originalUrl: url };
+    return { type: 'image', url: upgradeKnownHttpsImageUrl(url), originalUrl: url };
   }
 
   const imgurSingle = IMGUR_SINGLE_REGEX.exec(url);
   if (imgurSingle) {
     const id = imgurSingle[1];
-    // Exclude imgur reserved paths
-    if (!['gallery', 'albums', 'upload', 'signin', 'register'].includes(id.toLowerCase())) {
+    if (!RESERVED_IMAGE_HOST_PATHS.has(id.toLowerCase())) {
       return {
         type: 'image',
         url: `https://i.imgur.com/${id}.jpg`,
+        originalUrl: url,
+      };
+    }
+  }
+
+  const meeePage = MEEE_PAGE_REGEX.exec(url);
+  if (meeePage) {
+    const id = meeePage[1];
+    if (!RESERVED_IMAGE_HOST_PATHS.has(id.toLowerCase())) {
+      return {
+        type: 'image',
+        url: `https://i.meee.com.tw/${id}.jpg`,
+        originalUrl: url,
+      };
+    }
+  }
+
+  const dukPage = DUK_PAGE_REGEX.exec(url);
+  if (dukPage) {
+    const id = dukPage[1];
+    if (!RESERVED_IMAGE_HOST_PATHS.has(id.toLowerCase())) {
+      return {
+        type: 'image',
+        url: `https://duk.tw/${id}.jpg`,
         originalUrl: url,
       };
     }

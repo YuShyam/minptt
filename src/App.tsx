@@ -2479,9 +2479,10 @@ function MinPttAppShell() {
       addFavoriteBoard: async (board: string) => {
         await pttBbsSession.addFavoriteBoard(board);
         const cached = pttBbsSession.getCachedFavorites();
+        const cachedTree = pttBbsSession.getCachedFavoriteTree();
         const snap = pttBbsSession.getSnapshot();
         if (cached && snap.isAuthenticated && snap.username) {
-          syncPttFavorites(snap.username, cached);
+          syncPttFavorites(snap.username, cached, cachedTree ?? undefined);
         }
       },
       removeFavoriteBoard: (board: string) => pttBbsSession.removeFavoriteBoard(board),
@@ -2512,7 +2513,7 @@ function MinPttAppShell() {
           const ok = await pttBbsSession.reconnectNow();
           if (!ok) return false;
         }
-        const synced = await pttBbsSession.fetchFavorites({ force: Boolean(opts.force) });
+        const result = await pttBbsSession.fetchFavoriteTree({ force: Boolean(opts.force) });
         const afterSnap = pttBbsSession.getSnapshot();
         if (!afterSnap.isAuthenticated || !afterSnap.username) {
           return false;
@@ -2520,7 +2521,7 @@ function MinPttAppShell() {
         if (expectedLower && afterSnap.username.trim().toLowerCase() !== expectedLower) {
           return false;
         }
-        syncPttFavorites(afterSnap.username, synced);
+        syncPttFavorites(afterSnap.username, result.boards, result.tree);
         return true;
       } catch {
         // Keep previous/cached favorites intact; never flash a jarring red banner on background sync
@@ -2553,8 +2554,13 @@ function MinPttAppShell() {
       }
 
       const memCached = pttBbsSession.getCachedFavorites();
+      const memCachedTree = pttBbsSession.getCachedFavoriteTree();
       if (memCached) {
-        syncPttFavorites(bbs.username, memCached);
+        syncPttFavorites(
+          bbs.username,
+          memCached,
+          memCachedTree ?? (switchedAccount ? null : undefined),
+        );
       }
 
       if (syncedFavUserRef.current === userLower) {

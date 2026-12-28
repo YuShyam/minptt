@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildDirectImageLinkPreview,
   decodeHtmlEntities,
   isBlockedHostname,
   isBlockedIpAddress,
+  isDirectImageContentType,
   isPreviewableUrl,
   parseLinkPreviewHtml,
 } from './linkPreview';
@@ -215,9 +217,49 @@ describe('parseLinkPreviewHtml', () => {
     expect(result?.description?.endsWith('\u2026')).toBe(true);
   });
 
+  it('upgrades known HTTPS image hosts from http:// to https:// in og:image', () => {
+    const html = `
+      <head>
+        <meta property="og:title" content="Imgur OG" />
+        <meta property="og:image" content="http://i.imgur.com/TN8U8Dq.jpg" />
+      </head>
+    `;
+    const result = parseLinkPreviewHtml(html, 'https://example.com/post');
+    expect(result?.image).toBe('https://i.imgur.com/TN8U8Dq.jpg');
+  });
+
   it('returns null when no title, description, or image is found', () => {
     expect(parseLinkPreviewHtml('<html><head><meta charset="utf-8"></head><body>Hi</body></html>', 'https://example.com')).toBeNull();
     expect(parseLinkPreviewHtml('', 'https://example.com')).toBeNull();
     expect(parseLinkPreviewHtml('<title>Ok</title>', 'not-a-url')).toBeNull();
+  });
+});
+
+describe('isDirectImageContentType & buildDirectImageLinkPreview', () => {
+  it('recognizes direct raster image MIME types and rejects HTML/binary types', () => {
+    expect(isDirectImageContentType('image/jpeg')).toBe(true);
+    expect(isDirectImageContentType('image/jpg; charset=binary')).toBe(true);
+    expect(isDirectImageContentType('image/png')).toBe(true);
+    expect(isDirectImageContentType('image/gif')).toBe(true);
+    expect(isDirectImageContentType('image/webp')).toBe(true);
+    expect(isDirectImageContentType('image/svg+xml')).toBe(false);
+    expect(isDirectImageContentType('text/html')).toBe(false);
+    expect(isDirectImageContentType('application/pdf')).toBe(false);
+    expect(isDirectImageContentType(null)).toBe(false);
+  });
+
+  it('builds safe image-only LinkPreviewData and blocks private/invalid URLs', () => {
+    expect(buildDirectImageLinkPreview('https://cdn.example.com/photo.jpg')).toEqual({
+      url: 'https://cdn.example.com/photo.jpg',
+      domain: 'cdn.example.com',
+      image: 'https://cdn.example.com/photo.jpg',
+    });
+    expect(buildDirectImageLinkPreview('http://i.imgur.com/TN8U8Dq.jpg')).toEqual({
+      url: 'https://i.imgur.com/TN8U8Dq.jpg',
+      domain: 'i.imgur.com',
+      image: 'https://i.imgur.com/TN8U8Dq.jpg',
+    });
+    expect(buildDirectImageLinkPreview('http://127.0.0.1/internal.jpg')).toBeNull();
+    expect(buildDirectImageLinkPreview('javascript:alert(1)')).toBeNull();
   });
 });

@@ -74,7 +74,7 @@ vi.mock('../../native/pttNative', async () => {
 });
 
 import { AppStoreProvider } from '../../store/useAppStore';
-import { LinkPreviewCard } from './MediaWidgets';
+import { AutoImage, ImageLightbox, LinkPreviewCard } from './MediaWidgets';
 import { ArticleReader, collectArticleLinkPreviews } from './ArticleReader';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -331,6 +331,191 @@ describe('LinkPreviewCard', () => {
 
     view.unmount();
     expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('upgrades http:// og:image (known HTTPS host + generic fallback) and renders image-only preview cards cleanly', async () => {
+    const shortUrl = 'https://myppt.cc/gQQ0Ks';
+    mocks.fetchLinkPreview.mockResolvedValueOnce({
+      url: 'https://scontent.example.net/v/photo.jpg',
+      domain: 'scontent.example.net',
+      image: 'http://legacy.example.net/v/photo.jpg',
+    });
+
+    const view = renderNode(<LinkPreviewCard url={shortUrl} autoLoad={true} />);
+    await flushMicrotasks();
+
+    const card = view.container.querySelector('[data-testid="link-preview-card"]');
+    expect(card).not.toBeNull();
+    const img = card?.querySelector('img');
+    expect(img).not.toBeNull();
+    // Tries https:// first for http:// og:image
+    expect(img?.getAttribute('src')).toBe('https://legacy.example.net/v/photo.jpg');
+
+    // Falls back to original http:// on error
+    act(() => {
+      img?.dispatchEvent(new Event('error'));
+    });
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
+      'http://legacy.example.net/v/photo.jpg',
+    );
+
+    // If all candidates fail on an image-only card (no title/description), card hides cleanly
+    act(() => {
+      view.container.querySelector('img')?.dispatchEvent(new Event('error'));
+    });
+    expect(view.container.querySelector('[data-testid="link-preview-card"]')).toBeNull();
+    view.unmount();
+  });
+});
+
+describe('AutoImage & ImageLightbox fallback candidates', () => {
+  beforeEach(() => {
+    mocks.openExternalUrl.mockReset();
+    mocks.openExternalUrl.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('AutoImage advances through extension fallback candidates on error, succeeds on .png, and passes loaded URL to lightbox', () => {
+    const onOpenLightbox = vi.fn();
+    const view = renderNode(
+      <AutoImage
+        url="https://i.meee.com.tw/IMHwvIP.jpg"
+        originalUrl="https://meee.com.tw/IMHwvIP"
+        autoLoad={true}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    );
+
+    const img = view.container.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('https://i.meee.com.tw/IMHwvIP.jpg');
+
+    // .jpg 404s -> advances to .png
+    act(() => {
+      img.dispatchEvent(new Event('error'));
+    });
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
+      'https://i.meee.com.tw/IMHwvIP.png',
+    );
+
+    // .png loads cleanly
+    act(() => {
+      view.container.querySelector('img')?.dispatchEvent(new Event('load'));
+    });
+    expect(view.container.querySelector('img')?.className).toContain('opacity-100');
+
+    // Clicking opens lightbox with the actually-loaded .png URL
+    const btn = view.container.querySelector('button')!;
+    act(() => {
+      btn.click();
+    });
+    expect(onOpenLightbox).toHaveBeenCalledWith('https://i.meee.com.tw/IMHwvIP.png');
+
+    view.unmount();
+  });
+
+  it('AutoImage degrades to external link pill only after all fallback candidates are exhausted', () => {
+    const view = renderNode(
+      <AutoImage
+        url="https://duk.tw/k9wan9.jpg"
+        originalUrl="https://duk.tw/k9wan9"
+        autoLoad={true}
+        onOpenLightbox={() => {}}
+      />,
+    );
+
+    const expectedOrder = [
+      'https://duk.tw/k9wan9.jpg',
+      'https://duk.tw/k9wan9.png',
+      'https://duk.tw/k9wan9.webp',
+      'https://duk.tw/k9wan9.gif',
+    ];
+    for (const expectedSrc of expectedOrder) {
+      const img = view.container.querySelector('img');
+      expect(img?.getAttribute('src')).toBe(expectedSrc);
+      act(() => {
+        img?.dispatchEvent(new Event('error'));
+      });
+    }
+
+    expect(view.container.querySelector('img')).toBeNull();
+    const fallbackLink = view.container.querySelector('a');
+    expect(fallbackLink?.getAttribute('href')).toBe('https://duk.tw/k9wan9');
+    expect(fallbackLink?.textContent).toContain('https://duk.tw/k9wan9');
+
+    view.unmount();
+  });
+
+  it('AutoImage tries https:// first for unknown http:// URL and passes https:// to lightbox when loaded', () => {
+    const onOpenLightbox = vi.fn();
+    const view = renderNode(
+      <AutoImage
+        url="http://example.com/pic.jpg"
+        originalUrl="http://example.com/pic.jpg"
+        autoLoad={true}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    );
+
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
+      'https://example.com/pic.jpg',
+    );
+    act(() => {
+      view.container.querySelector('img')?.dispatchEvent(new Event('load'));
+    });
+    act(() => {
+      view.container.querySelector('button')?.click();
+    });
+    expect(onOpenLightbox).toHaveBeenCalledWith('https://example.com/pic.jpg');
+
+    view.unmount();
+  });
+
+  it('ImageLightbox tries https:// first and iterates fallback candidates before showing failure state', () => {
+    const view = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'm1',
+            url: 'https://i.meee.com.tw/IMHwvIP.jpg',
+            originalUrl: 'https://meee.com.tw/IMHwvIP',
+            source: 'body',
+          },
+          {
+            id: 'm2',
+            url: 'http://i.imgur.com/TN8U8Dq.jpg',
+            originalUrl: 'http://i.imgur.com/TN8U8Dq.jpg',
+            source: 'body',
+          },
+        ]}
+        initialIndex={0}
+        onClose={() => {}}
+      />,
+    );
+
+    const stage = view.container.querySelector('[data-testid="lightbox-stage"]')!;
+    expect(stage.querySelector('img')?.getAttribute('src')).toBe(
+      'https://i.meee.com.tw/IMHwvIP.jpg',
+    );
+    act(() => {
+      stage.querySelector('img')?.dispatchEvent(new Event('error'));
+    });
+    expect(stage.querySelector('img')?.getAttribute('src')).toBe(
+      'https://i.meee.com.tw/IMHwvIP.png',
+    );
+    expect(view.container.textContent).not.toContain('圖片無法載入');
+
+    // Advance to second image (raw http://i.imgur.com/...) -> upgrades to https:// first
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="下一張圖片"]')?.click();
+    });
+    expect(stage.querySelector('img')?.getAttribute('src')).toBe(
+      'https://i.imgur.com/TN8U8Dq.jpg',
+    );
+
+    view.unmount();
   });
 });
 

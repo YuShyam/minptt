@@ -55,6 +55,7 @@ import type {
 } from '../../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../../shared/aid';
 import { isPreviewableUrl } from '../../../shared/linkPreview';
+import { getImageFallbackCandidates } from '../../../shared/pttParserCore';
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
@@ -3232,7 +3233,11 @@ export function ArticleReader({
   const openLightboxByUrl = useCallback((url: string) => {
     const curArticle = articleRef.current;
     if (!curArticle) return;
-    const idx = curArticle.media.findIndex((m) => m.url === url);
+    const idx = curArticle.media.findIndex(
+      (m) =>
+        m.url === url ||
+        getImageFallbackCandidates(m.url, m.originalUrl).includes(url),
+    );
     setLightboxIdx(idx >= 0 ? idx : 0);
   }, []);
 

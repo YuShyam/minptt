@@ -27,6 +27,7 @@ import {
   useAppStore,
   type AppTheme,
   type FontSizeScale,
+  type HotGroupSort,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -781,6 +782,47 @@ export function SettingsPanel({
               </button>
             </div>
           ))}
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0">
+              <div className="text-[0.8125rem] font-semibold leading-snug">熱門分區看板排序</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                分區檢視下各看板區塊的排列順序
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="熱門分區看板排序"
+              data-testid="settings-hot-group-sort"
+              className="mt-2.5 grid grid-cols-3 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium"
+            >
+              {(
+                [
+                  { id: 'hot', label: '文章熱度' },
+                  { id: 'favorites', label: '最愛順序' },
+                  { id: 'popularity', label: '看板人氣' },
+                ] as Array<{ id: HotGroupSort; label: string }>
+              ).map((opt) => {
+                const active = settings.hotGroupSort === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`settings-hot-group-sort-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ hotGroupSort: opt.id })}
+                    className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
         {/* Post Signature Setting */}

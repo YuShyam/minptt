@@ -190,6 +190,56 @@ describe('server/linkPreview', () => {
     expect(wasCancelled()).toBe(true);
   });
 
+  it('supports redirects to direct image/* responses without reading binary body while still enforcing SSRF checks', async () => {
+    const lookup = vi.fn(async (host: string) => {
+      if (host === 'private-img.example.com') return [{ address: '10.0.0.8', family: 4 }];
+      return [{ address: '93.184.216.34', family: 4 }];
+    });
+
+    const imageStream = createStreamingHtmlResponse(['FAKE-JPEG-BYTES-1', 'FAKE-JPEG-BYTES-2'], {
+      headers: { 'content-type': 'image/jpeg' },
+    });
+    const fetchRedirectToImage = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target === 'https://myppt.cc/gQQ0Ks') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://scontent.example.net/v/photo.jpg?dl=1' },
+        });
+      }
+      return imageStream.response;
+    });
+
+    const preview = await fetchServerLinkPreview('https://myppt.cc/gQQ0Ks', {
+      lookup,
+      fetchFn: fetchRedirectToImage as unknown as typeof fetch,
+    });
+    expect(preview).toEqual({
+      url: 'https://scontent.example.net/v/photo.jpg?dl=1',
+      domain: 'scontent.example.net',
+      image: 'https://scontent.example.net/v/photo.jpg?dl=1',
+    });
+    expect(imageStream.wasCancelled()).toBe(true);
+    expect(imageStream.getPulledCount()).toBe(0);
+    expect(lookup).toHaveBeenCalledWith('myppt.cc');
+    expect(lookup).toHaveBeenCalledWith('scontent.example.net');
+
+    // Redirect to a direct image on a private/SSRF IP must still be blocked!
+    const fetchPrivateImage = vi.fn(async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://private-img.example.com/secret.jpg' },
+      }),
+    );
+    const blocked = await fetchServerLinkPreview('https://myppt.cc/ssrf01', {
+      lookup,
+      fetchFn: fetchPrivateImage as unknown as typeof fetch,
+    });
+    expect(blocked).toBeNull();
+    expect(fetchPrivateImage).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledWith('private-img.example.com');
+  });
+
   it('stops reading and cancels stream early on </head> and on maxBytes cap', async () => {
     const lookup = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
 

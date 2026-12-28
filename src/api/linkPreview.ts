@@ -1,4 +1,6 @@
 import {
+  buildDirectImageLinkPreview,
+  isDirectImageContentType,
   isPreviewableUrl,
   LINK_PREVIEW_MAX_BYTES,
   parseLinkPreviewHtml,
@@ -111,10 +113,14 @@ async function performPreviewRequest(normalizedUrl: string): Promise<LinkPreview
       if (!res || typeof res.status !== 'number' || res.status < 200 || res.status >= 400) {
         return null;
       }
+      const finalUrl = res.url || normalizedUrl;
+      if (isDirectImageContentType(res.contentType)) {
+        return res.status < 300 ? buildDirectImageLinkPreview(finalUrl) : null;
+      }
       if (typeof res.body !== 'string' || !res.body) {
         return null;
       }
-      return parseLinkPreviewHtml(res.body, res.url || normalizedUrl);
+      return parseLinkPreviewHtml(res.body, finalUrl);
     }
 
     const controller = new AbortController();

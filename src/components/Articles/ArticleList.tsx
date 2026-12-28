@@ -1545,6 +1545,19 @@ export function ArticleList({
     return map;
   }, [hotBoards]);
 
+  const boardNuserLookup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of hotBoards) {
+      const key = b.name?.trim().toLowerCase();
+      if (!key || typeof b.nuser !== 'number' || !Number.isFinite(b.nuser)) continue;
+      const prev = map.get(key);
+      if (prev === undefined || b.nuser > prev) {
+        map.set(key, b.nuser);
+      }
+    }
+    return map;
+  }, [hotBoards]);
+
   // Extract top categories present in loaded articles for instant category pills
   const topCategories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1959,13 +1972,16 @@ export function ArticleList({
         maxHotScore: number;
       }
     >();
+    const hotGroupSort = settings.hotGroupSort;
     const favoriteOrderMap = new Map<string, number>();
-    favorites.forEach((favBoard, idx) => {
-      const k = favBoard.trim().toLowerCase();
-      if (k && !favoriteOrderMap.has(k)) {
-        favoriteOrderMap.set(k, idx);
-      }
-    });
+    if (hotGroupSort === 'favorites' && effectiveHotMode === 'favorites') {
+      favorites.forEach((favBoard, idx) => {
+        const k = favBoard.trim().toLowerCase();
+        if (k && !favoriteOrderMap.has(k)) {
+          favoriteOrderMap.set(k, idx);
+        }
+      });
+    }
 
     for (const art of visibleArticles) {
       const key = art.board.toLowerCase();
@@ -1987,19 +2003,31 @@ export function ArticleList({
 
     const groups = Array.from(byKey.values());
     groups.sort((a, b) => {
-      if (effectiveHotMode === 'favorites') {
+      if (hotGroupSort === 'favorites' && effectiveHotMode === 'favorites') {
         const idxA = favoriteOrderMap.get(a.key);
         const idxB = favoriteOrderMap.get(b.key);
-        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
-        if (idxA !== undefined) return -1;
-        if (idxB !== undefined) return 1;
+        if (idxA !== undefined && idxB !== undefined && idxA !== idxB) return idxA - idxB;
+        if (idxA !== undefined && idxB === undefined) return -1;
+        if (idxB !== undefined && idxA === undefined) return 1;
+      } else if (hotGroupSort === 'popularity') {
+        const nuserA = boardNuserLookup.get(a.key) ?? -1;
+        const nuserB = boardNuserLookup.get(b.key) ?? -1;
+        if (nuserB !== nuserA) return nuserB - nuserA;
       }
       if (b.maxHotScore !== a.maxHotScore) return b.maxHotScore - a.maxHotScore;
       return b.articles.length - a.articles.length;
     });
 
     return groups;
-  }, [isGroupedHotView, visibleArticles, favorites, boardTitleLookup, effectiveHotMode]);
+  }, [
+    isGroupedHotView,
+    visibleArticles,
+    favorites,
+    boardTitleLookup,
+    boardNuserLookup,
+    effectiveHotMode,
+    settings.hotGroupSort,
+  ]);
 
   const displayedHotArticles = useMemo(() => {
     if (!isHotFeed) return [] as ArticleSummary[];

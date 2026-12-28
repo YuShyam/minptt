@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { flattenFavoriteBoards, type FavoriteTreeNode } from '../../shared/types';
 import {
   choosePushOptionKey,
   detectBbsRestriction,
@@ -477,11 +478,149 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
     expect(parsed.isFullPage).toBe(false);
 
     // Verify folders & separators were classified properly (not dropped from index tracking)
-    expect(parsed.entries.find((e) => e.index === 10)?.kind).toBe('folder');
+    expect(parsed.entries.find((e) => e.index === 10)).toMatchObject({
+      kind: 'folder',
+      folderTitle: '我的遊戲資料夾',
+    });
     expect(parsed.entries.find((e) => e.index === 11)?.kind).toBe('separator');
     expect(parsed.entries.find((e) => e.row === 14)?.kind).toBe('separator');
-    expect(parsed.entries.find((e) => e.index === 17)?.kind).toBe('folder');
+    expect(parsed.entries.find((e) => e.index === 17)).toMatchObject({
+      kind: 'folder',
+      folderTitle: '生活娛樂館',
+    });
     expect(parsed.entries.find((e) => e.index === 18)?.kind).toBe('separator');
+  });
+
+  it('extracts clean PTT favorite folder titles across all row variants and detects empty subfolders', () => {
+    const folderScreen = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '      1   MyFavFolder  目錄 Σ投資理財',
+      4: '      2 ● MyFavFolder  目錄 ◎科技開發',
+      5: '      3   MyFavFolder  我的最愛 Σ美食清單',
+      6: '      4   目錄         Σ閒聊區',
+      7: '      5   MyFavFolder  目錄',
+      8: '●     6   MyFavFolder  [目錄] ▼ 遊戲清單',
+      9: '      7   MyFavFolder  目錄 ◇',
+      10: '      8   MyFavFolder  目錄 Σ目錄整理',
+      11: '      9   MyFavFolder  目錄 Σ目錄 1',
+      12: '     10   MyFavFolder  目錄 Σ我的最愛 投資',
+      13: '     11   目錄         目錄 2',
+      14: '     12   MyFavFolder  目錄 ΣΣ雙符號',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+
+    const parsed = parseFavoritesScreen(folderScreen);
+    expect(parsed.boards).toEqual([]);
+    expect(
+      parsed.entries.map((e) => ({
+        index: e.index,
+        kind: e.kind,
+        isCursor: e.isCursor,
+        folderTitle: e.folderTitle,
+      })),
+    ).toEqual([
+      { index: 1, kind: 'folder', isCursor: false, folderTitle: '投資理財' },
+      { index: 2, kind: 'folder', isCursor: false, folderTitle: '科技開發' },
+      { index: 3, kind: 'folder', isCursor: false, folderTitle: '美食清單' },
+      { index: 4, kind: 'folder', isCursor: false, folderTitle: '閒聊區' },
+      { index: 5, kind: 'folder', isCursor: false, folderTitle: '我的最愛目錄' },
+      { index: 6, kind: 'folder', isCursor: true, folderTitle: '遊戲清單' },
+      { index: 7, kind: 'folder', isCursor: false, folderTitle: '我的最愛目錄' },
+      { index: 8, kind: 'folder', isCursor: false, folderTitle: '目錄整理' },
+      { index: 9, kind: 'folder', isCursor: false, folderTitle: '目錄 1' },
+      { index: 10, kind: 'folder', isCursor: false, folderTitle: '我的最愛 投資' },
+      { index: 11, kind: 'folder', isCursor: false, folderTitle: '目錄 2' },
+      { index: 12, kind: 'folder', isCursor: false, folderTitle: 'Σ雙符號' },
+    ]);
+
+    // Article-count (c) mode preserves MyFavFolder rows without numeric count column
+    const countModeWithFolders = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   總數   看  板       類別   中   文   敘   述                 … 板   主',
+      3: '●         MyFavFolder  目錄 Σ投資理財',
+      4: '        ● MyFavFolder  目錄 ◎科技開發',
+      5: '          目錄         Σ閒聊區',
+      6: '    HOT ˇ Gossiping    綜合 ◎[八卦] 討論板',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    const parsedCountFolders = parseFavoritesScreen(countModeWithFolders);
+    expect(parsedCountFolders.boards).toEqual(['Gossiping']);
+    expect(
+      parsedCountFolders.entries.map((e) => ({
+        kind: e.kind,
+        isCursor: e.isCursor,
+        index: e.index,
+        board: e.board,
+        folderTitle: e.folderTitle,
+      })),
+    ).toEqual([
+      { kind: 'folder', isCursor: true, index: null, board: null, folderTitle: '投資理財' },
+      { kind: 'folder', isCursor: false, index: null, board: null, folderTitle: '科技開發' },
+      { kind: 'folder', isCursor: false, index: null, board: null, folderTitle: '閒聊區' },
+      { kind: 'board', isCursor: false, index: null, board: 'Gossiping', folderTitle: undefined },
+    ]);
+
+    // Empty subfolder screen with (←)回上層 footer
+    const emptySubfolderReturn = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
+    expect(isFavoritesScreen(emptySubfolderReturn)).toBe(true);
+    expect(parseFavoritesScreen(emptySubfolderReturn).entries).toEqual([]);
+
+    // Empty subfolder screen with compact (←)離開 footer
+    const emptySubfolderLeave = makeScreen({
+      0: '【看板列表】                     批踢踢實業坊',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 我的最愛  (←)離開 (h)說明',
+    });
+    expect(isFavoritesScreen(emptySubfolderLeave)).toBe(true);
+
+    // Empty subfolder with 【我的最愛】 title bar and 離開 footer
+    const emptySubfolderTitle = makeScreen({
+      0: '【我的最愛】                     批踢踢實業坊',
+      23: ' 我的最愛  (←)離開',
+    });
+    expect(isFavoritesScreen(emptySubfolderTitle)).toBe(true);
+
+    // flattenFavoriteBoards depth-first + case-insensitive dedupe + malformed input hardening
+    const tree: FavoriteTreeNode[] = [
+      { kind: 'board', board: 'Gossiping', pttIndex: 1 },
+      {
+        kind: 'folder',
+        title: '投資理財',
+        pttIndex: 2,
+        items: [
+          { kind: 'board', board: 'Stock', pttIndex: 1 },
+          {
+            kind: 'folder',
+            title: '美股',
+            pttIndex: 2,
+            items: [
+              { kind: 'board', board: 'Foreign_Inv', pttIndex: 1 },
+              { kind: 'board', board: 'gossiping', pttIndex: 2 },
+            ],
+          },
+        ],
+      },
+      { kind: 'folder', title: '空資料夾', pttIndex: 3, items: [] },
+      { kind: 'board', board: 'stock', pttIndex: 4 },
+      { kind: 'board', board: 'NBA', pttIndex: 5 },
+    ];
+    expect(flattenFavoriteBoards(tree)).toEqual(['Gossiping', 'Stock', 'Foreign_Inv', 'NBA']);
+    expect(flattenFavoriteBoards(null as unknown as FavoriteTreeNode[])).toEqual([]);
+    expect(
+      flattenFavoriteBoards([
+        null as unknown as FavoriteTreeNode,
+        { kind: 'board', board: '   ' },
+        { kind: 'folder', title: 'Broken', items: null as unknown as FavoriteTreeNode[] },
+        { kind: 'board', board: 'Test' },
+      ]),
+    ).toEqual(['Test']);
   });
 
   it('handles empty favorites and article-count (c) mode cleanly', () => {

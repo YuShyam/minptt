@@ -416,6 +416,19 @@ public class PttNativePlugin extends Plugin {
         return lower.contains("text/html") || lower.contains("application/xhtml+xml");
     }
 
+    private static boolean isDirectImageContentType(@Nullable String contentType) {
+        if (contentType == null || contentType.isEmpty()) return false;
+        int semi = contentType.indexOf(';');
+        String mime = (semi >= 0 ? contentType.substring(0, semi) : contentType)
+            .trim()
+            .toLowerCase(Locale.ROOT);
+        return mime.equals("image/jpeg")
+            || mime.equals("image/jpg")
+            || mime.equals("image/png")
+            || mime.equals("image/gif")
+            || mime.equals("image/webp");
+    }
+
     private static boolean containsClosingHeadTag(byte[] data, int len) {
         int window = Math.min(len, 4096);
         if (window < 7) return false;
@@ -710,6 +723,22 @@ public class PttNativePlugin extends Plugin {
             public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
                 try (Response res = response) {
                     String contentType = res.header("Content-Type");
+                    if (isDirectImageContentType(contentType)) {
+                        httpCall.cancel();
+                        if (!res.isSuccessful()) {
+                            call.reject("HTTP " + res.code(), "HTTP_ERROR");
+                            return;
+                        }
+                        JSObject out = new JSObject();
+                        out.put("status", res.code());
+                        out.put("body", "");
+                        out.put("url", res.request().url().toString());
+                        if (contentType != null && !contentType.isEmpty()) {
+                            out.put("contentType", contentType);
+                        }
+                        call.resolve(out);
+                        return;
+                    }
                     if (!isHtmlContentType(contentType)) {
                         httpCall.cancel();
                         call.reject("Unsupported Content-Type", "UNSUPPORTED_CONTENT_TYPE");

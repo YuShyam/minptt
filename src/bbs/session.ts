@@ -1,13 +1,16 @@
 import type { PluginListenerHandle } from '@capacitor/core';
-import type {
-  ArticleRatingInfo,
-  BbsAuthStatus,
-  MailDetail,
-  MailSummary,
-  MyCommentEntry,
-  PushItem,
-  PushType,
-  VoteDetailItem,
+import {
+  flattenFavoriteBoards,
+  type ArticleRatingInfo,
+  type BbsAuthStatus,
+  type FavoriteFolderItem,
+  type FavoriteTreeNode,
+  type MailDetail,
+  type MailSummary,
+  type MyCommentEntry,
+  type PushItem,
+  type PushType,
+  type VoteDetailItem,
 } from '../../shared/types';
 import { getBig5ByteLength, splitPushText } from '../../shared/aid';
 import { parseBbsTailLines } from '../../shared/bbsTailPushes';
@@ -217,6 +220,79 @@ const MAX_EDIT_TITLE_BYTES = 64;
 const MAX_EDIT_DELETE_LINES = 2_000;
 const VEDIT_DELETE_BATCH_SIZE = 8;
 const MAX_FAVORITES_PAGES = 30;
+const MAX_FAV_FOLDER_DEPTH = 3;
+const MAX_FAV_FOLDERS_SCAN = 16;
+
+function cloneFavoriteTree(nodes: readonly FavoriteTreeNode[]): FavoriteTreeNode[] {
+  return nodes.map((node) =>
+    node.kind === 'folder'
+      ? {
+          kind: 'folder',
+          title: node.title,
+          ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
+          items: cloneFavoriteTree(node.items),
+        }
+      : {
+          kind: 'board',
+          board: node.board,
+          ...(node.pttIndex !== undefined ? { pttIndex: node.pttIndex } : {}),
+        },
+  );
+}
+
+function favoriteTreeContainsBoard(
+  nodes: readonly FavoriteTreeNode[],
+  targetLower: string,
+): boolean {
+  for (const node of nodes) {
+    if (node.kind === 'board') {
+      if (node.board.toLowerCase() === targetLower) return true;
+    } else if (node.kind === 'folder') {
+      if (favoriteTreeContainsBoard(node.items, targetLower)) return true;
+    }
+  }
+  return false;
+}
+
+function hasBoardInFavoriteFolders(
+  nodes: readonly FavoriteTreeNode[],
+  targetLower: string,
+): boolean {
+  for (const node of nodes) {
+    if (node.kind === 'folder' && favoriteTreeContainsBoard(node.items, targetLower)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function reconcileTopLevelFavoriteTreeBoards(
+  tree: readonly FavoriteTreeNode[],
+  canonicalTopBoards: readonly string[],
+): FavoriteTreeNode[] {
+  const nextTree: FavoriteTreeNode[] = [];
+  let boardCursor = 0;
+
+  for (const node of tree) {
+    if (node.kind === 'folder') {
+      nextTree.push(cloneFavoriteTree([node])[0]);
+    } else if (boardCursor < canonicalTopBoards.length) {
+      nextTree.push({
+        kind: 'board',
+        board: canonicalTopBoards[boardCursor++],
+      });
+    }
+  }
+
+  while (boardCursor < canonicalTopBoards.length) {
+    nextTree.push({
+      kind: 'board',
+      board: canonicalTopBoards[boardCursor++],
+    });
+  }
+
+  return nextTree;
+}
 const TELNET_NOP = new Uint8Array([255, 241]);
 const PTT_DIRECT_WSS = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
@@ -354,12 +430,14 @@ export class PttBbsSession {
   private opLock = false;
   private opQueue: Promise<void> = Promise.resolve();
   private inFlightMailLists = new Map<number, Promise<MailSummary[]>>();
-  private inFlightFavorites: Promise<string[]> | null = null;
+  private inFlightFavoriteTree: Promise<{ boards: string[]; tree: FavoriteTreeNode[] }> | null =
+    null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private autoLoginPromise: Promise<boolean> | null = null;
 
   // In-memory favorites cache (cleared on logout/disconnect/account switch)
   private cachedFavorites: string[] | null = null;
+  private cachedFavoriteTree: FavoriteTreeNode[] | null = null;
   private cachedFavoritesOwner: string | null = null;
 
   // In-memory mail cache so switching tabs or reopening a mail is 0ms instant
@@ -988,10 +1066,19 @@ export class PttBbsSession {
     return [...this.cachedFavorites];
   }
 
+  getCachedFavoriteTree(): FavoriteTreeNode[] | null {
+    const owner = this.getEffectiveUser();
+    if (!this.isSameUser(this.cachedFavoritesOwner, owner) || this.cachedFavoriteTree === null) {
+      return null;
+    }
+    return cloneFavoriteTree(this.cachedFavoriteTree);
+  }
+
   private clearFavoritesCache(): void {
     this.cachedFavorites = null;
+    this.cachedFavoriteTree = null;
     this.cachedFavoritesOwner = null;
-    this.inFlightFavorites = null;
+    this.inFlightFavoriteTree = null;
   }
 
   getCachedMailList(): { mails: MailSummary[]; updatedAt: number } {
@@ -2855,13 +2942,16 @@ export class PttBbsSession {
   ): Promise<{
     boards: string[];
     boardEntries: FavoriteScreenEntry[];
+    orderedEntries: FavoriteScreenEntry[];
     matchedEntry: FavoriteScreenEntry | null;
     currentPage: ParsedFavoritesScreen;
   }> {
     let page = await this.jumpToFavoritesTop(initial);
     const boards: string[] = [];
     const boardEntries: FavoriteScreenEntry[] = [];
+    const orderedEntries: FavoriteScreenEntry[] = [];
     const seenBoardsLower = new Set<string>();
+    const seenOrderedIndices = new Set<number>();
     const seenPageSignatures = new Set<string>();
     let highestRowIndex = 0;
 
@@ -2871,7 +2961,7 @@ export class PttBbsSession {
       }
 
       const pageSig = page.entries
-        .map((e) => `${e.index ?? '?'}:${e.kind}:${e.board ?? ''}`)
+        .map((e) => `${e.index ?? '?'}:${e.kind}:${e.board ?? e.folderTitle ?? ''}`)
         .join('|');
       if (pageNum > 0 && seenPageSignatures.has(pageSig)) {
         break;
@@ -2881,14 +2971,32 @@ export class PttBbsSession {
       for (const entry of page.entries) {
         if (entry.kind === 'board' && entry.board) {
           const lower = entry.board.toLowerCase();
-          if (!seenBoardsLower.has(lower)) {
+          const isNewBoard = !seenBoardsLower.has(lower);
+          if (isNewBoard) {
             seenBoardsLower.add(lower);
             boards.push(entry.board);
             boardEntries.push(entry);
           }
+          if (entry.index !== null) {
+            if (!seenOrderedIndices.has(entry.index)) {
+              seenOrderedIndices.add(entry.index);
+              orderedEntries.push(entry);
+            }
+          } else if (isNewBoard) {
+            orderedEntries.push(entry);
+          }
+        } else if (entry.kind === 'folder') {
+          if (entry.index !== null) {
+            if (!seenOrderedIndices.has(entry.index)) {
+              seenOrderedIndices.add(entry.index);
+              orderedEntries.push(entry);
+            }
+          } else {
+            orderedEntries.push(entry);
+          }
         }
         if (stopPredicate?.(entry, page)) {
-          return { boards, boardEntries, matchedEntry: entry, currentPage: page };
+          return { boards, boardEntries, orderedEntries, matchedEntry: entry, currentPage: page };
         }
       }
 
@@ -2929,7 +3037,7 @@ export class PttBbsSession {
       page = nextPage;
     }
 
-    return { boards, boardEntries, matchedEntry: null, currentPage: page };
+    return { boards, boardEntries, orderedEntries, matchedEntry: null, currentPage: page };
   }
 
   private async cancelAddFavoritePrompt(echoedLen: number): Promise<void> {
@@ -2959,54 +3067,49 @@ export class PttBbsSession {
     }
   }
 
-  private async focusFavoriteBoardEntry(board: string, srcPttIndex: number): Promise<void> {
-    const targetLower = board.toLowerCase();
+  private async focusFavoriteRow(
+    targetPttIndex: number,
+    matcher: (entry: FavoriteScreenEntry) => boolean,
+    options: { jumpTimeoutMs?: number; fallbackTimeoutMs?: number } = {},
+  ): Promise<boolean> {
+    const jumpTimeoutMs = options.jumpTimeoutMs ?? 3_000;
+    const fallbackTimeoutMs = options.fallbackTimeoutMs ?? 2_000;
     const isCursorMatched = (lines: string[]): boolean => {
       if (!isFavoritesScreen(lines)) return false;
       const cur = parseFavoritesScreen(lines).cursorEntry;
-      return (
-        cur !== null &&
-        cur.kind === 'board' &&
-        cur.board?.toLowerCase() === targetLower &&
-        cur.index === srcPttIndex
-      );
+      return cur !== null && matcher(cur);
     };
 
     if (isCursorMatched(this.getScreenLines())) {
-      return;
+      return true;
     }
 
     // Fast path: PTT jumps directly across pages via 1-based `<index>\r`
     const snapBeforeJump = this.screen.getPlainText();
-    this.sendRaw(`${srcPttIndex}\r`);
-    await this.waitForLines(isCursorMatched, 3_000).catch(() =>
+    this.sendRaw(`${targetPttIndex}\r`);
+    await this.waitForLines(isCursorMatched, jumpTimeoutMs).catch(() =>
       this.waitForScreenUpdate(snapBeforeJump, 300),
     );
     if (isCursorMatched(this.getScreenLines())) {
-      return;
+      return true;
     }
 
     // Fallback path: page from top via Home + PgDn until the target entry appears, then step j/k
     const currentLines = this.getScreenLines();
-    if (!isFavoritesScreen(currentLines)) return;
+    if (!isFavoritesScreen(currentLines)) return false;
     let page = parseFavoritesScreen(currentLines);
-    let visibleTarget = page.entries.find(
-      (e) => e.kind === 'board' && e.board?.toLowerCase() === targetLower && e.index === srcPttIndex,
-    );
+    let visibleTarget = page.entries.find(matcher);
 
     if (!visibleTarget) {
       page = await this.jumpToFavoritesTop(page);
       let highestRowIndex = 0;
       const seenPageSignatures = new Set<string>();
       for (let p = 0; p < MAX_FAVORITES_PAGES; p++) {
-        visibleTarget = page.entries.find(
-          (e) =>
-            e.kind === 'board' && e.board?.toLowerCase() === targetLower && e.index === srcPttIndex,
-        );
+        visibleTarget = page.entries.find(matcher);
         if (visibleTarget) break;
 
         const sig = page.entries
-          .map((e) => `${e.index ?? '?'}:${e.kind}:${e.board ?? ''}`)
+          .map((e) => `${e.index ?? '?'}:${e.kind}:${e.board ?? e.folderTitle ?? ''}`)
           .join('|');
         if (p > 0 && seenPageSignatures.has(sig)) break;
         seenPageSignatures.add(sig);
@@ -3037,11 +3140,181 @@ export class PttBbsSession {
       if (delta !== 0) {
         const snap = this.screen.getPlainText();
         this.sendRaw(delta > 0 ? 'j'.repeat(delta) : 'k'.repeat(-delta));
-        await this.waitForLines(isCursorMatched, 2_000).catch(() =>
+        await this.waitForLines(isCursorMatched, fallbackTimeoutMs).catch(() =>
           this.waitForScreenUpdate(snap, 300),
         );
       }
     }
+
+    return isCursorMatched(this.getScreenLines());
+  }
+
+  private async focusFavoriteBoardEntry(board: string, srcPttIndex: number): Promise<void> {
+    const targetLower = board.toLowerCase();
+    await this.focusFavoriteRow(
+      srcPttIndex,
+      (e) => e.kind === 'board' && e.board?.toLowerCase() === targetLower && e.index === srcPttIndex,
+    );
+  }
+
+  private syncTopLevelBoardsIntoCache(canonicalTopBoards: readonly string[]): void {
+    if (
+      this.isSameUser(this.cachedFavoritesOwner, this.username) &&
+      this.cachedFavoriteTree !== null
+    ) {
+      const nextTree = reconcileTopLevelFavoriteTreeBoards(
+        this.cachedFavoriteTree,
+        canonicalTopBoards,
+      );
+      this.cachedFavoriteTree = nextTree;
+      this.cachedFavorites = flattenFavoriteBoards(nextTree);
+      this.cachedFavoritesOwner = this.username;
+    } else {
+      this.cachedFavorites = [...canonicalTopBoards];
+      this.cachedFavoritesOwner = this.username;
+    }
+  }
+
+  private async exitFavoriteSubfolder(expectedParentText?: string): Promise<boolean> {
+    const initialText = this.screen.getPlainText();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const currentLines = this.getScreenLines();
+      const beforeExit = this.screen.getPlainText();
+      if (
+        attempt > 0 &&
+        isFavoritesScreen(currentLines) &&
+        beforeExit !== initialText &&
+        (!expectedParentText || beforeExit === expectedParentText)
+      ) {
+        return true;
+      }
+      if (isMainMenuScreen(currentLines)) {
+        return false;
+      }
+      const key =
+        isPagerScreen(currentLines) || isArticleReaderScreen(currentLines) ? 'q' : KEY_LEFT;
+      this.sendRaw(key);
+      const afterLines = await this.waitForLines(
+        (l) =>
+          this.screen.getPlainText() !== beforeExit &&
+          (isFavoritesScreen(l) || isMainMenuScreen(l)),
+        2_500,
+      ).catch(() => this.getScreenLines());
+
+      const afterText = this.screen.getPlainText();
+      if (isFavoritesScreen(afterLines) && afterText !== beforeExit && afterText !== initialText) {
+        return true;
+      }
+      if (isMainMenuScreen(afterLines)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private async scanFavoriteLevel(
+    initial: ParsedFavoritesScreen,
+    depth: number,
+    budget: { foldersScanned: number },
+  ): Promise<FavoriteTreeNode[]> {
+    const { orderedEntries } = await this.scanAllFavorites(initial);
+    const nodes: FavoriteTreeNode[] = [];
+    const folderTargets: Array<{ entry: FavoriteScreenEntry; node: FavoriteFolderItem }> = [];
+
+    for (const entry of orderedEntries) {
+      if (entry.kind === 'board' && entry.board) {
+        nodes.push({
+          kind: 'board',
+          board: entry.board,
+          ...(entry.index !== null ? { pttIndex: entry.index } : {}),
+        });
+      } else if (entry.kind === 'folder') {
+        const folderNode: FavoriteFolderItem = {
+          kind: 'folder',
+          title: entry.folderTitle || '我的最愛目錄',
+          ...(entry.index !== null ? { pttIndex: entry.index } : {}),
+          items: [],
+        };
+        nodes.push(folderNode);
+        folderTargets.push({ entry, node: folderNode });
+      }
+    }
+
+    if (depth >= MAX_FAV_FOLDER_DEPTH || folderTargets.length === 0) {
+      return nodes;
+    }
+
+    for (const { entry: folder, node: folderNode } of folderTargets) {
+      if (budget.foldersScanned >= MAX_FAV_FOLDERS_SCAN) {
+        break;
+      }
+      if (folder.index === null) {
+        continue;
+      }
+      if (!isFavoritesScreen(this.getScreenLines())) {
+        break;
+      }
+
+      const targetIndex = folder.index;
+      const focused = await this.focusFavoriteRow(
+        targetIndex,
+        (e) => e.kind === 'folder' && e.index === targetIndex,
+      );
+      if (!focused) {
+        continue;
+      }
+
+      const beforeEnter = this.screen.getPlainText();
+      this.sendRaw('\r');
+      const afterEnterLines = await this.waitForLines(
+        (l) => this.screen.getPlainText() !== beforeEnter && isFavoritesScreen(l),
+        2_000,
+      ).catch(() => this.getScreenLines());
+
+      if (this.screen.getPlainText() === beforeEnter) {
+        // PTT stayed on the same screen — bail cleanly with empty items
+        continue;
+      }
+
+      if (!isFavoritesScreen(afterEnterLines)) {
+        // Entered a non-favorites screen (e.g. PTT Class directory) — back out cleanly
+        const exited = await this.exitFavoriteSubfolder(beforeEnter);
+        if (!exited) {
+          break;
+        }
+        continue;
+      }
+
+      let subParsed = parseFavoritesScreen(afterEnterLines);
+      if (subParsed.entries.length === 0) {
+        // Brief settle window in case rows 3..22 arrive in a trailing packet
+        const settledLines = await this.waitForLines(
+          (l) => !isFavoritesScreen(l) || parseFavoritesScreen(l).entries.length > 0,
+          120,
+        ).catch(() => this.getScreenLines());
+        if (!isFavoritesScreen(settledLines)) {
+          const exited = await this.exitFavoriteSubfolder(beforeEnter);
+          if (!exited) {
+            break;
+          }
+          continue;
+        }
+        subParsed = parseFavoritesScreen(settledLines);
+      }
+
+      budget.foldersScanned += 1;
+      let exitedParent = false;
+      try {
+        folderNode.items = await this.scanFavoriteLevel(subParsed, depth + 1, budget);
+      } finally {
+        exitedParent = await this.exitFavoriteSubfolder(beforeEnter);
+      }
+      if (!exitedParent) {
+        break;
+      }
+    }
+
+    return nodes;
   }
 
   private async deleteHighlightedFavoriteRow(expectedBoard: string): Promise<void> {
@@ -3087,53 +3360,75 @@ export class PttBbsSession {
   }
 
   /**
-   * Fetch all top-level boards in the user's PTT `【我的最愛】` in exact PTT order.
-   * - Deduplicates concurrent calls via `inFlightFavorites`.
+   * Fetch the full hierarchical tree (boards + recursive `MyFavFolder` subfolders) and flattened
+   * deduplicated board list from the user's PTT `【我的最愛】` in exact PTT order.
+   * - Deduplicates concurrent calls via `inFlightFavoriteTree`.
    * - Returns in-memory cache when `!options.force`; bypasses cache when `options.force === true`.
-   * - Returns `[]` ONLY for genuinely empty favorites; throws on navigation/timeout/network failure.
+   * - Returns empty arrays ONLY for genuinely empty favorites; throws on navigation/timeout/network failure.
    */
-  async fetchFavorites(options: { force?: boolean } = {}): Promise<string[]> {
+  async fetchFavoriteTree(
+    options: { force?: boolean } = {},
+  ): Promise<{ boards: string[]; tree: FavoriteTreeNode[] }> {
     const force = Boolean(options.force);
     if (!force) {
-      const cached = this.getCachedFavorites();
-      if (cached !== null) {
-        return cached;
+      const cachedTree = this.getCachedFavoriteTree();
+      const cachedBoards = this.getCachedFavorites();
+      if (cachedTree !== null && cachedBoards !== null) {
+        return { boards: cachedBoards, tree: cachedTree };
       }
     }
-    if (this.inFlightFavorites) {
-      return this.inFlightFavorites.then((list) => [...list]);
+    if (this.inFlightFavoriteTree) {
+      return this.inFlightFavoriteTree.then((res) => ({
+        boards: [...res.boards],
+        tree: cloneFavoriteTree(res.tree),
+      }));
     }
 
     const promise = this.runQueuedOp('正在同步 PTT 我的最愛...', async () => {
       if (!force) {
-        const cachedAfterQueue = this.getCachedFavorites();
-        if (cachedAfterQueue !== null) {
-          return cachedAfterQueue;
+        const cachedTreeAfterQueue = this.getCachedFavoriteTree();
+        const cachedBoardsAfterQueue = this.getCachedFavorites();
+        if (cachedTreeAfterQueue !== null && cachedBoardsAfterQueue !== null) {
+          return { boards: cachedBoardsAfterQueue, tree: cachedTreeAfterQueue };
         }
       }
       try {
         const initial = await this.enterFavorites();
-        const { boards } = await this.scanAllFavorites(initial);
+        const budget = { foldersScanned: 0 };
+        const tree = await this.scanFavoriteLevel(initial, 0, budget);
+        const boards = flattenFavoriteBoards(tree);
 
         await this.ensureMainMenu().catch(() => {});
         this.cachedFavorites = [...boards];
+        this.cachedFavoriteTree = cloneFavoriteTree(tree);
         this.cachedFavoritesOwner = this.username;
         this.setStatus('logged_in', `已同步 ${boards.length} 個最愛看板`);
         void trackBbsAction('favorites_sync', 'ok');
-        return [...boards];
+        return { boards: [...boards], tree: cloneFavoriteTree(tree) };
       } catch (err) {
         await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
     }).finally(() => {
-      if (this.inFlightFavorites === promise) {
-        this.inFlightFavorites = null;
+      if (this.inFlightFavoriteTree === promise) {
+        this.inFlightFavoriteTree = null;
       }
     });
 
-    this.inFlightFavorites = promise;
-    return promise.then((list) => [...list]);
+    this.inFlightFavoriteTree = promise;
+    return promise.then((res) => ({
+      boards: [...res.boards],
+      tree: cloneFavoriteTree(res.tree),
+    }));
+  }
+
+  /**
+   * Fetch all boards (flattened depth-first, deduplicated) in the user's PTT `【我的最愛】`
+   * in exact PTT order. Delegates to `fetchFavoriteTree` so both share cache & in-flight work.
+   */
+  async fetchFavorites(options: { force?: boolean } = {}): Promise<string[]> {
+    return this.fetchFavoriteTree(options).then((res) => res.boards);
   }
 
   /**
@@ -3246,9 +3541,34 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
-          if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
-            this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
+        if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+          if (this.cachedFavoriteTree !== null) {
+            const nextTree = cloneFavoriteTree(this.cachedFavoriteTree);
+            const existingTopIdx = nextTree.findIndex(
+              (node) => node.kind === 'board' && node.board.toLowerCase() === targetLower,
+            );
+            if (existingTopIdx >= 0) {
+              const existingNode = nextTree[existingTopIdx];
+              if (existingNode.kind === 'board') {
+                nextTree[existingTopIdx] = {
+                  ...existingNode,
+                  board: canonicalBoard,
+                  ...(matched.index !== null ? { pttIndex: matched.index } : {}),
+                };
+              }
+            } else {
+              nextTree.push({
+                kind: 'board',
+                board: canonicalBoard,
+                ...(matched.index !== null ? { pttIndex: matched.index } : {}),
+              });
+            }
+            this.cachedFavoriteTree = nextTree;
+            this.cachedFavorites = flattenFavoriteBoards(nextTree);
+          } else if (this.cachedFavorites !== null) {
+            if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
+              this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
+            }
           }
         }
 
@@ -3288,10 +3608,25 @@ export class PttBbsSession {
 
         if (!matchedEntry || !matchedEntry.board) {
           await this.ensureMainMenu().catch(() => {});
-          if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
-            this.cachedFavorites = this.cachedFavorites.filter(
-              (b) => b.toLowerCase() !== targetLower,
-            );
+          if (
+            this.isSameUser(this.cachedFavoritesOwner, this.username) &&
+            this.cachedFavoriteTree !== null &&
+            hasBoardInFavoriteFolders(this.cachedFavoriteTree, targetLower)
+          ) {
+            throw new Error('此看板位於自訂目錄內，請於 PTT 調整目錄內容');
+          }
+          if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+            if (this.cachedFavoriteTree !== null) {
+              const nextTree = this.cachedFavoriteTree.filter(
+                (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
+              );
+              this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+              this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
+            } else if (this.cachedFavorites !== null) {
+              this.cachedFavorites = this.cachedFavorites.filter(
+                (b) => b.toLowerCase() !== targetLower,
+              );
+            }
           }
           this.setStatus('logged_in', `${cleanBoard} 已不在我的最愛中`);
           void trackBbsAction('favorites_sync', 'ok');
@@ -3325,10 +3660,18 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.isSameUser(this.cachedFavoritesOwner, this.username) && this.cachedFavorites !== null) {
-          this.cachedFavorites = this.cachedFavorites.filter(
-            (b) => b.toLowerCase() !== targetLower,
-          );
+        if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+          if (this.cachedFavoriteTree !== null) {
+            const nextTree = this.cachedFavoriteTree.filter(
+              (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
+            );
+            this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+            this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
+          } else if (this.cachedFavorites !== null) {
+            this.cachedFavorites = this.cachedFavorites.filter(
+              (b) => b.toLowerCase() !== targetLower,
+            );
+          }
         }
 
         this.setStatus('logged_in', `已將 ${matchedEntry.board} 移出我的最愛`);
@@ -3375,8 +3718,7 @@ export class PttBbsSession {
         );
         if (fromBoardIndex < 0) {
           await this.ensureMainMenu().catch(() => {});
-          this.cachedFavorites = [...boards];
-          this.cachedFavoritesOwner = this.username;
+          this.syncTopLevelBoardsIntoCache(boards);
           throw new Error(`在 PTT 我的最愛中找不到看板「${cleanBoard}」`);
         }
 
@@ -3386,8 +3728,7 @@ export class PttBbsSession {
         );
         if (fromBoardIndex === clampedToBoardIndex) {
           await this.ensureMainMenu().catch(() => {});
-          this.cachedFavorites = [...boards];
-          this.cachedFavoritesOwner = this.username;
+          this.syncTopLevelBoardsIntoCache(boards);
           this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
           void trackBbsAction('favorites_sync', 'ok');
           return [...boards];
@@ -3403,8 +3744,7 @@ export class PttBbsSession {
         const destPttIndex = destEntry.index;
         if (srcPttIndex === destPttIndex) {
           await this.ensureMainMenu().catch(() => {});
-          this.cachedFavorites = [...boards];
-          this.cachedFavoritesOwner = this.username;
+          this.syncTopLevelBoardsIntoCache(boards);
           return [...boards];
         }
 
@@ -3509,8 +3849,7 @@ export class PttBbsSession {
         const [movedBoard] = nextBoards.splice(fromBoardIndex, 1);
         nextBoards.splice(clampedToBoardIndex, 0, movedBoard);
 
-        this.cachedFavorites = [...nextBoards];
-        this.cachedFavoritesOwner = this.username;
+        this.syncTopLevelBoardsIntoCache(nextBoards);
         this.setStatus('logged_in', `已調整最愛看板「${movedBoard}」順序`);
         void trackBbsAction('favorites_sync', 'ok');
         return [...nextBoards];

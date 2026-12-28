@@ -1,9 +1,12 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import {
+  buildDirectImageLinkPreview,
   isBlockedHostname,
   isBlockedIpAddress,
+  isDirectImageContentType,
   isPreviewableUrl,
+  isSafeLinkPreviewUrlSyntax,
   LINK_PREVIEW_MAX_BYTES,
   parseLinkPreviewHtml,
   type LinkPreviewData,
@@ -187,7 +190,10 @@ async function fetchAndParseUncached(
   const { lookup, fetchFn, maxBytes, timeoutMs } = deps;
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    if (!isPreviewableUrl(currentUrl.toString())) {
+    // On hop 0, initialUrl has already passed isPreviewableUrl(); on redirect hops,
+    // allow direct image destinations (.jpg/.png/.gif/.webp) while still strictly
+    // enforcing scheme/credentials/hostname syntax and public-IP DNS checks.
+    if (hop === 0 ? !isPreviewableUrl(currentUrl.toString()) : !isSafeLinkPreviewUrlSyntax(currentUrl.toString())) {
       return null;
     }
     const safeHost = await assertSafePublicHost(currentUrl, lookup);
@@ -226,7 +232,13 @@ async function fetchAndParseUncached(
       return null;
     }
 
-    if (!isHtmlContentType(res.headers.get('content-type'))) {
+    const contentType = res.headers.get('content-type');
+    if (isDirectImageContentType(contentType)) {
+      await res.body?.cancel().catch(() => {});
+      return buildDirectImageLinkPreview(currentUrl.toString());
+    }
+
+    if (!isHtmlContentType(contentType)) {
       await res.body?.cancel().catch(() => {});
       return null;
     }

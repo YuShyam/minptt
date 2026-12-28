@@ -203,3 +203,48 @@ export interface MailDetail {
   date: string;
   lines: string[];
 }
+
+export interface FavoriteBoardItem {
+  kind: 'board';
+  board: string;
+  pttIndex?: number;
+}
+
+export interface FavoriteFolderItem {
+  kind: 'folder';
+  /** Clean folder display title (stripped of leading 目錄 / Σ markers) */
+  title: string;
+  pttIndex?: number;
+  items: FavoriteTreeNode[];
+}
+
+export type FavoriteTreeNode = FavoriteBoardItem | FavoriteFolderItem;
+
+/**
+ * Depth-first traversal collecting deduplicated case-insensitive board names
+ * in exact appearance order.
+ */
+export function flattenFavoriteBoards(nodes: readonly FavoriteTreeNode[]): string[] {
+  if (!Array.isArray(nodes)) return [];
+  const boards: string[] = [];
+  const seen = new Set<string>();
+  const walk = (list: readonly FavoriteTreeNode[]): void => {
+    if (!Array.isArray(list)) return;
+    for (const node of list) {
+      if (!node || typeof node !== 'object') continue;
+      if (node.kind === 'board') {
+        const board = typeof node.board === 'string' ? node.board.trim() : '';
+        if (!board) continue;
+        const lower = board.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          boards.push(board);
+        }
+      } else if (node.kind === 'folder' && Array.isArray(node.items)) {
+        walk(node.items);
+      }
+    }
+  };
+  walk(nodes);
+  return boards;
+}

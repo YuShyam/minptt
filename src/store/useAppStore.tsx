@@ -8,10 +8,16 @@ import React, {
   useState,
 } from 'react';
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
+import {
+  flattenFavoriteBoards,
+  type FavoriteBoardItem,
+  type FavoriteTreeNode,
+} from '../../shared/types';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
 export type HotFeedLayout = 'mixed' | 'by-board';
+export type HotGroupSort = 'hot' | 'favorites' | 'popularity';
 
 function detectPlatformAttr(): 'ios' | 'android' | 'web' {
   try {
@@ -65,12 +71,14 @@ export interface AppSettings {
   pwaBannerDismissed: boolean;
   appendPostSignature: boolean;
   hotFeedLayout: HotFeedLayout;
+  hotGroupSort: HotGroupSort;
 }
 
 interface PersistedState {
   favorites: string[];
   pttFavorites: string[] | null;
   pttFavoritesOwner: string | null;
+  pttFavoriteTree: FavoriteTreeNode[] | null;
   bookmarks: BookmarkedArticle[];
   history: ReadingHistoryEntry[];
   readIds: Record<string, number>;
@@ -162,8 +170,11 @@ interface PendingMoveOp {
   board: string;
   fromIndex: number;
   toIndex: number;
+  bbsFromIndex: number;
+  bbsToIndex: number;
   version: number;
   prevOrder: string[];
+  prevTree: FavoriteTreeNode[] | null;
   hadToggleAfter: boolean;
 }
 
@@ -171,6 +182,242 @@ interface FavSlice {
   favorites: string[];
   pttFavorites: string[] | null;
   pttFavoritesOwner: string | null;
+  pttFavoriteTree: FavoriteTreeNode[] | null;
+}
+
+function sanitizeFavoriteTree(raw: unknown, depth = 0): FavoriteTreeNode[] | null {
+  if (!Array.isArray(raw) || depth > 8) return null;
+  const out: FavoriteTreeNode[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const pttIndex =
+      typeof rec.pttIndex === 'number' && Number.isInteger(rec.pttIndex) && rec.pttIndex >= 0
+        ? rec.pttIndex
+        : undefined;
+    if (rec.kind === 'board') {
+      const board = typeof rec.board === 'string' ? rec.board.trim() : '';
+      if (!board) continue;
+      out.push(
+        pttIndex !== undefined ? { kind: 'board', board, pttIndex } : { kind: 'board', board },
+      );
+    } else if (rec.kind === 'folder') {
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!title) continue;
+      const items = Array.isArray(rec.items)
+        ? (sanitizeFavoriteTree(rec.items, depth + 1) ?? [])
+        : [];
+      out.push(
+        pttIndex !== undefined
+          ? { kind: 'folder', title, pttIndex, items }
+          : { kind: 'folder', title, items },
+      );
+    }
+  }
+  if (raw.length > 0 && out.length === 0) return null;
+  return out;
+}
+
+function addTopLevelBoardToTree(
+  tree: FavoriteTreeNode[] | null,
+  board: string,
+): FavoriteTreeNode[] | null {
+  if (!tree) return null;
+  const lower = board.toLowerCase();
+  if (tree.some((node) => node.kind === 'board' && node.board.toLowerCase() === lower)) {
+    return tree;
+  }
+  return [...tree, { kind: 'board', board }];
+}
+
+function removeTopLevelBoardFromTree(
+  tree: FavoriteTreeNode[] | null,
+  board: string,
+): FavoriteTreeNode[] | null {
+  if (!tree) return null;
+  const lower = board.toLowerCase();
+  const next = tree.filter(
+    (node) => !(node.kind === 'board' && node.board.toLowerCase() === lower),
+  );
+  return next.length === tree.length ? tree : next;
+}
+
+function restoreTopLevelBoardInTree(
+  tree: FavoriteTreeNode[] | null,
+  board: string,
+  topLevelIdx: number,
+): FavoriteTreeNode[] | null {
+  if (!tree) return null;
+  const lower = board.toLowerCase();
+  if (tree.some((node) => node.kind === 'board' && node.board.toLowerCase() === lower)) {
+    return tree;
+  }
+  const next = [...tree];
+  let seenTopBoards = 0;
+  let insertAt = next.length;
+  for (let i = 0; i < next.length; i++) {
+    if (next[i].kind === 'board') {
+      if (seenTopBoards === topLevelIdx) {
+        insertAt = i;
+        break;
+      }
+      seenTopBoards++;
+    }
+  }
+  next.splice(insertAt, 0, { kind: 'board', board });
+  return next;
+}
+
+function syncTreeTopLevelOrderFromBoards(
+  tree: FavoriteTreeNode[] | null,
+  orderedBoards: readonly string[],
+): FavoriteTreeNode[] | null {
+  if (!tree) return null;
+  const topBoardByLower = new Map<string, FavoriteBoardItem>();
+  const topBoardsInOrigOrder: FavoriteBoardItem[] = [];
+  for (const node of tree) {
+    if (node.kind === 'board') {
+      const lower = node.board.toLowerCase();
+      if (!topBoardByLower.has(lower)) {
+        topBoardByLower.set(lower, node);
+        topBoardsInOrigOrder.push(node);
+      }
+    }
+  }
+  if (topBoardsInOrigOrder.length <= 1) return tree;
+
+  const reorderedTopBoards: FavoriteBoardItem[] = [];
+  const used = new Set<string>();
+  for (const board of orderedBoards) {
+    const lower = board.toLowerCase();
+    const node = topBoardByLower.get(lower);
+    if (node && !used.has(lower)) {
+      used.add(lower);
+      reorderedTopBoards.push(node);
+    }
+  }
+  for (const node of topBoardsInOrigOrder) {
+    const lower = node.board.toLowerCase();
+    if (!used.has(lower)) {
+      used.add(lower);
+      reorderedTopBoards.push(node);
+    }
+  }
+
+  let cursor = 0;
+  let changed = false;
+  const nextTree = tree.map((node) => {
+    if (node.kind !== 'board') return node;
+    const replacement = reorderedTopBoards[cursor++] ?? node;
+    if (replacement !== node) changed = true;
+    return replacement;
+  });
+  return changed ? nextTree : tree;
+}
+
+function hasTopLevelBoard(tree: readonly FavoriteTreeNode[], lower: string): boolean {
+  return tree.some((node) => node.kind === 'board' && node.board.toLowerCase() === lower);
+}
+
+function getTopLevelBoardIndex(tree: readonly FavoriteTreeNode[], lower: string): number {
+  let idx = 0;
+  for (const node of tree) {
+    if (node.kind === 'board') {
+      if (node.board.toLowerCase() === lower) return idx;
+      idx++;
+    }
+  }
+  return -1;
+}
+
+function moveTopLevelBoardInTree(
+  tree: FavoriteTreeNode[],
+  board: string,
+  toTopIndex: number,
+): FavoriteTreeNode[] {
+  const topBoards = tree.filter((node): node is FavoriteBoardItem => node.kind === 'board');
+  if (topBoards.length <= 1) return tree;
+  const lower = board.toLowerCase();
+  const curIdx = topBoards.findIndex((node) => node.board.toLowerCase() === lower);
+  if (curIdx < 0) return tree;
+  const clampedTo = Math.max(0, Math.min(topBoards.length - 1, toTopIndex));
+  if (curIdx === clampedTo) return tree;
+  const reordered = [...topBoards];
+  const [moved] = reordered.splice(curIdx, 1);
+  reordered.splice(clampedTo, 0, moved);
+  let cursor = 0;
+  return tree.map((node) => (node.kind === 'board' ? reordered[cursor++] : node));
+}
+
+function reconcileTopLevelBoardsInTree(
+  prevTree: FavoriteTreeNode[],
+  incomingBoards: readonly string[],
+): FavoriteTreeNode[] {
+  const prevTopLowers = new Set<string>();
+  const prevTopNodesByLower = new Map<string, FavoriteBoardItem>();
+  for (const node of prevTree) {
+    if (node.kind === 'board') {
+      const lower = node.board.toLowerCase();
+      prevTopLowers.add(lower);
+      if (!prevTopNodesByLower.has(lower)) {
+        prevTopNodesByLower.set(lower, node);
+      }
+    }
+  }
+  const folderBoardLowers = new Set(
+    flattenFavoriteBoards(prevTree.filter((node) => node.kind === 'folder')).map((b) =>
+      b.toLowerCase(),
+    ),
+  );
+
+  const desiredTopBoards: FavoriteBoardItem[] = [];
+  const desiredTopSet = new Set<string>();
+  for (const rawBoard of incomingBoards) {
+    const clean = rawBoard.trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (desiredTopSet.has(lower)) continue;
+    if (prevTopLowers.has(lower) || !folderBoardLowers.has(lower)) {
+      desiredTopSet.add(lower);
+      const prevNode = prevTopNodesByLower.get(lower);
+      desiredTopBoards.push(
+        prevNode?.pttIndex !== undefined
+          ? { kind: 'board', board: clean, pttIndex: prevNode.pttIndex }
+          : { kind: 'board', board: clean },
+      );
+    }
+  }
+
+  const keptNodes = prevTree.filter(
+    (node) => node.kind === 'folder' || desiredTopSet.has(node.board.toLowerCase()),
+  );
+  let cursor = 0;
+  const rebuilt = keptNodes.map((node) => {
+    if (node.kind !== 'board') return node;
+    return desiredTopBoards[cursor++] ?? node;
+  });
+  while (cursor < desiredTopBoards.length) {
+    rebuilt.push(desiredTopBoards[cursor++]);
+  }
+  return rebuilt;
+}
+
+function applyPendingToggleOpsToTree(
+  tree: FavoriteTreeNode[] | null,
+  ownerLower: string,
+  pendingOps: Map<string, PendingFavoriteOp>,
+): FavoriteTreeNode[] | null {
+  if (!tree || pendingOps.size === 0) return tree;
+  let next: FavoriteTreeNode[] | null = tree;
+  for (const [, op] of pendingOps.entries()) {
+    if (op.owner !== ownerLower) continue;
+    if (op.action === 'add') {
+      next = addTopLevelBoardToTree(next, op.board);
+    } else if (op.action === 'remove') {
+      next = removeTopLevelBoardFromTree(next, op.board);
+    }
+  }
+  return next;
 }
 
 function applyPendingToggleOps(
@@ -225,6 +472,7 @@ const DEFAULT_STATE: PersistedState = {
   favorites: DEFAULT_FAVORITES,
   pttFavorites: null,
   pttFavoritesOwner: null,
+  pttFavoriteTree: null,
   bookmarks: [],
   history: [],
   readIds: {},
@@ -241,6 +489,7 @@ const DEFAULT_STATE: PersistedState = {
     pwaBannerDismissed: false,
     appendPostSignature: true,
     hotFeedLayout: 'by-board',
+    hotGroupSort: 'hot',
   },
 };
 
@@ -267,6 +516,7 @@ function makeArticleKey(board: string, id: string): string {
 const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
 const VALID_FONT_SIZES = new Set<FontSizeScale>(['sm', 'md', 'lg', 'xl']);
 const VALID_HOT_FEED_LAYOUTS = new Set<HotFeedLayout>(['mixed', 'by-board']);
+const VALID_HOT_GROUP_SORTS = new Set<HotGroupSort>(['hot', 'favorites', 'popularity']);
 
 function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
   if (!Array.isArray(raw)) return [];
@@ -394,6 +644,14 @@ function loadState(): PersistedState {
         ? dedupeCaseInsensitive(parsed.pttFavorites)
         : null;
     const pttFavoritesOwner = pttFavorites !== null ? rawPttOwner : null;
+    const pttFavoriteTree =
+      pttFavorites !== null && Array.isArray(parsed.pttFavoriteTree)
+        ? sanitizeFavoriteTree(parsed.pttFavoriteTree)
+        : null;
+    const resolvedPttFavorites =
+      pttFavoriteTree !== null
+        ? dedupeCaseInsensitive(flattenFavoriteBoards(pttFavoriteTree))
+        : pttFavorites;
 
     const rawSettings: Partial<Record<keyof AppSettings, unknown>> =
       parsed.settings && typeof parsed.settings === 'object'
@@ -404,8 +662,9 @@ function loadState(): PersistedState {
       favorites: Array.isArray(parsed.favorites)
         ? dedupeCaseInsensitive(parsed.favorites)
         : DEFAULT_FAVORITES,
-      pttFavorites,
+      pttFavorites: resolvedPttFavorites,
       pttFavoritesOwner,
+      pttFavoriteTree,
       bookmarks: sanitizeBookmarks(parsed.bookmarks),
       history: sanitizeHistory(parsed.history),
       readIds: cappedReadIds,
@@ -446,6 +705,9 @@ function loadState(): PersistedState {
         hotFeedLayout: VALID_HOT_FEED_LAYOUTS.has(rawSettings.hotFeedLayout as HotFeedLayout)
           ? (rawSettings.hotFeedLayout as HotFeedLayout)
           : DEFAULT_STATE.settings.hotFeedLayout,
+        hotGroupSort: VALID_HOT_GROUP_SORTS.has(rawSettings.hotGroupSort as HotGroupSort)
+          ? (rawSettings.hotGroupSort as HotGroupSort)
+          : DEFAULT_STATE.settings.hotGroupSort,
       },
     };
   } catch {
@@ -456,8 +718,13 @@ function loadState(): PersistedState {
 interface AppStoreValue extends PersistedState {
   guestFavorites: string[];
   isPttFavorites: boolean;
+  favoriteTree: FavoriteTreeNode[] | null;
   toggleFavorite: (board: string) => void;
-  syncPttFavorites: (username: string, boards: string[]) => void;
+  syncPttFavorites: (
+    username: string,
+    boards: string[],
+    tree?: FavoriteTreeNode[] | null,
+  ) => void;
   clearPttFavorites: () => void;
   setFavoriteSyncDelegate: (delegate: FavoriteSyncDelegate | null) => void;
   reorderFavorite: (fromIndex: number, toIndex: number) => void;
@@ -511,6 +778,7 @@ export function AppStoreProvider({
       favorites: state.favorites,
       pttFavorites: state.pttFavorites,
       pttFavoritesOwner: state.pttFavoritesOwner,
+      pttFavoriteTree: state.pttFavoriteTree,
     };
   }
   const mountedRef = useRef(true);
@@ -685,7 +953,8 @@ export function AppStoreProvider({
       if (
         prev.favorites === next.favorites &&
         prev.pttFavorites === next.pttFavorites &&
-        prev.pttFavoritesOwner === next.pttFavoritesOwner
+        prev.pttFavoritesOwner === next.pttFavoritesOwner &&
+        prev.pttFavoriteTree === next.pttFavoriteTree
       ) {
         return prev;
       }
@@ -694,6 +963,7 @@ export function AppStoreProvider({
         favorites: next.favorites,
         pttFavorites: next.pttFavorites,
         pttFavoritesOwner: next.pttFavoritesOwner,
+        pttFavoriteTree: next.pttFavoriteTree,
       };
     });
   }, []);
@@ -801,6 +1071,10 @@ export function AppStoreProvider({
     () => (isPttFavorites ? state.pttFavorites! : state.favorites),
     [isPttFavorites, state.pttFavorites, state.favorites],
   );
+  const favoriteTree = useMemo(
+    () => (isPttFavorites ? state.pttFavoriteTree : null),
+    [isPttFavorites, state.pttFavoriteTree],
+  );
 
   const toggleFavorite = useCallback(
     (board: string) => {
@@ -818,6 +1092,22 @@ export function AppStoreProvider({
         if (usePtt && delegate !== null) return;
         const list = usePtt ? cur.pttFavorites! : cur.favorites;
         const exists = list.some((b) => b.toLowerCase() === lower);
+        if (usePtt && cur.pttFavoriteTree !== null) {
+          if (exists) {
+            if (!hasTopLevelBoard(cur.pttFavoriteTree, lower)) {
+              markSyncError('remove', '此看板位於自訂目錄內，請於 PTT 調整目錄');
+              return;
+            }
+            const nextTree = removeTopLevelBoardFromTree(cur.pttFavoriteTree, cleanBoard)!;
+            const nextPtt = dedupeCaseInsensitive(flattenFavoriteBoards(nextTree));
+            commitFavSlice({ ...cur, pttFavorites: nextPtt, pttFavoriteTree: nextTree });
+          } else {
+            const nextTree = addTopLevelBoardToTree(cur.pttFavoriteTree, cleanBoard)!;
+            const nextPtt = dedupeCaseInsensitive(flattenFavoriteBoards(nextTree));
+            commitFavSlice({ ...cur, pttFavorites: nextPtt, pttFavoriteTree: nextTree });
+          }
+          return;
+        }
         const next = exists
           ? list.filter((b) => b.toLowerCase() !== lower)
           : [cleanBoard, ...list];
@@ -842,6 +1132,17 @@ export function AppStoreProvider({
       const action: 'add' | 'remove' = isCurrentlyFav ? 'remove' : 'add';
       const existingIdx = baseIdx >= 0 ? baseIdx : 0;
       const targetBoard = baseIdx >= 0 ? curBase[baseIdx] : cleanBoard;
+      const existingTopTreeIdx = cur.pttFavoriteTree
+        ? getTopLevelBoardIndex(cur.pttFavoriteTree, lower)
+        : -1;
+
+      // Never strip a folder-only board from favorites or issue a no-op top-level delete to PTT
+      if (action === 'remove' && cur.pttFavoriteTree !== null && existingTopTreeIdx < 0) {
+        const msg = '此看板位於自訂目錄內，請於 PTT 調整目錄';
+        markSyncError('remove', msg);
+        delegate?.onError?.(msg, targetBoard, 'remove');
+        return;
+      }
 
       const seq = (favoriteOpSeqRef.current.get(lower) ?? 0) + 1;
       favoriteOpSeqRef.current.set(lower, seq);
@@ -865,16 +1166,23 @@ export function AppStoreProvider({
       }
 
       // Optimistically update the logged-in user's PTT favorites without mutating guest favorites
-      const nextPtt =
+      const nextTree =
         action === 'remove'
-          ? curBase.filter((b) => b.toLowerCase() !== lower)
-          : curBase.some((b) => b.toLowerCase() === lower)
-            ? curBase
-            : [...curBase, targetBoard];
+          ? removeTopLevelBoardFromTree(cur.pttFavoriteTree, targetBoard)
+          : addTopLevelBoardToTree(cur.pttFavoriteTree, targetBoard);
+      const nextPtt =
+        nextTree !== null
+          ? dedupeCaseInsensitive(flattenFavoriteBoards(nextTree))
+          : action === 'remove'
+            ? curBase.filter((b) => b.toLowerCase() !== lower)
+            : curBase.some((b) => b.toLowerCase() === lower)
+              ? curBase
+              : [...curBase, targetBoard];
       commitFavSlice({
         ...cur,
         pttFavorites: nextPtt,
         pttFavoritesOwner: authUser,
+        pttFavoriteTree: nextTree,
       });
 
       if (!remoteFn) return;
@@ -924,10 +1232,29 @@ export function AppStoreProvider({
             latest.pttFavoritesOwner.toLowerCase() === ownerLower
           ) {
             if (action === 'add') {
+              const rolledTree = removeTopLevelBoardFromTree(latest.pttFavoriteTree, targetBoard);
+              const rolledPtt =
+                rolledTree !== null
+                  ? dedupeCaseInsensitive(flattenFavoriteBoards(rolledTree))
+                  : latest.pttFavorites.filter((b) => b.toLowerCase() !== lower);
               commitFavSlice({
                 ...latest,
-                pttFavorites: latest.pttFavorites.filter((b) => b.toLowerCase() !== lower),
+                pttFavorites: rolledPtt,
+                pttFavoriteTree: rolledTree,
               });
+            } else if (latest.pttFavoriteTree !== null && existingTopTreeIdx >= 0) {
+              if (!hasTopLevelBoard(latest.pttFavoriteTree, lower)) {
+                const restoredTree = restoreTopLevelBoardInTree(
+                  latest.pttFavoriteTree,
+                  targetBoard,
+                  existingTopTreeIdx,
+                )!;
+                commitFavSlice({
+                  ...latest,
+                  pttFavorites: dedupeCaseInsensitive(flattenFavoriteBoards(restoredTree)),
+                  pttFavoriteTree: restoredTree,
+                });
+              }
             } else if (!latest.pttFavorites.some((b) => b.toLowerCase() === lower)) {
               const restored = [...latest.pttFavorites];
               const insertAt = Math.min(Math.max(0, existingIdx), restored.length);
@@ -959,11 +1286,11 @@ export function AppStoreProvider({
   );
 
   const syncPttFavorites = useCallback(
-    (username: string, boards: string[]) => {
+    (username: string, boards: string[], tree?: FavoriteTreeNode[] | null) => {
       const cleanUser = username.trim();
       if (!cleanUser) return;
       const ownerLower = cleanUser.toLowerCase();
-      const deduped = dedupeCaseInsensitive(boards);
+      const dedupedBoards = dedupeCaseInsensitive(boards);
       const cur = favSliceRef.current!;
 
       const sameOwner =
@@ -997,11 +1324,28 @@ export function AppStoreProvider({
         return;
       }
 
-      const merged = applyPendingToggleOps(deduped, ownerLower, pendingFavoriteOpsRef.current);
+      let baseTree: FavoriteTreeNode[] | null = null;
+      if (tree !== undefined) {
+        baseTree = tree !== null ? sanitizeFavoriteTree(tree) : null;
+      } else if (sameOwner && cur.pttFavoriteTree !== null) {
+        baseTree = reconcileTopLevelBoardsInTree(cur.pttFavoriteTree, dedupedBoards);
+      }
+
+      const mergedTree = applyPendingToggleOpsToTree(
+        baseTree,
+        ownerLower,
+        pendingFavoriteOpsRef.current,
+      );
+      const mergedBoards =
+        mergedTree !== null
+          ? dedupeCaseInsensitive(flattenFavoriteBoards(mergedTree))
+          : applyPendingToggleOps(dedupedBoards, ownerLower, pendingFavoriteOpsRef.current);
+
       commitFavSlice({
         ...cur,
-        pttFavorites: merged,
+        pttFavorites: mergedBoards,
         pttFavoritesOwner: cleanUser,
+        pttFavoriteTree: mergedTree,
       });
     },
     [clearFavoriteSyncResetTimer, commitFavSlice],
@@ -1020,13 +1364,18 @@ export function AppStoreProvider({
       setFavoriteSyncState(IDLE_FAVORITE_SYNC_STATE);
     }
     const cur = favSliceRef.current!;
-    if (cur.pttFavorites === null && cur.pttFavoritesOwner === null) {
+    if (
+      cur.pttFavorites === null &&
+      cur.pttFavoritesOwner === null &&
+      cur.pttFavoriteTree === null
+    ) {
       return;
     }
     commitFavSlice({
       ...cur,
       pttFavorites: null,
       pttFavoritesOwner: null,
+      pttFavoriteTree: null,
     });
   }, [clearFavoriteSyncResetTimer, commitFavSlice]);
 
@@ -1065,7 +1414,7 @@ export function AppStoreProvider({
           updateInProgressSyncState('move');
 
           try {
-            const canonical = await moveBoardFn(op.board, op.toIndex);
+            const canonical = await moveBoardFn(op.board, op.bbsToIndex);
             if (!mountedRef.current || moveQueueEpochRef.current !== pumpEpoch) {
               break;
             }
@@ -1085,15 +1434,23 @@ export function AppStoreProvider({
 
             if (Array.isArray(canonical)) {
               const deduped = dedupeCaseInsensitive(canonical);
-              const merged = applyPendingToggleOps(
-                deduped,
-                op.owner,
-                pendingFavoriteOpsRef.current,
-              );
+              const nextTree =
+                cur.pttFavoriteTree !== null
+                  ? applyPendingToggleOpsToTree(
+                      syncTreeTopLevelOrderFromBoards(cur.pttFavoriteTree, deduped),
+                      op.owner,
+                      pendingFavoriteOpsRef.current,
+                    )
+                  : null;
+              const merged =
+                nextTree !== null
+                  ? dedupeCaseInsensitive(flattenFavoriteBoards(nextTree))
+                  : applyPendingToggleOps(deduped, op.owner, pendingFavoriteOpsRef.current);
               if (pendingMoveOpsRef.current.length > 0) {
                 const nextOp = pendingMoveOpsRef.current[0];
                 if (nextOp && nextOp.epoch === op.epoch && !op.hadToggleAfter) {
                   nextOp.prevOrder = merged;
+                  nextOp.prevTree = nextTree;
                 }
               }
               if (
@@ -1103,6 +1460,7 @@ export function AppStoreProvider({
                 commitFavSlice({
                   ...cur,
                   pttFavorites: merged,
+                  pttFavoriteTree: nextTree,
                 });
               }
             }
@@ -1129,19 +1487,57 @@ export function AppStoreProvider({
                 favoriteMutationVersionRef.current === op.version &&
                 remainingForOwner.length === 0
               ) {
+                const restoredOrder = [...op.prevOrder];
                 commitFavSlice({
                   ...cur,
-                  pttFavorites: [...op.prevOrder],
+                  pttFavorites: restoredOrder,
+                  pttFavoriteTree: op.prevTree,
                 });
               } else if (!op.hadToggleAfter) {
                 let replayed = [...op.prevOrder];
+                let replayedTree = op.prevTree;
                 for (const nextOp of remainingForOwner) {
                   nextOp.prevOrder = [...replayed];
-                  replayed = applyBoardMove(replayed, nextOp.board, nextOp.toIndex);
+                  nextOp.prevTree = replayedTree;
+                  if (replayedTree !== null) {
+                    replayedTree = moveTopLevelBoardInTree(
+                      replayedTree,
+                      nextOp.board,
+                      nextOp.bbsToIndex,
+                    );
+                    replayed = dedupeCaseInsensitive(flattenFavoriteBoards(replayedTree));
+                  } else {
+                    replayed = applyBoardMove(replayed, nextOp.board, nextOp.toIndex);
+                  }
                 }
                 commitFavSlice({
                   ...cur,
                   pttFavorites: replayed,
+                  pttFavoriteTree: replayedTree,
+                });
+              } else if (cur.pttFavoriteTree !== null) {
+                const restoredTree = moveTopLevelBoardInTree(
+                  cur.pttFavoriteTree,
+                  op.board,
+                  op.bbsFromIndex,
+                );
+                const restored = dedupeCaseInsensitive(flattenFavoriteBoards(restoredTree));
+                for (const nextOp of remainingForOwner) {
+                  if (nextOp.prevTree !== null) {
+                    nextOp.prevTree = moveTopLevelBoardInTree(
+                      nextOp.prevTree,
+                      op.board,
+                      op.bbsFromIndex,
+                    );
+                    nextOp.prevOrder = dedupeCaseInsensitive(flattenFavoriteBoards(nextOp.prevTree));
+                  } else {
+                    nextOp.prevOrder = applyBoardMove(nextOp.prevOrder, op.board, op.fromIndex);
+                  }
+                }
+                commitFavSlice({
+                  ...cur,
+                  pttFavorites: restored,
+                  pttFavoriteTree: restoredTree,
                 });
               } else {
                 const restored = applyBoardMove(cur.pttFavorites, op.board, op.fromIndex);
@@ -1232,9 +1628,34 @@ export function AppStoreProvider({
         return;
       }
 
+      const prevTree = cur.pttFavoriteTree;
+      let nextTree = prevTree;
+      let nextPtt = next;
+      let bbsFromIndex = fromIndex;
+      let bbsToIndex = clampedToIndex;
+
+      if (prevTree !== null) {
+        const movedLower = movedBoard.toLowerCase();
+        bbsFromIndex = getTopLevelBoardIndex(prevTree, movedLower);
+        if (bbsFromIndex < 0) {
+          // Folder-only board cannot be reordered at top level
+          return;
+        }
+        nextTree = syncTreeTopLevelOrderFromBoards(prevTree, next);
+        if (!nextTree || nextTree === prevTree) {
+          return;
+        }
+        bbsToIndex = getTopLevelBoardIndex(nextTree, movedLower);
+        if (bbsToIndex < 0 || bbsToIndex === bbsFromIndex) {
+          return;
+        }
+        nextPtt = dedupeCaseInsensitive(flattenFavoriteBoards(nextTree));
+      }
+
       commitFavSlice({
         ...cur,
-        pttFavorites: next,
+        pttFavorites: nextPtt,
+        pttFavoriteTree: nextTree,
       });
 
       if (!authUser || authUser.toLowerCase() !== ownerLower || !delegate?.moveBoard) {
@@ -1250,8 +1671,11 @@ export function AppStoreProvider({
         board: movedBoard,
         fromIndex,
         toIndex: clampedToIndex,
+        bbsFromIndex,
+        bbsToIndex,
         version,
         prevOrder,
+        prevTree,
         hadToggleAfter: false,
       });
       updateInProgressSyncState('move');
@@ -1273,6 +1697,10 @@ export function AppStoreProvider({
       if (!lower) return;
       const cur = favSliceRef.current!;
       const usePtt = cur.pttFavorites !== null && cur.pttFavoritesOwner !== null;
+      if (usePtt && cur.pttFavoriteTree !== null) {
+        const topIdx = getTopLevelBoardIndex(cur.pttFavoriteTree, lower);
+        if (topIdx <= 0) return;
+      }
       const list = usePtt ? cur.pttFavorites! : cur.favorites;
       const idx = list.findIndex((b) => b.toLowerCase() === lower);
       if (idx <= 0) return;
@@ -1435,6 +1863,7 @@ export function AppStoreProvider({
       favorites: activeFavorites,
       guestFavorites: state.favorites,
       isPttFavorites,
+      favoriteTree,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,
@@ -1462,6 +1891,7 @@ export function AppStoreProvider({
       state,
       activeFavorites,
       isPttFavorites,
+      favoriteTree,
       toggleFavorite,
       syncPttFavorites,
       clearPttFavorites,

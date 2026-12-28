@@ -664,10 +664,17 @@ describe('PttBbsSession protocol state machine', () => {
     }
     const expectedBoards = favItems.filter((x) => x.kind === 'board').map((x) => x.name);
 
-    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' = 'login_user';
+    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'subfav' = 'login_user';
     // Simulate PTT remembering cursor on page 2 (#21) upon entry!
     let cursorIdx = 20; // 0-based -> item #21
     let favEntriesCount = 0;
+
+    const renderEmptySubfav = (): Record<number, string> => ({
+      0: '【看板列表】                     批踢踢實業坊',
+      1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+      2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+      23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+    });
 
     const renderFavPage = (withFavoritesFooter = true): Record<number, string> => {
       const pageStart = Math.floor(cursorIdx / 20) * 20;
@@ -720,6 +727,13 @@ describe('PttBbsSession protocol state machine', () => {
         if (text === '\x1b[1~' || text === '1\r') {
           cursorIdx = 0;
           ws.emitScreen(renderFavPage(true));
+        } else if (/^\d+\r$/.test(text)) {
+          const target = parseInt(text, 10) - 1;
+          cursorIdx = Math.max(0, Math.min(favItems.length - 1, target));
+          ws.emitScreen(renderFavPage(true));
+        } else if (text === '\r' && favItems[cursorIdx]?.kind === 'folder') {
+          stage = 'subfav';
+          ws.emitScreen(renderEmptySubfav());
         } else if (text === '\x1b[6~') {
           const curPageStart = Math.floor(cursorIdx / 20) * 20;
           const nextPageStart = curPageStart + 20;
@@ -734,6 +748,11 @@ describe('PttBbsSession protocol state machine', () => {
         } else if (text.includes('\x1b[D')) {
           stage = 'main';
           ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+      } else if (stage === 'subfav') {
+        if (text.includes('\x1b[D')) {
+          stage = 'fav';
+          ws.emitScreen(renderFavPage(true));
         }
       }
     });
@@ -850,8 +869,14 @@ describe('PttBbsSession protocol state machine', () => {
       { kind: 'board', name: 'Gossiping' },
       { kind: 'board', name: 'NBA' },
     ];
-    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'add_prompt' | 'del_confirm' =
-      'login_user';
+    let stage:
+      | 'login_user'
+      | 'login_pass'
+      | 'main'
+      | 'fav'
+      | 'subfav'
+      | 'add_prompt'
+      | 'del_confirm' = 'login_user';
     let cursorIdx = 0;
     let addBuffer = '';
     const sentLog: string[] = [];
@@ -906,6 +931,13 @@ describe('PttBbsSession protocol state machine', () => {
           const target = parseInt(text, 10) - 1;
           cursorIdx = Math.max(0, Math.min(favs.length - 1, target));
           ws.emitScreen(renderFav());
+        } else if (text === '\r' && favs[cursorIdx]?.kind === 'folder') {
+          stage = 'subfav';
+          ws.emitScreen({
+            0: '【看板列表】                     批踢踢實業坊',
+            2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+            23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+          });
         } else if (text === 'a') {
           stage = 'add_prompt';
           addBuffer = '';
@@ -916,6 +948,13 @@ describe('PttBbsSession protocol state machine', () => {
         } else if (text.includes('\x1b[D')) {
           stage = 'main';
           ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+        return;
+      }
+      if (stage === 'subfav') {
+        if (text.includes('\x1b[D')) {
+          stage = 'fav';
+          ws.emitScreen(renderFav());
         }
         return;
       }
@@ -987,6 +1026,12 @@ describe('PttBbsSession protocol state machine', () => {
     await session.addFavoriteBoard('test');
     expect(favs.map((f) => f.name)).toEqual(['MyFavFolder', 'Gossiping', 'NBA', 'Test']);
     expect(session.getCachedFavorites()).toEqual(['Gossiping', 'NBA', 'Test']);
+    expect(session.getCachedFavoriteTree()).toEqual([
+      { kind: 'folder', title: '我的資料夾', pttIndex: 1, items: [] },
+      { kind: 'board', board: 'Gossiping', pttIndex: 2 },
+      { kind: 'board', board: 'NBA', pttIndex: 3 },
+      { kind: 'board', board: 'Test', pttIndex: 4 },
+    ]);
 
     // 2. Reject nonexistent board BEFORE pressing Enter (CompleteBoard only echoed 'NoteBo')
     await expect(session.addFavoriteBoard('NotARealBoard999')).rejects.toThrow('找不到看板');
@@ -1003,6 +1048,11 @@ describe('PttBbsSession protocol state machine', () => {
     await session.removeFavoriteBoard('Test');
     expect(favs.map((f) => f.name)).toEqual(['MyFavFolder', 'Gossiping', 'NBA']);
     expect(session.getCachedFavorites()).toEqual(['Gossiping', 'NBA']);
+    expect(session.getCachedFavoriteTree()).toEqual([
+      { kind: 'folder', title: '我的資料夾', pttIndex: 1, items: [] },
+      { kind: 'board', board: 'Gossiping', pttIndex: 2 },
+      { kind: 'board', board: 'NBA', pttIndex: 3 },
+    ]);
 
     // 5. Removing an absent board is a safe idempotent no-op (must NOT press 'd')
     const dCountBefore = sentLog.filter((s) => s === 'd').length;
@@ -1034,8 +1084,14 @@ describe('PttBbsSession protocol state machine', () => {
 
     const getBoardsOnly = () => favs.filter((f) => f.kind === 'board').map((f) => f.name);
 
-    let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'move_prompt' | 'move_err' =
-      'login_user';
+    let stage:
+      | 'login_user'
+      | 'login_pass'
+      | 'main'
+      | 'fav'
+      | 'subfav'
+      | 'move_prompt'
+      | 'move_err' = 'login_user';
     let cursorIdx = 0; // 0-based into favs
     const sentLog: string[] = [];
 
@@ -1103,12 +1159,26 @@ describe('PttBbsSession protocol state machine', () => {
           const target = parseInt(text, 10) - 1;
           cursorIdx = Math.max(0, Math.min(favs.length - 1, target));
           ws.emitScreen(renderFav());
+        } else if (text === '\r' && favs[cursorIdx]?.kind === 'folder') {
+          stage = 'subfav';
+          ws.emitScreen({
+            0: '【看板列表】                     批踢踢實業坊',
+            2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+            23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+          });
         } else if (text === 'M') {
           stage = 'move_prompt';
           ws.emitScreen(renderFav({ movePrompt: true }));
         } else if (text.includes('\x1b[D')) {
           stage = 'main';
           ws.emitScreen(MAIN_MENU_SCREEN);
+        }
+        return;
+      }
+      if (stage === 'subfav') {
+        if (text.includes('\x1b[D')) {
+          stage = 'fav';
+          ws.emitScreen(renderFav());
         }
         return;
       }
@@ -6383,6 +6453,704 @@ describe('PttBbsSession protocol state machine', () => {
           accountState: 'reconnecting',
         }),
       ).toBe('reconnecting');
+    });
+  });
+
+  describe('PTT Favorite Folders (fetchFavoriteTree)', () => {
+    interface SimFavBoard {
+      kind: 'board';
+      board: string;
+    }
+    interface SimFavSeparator {
+      kind: 'separator';
+    }
+    interface SimFavFolder {
+      kind: 'folder';
+      /** Exact row suffix after number, e.g. `MyFavFolder  目錄 Σ投資理財` */
+      rawRow: string;
+      /** Optional behavior when pressing Enter: 'normal' (default), 'noop' (stays on same screen), 'class' (non-fav screen) */
+      enterMode?: 'normal' | 'noop' | 'class';
+      /** Footer variant inside subfolder */
+      leaveFooter?: boolean;
+      items: SimFavEntry[];
+    }
+    type SimFavEntry = SimFavBoard | SimFavSeparator | SimFavFolder;
+
+    function createFavTreeMock(rootItems: SimFavEntry[]) {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'class_screen' = 'login_user';
+      const stack: Array<{ items: SimFavEntry[]; cursorIdx: number; leaveFooter?: boolean }> = [];
+      let favEntryCount = 0;
+      const sentCommands: string[] = [];
+
+      const renderCurrentFav = (): Record<number, string> => {
+        const frame = stack[stack.length - 1]!;
+        const pageStart = Math.floor(frame.cursorIdx / 20) * 20;
+        const pageSlice = frame.items.slice(pageStart, pageStart + 20);
+        const s: Record<number, string> = {
+          0: '【看板列表】                     批踢踢實業坊',
+          1: '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+          2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+          23: frame.leaveFooter
+            ? ' 我的最愛  (←)離開 (h)說明'
+            : ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+        };
+        pageSlice.forEach((item, offset) => {
+          const absNum = pageStart + offset + 1;
+          const cur = pageStart + offset === frame.cursorIdx ? '●' : ' ';
+          const num = String(absNum).padStart(3, ' ');
+          if (item.kind === 'board') {
+            s[3 + offset] = `${cur}  ${num} ˇ ${item.board.padEnd(12, ' ')} 綜合 ◎說明`;
+          } else if (item.kind === 'separator') {
+            s[3 + offset] = `${cur}  ${num}   ------------ ---- ------------------------`;
+          } else {
+            s[3 + offset] = `${cur}  ${num}   ${item.rawRow}`;
+          }
+        });
+        return s;
+      };
+
+      const env = installMockWs((text, ws) => {
+        sentCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'f\r') {
+          favEntryCount += 1;
+          stage = 'fav';
+          stack.length = 0;
+          stack.push({ items: rootItems, cursorIdx: 0 });
+          ws.emitScreen(renderCurrentFav());
+          return;
+        }
+        if (stage === 'class_screen') {
+          if (text.includes('\x1b[D')) {
+            stage = 'fav';
+            ws.emitScreen(renderCurrentFav());
+          }
+          return;
+        }
+        if (stage === 'fav') {
+          const frame = stack[stack.length - 1]!;
+          if (text === '\x1b[1~') {
+            frame.cursorIdx = 0;
+            ws.emitScreen(renderCurrentFav());
+          } else if (/^\d+\r$/.test(text)) {
+            const target = parseInt(text, 10) - 1;
+            frame.cursorIdx = Math.max(0, Math.min(Math.max(0, frame.items.length - 1), target));
+            ws.emitScreen(renderCurrentFav());
+          } else if (text === '\x1b[6~') {
+            const curPageStart = Math.floor(frame.cursorIdx / 20) * 20;
+            const nextPageStart = curPageStart + 20;
+            if (nextPageStart < frame.items.length) {
+              frame.cursorIdx = nextPageStart;
+            } else if (frame.cursorIdx < frame.items.length - 1) {
+              frame.cursorIdx = frame.items.length - 1;
+            } else {
+              frame.cursorIdx = 0;
+            }
+            ws.emitScreen(renderCurrentFav());
+          } else if (/^j+$/.test(text)) {
+            frame.cursorIdx = Math.min(Math.max(0, frame.items.length - 1), frame.cursorIdx + text.length);
+            ws.emitScreen(renderCurrentFav());
+          } else if (/^k+$/.test(text)) {
+            frame.cursorIdx = Math.max(0, frame.cursorIdx - text.length);
+            ws.emitScreen(renderCurrentFav());
+          } else if (text === '\r') {
+            const selected = frame.items[frame.cursorIdx];
+            if (selected && selected.kind === 'folder') {
+              if (selected.enterMode === 'noop') {
+                return;
+              }
+              if (selected.enterMode === 'class') {
+                stage = 'class_screen';
+                ws.emitScreen({
+                  0: '【看板列表】                     批踢踢實業坊',
+                  2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+                  3: '●    1   SomeClassBoard 綜合 ◎分類看板',
+                  23: ' 選擇看板  (m)加入/移出最愛 (v/V)已讀/未讀 (←)離開 (h)說明',
+                });
+                return;
+              }
+              stack.push({
+                items: selected.items,
+                cursorIdx: 0,
+                leaveFooter: selected.leaveFooter,
+              });
+              ws.emitScreen(renderCurrentFav());
+            }
+          } else if (text.includes('\x1b[D')) {
+            stack.pop();
+            if (stack.length === 0) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            } else {
+              ws.emitScreen(renderCurrentFav());
+            }
+          }
+        }
+      });
+
+      return {
+        env,
+        getStage: () => stage,
+        getStackDepth: () => stack.length,
+        getFavEntryCount: () => favEntryCount,
+        sentCommands,
+      };
+    }
+
+    it('recursively scans populated, nested, and empty folders, deduplicates boards, unwinds cleanly, and shares cache with fetchFavorites', async () => {
+      const mock = createFavTreeMock([
+        { kind: 'board', board: 'Gossiping' },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  目錄 Σ投資理財',
+          items: [
+            { kind: 'board', board: 'Stock' },
+            {
+              kind: 'folder',
+              rawRow: 'MyFavFolder  目錄 ◎美股研究',
+              items: [
+                { kind: 'board', board: 'Foreign_Inv' },
+                { kind: 'board', board: 'stock' }, // duplicate of Stock (case-insensitive)
+              ],
+            },
+            { kind: 'board', board: 'Bank_Service' },
+          ],
+        },
+        { kind: 'separator' },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  我的最愛 Σ空資料夾',
+          leaveFooter: true,
+          items: [],
+        },
+        { kind: 'board', board: 'NBA' },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  目錄',
+          items: [
+            { kind: 'board', board: 'C_Chat' },
+            { kind: 'board', board: 'nba' }, // duplicate of NBA
+          ],
+        },
+      ]);
+      cleanup = mock.env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      mock.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      expect(session.getCachedFavoriteTree()).toBeNull();
+
+      // Concurrent fetchFavoriteTree + fetchFavorites deduplicate into a SINGLE BBS traversal
+      const [treeRes, flatRes] = await Promise.all([
+        session.fetchFavoriteTree(),
+        session.fetchFavorites(),
+      ]);
+
+      expect(mock.getFavEntryCount()).toBe(1);
+      expect(mock.getStage()).toBe('main');
+      expect(mock.getStackDepth()).toBe(0);
+      expect(session.getSnapshot().status).toBe('logged_in');
+
+      const expectedTree = [
+        { kind: 'board', board: 'Gossiping', pttIndex: 1 },
+        {
+          kind: 'folder',
+          title: '投資理財',
+          pttIndex: 2,
+          items: [
+            { kind: 'board', board: 'Stock', pttIndex: 1 },
+            {
+              kind: 'folder',
+              title: '美股研究',
+              pttIndex: 2,
+              items: [
+                { kind: 'board', board: 'Foreign_Inv', pttIndex: 1 },
+                { kind: 'board', board: 'stock', pttIndex: 2 },
+              ],
+            },
+            { kind: 'board', board: 'Bank_Service', pttIndex: 3 },
+          ],
+        },
+        { kind: 'folder', title: '空資料夾', pttIndex: 4, items: [] },
+        { kind: 'board', board: 'NBA', pttIndex: 5 },
+        {
+          kind: 'folder',
+          title: '我的最愛目錄',
+          pttIndex: 6,
+          items: [
+            { kind: 'board', board: 'C_Chat', pttIndex: 1 },
+            { kind: 'board', board: 'nba', pttIndex: 2 },
+          ],
+        },
+      ];
+      const expectedBoards = ['Gossiping', 'Stock', 'Foreign_Inv', 'Bank_Service', 'NBA', 'C_Chat'];
+
+      expect(treeRes.tree).toEqual(expectedTree);
+      expect(treeRes.boards).toEqual(expectedBoards);
+      expect(flatRes).toEqual(expectedBoards);
+
+      // Cached tree is deep-cloned so external mutation cannot corrupt internal cache
+      const cachedTree = session.getCachedFavoriteTree();
+      expect(cachedTree).toEqual(expectedTree);
+      if (cachedTree?.[1]?.kind === 'folder') {
+        cachedTree[1].items.push({ kind: 'board', board: 'Mutated' });
+      }
+      expect(session.getCachedFavoriteTree()).toEqual(expectedTree);
+      expect(session.getCachedFavorites()).toEqual(expectedBoards);
+
+      // Non-forced subsequent calls hit cache with zero BBS round trips
+      expect(await session.fetchFavorites()).toEqual(expectedBoards);
+      expect((await session.fetchFavoriteTree()).tree).toEqual(expectedTree);
+      expect(mock.getFavEntryCount()).toBe(1);
+
+      // Disconnect clears both caches
+      session.disconnect(false);
+      expect(session.getCachedFavoriteTree()).toBeNull();
+      expect(session.getCachedFavorites()).toBeNull();
+    });
+
+    it('bounds recursion depth at MAX_FAV_FOLDER_DEPTH=3 and recovers gracefully from non-favorites class directories or no-op folders', async () => {
+      const mock = createFavTreeMock([
+        {
+          kind: 'folder',
+          rawRow: '1Class       Σ生活娛樂館',
+          enterMode: 'class',
+          items: [],
+        },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  目錄 Σ深度1',
+          items: [
+            {
+              kind: 'folder',
+              rawRow: 'MyFavFolder  目錄 Σ深度2',
+              items: [
+                {
+                  kind: 'folder',
+                  rawRow: 'MyFavFolder  目錄 Σ深度3',
+                  items: [
+                    { kind: 'board', board: 'Depth3Board' },
+                    {
+                      kind: 'folder',
+                      rawRow: 'MyFavFolder  目錄 Σ深度4',
+                      items: [{ kind: 'board', board: 'ShouldNotScanDepth4' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  目錄 Σ無法進入',
+          enterMode: 'noop',
+          items: [{ kind: 'board', board: 'Unreachable' }],
+        },
+        { kind: 'board', board: 'TailBoard' },
+      ]);
+      cleanup = mock.env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      mock.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      vi.useFakeTimers();
+      const fetchPromise = session.fetchFavoriteTree({ force: true });
+      await vi.advanceTimersByTimeAsync(12_000);
+      vi.useRealTimers();
+
+      const res = await fetchPromise;
+      expect(mock.getStage()).toBe('main');
+      expect(mock.getStackDepth()).toBe(0);
+      expect(res.boards).toEqual(['Depth3Board', 'TailBoard']);
+      expect(res.tree).toEqual([
+        { kind: 'folder', title: '生活娛樂館', pttIndex: 1, items: [] },
+        {
+          kind: 'folder',
+          title: '深度1',
+          pttIndex: 2,
+          items: [
+            {
+              kind: 'folder',
+              title: '深度2',
+              pttIndex: 1,
+              items: [
+                {
+                  kind: 'folder',
+                  title: '深度3',
+                  pttIndex: 1,
+                  items: [
+                    { kind: 'board', board: 'Depth3Board', pttIndex: 1 },
+                    { kind: 'folder', title: '深度4', pttIndex: 2, items: [] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        { kind: 'folder', title: '無法進入', pttIndex: 3, items: [] },
+        { kind: 'board', board: 'TailBoard', pttIndex: 4 },
+      ]);
+
+      session.disconnect(false);
+    });
+
+    it('keeps cachedFavoriteTree & cachedFavorites consistent across add, move, folder-only remove rejection, and dual-present remove', async () => {
+      const knownBoards = ['Gossiping', 'Stock', 'Option', 'C_Chat', 'NBA', 'Test'];
+      const rootItems: SimFavEntry[] = [
+        { kind: 'board', board: 'Gossiping' },
+        {
+          kind: 'folder',
+          rawRow: 'MyFavFolder  目錄 Σ投資理財',
+          items: [
+            { kind: 'board', board: 'Stock' },
+            { kind: 'board', board: 'Option' },
+          ],
+        },
+        { kind: 'board', board: 'C_Chat' },
+        { kind: 'board', board: 'NBA' },
+      ];
+
+      let stage:
+        | 'login_user'
+        | 'login_pass'
+        | 'main'
+        | 'fav'
+        | 'add_prompt'
+        | 'del_confirm'
+        | 'move_prompt' = 'login_user';
+      const stack: Array<{ items: SimFavEntry[]; cursorIdx: number }> = [];
+      let addBuffer = '';
+
+      const renderCurrentFav = (opts: {
+        add?: boolean;
+        del?: boolean;
+        movePrompt?: boolean;
+      } = {}): Record<number, string> => {
+        const frame = stack[stack.length - 1]!;
+        const s: Record<number, string> = {
+          0: opts.add ? '【 增加我的最愛 】' : '【看板列表】                     批踢踢實業坊',
+          1: opts.add
+            ? `請輸入欲加入的看板名稱(按空白鍵自動搜尋)：${addBuffer}`
+            : '[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁',
+          2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+          23: opts.del
+            ? '你確定刪除嗎? [N/y]'
+            : ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+        };
+        frame.items.forEach((item, offset) => {
+          const cur = offset === frame.cursorIdx ? '●' : ' ';
+          const num = String(offset + 1).padStart(3, ' ');
+          if (item.kind === 'board') {
+            s[3 + offset] = `${cur}  ${num} ˇ ${item.board.padEnd(12, ' ')} 綜合 ◎說明`;
+          } else if (item.kind === 'folder') {
+            s[3 + offset] = `${cur}  ${num}   ${item.rawRow}`;
+          }
+        });
+        if (opts.movePrompt) {
+          s[22] = '請輸入新次序:';
+        }
+        return s;
+      };
+
+      const env = installMockWs((text, ws) => {
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'f\r') {
+          stage = 'fav';
+          stack.length = 0;
+          stack.push({ items: rootItems, cursorIdx: 0 });
+          ws.emitScreen(renderCurrentFav());
+          return;
+        }
+        if (stage === 'fav') {
+          const frame = stack[stack.length - 1]!;
+          if (text === '$') {
+            frame.cursorIdx = Math.max(0, frame.items.length - 1);
+            ws.emitScreen(renderCurrentFav());
+          } else if (text === '\x1b[1~') {
+            frame.cursorIdx = 0;
+            ws.emitScreen(renderCurrentFav());
+          } else if (/^\d+\r$/.test(text)) {
+            const target = parseInt(text, 10) - 1;
+            frame.cursorIdx = Math.max(0, Math.min(Math.max(0, frame.items.length - 1), target));
+            ws.emitScreen(renderCurrentFav());
+          } else if (text === '\r') {
+            const selected = frame.items[frame.cursorIdx];
+            if (selected?.kind === 'folder') {
+              stack.push({ items: selected.items, cursorIdx: 0 });
+              ws.emitScreen(renderCurrentFav());
+            }
+          } else if (text === 'a') {
+            stage = 'add_prompt';
+            addBuffer = '';
+            ws.emitScreen(renderCurrentFav({ add: true }));
+          } else if (text === 'd') {
+            stage = 'del_confirm';
+            ws.emitScreen(renderCurrentFav({ del: true }));
+          } else if (text === 'M') {
+            stage = 'move_prompt';
+            ws.emitScreen(renderCurrentFav({ movePrompt: true }));
+          } else if (text.includes('\x1b[D')) {
+            stack.pop();
+            if (stack.length === 0) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            } else {
+              ws.emitScreen(renderCurrentFav());
+            }
+          }
+          return;
+        }
+        if (stage === 'add_prompt') {
+          const frame = stack[stack.length - 1]!;
+          for (const ch of text) {
+            if (ch === '\x08') {
+              addBuffer = addBuffer.slice(0, -1);
+            } else if (ch === '\r') {
+              const exact = knownBoards.find((b) => b.toLowerCase() === addBuffer.toLowerCase());
+              if (exact) {
+                const existingIdx = frame.items.findIndex(
+                  (f) => f.kind === 'board' && f.board.toLowerCase() === exact.toLowerCase(),
+                );
+                if (existingIdx >= 0) {
+                  frame.cursorIdx = existingIdx;
+                } else {
+                  frame.items.push({ kind: 'board', board: exact });
+                  frame.cursorIdx = frame.items.length - 1;
+                }
+              }
+              addBuffer = '';
+              stage = 'fav';
+              ws.emitScreen(renderCurrentFav());
+              return;
+            } else {
+              addBuffer += ch;
+            }
+          }
+          ws.emitScreen(renderCurrentFav({ add: true }));
+          return;
+        }
+        if (stage === 'del_confirm') {
+          const frame = stack[stack.length - 1]!;
+          if (text === 'y\r') {
+            frame.items.splice(frame.cursorIdx, 1);
+            frame.cursorIdx = Math.max(0, Math.min(frame.items.length - 1, frame.cursorIdx));
+          }
+          stage = 'fav';
+          ws.emitScreen(renderCurrentFav());
+          return;
+        }
+        if (stage === 'move_prompt') {
+          const frame = stack[stack.length - 1]!;
+          const destNum = parseInt(text.trim(), 10);
+          const [moved] = frame.items.splice(frame.cursorIdx, 1);
+          frame.items.splice(destNum - 1, 0, moved);
+          stage = 'fav';
+          ws.emitScreen(renderCurrentFav());
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      const initial = await session.fetchFavoriteTree({ force: true });
+      expect(initial.boards).toEqual(['Gossiping', 'Stock', 'Option', 'C_Chat', 'NBA']);
+
+      // 1. addFavoriteBoard keeps folders & subfolder boards intact in both caches
+      await session.addFavoriteBoard('Test');
+      expect(session.getCachedFavorites()).toEqual([
+        'Gossiping',
+        'Stock',
+        'Option',
+        'C_Chat',
+        'NBA',
+        'Test',
+      ]);
+      expect(session.getCachedFavoriteTree()?.some((n) => n.kind === 'folder')).toBe(true);
+
+      // 2. moveFavoriteBoard uses 0-based top-level index (NBA top 2 -> C_Chat top 1) and preserves folder & subfolder boards!
+      const movedTop = await session.moveFavoriteBoard('NBA', 1);
+      expect(movedTop).toEqual(['Gossiping', 'NBA', 'C_Chat', 'Test']);
+      expect(session.getCachedFavorites()).toEqual([
+        'Gossiping',
+        'Stock',
+        'Option',
+        'NBA',
+        'C_Chat',
+        'Test',
+      ]);
+      expect(session.getCachedFavoriteTree()).toEqual([
+        { kind: 'board', board: 'Gossiping' },
+        {
+          kind: 'folder',
+          title: '投資理財',
+          pttIndex: 2,
+          items: [
+            { kind: 'board', board: 'Stock', pttIndex: 1 },
+            { kind: 'board', board: 'Option', pttIndex: 2 },
+          ],
+        },
+        { kind: 'board', board: 'NBA' },
+        { kind: 'board', board: 'C_Chat' },
+        { kind: 'board', board: 'Test' },
+      ]);
+
+      // 3. Removing a board that ONLY exists inside a folder rejects and keeps both caches intact!
+      await expect(session.removeFavoriteBoard('Stock')).rejects.toThrow(
+        '此看板位於自訂目錄內，請於 PTT 調整目錄內容',
+      );
+      expect(session.getCachedFavorites()).toEqual([
+        'Gossiping',
+        'Stock',
+        'Option',
+        'NBA',
+        'C_Chat',
+        'Test',
+      ]);
+
+      // 4. Dual-present board (also added at top-level): removing top-level removes ONLY top-level node,
+      //    while folder copy keeps Stock in cachedFavorites!
+      await session.addFavoriteBoard('Stock');
+      expect(
+        session
+          .getCachedFavoriteTree()
+          ?.some((n) => n.kind === 'board' && n.board === 'Stock'),
+      ).toBe(true);
+      await session.removeFavoriteBoard('Stock');
+      expect(
+        session
+          .getCachedFavoriteTree()
+          ?.some((n) => n.kind === 'board' && n.board === 'Stock'),
+      ).toBe(false);
+      expect(session.getCachedFavorites()).toContain('Stock');
+
+      session.disconnect(false);
+    });
+
+    it('breaks cleanly out of scanFavoriteLevel if exitFavoriteSubfolder stays stuck on subfolder screen', async () => {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'fav' | 'stuck_subfav' = 'login_user';
+      const sentCommands: string[] = [];
+      let cursorIdx = 0;
+
+      const rootScreen = (): Record<number, string> => ({
+        0: '【看板列表】                     批踢踢實業坊',
+        2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+        3: `${cursorIdx === 0 ? '●' : ' '}    1   MyFavFolder  目錄 Σ卡住目錄`,
+        4: `${cursorIdx === 1 ? '●' : ' '}    2   MyFavFolder  目錄 Σ不應掃描`,
+        23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+      });
+      const subScreen: Record<number, string> = {
+        0: '【看板列表】                     批踢踢實業坊',
+        2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+        3: '●    1 ˇ SubBoard     綜合 ◎子板',
+        23: ' 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明',
+      };
+
+      const env = installMockWs((text, ws) => {
+        sentCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+          return;
+        }
+        if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+          return;
+        }
+        if (stage === 'main' && text === 'f\r') {
+          stage = 'fav';
+          cursorIdx = 0;
+          ws.emitScreen(rootScreen());
+          return;
+        }
+        if (stage === 'fav') {
+          if (text === '1\r') {
+            cursorIdx = 0;
+            ws.emitScreen(rootScreen());
+          } else if (text === '2\r') {
+            cursorIdx = 1;
+            ws.emitScreen(rootScreen());
+          } else if (text === '\r' && cursorIdx === 0) {
+            stage = 'stuck_subfav';
+            ws.emitScreen(subScreen);
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+          return;
+        }
+        if (stage === 'stuck_subfav') {
+          // Ignore plain KEY_LEFT so exitFavoriteSubfolder fails all 3 attempts;
+          // only escape when ensureMainMenu escalates to q + KEY_LEFT.
+          if (text.includes('q')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+        }
+      });
+      cleanup = env.restore;
+
+      const session = new PttBbsSession();
+      const loginPromise = session.login('demo', 'secret', { remember: false });
+      await new Promise((r) => setTimeout(r, 15));
+      env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+      await loginPromise;
+
+      vi.useFakeTimers();
+      const promise = session.fetchFavoriteTree({ force: true });
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
+
+      const res = await promise;
+      // Must NEVER attempt to jump to sibling folder #2 (`2\r`) while stuck in subfolder!
+      expect(sentCommands).not.toContain('2\r');
+      expect(res.boards).toEqual(['SubBoard']);
+      expect(res.tree).toEqual([
+        {
+          kind: 'folder',
+          title: '卡住目錄',
+          pttIndex: 1,
+          items: [{ kind: 'board', board: 'SubBoard', pttIndex: 1 }],
+        },
+        {
+          kind: 'folder',
+          title: '不應掃描',
+          pttIndex: 2,
+          items: [],
+        },
+      ]);
+      expect(stage).toBe('main');
+
+      session.disconnect(false);
     });
   });
 });

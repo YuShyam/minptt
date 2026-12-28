@@ -120,6 +120,23 @@ describe('src/api/linkPreview', () => {
     });
   });
 
+  it('builds image-only preview on native apps when shortener redirects to direct image/*', async () => {
+    mockState.nativeApp = true;
+    mockState.fetchLinkPreviewNative.mockResolvedValueOnce({
+      status: 200,
+      url: 'https://scontent.example.net/v/photo.jpg',
+      contentType: 'image/jpeg',
+      body: '',
+    });
+
+    const result = await fetchLinkPreview('https://myppt.cc/gQQ0Ks');
+    expect(result).toEqual({
+      url: 'https://scontent.example.net/v/photo.jpg',
+      domain: 'scontent.example.net',
+      image: 'https://scontent.example.net/v/photo.jpg',
+    });
+  });
+
   it('never throws on network/native errors and negatively caches null for 10 minutes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));

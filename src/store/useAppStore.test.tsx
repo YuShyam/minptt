@@ -57,6 +57,7 @@ import {
   type BoardTab,
 } from '../components/Boards/BoardsPanel';
 import { clearAllBackHandlers, dispatchBackButton } from '../lib/backButton';
+import type { FavoriteTreeNode } from '../../shared/types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -2405,6 +2406,520 @@ describe('useAppStore', () => {
         rafSpy.mockRestore();
         cancelRafSpy.mockRestore();
         scrollMounted.unmount();
+      }
+    });
+  });
+
+  describe('PTT favorite folders (favoriteTree persistence & mutations)', () => {
+    const SAMPLE_TREE: FavoriteTreeNode[] = [
+      { kind: 'board', board: 'Gossiping', pttIndex: 1 },
+      {
+        kind: 'folder',
+        title: '投資理財',
+        pttIndex: 2,
+        items: [
+          { kind: 'board', board: 'Stock' },
+          { kind: 'board', board: 'Option' },
+        ],
+      },
+      { kind: 'board', board: 'C_Chat', pttIndex: 3 },
+      {
+        kind: 'folder',
+        title: '科技開發',
+        pttIndex: 4,
+        items: [
+          { kind: 'board', board: 'Soft_Job' },
+          {
+            kind: 'folder',
+            title: '行動裝置',
+            items: [{ kind: 'board', board: 'iOS' }],
+          },
+        ],
+      },
+      { kind: 'board', board: 'NBA', pttIndex: 5 },
+    ];
+
+    function flushStorage() {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+
+    it('persists favoriteTree via syncPttFavorites, derives flattened boards when empty, and restores on cold launch', () => {
+      const mounted1 = mountStore();
+      try {
+        expect(mounted1.store.favoriteTree).toBeNull();
+
+        act(() => {
+          mounted1.store.syncPttFavorites('james4141989', [], SAMPLE_TREE);
+        });
+
+        expect(mounted1.store.isPttFavorites).toBe(true);
+        expect(mounted1.store.favoriteTree).toEqual(SAMPLE_TREE);
+        expect(mounted1.store.favorites).toEqual([
+          'Gossiping',
+          'Stock',
+          'Option',
+          'C_Chat',
+          'Soft_Job',
+          'iOS',
+          'NBA',
+        ]);
+        expect(mounted1.store.isFavorite('Stock')).toBe(true);
+        expect(mounted1.store.isFavorite('iOS')).toBe(true);
+
+        flushStorage();
+      } finally {
+        mounted1.unmount();
+      }
+
+      const mounted2 = mountStore();
+      try {
+        expect(mounted2.store.isPttFavorites).toBe(true);
+        expect(mounted2.store.pttFavoritesOwner).toBe('james4141989');
+        expect(mounted2.store.favoriteTree).toEqual(SAMPLE_TREE);
+      } finally {
+        mounted2.unmount();
+      }
+    });
+
+    it('preserves all folder nodes across add, remove, reorder, and rollback mutations', async () => {
+      let rejectAdd!: (err: Error) => void;
+      const addFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAdd = reject;
+          }),
+      );
+      const removeFavoriteBoard = vi.fn(async () => {});
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'james4141989',
+        addFavoriteBoard,
+        removeFavoriteBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites(
+            'james4141989',
+            ['Gossiping', 'Stock', 'Option', 'C_Chat', 'Soft_Job', 'iOS', 'NBA'],
+            SAMPLE_TREE,
+          );
+        });
+
+        // 1. Add top-level board appends to tree while preserving folders intact
+        act(() => {
+          mounted.store.toggleFavorite('Baseball');
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          'C_Chat',
+          '科技開發',
+          'NBA',
+          'Baseball',
+        ]);
+
+        // Rollback on add failure removes Baseball and keeps all folders intact
+        await act(async () => {
+          rejectAdd(new Error('PTT 拒絕'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          'C_Chat',
+          '科技開發',
+          'NBA',
+        ]);
+
+        // 2. Remove top-level board removes matching board and keeps all folders intact
+        act(() => {
+          mounted.store.toggleFavorite('C_Chat');
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          '科技開發',
+          'NBA',
+        ]);
+        expect(mounted.store.favoriteTree?.filter((n) => n.kind === 'folder')).toHaveLength(2);
+
+        // 3. Reordering top-level boards (moveFavoriteToTop) preserves all folders in place
+        act(() => {
+          mounted.store.moveFavoriteToTop('NBA');
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'NBA',
+          '投資理財',
+          '科技開發',
+          'Gossiping',
+        ]);
+        const techFolder = mounted.store.favoriteTree?.find(
+          (n) => n.kind === 'folder' && n.title === '科技開發',
+        );
+        expect(techFolder).toEqual(SAMPLE_TREE[3]);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('derives favorites from favoriteTree even when boards is top-level-only and reconciles same-owner flat sync without dropping folders', () => {
+      const mounted = mountStore();
+      try {
+        // 1. Passing top-level-only boards alongside SAMPLE_TREE still flattens all subfolder boards
+        act(() => {
+          mounted.store.syncPttFavorites(
+            'james4141989',
+            ['Gossiping', 'C_Chat', 'NBA'],
+            SAMPLE_TREE,
+          );
+        });
+        expect(mounted.store.favorites).toEqual([
+          'Gossiping',
+          'Stock',
+          'Option',
+          'C_Chat',
+          'Soft_Job',
+          'iOS',
+          'NBA',
+        ]);
+        expect(mounted.store.isFavorite('Stock')).toBe(true);
+        expect(mounted.store.isFavorite('iOS')).toBe(true);
+
+        // 2. Omitting tree (`undefined`) for same owner reconciles top-level boards & preserves all folders
+        act(() => {
+          mounted.store.syncPttFavorites('james4141989', ['Gossiping', 'C_Chat', 'NBA', 'Baseball']);
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          'C_Chat',
+          '科技開發',
+          'NBA',
+          'Baseball',
+        ]);
+        expect(mounted.store.favorites).toEqual([
+          'Gossiping',
+          'Stock',
+          'Option',
+          'C_Chat',
+          'Soft_Job',
+          'iOS',
+          'NBA',
+          'Baseball',
+        ]);
+
+        // 3. Explicit null clears favoriteTree (flat fallback)
+        act(() => {
+          mounted.store.syncPttFavorites('james4141989', ['Gossiping', 'NBA'], null);
+        });
+        expect(mounted.store.favoriteTree).toBeNull();
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'NBA']);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('sends 0-based top-level index to moveBoard and preserves subfolder boards across canonical return & chained rollback', async () => {
+      const resolvers: Array<(res?: string[]) => void> = [];
+      const rejectors: Array<(err: Error) => void> = [];
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[] | void>((resolve, reject) => {
+            resolvers.push(resolve);
+            rejectors.push(reject);
+          }),
+      );
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'james4141989',
+        isConnected: () => true,
+        moveBoard,
+      });
+
+      const tree: FavoriteTreeNode[] = [
+        { kind: 'board', board: 'Gossiping' },
+        {
+          kind: 'folder',
+          title: '投資理財',
+          items: [
+            { kind: 'board', board: 'Stock' },
+            { kind: 'board', board: 'Option' },
+          ],
+        },
+        { kind: 'board', board: 'C_Chat' },
+        { kind: 'board', board: 'NBA' },
+      ];
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('james4141989', [], tree);
+        });
+        // Flattened: ['Gossiping'(0), 'Stock'(1), 'Option'(2), 'C_Chat'(3), 'NBA'(4)]
+        // Top-level: ['Gossiping'(0), 'C_Chat'(1), 'NBA'(2)]
+
+        // Move 1: NBA (flat 4, top 2) -> C_Chat (flat 3, top 1) => must send bbsToIndex = 1!
+        act(() => {
+          mounted.store.reorderFavorite(4, 3);
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(1);
+        expect(moveBoard).toHaveBeenLastCalledWith('NBA', 1);
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'Stock', 'Option', 'NBA', 'C_Chat']);
+
+        // Move 2 (chained while Move 1 in flight): Gossiping (flat 0, top 0) -> NBA (flat 3, top 1) => bbsToIndex = 1!
+        act(() => {
+          mounted.store.reorderFavorite(0, 3);
+        });
+
+        // Move 1 succeeds returning TOP-LEVEL-ONLY canonical array ['Gossiping', 'NBA', 'C_Chat']
+        await act(async () => {
+          resolvers[0]?.(['Gossiping', 'NBA', 'C_Chat']);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(moveBoard).toHaveBeenCalledTimes(2);
+        expect(moveBoard).toHaveBeenLastCalledWith('Gossiping', 1);
+
+        // Move 2 fails -> rolls back cleanly to Move 1's state WITH subfolder boards intact!
+        await act(async () => {
+          rejectors[1]?.(new Error('PTT 連線中斷'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'Stock', 'Option', 'NBA', 'C_Chat']);
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          'NBA',
+          'C_Chat',
+        ]);
+        expect(mounted.store.isFavorite('Stock')).toBe(true);
+        expect(mounted.store.isFavorite('Option')).toBe(true);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('blocks removing folder-only boards with clear error message and handles dual-present boards safely', async () => {
+      let rejectRemove!: (err: Error) => void;
+      const removeFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectRemove = reject;
+          }),
+      );
+      const onError = vi.fn();
+      const mounted = mountStore({
+        getAuthenticatedUser: () => 'james4141989',
+        isConnected: () => true,
+        removeFavoriteBoard,
+        onError,
+      });
+
+      const dualTree: FavoriteTreeNode[] = [
+        { kind: 'board', board: 'Gossiping' },
+        {
+          kind: 'folder',
+          title: '投資理財',
+          items: [
+            { kind: 'board', board: 'Stock' },
+            { kind: 'board', board: 'Option' },
+          ],
+        },
+        { kind: 'board', board: 'Stock' }, // dual-present: top-level AND inside folder
+      ];
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('james4141989', [], dualTree);
+        });
+
+        // 1. Folder-only board (`Option`): must NOT remove, must NOT call BBS, must show clear error
+        act(() => {
+          mounted.store.toggleFavorite('Option');
+        });
+        expect(removeFavoriteBoard).not.toHaveBeenCalled();
+        expect(mounted.store.isFavorite('Option')).toBe(true);
+        expect(mounted.favoriteSyncState.phase).toBe('error');
+        expect(mounted.favoriteSyncState.message).toBe('此看板位於自訂目錄內，請於 PTT 調整目錄');
+        expect(onError).toHaveBeenCalledWith(
+          '此看板位於自訂目錄內，請於 PTT 調整目錄',
+          'Option',
+          'remove',
+        );
+
+        // 2. Dual-present board (`Stock`): removes top-level node only, keeps folder copy in favorites!
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+        });
+        expect(removeFavoriteBoard).toHaveBeenCalledWith('Stock');
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+        ]);
+        expect(mounted.store.isFavorite('Stock')).toBe(true);
+
+        // If PTT delete rejects, top-level Stock is restored in favoriteTree
+        await act(async () => {
+          rejectRemove(new Error('刪除失敗'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
+          'Gossiping',
+          '投資理財',
+          'Stock',
+        ]);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('clears favoriteTree on flat sync fallback, account switch without tree, and clearPttFavorites', () => {
+      const mounted = mountStore();
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'Stock'], SAMPLE_TREE);
+        });
+        expect(mounted.store.favoriteTree).not.toBeNull();
+
+        // Account switch without tree clears previous user's tree
+        act(() => {
+          mounted.store.syncPttFavorites('bob', ['NBA', 'Baseball']);
+        });
+        expect(mounted.store.pttFavoritesOwner).toBe('bob');
+        expect(mounted.store.favoriteTree).toBeNull();
+
+        // Re-set tree then logout
+        act(() => {
+          mounted.store.syncPttFavorites('bob', ['Gossiping'], SAMPLE_TREE);
+        });
+        expect(mounted.store.favoriteTree).not.toBeNull();
+
+        act(() => {
+          mounted.store.clearPttFavorites();
+        });
+        expect(mounted.store.favoriteTree).toBeNull();
+        expect(mounted.store.isPttFavorites).toBe(false);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('loads legacy localStorage without pttFavoriteTree and recovers cleanly from malformed pttFavoriteTree', () => {
+      // Legacy localStorage with pttFavorites but no pttFavoriteTree field
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          pttFavoritesOwner: 'legacyUser',
+          pttFavorites: ['Gossiping', 'Stock'],
+        }),
+      );
+      const legacyMounted = mountStore();
+      try {
+        expect(legacyMounted.store.isPttFavorites).toBe(true);
+        expect(legacyMounted.store.favorites).toEqual(['Gossiping', 'Stock']);
+        expect(legacyMounted.store.favoriteTree).toBeNull();
+      } finally {
+        legacyMounted.unmount();
+      }
+
+      // Malformed pttFavoriteTree payload
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          pttFavoritesOwner: 'corruptTreeUser',
+          pttFavorites: ['Gossiping', 'Stock'],
+          pttFavoriteTree: ['not-a-node', { kind: 'unknown' }],
+        }),
+      );
+      const malformedMounted = mountStore();
+      try {
+        expect(malformedMounted.store.isPttFavorites).toBe(true);
+        expect(malformedMounted.store.favorites).toEqual(['Gossiping', 'Stock']);
+        expect(malformedMounted.store.favoriteTree).toBeNull();
+      } finally {
+        malformedMounted.unmount();
+      }
+    });
+  });
+
+  describe('hotGroupSort setting', () => {
+    it('defaults to "hot" for fresh, legacy, and invalid persisted values, and preserves valid values', () => {
+      // 1. Fresh state
+      const fresh = mountStore();
+      try {
+        expect(fresh.store.settings.hotGroupSort).toBe('hot');
+      } finally {
+        fresh.unmount();
+      }
+
+      // 2. Legacy state without hotGroupSort
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          settings: { theme: 'dark', hotFeedLayout: 'by-board' },
+        }),
+      );
+      const legacy = mountStore();
+      try {
+        expect(legacy.store.settings.hotGroupSort).toBe('hot');
+      } finally {
+        legacy.unmount();
+      }
+
+      // 3. Invalid hotGroupSort value falls back to 'hot'
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          settings: { hotGroupSort: 'alphabetical' },
+        }),
+      );
+      const invalid = mountStore();
+      try {
+        expect(invalid.store.settings.hotGroupSort).toBe('hot');
+      } finally {
+        invalid.unmount();
+      }
+
+      // 4. Valid values ('favorites', 'popularity') hydrate and updateSettings persists
+      vi.useFakeTimers();
+      try {
+        for (const valid of ['favorites', 'popularity', 'hot'] as const) {
+          window.localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+              settings: { hotGroupSort: valid },
+            }),
+          );
+          const mounted = mountStore();
+          try {
+            expect(mounted.store.settings.hotGroupSort).toBe(valid);
+          } finally {
+            mounted.unmount();
+          }
+        }
+
+        const updater = mountStore();
+        try {
+          act(() => {
+            updater.store.updateSettings({ hotGroupSort: 'popularity' });
+          });
+          expect(updater.store.settings.hotGroupSort).toBe('popularity');
+          act(() => {
+            vi.advanceTimersByTime(350);
+          });
+          const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as {
+            settings?: { hotGroupSort?: string };
+          };
+          expect(saved.settings?.hotGroupSort).toBe('popularity');
+        } finally {
+          updater.unmount();
+        }
+      } finally {
+        vi.useRealTimers();
       }
     });
   });
