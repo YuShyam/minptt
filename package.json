@@ -21,6 +21,7 @@
     "icons": "node scripts/generate-icons.mjs",
     "screenshots": "node .agents/skills/site-screenshots/scripts/capture-screenshots.mjs",
     "screenshots:ios": "node scripts/capture-appstore-screenshots.mjs",
+    "playstore:assets": "node scripts/generate-playstore-assets.mjs",
     "wiki:push": "bash scripts/push-wiki.sh",
     "cap:sync": "cap sync",
     "cap:sync:android": "cap sync android",
