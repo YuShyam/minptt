@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ImageMetadataStripError, stripImageMetadata } from './imageMetadataStrip';
+import { ImageMetadataStripError, stripGifMetadata, stripImageMetadata } from './imageMetadataStrip';
 
 const encoder = new TextEncoder();
 
@@ -403,6 +403,151 @@ describe('stripImageMetadata', () => {
         new Uint8Array([1, 2]),
       );
       expect(() => stripImageMetadata(truncBody)).toThrow(ImageMetadataStripError);
+    });
+  });
+
+  describe('stripGifMetadata', () => {
+    function gifSubBlocks(...chunks: Uint8Array[]): Uint8Array {
+      const out: Uint8Array[] = [];
+      for (const chunk of chunks) {
+        out.push(new Uint8Array([chunk.byteLength]), chunk);
+      }
+      out.push(new Uint8Array([0x00]));
+      return concat(...out);
+    }
+
+    function makeXmpMagicTrailer(): Uint8Array {
+      const trailer = new Uint8Array(258);
+      trailer[0] = 0x01;
+      for (let i = 0; i < 255; i++) {
+        trailer[1 + i] = 0xff - i;
+      }
+      trailer[256] = 0x00;
+      trailer[257] = 0x00;
+      return trailer;
+    }
+
+    it('preserves GIF89a GCT, NETSCAPE2.0, ANIMEXTS1.0, GCE, LCT, and image frames while stripping Comment, PlainText, XMP, ICC, and trailing bytes', () => {
+      const header = encoder.encode('GIF89a');
+      // 1x1, packed=0x80 (GCT present, size 2 entries = 6 bytes), bg=0, aspect=0
+      const lsd = new Uint8Array([0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00]);
+      const gct = new Uint8Array([0x00, 0x00, 0x00, 0xff, 0xff, 0xff]);
+      const netscape = concat(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        encoder.encode('NETSCAPE2.0'),
+        new Uint8Array([0x03, 0x01, 0x00, 0x00, 0x00]),
+      );
+      const animexts = concat(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        encoder.encode('ANIMEXTS1.0'),
+        new Uint8Array([0x03, 0x01, 0x05, 0x00, 0x00]),
+      );
+      const comment = concat(
+        new Uint8Array([0x21, 0xfe]),
+        gifSubBlocks(encoder.encode('SECRET_GIF_COMMENT')),
+      );
+      const plainText = concat(
+        new Uint8Array([0x21, 0x01]),
+        gifSubBlocks(new Uint8Array(12), encoder.encode('HIDDEN_PLAIN_TEXT')),
+      );
+      const xmpSubBlocked = concat(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        encoder.encode('XMP DataXMP'),
+        gifSubBlocks(encoder.encode('<x:xmpmeta>GPS_SECRET</x:xmpmeta>')),
+      );
+      const xmpRawWithMagicTrailer = concat(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        encoder.encode('XMP DataXMP'),
+        encoder.encode('<?xpacket begin=""?>ADOBE_RAW_XMP<?xpacket end="r"?>'),
+        makeXmpMagicTrailer(),
+      );
+      const icc = concat(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        encoder.encode('ICCRGBG1012'),
+        gifSubBlocks(encoder.encode('ICC_SECRET_PROFILE')),
+      );
+      const gce = new Uint8Array([0x21, 0xf9, 0x04, 0x01, 0x0a, 0x00, 0x00, 0x00]);
+      // Frame with LCT (packed=0x80 -> 6 bytes LCT), LZW min code size 2, 1-byte sub-block
+      const frame = new Uint8Array([
+        0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x80,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+        0x02, 0x02, 0x4c, 0x01, 0x00,
+      ]);
+      const trailing = encoder.encode('TRAILING_PAYLOAD_AFTER_EOF');
+
+      const input = concat(
+        header,
+        lsd,
+        gct,
+        netscape,
+        comment,
+        animexts,
+        plainText,
+        xmpSubBlocked,
+        xmpRawWithMagicTrailer,
+        icc,
+        gce,
+        frame,
+        new Uint8Array([0x3b]),
+        trailing,
+      );
+      const expected = concat(header, lsd, gct, netscape, animexts, gce, frame, new Uint8Array([0x3b]));
+
+      const out = stripGifMetadata(input);
+      expect(out).not.toBeNull();
+      expect(out).toEqual(expected);
+      expect(containsAscii(out!, 'NETSCAPE2.0')).toBe(true);
+      expect(containsAscii(out!, 'ANIMEXTS1.0')).toBe(true);
+      expect(containsAscii(out!, 'SECRET_GIF_COMMENT')).toBe(false);
+      expect(containsAscii(out!, 'HIDDEN_PLAIN_TEXT')).toBe(false);
+      expect(containsAscii(out!, 'GPS_SECRET')).toBe(false);
+      expect(containsAscii(out!, 'ADOBE_RAW_XMP')).toBe(false);
+      expect(containsAscii(out!, 'ICC_SECRET_PROFILE')).toBe(false);
+      expect(containsAscii(out!, 'TRAILING_PAYLOAD')).toBe(false);
+    });
+
+    it('accepts valid GIF87a streams intact', () => {
+      const gif87a = new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x37, 0x61,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0x02, 0x02, 0x4c, 0x01, 0x00,
+        0x3b,
+      ]);
+      expect(stripGifMetadata(gif87a)).toEqual(gif87a);
+    });
+
+    it('returns null (fail-closed) on invalid header, JPEG bytes, truncated tables/sub-blocks, missing trailer, or unknown blocks', () => {
+      // Too short / header-only
+      expect(stripGifMetadata(encoder.encode('GIF89a'))).toBeNull();
+      // Bad version
+      expect(stripGifMetadata(encoder.encode('GIF90a\x01\x00\x01\x00\x00\x00\x00;'))).toBeNull();
+      // JPEG bytes
+      expect(stripGifMetadata(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]))).toBeNull();
+      // Missing 0x3B trailer
+      expect(stripGifMetadata(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x21, 0xfe, 0x00]))).toBeNull();
+      // Truncated GCT (packed=0x80 expects 6 bytes GCT)
+      expect(stripGifMetadata(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 1, 2, 0x3b]))).toBeNull();
+      // Truncated image sub-block
+      expect(stripGifMetadata(new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0,
+        0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0x02, 0x05, 0x01, 0x02,
+      ]))).toBeNull();
+      // Truncated comment sub-block
+      expect(stripGifMetadata(new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0,
+        0x21, 0xfe, 0x04, 0x41, 0x42,
+      ]))).toBeNull();
+      // Unknown block introducer
+      expect(stripGifMetadata(new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0,
+        0x99, 0x3b,
+      ]))).toBeNull();
+      // Unknown extension label
+      expect(stripGifMetadata(new Uint8Array([
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0,
+        0x21, 0xaa, 0x00, 0x3b,
+      ]))).toBeNull();
     });
   });
 });

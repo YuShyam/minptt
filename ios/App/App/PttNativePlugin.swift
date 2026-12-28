@@ -18,12 +18,14 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "fetchLinkPreview", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shortenUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "uploadImage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelUpload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "loadCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listSavedAccounts", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openBrowser", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "share", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "copyToClipboard", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getDeviceInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsConnect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsSend", returnType: CAPPluginReturnPromise),
@@ -34,6 +36,16 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private let keychainAccount = "default"
     private let maxSavedAccounts = 20
     private let vaultLock = NSLock()
+
+    private final class UploadHandle {
+        var cancelled = false
+        var task: URLSessionDataTask?
+    }
+
+    private static let maxPendingCancelledUploads = 64
+    private let uploadLock = NSLock()
+    private var activeUploads: [String: UploadHandle] = [:]
+    private var pendingCancelledUploadIds: [String] = []
 
     private struct VaultAccount {
         let username: String
@@ -70,7 +82,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 25
+        cfg.timeoutIntervalForResource = 20
         return URLSession(configuration: cfg)
     }()
 
@@ -581,7 +593,86 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }.resume()
     }
 
+    @objc public func cancelUpload(_ call: CAPPluginCall) {
+        let rawRequestId = (call.getString("requestId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawRequestId.isEmpty {
+            var taskToCancel: URLSessionDataTask?
+            uploadLock.lock()
+            if let handle = activeUploads[rawRequestId] {
+                handle.cancelled = true
+                taskToCancel = handle.task
+                handle.task = nil
+            } else {
+                if !pendingCancelledUploadIds.contains(rawRequestId) {
+                    if pendingCancelledUploadIds.count >= Self.maxPendingCancelledUploads {
+                        pendingCancelledUploadIds.removeFirst()
+                    }
+                    pendingCancelledUploadIds.append(rawRequestId)
+                }
+            }
+            uploadLock.unlock()
+            taskToCancel?.cancel()
+        }
+        call.resolve()
+    }
+
     @objc public func uploadImage(_ call: CAPPluginCall) {
+        let rawRequestId = (call.getString("requestId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestId: String? = rawRequestId.isEmpty ? nil : rawRequestId
+        let handle = UploadHandle()
+
+        if let requestId = requestId {
+            var preCancelled = false
+            uploadLock.lock()
+            if let idx = pendingCancelledUploadIds.firstIndex(of: requestId) {
+                pendingCancelledUploadIds.remove(at: idx)
+                preCancelled = true
+            } else {
+                activeUploads[requestId] = handle
+            }
+            uploadLock.unlock()
+            if preCancelled {
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+                return
+            }
+        }
+
+        let finishUpload: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.uploadLock.lock()
+            handle.task = nil
+            if let requestId = requestId, self.activeUploads[requestId] === handle {
+                self.activeUploads.removeValue(forKey: requestId)
+            }
+            self.uploadLock.unlock()
+        }
+
+        let isUploadCancelled: () -> Bool = { [weak self] in
+            guard let self = self else { return true }
+            self.uploadLock.lock()
+            let cancelled = handle.cancelled
+            self.uploadLock.unlock()
+            return cancelled
+        }
+
+        let attachTask: (URLSessionDataTask) -> Bool = { [weak self] task in
+            guard let self = self else { return false }
+            self.uploadLock.lock()
+            let cancelled = handle.cancelled
+            if !cancelled {
+                handle.task = task
+            }
+            self.uploadLock.unlock()
+            return !cancelled
+        }
+
+        var startedAsync = false
+        defer {
+            if !startedAsync {
+                finishUpload()
+            }
+        }
+
         let rawMime = (call.getString("mimeType") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedMime = rawMime == "image/jpg" ? "image/jpeg" : rawMime
         guard let ext = Self.allowedImageMimeTypes[normalizedMime] else {
@@ -618,9 +709,19 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
+        if isUploadCancelled() {
+            call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+            return
+        }
+
         let tryCatbox: () -> Void = { [weak self] in
             guard let self = self else {
                 call.reject("Plugin deallocated")
+                return
+            }
+            if isUploadCancelled() {
+                finishUpload()
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
                 return
             }
             let boundary = "MinPttBoundary-\(UUID().uuidString)"
@@ -644,7 +745,13 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             fallbackReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
             fallbackReq.httpBody = body
 
-            self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+            let fallbackTask = self.mediaToolsSession.dataTask(with: fallbackReq) { data, response, error in
+                let cancelled = isUploadCancelled()
+                finishUpload()
+                if cancelled {
+                    call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+                    return
+                }
                 guard error == nil,
                       let http = response as? HTTPURLResponse,
                       (200...299).contains(http.statusCode),
@@ -659,7 +766,13 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     "url": text,
                     "provider": "catbox.moe"
                 ])
-            }.resume()
+            }
+            guard attachTask(fallbackTask) else {
+                finishUpload()
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+                return
+            }
+            fallbackTask.resume()
         }
 
         let boundary = "MinPttBoundary-\(UUID().uuidString)"
@@ -687,7 +800,12 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         primaryReq.setValue("MinPtt/1.0", forHTTPHeaderField: "User-Agent")
         primaryReq.httpBody = primaryBody
 
-        mediaToolsSession.dataTask(with: primaryReq) { data, response, error in
+        let primaryTask = mediaToolsSession.dataTask(with: primaryReq) { [weak self] data, response, error in
+            if isUploadCancelled() {
+                finishUpload()
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+                return
+            }
             if error == nil,
                let http = response as? HTTPURLResponse,
                (200...299).contains(http.statusCode),
@@ -699,14 +817,30 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                let imageObj = json["image"] as? [String: Any],
                let rawUrl = (imageObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                Self.isValidReturnedHttpsUrl(rawUrl) {
+                finishUpload()
                 call.resolve([
                     "url": rawUrl,
                     "provider": "freeimage.host"
                 ])
                 return
             }
+            if self == nil {
+                call.reject("Plugin deallocated")
+                return
+            }
+            if isUploadCancelled() {
+                finishUpload()
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+                return
+            }
             tryCatbox()
-        }.resume()
+        }
+        guard attachTask(primaryTask) else {
+            call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
+            return
+        }
+        startedAsync = true
+        primaryTask.resume()
     }
 
     private func keychainBaseQuery() -> [String: Any] {
@@ -1069,6 +1203,14 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             safari.preferredControlTintColor = UIColor(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
             safari.dismissButtonStyle = .close
             self.presentOnTopMost(safari, call: call)
+        }
+    }
+
+    @objc public func copyToClipboard(_ call: CAPPluginCall) {
+        let text = call.getString("text") ?? ""
+        DispatchQueue.main.async {
+            UIPasteboard.general.string = text
+            call.resolve(["copied": true])
         }
     }
 
@@ -1461,6 +1603,15 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     deinit {
+        uploadLock.lock()
+        for handle in activeUploads.values {
+            handle.cancelled = true
+            handle.task?.cancel()
+            handle.task = nil
+        }
+        activeUploads.removeAll()
+        pendingCancelledUploadIds.removeAll()
+        uploadLock.unlock()
         httpSession.invalidateAndCancel()
         mediaToolsSession.invalidateAndCancel()
         pingTimer?.cancel()

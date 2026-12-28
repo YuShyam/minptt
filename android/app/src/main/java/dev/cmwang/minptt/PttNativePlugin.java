@@ -1,6 +1,8 @@
 package dev.cmwang.minptt;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -35,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -231,8 +234,18 @@ public class PttNativePlugin extends Plugin {
         .callTimeout(22, TimeUnit.SECONDS)
         .build();
 
+    private static final class UploadHandle {
+        boolean cancelled = false;
+        @Nullable
+        Call activeCall = null;
+    }
+
+    private static final int MAX_PENDING_CANCELLED_UPLOADS = 64;
     private final Object wsLock = new Object();
     private final Object vaultLock = new Object();
+    private final Object uploadLock = new Object();
+    private final Map<String, UploadHandle> activeUploads = new HashMap<>();
+    private final Set<String> pendingCancelledUploads = new LinkedHashSet<>();
     @Nullable
     private WebSocket activeSocket = null;
     private long connectionToken = 0L;
@@ -922,142 +935,308 @@ public class PttNativePlugin extends Plugin {
         });
     }
 
+    private boolean isUploadCancelled(UploadHandle handle) {
+        synchronized (uploadLock) {
+            return handle.cancelled;
+        }
+    }
+
+    private boolean attachUploadCall(UploadHandle handle, Call httpCall) {
+        synchronized (uploadLock) {
+            if (handle.cancelled) {
+                return false;
+            }
+            handle.activeCall = httpCall;
+            return true;
+        }
+    }
+
+    private void finishUpload(@Nullable String requestId, UploadHandle handle) {
+        synchronized (uploadLock) {
+            handle.activeCall = null;
+            if (requestId != null && activeUploads.get(requestId) == handle) {
+                activeUploads.remove(requestId);
+            }
+        }
+    }
+
+    private void cancelAllActiveUploads() {
+        List<Call> toCancel = new ArrayList<>();
+        synchronized (uploadLock) {
+            for (UploadHandle handle : activeUploads.values()) {
+                handle.cancelled = true;
+                if (handle.activeCall != null) {
+                    toCancel.add(handle.activeCall);
+                    handle.activeCall = null;
+                }
+            }
+            activeUploads.clear();
+            pendingCancelledUploads.clear();
+        }
+        for (Call httpCall : toCancel) {
+            httpCall.cancel();
+        }
+    }
+
+    @PluginMethod
+    public void cancelUpload(PluginCall call) {
+        String rawRequestId = call.getString("requestId");
+        String requestId = rawRequestId != null ? rawRequestId.trim() : "";
+        if (!requestId.isEmpty()) {
+            Call toCancel = null;
+            synchronized (uploadLock) {
+                UploadHandle handle = activeUploads.get(requestId);
+                if (handle != null) {
+                    handle.cancelled = true;
+                    toCancel = handle.activeCall;
+                    handle.activeCall = null;
+                } else {
+                    pendingCancelledUploads.add(requestId);
+                    while (pendingCancelledUploads.size() > MAX_PENDING_CANCELLED_UPLOADS) {
+                        Iterator<String> it = pendingCancelledUploads.iterator();
+                        it.next();
+                        it.remove();
+                    }
+                }
+            }
+            if (toCancel != null) {
+                toCancel.cancel();
+            }
+        }
+        call.resolve();
+    }
+
     @PluginMethod
     public void uploadImage(PluginCall call) {
-        String rawMime = call.getString("mimeType");
-        String normalizedMime = rawMime != null ? rawMime.trim().toLowerCase(Locale.ROOT) : "";
-        if ("image/jpg".equals(normalizedMime)) {
-            normalizedMime = "image/jpeg";
-        }
-        String ext = ALLOWED_IMAGE_MIME_EXT.get(normalizedMime);
-        if (ext == null) {
-            call.reject("Unsupported image MIME type", "INVALID_MIME_TYPE");
-            return;
+        String rawRequestId = call.getString("requestId");
+        final String requestId =
+            rawRequestId != null && !rawRequestId.trim().isEmpty() ? rawRequestId.trim() : null;
+        final UploadHandle handle = new UploadHandle();
+
+        if (requestId != null) {
+            boolean preCancelled = false;
+            synchronized (uploadLock) {
+                if (pendingCancelledUploads.remove(requestId)) {
+                    preCancelled = true;
+                } else {
+                    activeUploads.put(requestId, handle);
+                }
+            }
+            if (preCancelled) {
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                return;
+            }
         }
 
-        String rawBase64 = call.getString("dataBase64");
-        if (rawBase64 == null) {
-            call.reject("Missing image data", "INVALID_IMAGE_DATA");
-            return;
-        }
-        String cleanedBase64 = rawBase64.replaceAll("\\s+", "");
-        if (cleanedBase64.isEmpty()) {
-            call.reject("Empty image data", "INVALID_IMAGE_DATA");
-            return;
-        }
-        if (cleanedBase64.length() > ((MAX_IMAGE_UPLOAD_BYTES * 4) / 3) + 64) {
-            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
-            return;
-        }
-
-        final byte[] imageBytes;
+        boolean startedAsync = false;
         try {
-            imageBytes = Base64.decode(cleanedBase64, Base64.DEFAULT);
-        } catch (IllegalArgumentException ex) {
-            call.reject("Invalid base64 image data", "INVALID_IMAGE_DATA", ex);
-            return;
-        }
-        if (imageBytes == null || imageBytes.length == 0) {
-            call.reject("Empty image data", "INVALID_IMAGE_DATA");
-            return;
-        }
-        if (imageBytes.length > MAX_IMAGE_UPLOAD_BYTES) {
-            call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
-            return;
-        }
+            String rawMime = call.getString("mimeType");
+            String normalizedMime = rawMime != null ? rawMime.trim().toLowerCase(Locale.ROOT) : "";
+            if ("image/jpg".equals(normalizedMime)) {
+                normalizedMime = "image/jpeg";
+            }
+            String ext = ALLOWED_IMAGE_MIME_EXT.get(normalizedMime);
+            if (ext == null) {
+                call.reject("Unsupported image MIME type", "INVALID_MIME_TYPE");
+                return;
+            }
 
-        final String finalMime = normalizedMime;
-        final String safeFilename = sanitizeUploadFilename(call.getString("filename"), ext);
-        final MediaType mediaType = MediaType.parse(finalMime);
+            String rawBase64 = call.getString("dataBase64");
+            if (rawBase64 == null) {
+                call.reject("Missing image data", "INVALID_IMAGE_DATA");
+                return;
+            }
+            String cleanedBase64 = rawBase64.replaceAll("\\s+", "");
+            if (cleanedBase64.isEmpty()) {
+                call.reject("Empty image data", "INVALID_IMAGE_DATA");
+                return;
+            }
+            if (cleanedBase64.length() > ((MAX_IMAGE_UPLOAD_BYTES * 4) / 3) + 64) {
+                call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
+                return;
+            }
 
-        Runnable tryCatbox = () -> {
-            RequestBody fileBody = RequestBody.create(imageBytes, mediaType);
-            MultipartBody body = new MultipartBody.Builder()
+            final byte[] imageBytes;
+            try {
+                imageBytes = Base64.decode(cleanedBase64, Base64.DEFAULT);
+            } catch (IllegalArgumentException ex) {
+                call.reject("Invalid base64 image data", "INVALID_IMAGE_DATA", ex);
+                return;
+            }
+            if (imageBytes == null || imageBytes.length == 0) {
+                call.reject("Empty image data", "INVALID_IMAGE_DATA");
+                return;
+            }
+            if (imageBytes.length > MAX_IMAGE_UPLOAD_BYTES) {
+                call.reject("圖片超過 10 MB 上限", "IMAGE_TOO_LARGE");
+                return;
+            }
+
+            if (isUploadCancelled(handle)) {
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                return;
+            }
+
+            final String finalMime = normalizedMime;
+            final String safeFilename = sanitizeUploadFilename(call.getString("filename"), ext);
+            final MediaType mediaType = MediaType.parse(finalMime);
+
+            Runnable tryCatbox = () -> {
+                if (isUploadCancelled(handle)) {
+                    finishUpload(requestId, handle);
+                    call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                    return;
+                }
+                RequestBody fileBody = RequestBody.create(imageBytes, mediaType);
+                MultipartBody body = new MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("reqtype", "fileupload")
+                    .addFormDataPart("fileToUpload", safeFilename, fileBody)
+                    .build();
+                Request fallbackReq = new Request.Builder()
+                    .url("https://catbox.moe/user/api.php")
+                    .post(body)
+                    .header("Accept", "text/plain")
+                    .header("User-Agent", "MinPtt/1.0")
+                    .build();
+                Call fallbackCall = MEDIA_UPLOAD_CLIENT.newCall(fallbackReq);
+                if (!attachUploadCall(handle, fallbackCall)) {
+                    finishUpload(requestId, handle);
+                    call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                    return;
+                }
+                fallbackCall.enqueue(new Callback() {
+                    @Override
+                    public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
+                        boolean cancelled = isUploadCancelled(handle);
+                        finishUpload(requestId, handle);
+                        if (cancelled) {
+                            call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                        } else {
+                            call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", e);
+                        }
+                    }
+
+                    @Override
+                    public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
+                        try (Response res = response) {
+                            if (isUploadCancelled(handle)) {
+                                finishUpload(requestId, handle);
+                                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                                return;
+                            }
+                            if (!res.isSuccessful()) {
+                                finishUpload(requestId, handle);
+                                call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
+                                return;
+                            }
+                            byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                            String text = new String(raw, StandardCharsets.UTF_8).trim();
+                            if (!isValidReturnedHttpsUrl(text)) {
+                                finishUpload(requestId, handle);
+                                call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
+                                return;
+                            }
+                            if (isUploadCancelled(handle)) {
+                                finishUpload(requestId, handle);
+                                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                                return;
+                            }
+                            finishUpload(requestId, handle);
+                            JSObject out = new JSObject();
+                            out.put("url", text);
+                            out.put("provider", "catbox.moe");
+                            call.resolve(out);
+                        } catch (Exception ex) {
+                            boolean cancelled = isUploadCancelled(handle);
+                            finishUpload(requestId, handle);
+                            if (cancelled) {
+                                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                            } else {
+                                call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", ex);
+                            }
+                        }
+                    }
+                });
+            };
+
+            RequestBody primaryFileBody = RequestBody.create(imageBytes, mediaType);
+            MultipartBody primaryBody = new MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart("reqtype", "fileupload")
-                .addFormDataPart("fileToUpload", safeFilename, fileBody)
+                .addFormDataPart("key", FREEIMAGE_API_KEY)
+                .addFormDataPart("action", "upload")
+                .addFormDataPart("format", "json")
+                .addFormDataPart("source", safeFilename, primaryFileBody)
                 .build();
-            Request fallbackReq = new Request.Builder()
-                .url("https://catbox.moe/user/api.php")
-                .post(body)
-                .header("Accept", "text/plain")
+            Request primaryReq = new Request.Builder()
+                .url("https://freeimage.host/api/1/upload")
+                .post(primaryBody)
+                .header("Accept", "application/json")
                 .header("User-Agent", "MinPtt/1.0")
                 .build();
-            MEDIA_UPLOAD_CLIENT.newCall(fallbackReq).enqueue(new Callback() {
+
+            Call primaryCall = MEDIA_UPLOAD_CLIENT.newCall(primaryReq);
+            if (!attachUploadCall(handle, primaryCall)) {
+                call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                return;
+            }
+            startedAsync = true;
+            primaryCall.enqueue(new Callback() {
                 @Override
                 public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
-                    call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", e);
+                    if (isUploadCancelled(handle)) {
+                        finishUpload(requestId, handle);
+                        call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                        return;
+                    }
+                    tryCatbox.run();
                 }
 
                 @Override
                 public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
                     try (Response res = response) {
-                        if (!res.isSuccessful()) {
-                            call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
+                        if (isUploadCancelled(handle)) {
+                            finishUpload(requestId, handle);
+                            call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
                             return;
                         }
-                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
-                        String text = new String(raw, StandardCharsets.UTF_8).trim();
-                        if (!isValidReturnedHttpsUrl(text)) {
-                            call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
-                            return;
-                        }
-                        JSObject out = new JSObject();
-                        out.put("url", text);
-                        out.put("provider", "catbox.moe");
-                        call.resolve(out);
-                    } catch (Exception ex) {
-                        call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED", ex);
-                    }
-                }
-            });
-        };
-
-        RequestBody primaryFileBody = RequestBody.create(imageBytes, mediaType);
-        MultipartBody primaryBody = new MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("key", FREEIMAGE_API_KEY)
-            .addFormDataPart("action", "upload")
-            .addFormDataPart("format", "json")
-            .addFormDataPart("source", safeFilename, primaryFileBody)
-            .build();
-        Request primaryReq = new Request.Builder()
-            .url("https://freeimage.host/api/1/upload")
-            .post(primaryBody)
-            .header("Accept", "application/json")
-            .header("User-Agent", "MinPtt/1.0")
-            .build();
-
-        MEDIA_UPLOAD_CLIENT.newCall(primaryReq).enqueue(new Callback() {
-            @Override
-            public void onFailure(@NonNull Call httpCall, @NonNull IOException e) {
-                tryCatbox.run();
-            }
-
-            @Override
-            public void onResponse(@NonNull Call httpCall, @NonNull Response response) {
-                try (Response res = response) {
-                    if (res.isSuccessful()) {
-                        byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
-                        JSONObject json = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-                        if (json.optInt("status_code", 0) == 200) {
-                            JSONObject imageObj = json.optJSONObject("image");
-                            String url = imageObj != null ? imageObj.optString("url", "").trim() : "";
-                            if (isValidReturnedHttpsUrl(url)) {
-                                JSObject out = new JSObject();
-                                out.put("url", url);
-                                out.put("provider", "freeimage.host");
-                                call.resolve(out);
-                                return;
+                        if (res.isSuccessful()) {
+                            byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
+                            JSONObject json = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+                            if (json.optInt("status_code", 0) == 200) {
+                                JSONObject imageObj = json.optJSONObject("image");
+                                String url = imageObj != null ? imageObj.optString("url", "").trim() : "";
+                                if (isValidReturnedHttpsUrl(url)) {
+                                    if (isUploadCancelled(handle)) {
+                                        finishUpload(requestId, handle);
+                                        call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                                        return;
+                                    }
+                                    finishUpload(requestId, handle);
+                                    JSObject out = new JSObject();
+                                    out.put("url", url);
+                                    out.put("provider", "freeimage.host");
+                                    call.resolve(out);
+                                    return;
+                                }
                             }
                         }
+                    } catch (Exception ignored) {
+                        // Fall through to catbox.moe unless cancelled
                     }
-                } catch (Exception ignored) {
-                    // Fall through to catbox.moe
+                    if (isUploadCancelled(handle)) {
+                        finishUpload(requestId, handle);
+                        call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
+                        return;
+                    }
+                    tryCatbox.run();
                 }
-                tryCatbox.run();
+            });
+        } finally {
+            if (!startedAsync) {
+                finishUpload(requestId, handle);
             }
-        });
+        }
     }
 
     private void deleteVaultLocked() {
@@ -1345,6 +1524,29 @@ public class PttNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void copyToClipboard(PluginCall call) {
+        String text = call.getString("text", "");
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("No active context");
+            return;
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) {
+                call.reject("Clipboard service unavailable");
+                return;
+            }
+            cm.setPrimaryClip(ClipData.newPlainText("MinPtt", text != null ? text : ""));
+            JSObject result = new JSObject();
+            result.put("copied", true);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("Failed to copy text", ex);
+        }
+    }
+
+    @PluginMethod
     public void share(PluginCall call) {
         String title = call.getString("title", "");
         String text = call.getString("text", "");
@@ -1627,6 +1829,7 @@ public class PttNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        cancelAllActiveUploads();
         closeSocketInternal();
         super.handleOnDestroy();
     }

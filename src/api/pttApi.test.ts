@@ -36,6 +36,7 @@ import {
   fetchBoardPage,
   fetchHotArticles,
   fetchHotBoards,
+  invalidateArticleCache,
   pollArticlePushesOnce,
   splicePollingContentHtml,
   syncCachedArticleDetail,
@@ -1111,5 +1112,69 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
       refresh: true,
     });
     expect(refreshed.pushes.map((p) => p.userId)).toEqual(['u2', 'u3']);
+  });
+
+  it('invalidateArticleCache evicts matching native board index/search and article entries case-insensitively', async () => {
+    mockNativeState.isNative = true;
+    const sampleBoardHtml = `
+      <div class="r-list-container action-bar-margin bbs-screen">
+        <div class="r-ent">
+          <div class="nrec"></div>
+          <div class="title"><a href="/bbs/Test/M.1798303652.A.D8E.html">[測試] Post</a></div>
+          <div class="meta"><div class="author">opUser</div><div class="date">12/27</div></div>
+        </div>
+      </div>
+    `;
+    const sampleOtherArticleHtml = SAMPLE_ARTICLE_HTML.replace(
+      /M\.1798303652\.A\.D8E/g,
+      'M.1798303699.A.FFF',
+    );
+    const httpGetMock = mockNativeState.httpGet.mockImplementation(async (opts) => {
+      if (opts.url.includes('M.1798303652.A.D8E.html')) {
+        return { status: 200, body: SAMPLE_ARTICLE_HTML, url: opts.url };
+      }
+      if (opts.url.includes('M.1798303699.A.FFF.html')) {
+        return { status: 200, body: sampleOtherArticleHtml, url: opts.url };
+      }
+      return { status: 200, body: sampleBoardHtml, url: opts.url };
+    });
+
+    // Populate cache for Test (index, page 2, search, two articles) and unrelated Test2 board
+    await fetchBoardPage({ board: 'Test' });
+    await fetchBoardPage({ board: 'Test', page: 2 });
+    await fetchBoardPage({ board: 'Test', query: '測試' });
+    await fetchBoardPage({ board: 'Test2' });
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303699.A.FFF' });
+    expect(httpGetMock).toHaveBeenCalledTimes(6);
+
+    // Confirm all hit cache before invalidation
+    await fetchBoardPage({ board: 'Test' });
+    await fetchBoardPage({ board: 'Test', query: '測試' });
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(httpGetMock).toHaveBeenCalledTimes(6);
+
+    // Invalidate Test + M.1798303652.A.D8E using different casing
+    invalidateArticleCache('test', 'm.1798303652.a.d8e.html');
+
+    // Test2 and the other article in Test stay cached
+    await fetchBoardPage({ board: 'Test2' });
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303699.A.FFF' });
+    expect(httpGetMock).toHaveBeenCalledTimes(6);
+
+    // Test index, page 2, search, and the targeted article refetch
+    await fetchBoardPage({ board: 'Test' });
+    await fetchBoardPage({ board: 'Test', page: 2 });
+    await fetchBoardPage({ board: 'Test', query: '測試' });
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(httpGetMock).toHaveBeenCalledTimes(10);
+
+    // Board-only invalidation clears Test index/search without evicting cached articles
+    invalidateArticleCache('TEST');
+    await fetchArticleDetail({ board: 'Test', articleId: 'M.1798303652.A.D8E' });
+    expect(httpGetMock).toHaveBeenCalledTimes(10);
+    await fetchBoardPage({ board: 'Test' });
+    await fetchBoardPage({ board: 'Test', query: '測試' });
+    expect(httpGetMock).toHaveBeenCalledTimes(12);
   });
 });

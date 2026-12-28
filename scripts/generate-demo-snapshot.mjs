@@ -88,7 +88,7 @@ function parseArgs(argv) {
   return { outPath, writeBaseline };
 }
 
-function isValidSnapshotData(parsed) {
+export function isValidSnapshotData(parsed) {
   return Boolean(
     parsed &&
       typeof parsed === 'object' &&
@@ -462,13 +462,9 @@ async function main() {
     `  ✓ articles: ${Object.keys(articles).length}/${detailQueue.length} parsed (${pinnedLoaded}/${PINNED_SHOWCASE_ARTICLES.length} showcase articles)`,
   );
 
-  // Bail gracefully if PTT was completely unreachable (e.g. HTTP 403 on CI datacenter IPs):
+  // Bail gracefully if PTT was unreachable or only partially fetched (e.g. HTTP 403 on CI datacenter IPs):
   // fall back to newest valid snapshot among existing output, live published demo, or checked-in baseline.
-  if (
-    hotBoards.length === 0 &&
-    hotArticles.articles.length === 0 &&
-    Object.keys(boards).length === 0
-  ) {
+  if (!isValidSnapshotData({ hotBoards, hotArticles, boards, articles })) {
     const candidates = [];
     const existingOut = readValidSnapshotFile(outPath);
     if (existingOut) candidates.push({ label: outPath, ...existingOut });
@@ -486,11 +482,13 @@ async function main() {
       }
       const sizeKb = (Buffer.byteLength(chosen.text, 'utf8') / 1024).toFixed(1);
       console.warn(
-        `Warning: PTT unreachable from this runner (e.g. HTTP 403 on datacenter IP); using fallback snapshot from ${chosen.label} (${sizeKb} KB, generatedAt=${chosen.parsed.generatedAt || 'unknown'}).`,
+        `Warning: PTT unreachable or incomplete from this runner (e.g. HTTP 403 on datacenter IP); using fallback snapshot from ${chosen.label} (${sizeKb} KB, generatedAt=${chosen.parsed.generatedAt || 'unknown'}).`,
       );
       return;
     }
-    throw new Error('Failed to fetch any PTT data for demo-snapshot.json and no fallback snapshot available');
+    throw new Error(
+      'Failed to fetch complete PTT data for demo-snapshot.json and no fallback snapshot available',
+    );
   }
 
   const rawSnapshot = {
@@ -524,7 +522,12 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.stack || err.message : String(err));
-  process.exit(1);
-});
+const isCliEntry =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.stack || err.message : String(err));
+    process.exit(1);
+  });
+}

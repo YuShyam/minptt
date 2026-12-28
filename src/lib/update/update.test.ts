@@ -1453,4 +1453,123 @@ describe('useAppUpdate hook lifecycle, cooldown, dismiss, and store gating', () 
     expect(hookB.current.update?.latestVersion).toBe('0.4.0');
     hookB.unmount();
   });
+
+  it('transitions manual checkNow out of checking when an internal provider timeout throws AbortError', async () => {
+    vi.useFakeTimers();
+    const t0 = 1_760_000_000_000;
+    const hangingFetch = vi.fn<typeof fetch>((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted.');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const staticProvider = createStaticFeedProvider({ timeoutMs: 100 });
+    const provider = createGitHubReleaseProvider({
+      timeoutMs: 100,
+      fallbackProvider: staticProvider,
+    });
+
+    const hook = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      fetchImpl: hangingFetch,
+      autoCheck: false,
+      now: () => t0,
+    });
+
+    let pending!: Promise<UpdateInfo | null>;
+    act(() => {
+      pending = hook.current.checkNow();
+    });
+    expect(hook.current.status).toBe('checking');
+
+    // Primary GitHub (100ms) + latest-release.json (100ms) + altstore-source.json (100ms)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+      await pending;
+    });
+
+    expect(hook.current.status).toBe('error');
+    expect(hook.current.error).toBe('檢查更新逾時，請稍後重試');
+    expect(hangingFetch).toHaveBeenCalledTimes(3);
+    hook.unmount();
+  });
+
+  it('keeps background auto-check silent on internal timeout AbortError and keeps fetch timeout active during res.json()', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_760_000_000_000;
+    const stalledBodyFetch = vi.fn<typeof fetch>(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: () => new Promise(() => {}),
+    } as unknown as Response));
+
+    const staticProvider = createStaticFeedProvider({ timeoutMs: 100 });
+    const provider = createGitHubReleaseProvider({
+      timeoutMs: 100,
+      fallbackProvider: staticProvider,
+    });
+
+    const hook = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider,
+      fetchImpl: stalledBodyFetch,
+      autoCheck: false,
+      now: () => nowMs,
+    });
+
+    let pending!: Promise<UpdateInfo | null>;
+    act(() => {
+      pending = hook.current.checkNow();
+    });
+    expect(hook.current.status).toBe('checking');
+
+    // Even though headers resolved immediately, stalled res.json() must still time out
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+      await pending;
+    });
+    expect(hook.current.status).toBe('error');
+    expect(hook.current.error).toBe('檢查更新逾時，請稍後重試');
+    expect(stalledBodyFetch).toHaveBeenCalledTimes(3);
+    hook.unmount();
+
+    // Auto-check with internal AbortError stays silent (idle) and records error backoff
+    clearUpdateStorage();
+    resetAppUpdateStateForTests();
+    const autoProvider: UpdateProvider = {
+      id: 'auto-timeout-mock',
+      supportsAutoCheck: true,
+      checkForUpdate: vi.fn(async () => {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        throw err;
+      }),
+    };
+    const autoHook = mountHook({
+      channel: 'sideload',
+      platform: 'android',
+      currentVersion: '0.3.5',
+      provider: autoProvider,
+      startupDelayMs: 50,
+      errorBackoffMs: 60_000,
+      now: () => nowMs,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60);
+    });
+    expect(autoHook.current.status).toBe('idle');
+    expect(autoHook.current.error).toBeNull();
+    autoHook.unmount();
+  });
 });

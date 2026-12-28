@@ -38,6 +38,7 @@ export interface PttUploadImageOptions {
   dataBase64: string;
   filename?: string;
   mimeType: string;
+  requestId?: string;
 }
 
 export interface PttUploadImageResult {
@@ -85,12 +86,14 @@ export interface PttNativePluginInterface {
   fetchLinkPreview(options: PttLinkPreviewOptions): Promise<PttLinkPreviewResponse>;
   shortenUrl(options: { url: string }): Promise<PttShortenUrlResult>;
   uploadImage(options: PttUploadImageOptions): Promise<PttUploadImageResult>;
+  cancelUpload?(options: { requestId: string }): Promise<void>;
   saveCredentials(options: { username: string; password: string }): Promise<void>;
   loadCredentials(options?: { username?: string }): Promise<PttStoredCredentials>;
   clearCredentials(options?: { username?: string; deactivateOnly?: boolean }): Promise<void>;
   listSavedAccounts(): Promise<PttSavedAccountsList>;
   openBrowser(options: { url: string }): Promise<void>;
   share(options: { title?: string; text?: string; url?: string }): Promise<void>;
+  copyToClipboard?(options: { text: string }): Promise<{ copied?: boolean }>;
   getDeviceInfo(): Promise<NativeDeviceInfo>;
   wsConnect(options: PttWsConnectOptions): Promise<void>;
   wsSend(options: { dataBase64: string }): Promise<void>;
@@ -196,12 +199,32 @@ export async function shareArticleNative(opts: {
       if (err instanceof Error && err.name === 'AbortError') return 'cancelled';
     }
   }
-  try {
-    await navigator.clipboard.writeText(`${opts.title}\n${opts.url}`);
-    return 'copied';
-  } catch {
-    return 'cancelled';
+  return (await copyTextNative(`${opts.title}\n${opts.url}`)) ? 'copied' : 'cancelled';
+}
+
+/**
+ * Copies plain text via native `PttNative.copyToClipboard` on iOS/Android (avoiding
+ * `capacitor://` WebView permission issues) and `navigator.clipboard.writeText` on Web.
+ * Never calls legacy `document` editing commands (which are forbidden by native-bridge contracts).
+ */
+export async function copyTextNative(text: string): Promise<boolean> {
+  if (isNativeApp() && typeof PttNative.copyToClipboard === 'function') {
+    try {
+      const res = await PttNative.copyToClipboard({ text });
+      if (res?.copied !== false) return true;
+    } catch {
+      // Fall through to Web Clipboard API below
+    }
   }
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

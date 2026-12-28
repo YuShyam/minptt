@@ -1,7 +1,10 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { verifyDemoAssets } from './build-site.mjs';
+import { isValidSnapshotData } from './generate-demo-snapshot.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -365,6 +368,31 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(serverIndex).toContain("'/api/tools/shorten-url'");
     expect(serverIndex).toContain("'/api/tools/upload-image'");
     expect(serverIndex).toContain('bodyLimit(');
+
+    // Native upload cancellation & timeout alignment contracts (API-4)
+    expect(iosPlugin).toContain('name: "cancelUpload"');
+    expect(iosPlugin).toContain('@objc public func cancelUpload(');
+    expect(iosPlugin).toContain('cfg.timeoutIntervalForResource = 20');
+    expect(iosPlugin).toContain('UPLOAD_CANCELLED');
+    expect(androidPlugin).toContain('public void cancelUpload(PluginCall call)');
+    expect(androidPlugin).toContain('UPLOAD_CANCELLED');
+    expect(androidPlugin).toContain('cancelAllActiveUploads()');
+
+    // Native clipboard write contract (RDR-2; avoids legacy editing commands forbidden above)
+    expect(iosPlugin).toContain('name: "copyToClipboard"');
+    expect(iosPlugin).toContain('@objc public func copyToClipboard(');
+    expect(iosPlugin).toContain('UIPasteboard.general.string');
+    expect(androidPlugin).toContain('public void copyToClipboard(PluginCall call)');
+    expect(androidPlugin).toContain('ClipboardManager');
+
+    // iOS Info.plist camera usage description contract (NAT-1)
+    const infoPlist = readFileSync(join(root, 'ios/App/App/Info.plist'), 'utf8');
+    expect(infoPlist).toContain('<key>NSCameraUsageDescription</key>');
+    expect(infoPlist).toContain('允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。');
+
+    // Demo snapshot partial-failure guard & verification contract (NAT-2)
+    const demoGen = readFileSync(join(root, 'scripts/generate-demo-snapshot.mjs'), 'utf8');
+    expect(demoGen).toContain('if (!isValidSnapshotData({ hotBoards, hotArticles, boards, articles }))');
   });
 
   it('enforces WebSocket relay Origin validation, maxPayload limit, session cap, and non-wildcard CORS', () => {
@@ -425,5 +453,40 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('rejects hollow/partial demo snapshots in both isValidSnapshotData and verifyDemoAssets (NAT-2)', () => {
+    const full = {
+      hotBoards: [{ name: 'NBA' }],
+      hotArticles: { articles: [] },
+      boards: { nba: { board: 'NBA', articles: [] } },
+      articles: { 'nba:M.1.A.1': { id: 'M.1.A.1' } },
+    };
+    expect(isValidSnapshotData(full)).toBe(true);
+    expect(isValidSnapshotData({ ...full, hotBoards: [] })).toBe(false);
+    expect(isValidSnapshotData({ ...full, boards: {} })).toBe(false);
+    expect(isValidSnapshotData({ ...full, articles: {} })).toBe(false);
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'minptt-demo-verify-'));
+    try {
+      writeFileSync(join(tmpDir, 'index.html'), '<script src="/minptt/demo/app.js"></script>', 'utf8');
+      writeFileSync(join(tmpDir, 'app.js'), 'console.log(1);', 'utf8');
+
+      for (const hollow of [
+        { hotBoards: [], boards: {}, articles: {} },
+        { hotBoards: [{ name: 'NBA' }], boards: {}, articles: {} },
+        { hotBoards: [{ name: 'NBA' }], boards: { nba: {} }, articles: {} },
+      ]) {
+        writeFileSync(join(tmpDir, 'demo-snapshot.json'), JSON.stringify(hollow), 'utf8');
+        expect(() => verifyDemoAssets(tmpDir, '/minptt/demo/', 'Test demo', true)).toThrow(
+          'failed schema validation',
+        );
+      }
+
+      writeFileSync(join(tmpDir, 'demo-snapshot.json'), JSON.stringify(full), 'utf8');
+      expect(() => verifyDemoAssets(tmpDir, '/minptt/demo/', 'Test demo', true)).not.toThrow();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

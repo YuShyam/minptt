@@ -17,6 +17,8 @@ export const OBTAINIUM_STABLE_JSON_URL = `${SITE_BASE_URL}/obtainium-stable.json
 export const OBTAINIUM_NIGHTLY_JSON_URL = `${SITE_BASE_URL}/obtainium-nightly.json`;
 export const BUNDLE_ID = 'dev.cmwang.minptt';
 export const MIN_OS_VERSION = '15.0';
+export const CAMERA_USAGE_DESCRIPTION =
+  '允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。';
 
 /**
  * Formats a date/ISO timestamp as strict RFC 3339 without fractional seconds
@@ -286,7 +288,9 @@ export function buildAltStoreSource(releases, repo = DEFAULT_REPO) {
     versions,
     appPermissions: {
       entitlements: [],
-      privacy: {},
+      privacy: {
+        NSCameraUsageDescription: CAMERA_USAGE_DESCRIPTION,
+      },
     },
   };
 
@@ -407,7 +411,9 @@ export function buildNightlyAltStoreSource({
         versions: [versionEntry],
         appPermissions: {
           entitlements: [],
-          privacy: {},
+          privacy: {
+            NSCameraUsageDescription: CAMERA_USAGE_DESCRIPTION,
+          },
         },
       },
     ],

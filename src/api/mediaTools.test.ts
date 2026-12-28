@@ -5,6 +5,7 @@ const mockState = vi.hoisted(() => ({
   nativeApp: false,
   shortenUrlNative: vi.fn(),
   uploadImageNative: vi.fn(),
+  cancelUploadNative: vi.fn(),
 }));
 
 vi.mock('../native/pttNative', async () => {
@@ -16,11 +17,12 @@ vi.mock('../native/pttNative', async () => {
       ...actual.PttNative,
       shortenUrl: (...args: unknown[]) => mockState.shortenUrlNative(...args),
       uploadImage: (...args: unknown[]) => mockState.uploadImageNative(...args),
+      cancelUpload: (...args: unknown[]) => mockState.cancelUploadNative(...args),
     },
   };
 });
 
-import { base64ToBytes } from '../native/pttNative';
+import { base64ToBytes, bytesToBase64 } from '../native/pttNative';
 import {
   clearMediaToolsCache,
   prepareImageForUpload,
@@ -31,6 +33,15 @@ import {
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('latin1');
+
+const MINIMAL_GIF_BYTES = new Uint8Array([
+  0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+  0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, // LSD (1x1, no GCT)
+  0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // Image descriptor
+  0x02, 0x02, 0x4c, 0x01, 0x00, // LZW data
+  0x3b, // Trailer
+]);
+const MINIMAL_GIF_BASE64 = bytesToBase64(MINIMAL_GIF_BYTES);
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
   const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
@@ -102,6 +113,7 @@ describe('src/api/mediaTools', () => {
     mockState.nativeApp = false;
     mockState.shortenUrlNative.mockReset();
     mockState.uploadImageNative.mockReset();
+    mockState.cancelUploadNative.mockReset().mockResolvedValue(undefined);
     vi.restoreAllMocks();
   });
 
@@ -134,14 +146,62 @@ describe('src/api/mediaTools', () => {
   });
 
   describe('prepareImageForUpload', () => {
-    it('keeps GIF files intact if <= 8 MB and rejects GIFs > 8 MB', async () => {
-      const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
-      const prepared = await prepareImageForUpload(makeFile(gifBytes, 'funny cat.gif', 'image/gif'));
+    it('validates and strips GIF metadata if <= 8 MB, preserves animation, and rejects invalid/mislabeled or > 8 MB GIFs', async () => {
+      const prepared = await prepareImageForUpload(makeFile(MINIMAL_GIF_BYTES, 'funny cat.gif', 'image/gif'));
       expect(prepared.mimeType).toBe('image/gif');
       expect(prepared.filename).toBe('funny_cat.gif');
-      expect(prepared.originalBytes).toBe(6);
-      expect(prepared.finalBytes).toBe(6);
-      expect(prepared.dataBase64).toBe('R0lGODlh');
+      expect(prepared.originalBytes).toBe(MINIMAL_GIF_BYTES.byteLength);
+      expect(prepared.finalBytes).toBe(MINIMAL_GIF_BYTES.byteLength);
+      expect(prepared.dataBase64).toBe(MINIMAL_GIF_BASE64);
+
+      // GIF with NETSCAPE2.0 + Comment + XMP + trailing junk -> keeps NETSCAPE2.0, strips metadata & tail
+      const netscape = concatBytes(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        textEncoder.encode('NETSCAPE2.0'),
+        new Uint8Array([0x03, 0x01, 0x00, 0x00, 0x00]),
+      );
+      const comment = concatBytes(
+        new Uint8Array([0x21, 0xfe, 10]),
+        textEncoder.encode('GIF_SECRET'),
+        new Uint8Array([0x00]),
+      );
+      const xmp = concatBytes(
+        new Uint8Array([0x21, 0xff, 0x0b]),
+        textEncoder.encode('XMP DataXMP'),
+        new Uint8Array([9]),
+        textEncoder.encode('XMP_TOKEN'),
+        new Uint8Array([0x00]),
+      );
+      const dirtyGif = concatBytes(
+        MINIMAL_GIF_BYTES.subarray(0, 13),
+        netscape,
+        comment,
+        xmp,
+        MINIMAL_GIF_BYTES.subarray(13),
+        textEncoder.encode('TAIL_SECRET'),
+      );
+      const stripped = await prepareImageForUpload(makeFile(dirtyGif, 'anim.gif', 'image/gif'));
+      const decoded = textDecoder.decode(base64ToBytes(stripped.dataBase64));
+      expect(stripped.finalBytes).toBeLessThan(dirtyGif.byteLength);
+      expect(decoded).toContain('NETSCAPE2.0');
+      expect(decoded).not.toContain('GIF_SECRET');
+      expect(decoded).not.toContain('XMP_TOKEN');
+      expect(decoded).not.toContain('TAIL_SECRET');
+
+      // Empty-MIME JPEG named photo.gif must be rejected fail-closed (no EXIF bypass!)
+      const spoofedGif = makeFile(makeJpegWithExif('SPOOF_GPS_SECRET'), 'photo.gif', '');
+      await expect(prepareImageForUpload(spoofedGif)).rejects.toThrow(
+        '無法驗證 GIF 圖片格式或清除中繼資料，已取消上傳',
+      );
+      const spoofedGifWithMime = makeFile(makeJpegWithExif('SPOOF_GPS_SECRET'), 'photo.gif', 'image/gif');
+      await expect(prepareImageForUpload(spoofedGifWithMime)).rejects.toThrow(
+        '無法驗證 GIF 圖片格式或清除中繼資料，已取消上傳',
+      );
+      // Truncated header-only GIF89a must also fail closed
+      const truncatedGif = makeFile(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'short.gif', 'image/gif');
+      await expect(prepareImageForUpload(truncatedGif)).rejects.toThrow(
+        '無法驗證 GIF 圖片格式或清除中繼資料，已取消上傳',
+      );
 
       const bigGif = makeFile(new Uint8Array(8 * 1024 * 1024 + 1), 'huge.gif', 'image/gif');
       await expect(prepareImageForUpload(bigGif)).rejects.toThrow('GIF 動圖超過 8 MB 上限');
@@ -414,7 +474,7 @@ describe('src/api/mediaTools', () => {
         }),
       );
 
-      const gif = makeFile(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'ok.gif', 'image/gif');
+      const gif = makeFile(MINIMAL_GIF_BYTES, 'ok.gif', 'image/gif');
       const res = await uploadImageFile(gif);
       expect(res).toEqual({ url: 'https://iili.io/web123.gif', provider: 'freeimage.host' });
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -423,7 +483,7 @@ describe('src/api/mediaTools', () => {
       );
     });
 
-    it('dispatches to PttNative.uploadImage on native platforms', async () => {
+    it('dispatches to PttNative.uploadImage on native platforms with a unique requestId', async () => {
       mockState.nativeApp = true;
       const fetchSpy = vi.spyOn(globalThis, 'fetch');
       mockState.uploadImageNative.mockResolvedValueOnce({
@@ -431,13 +491,14 @@ describe('src/api/mediaTools', () => {
         provider: 'freeimage.host',
       });
 
-      const gif = makeFile(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'nat.gif', 'image/gif');
+      const gif = makeFile(MINIMAL_GIF_BYTES, 'nat.gif', 'image/gif');
       const res = await uploadImageFile(gif);
       expect(res).toEqual({ url: 'https://iili.io/native123.gif', provider: 'freeimage.host' });
       expect(mockState.uploadImageNative).toHaveBeenCalledWith({
-        dataBase64: 'R0lGODlh',
+        dataBase64: MINIMAL_GIF_BASE64,
         filename: 'nat.gif',
         mimeType: 'image/gif',
+        requestId: expect.any(String),
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     });
@@ -471,8 +532,8 @@ describe('src/api/mediaTools', () => {
       );
     });
 
-    it('distinguishes user AbortSignal abort from timeout on web and native uploads', async () => {
-      const gif = makeFile(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'wait.gif', 'image/gif');
+    it('distinguishes user AbortSignal abort from timeout on web and native uploads and calls PttNative.cancelUpload', async () => {
+      const gif = makeFile(MINIMAL_GIF_BYTES, 'wait.gif', 'image/gif');
 
       // 1. User abort mid-fetch on web
       const userAbort = new AbortController();
@@ -530,11 +591,105 @@ describe('src/api/mediaTools', () => {
       mockState.uploadImageNative.mockImplementationOnce(() => new Promise(() => {}));
       const nativeAbortPromise = uploadImageFile(gif, { signal: nativeAbort.signal });
       await new Promise((r) => setTimeout(r, 0));
+      const abortRequestId = (mockState.uploadImageNative.mock.calls[0]?.[0] as { requestId: string })
+        .requestId;
       nativeAbort.abort();
       await expect(nativeAbortPromise).rejects.toMatchObject({
         name: 'AbortError',
         message: '已取消圖片上傳',
       });
+      expect(mockState.cancelUploadNative).toHaveBeenCalledWith({ requestId: abortRequestId });
+
+      // 4. Native timeout also invokes PttNative.cancelUpload with matching requestId
+      mockState.cancelUploadNative.mockClear();
+      vi.useFakeTimers();
+      mockState.uploadImageNative.mockImplementationOnce(() => new Promise(() => {}));
+      const nativeTimeoutPromise = uploadImageFile(gif);
+      const nativeTimeoutAssertion = expect(nativeTimeoutPromise).rejects.toMatchObject({
+        name: 'TimeoutError',
+        message: '圖片上傳逾時，請稍後再試',
+      });
+      await vi.advanceTimersByTimeAsync(45_001);
+      await nativeTimeoutAssertion;
+      const timeoutRequestId = (
+        mockState.uploadImageNative.mock.calls[1]?.[0] as { requestId: string }
+      ).requestId;
+      expect(timeoutRequestId).not.toBe(abortRequestId);
+      expect(mockState.cancelUploadNative).toHaveBeenCalledWith({ requestId: timeoutRequestId });
+      vi.useRealTimers();
+
+      // 5. Synchronous abort during PttNative.uploadImage invocation never emits unhandled rejection
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        mockState.cancelUploadNative.mockClear();
+        const syncAbort = new AbortController();
+        mockState.uploadImageNative.mockImplementationOnce(() => {
+          syncAbort.abort();
+          return Promise.reject(new Error('late native failure'));
+        });
+        await expect(uploadImageFile(gif, { signal: syncAbort.signal })).rejects.toMatchObject({
+          name: 'AbortError',
+          message: '已取消圖片上傳',
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        expect(unhandled).toEqual([]);
+        expect(mockState.cancelUploadNative).toHaveBeenCalledTimes(1);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+
+    it('forwards AbortSignal in shortenUrlsInText and aborts in-flight web fetches without unhandled rejections', async () => {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      await expect(
+        shortenUrlsInText('see https://example.com/very/long/pre-aborted-path', undefined, {
+          signal: preAborted.signal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const seenSignals: AbortSignal[] = [];
+      fetchSpy.mockImplementation(
+        (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            if (init?.signal) seenSignals.push(init.signal);
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('The operation was aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      );
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const controller = new AbortController();
+        const pending = shortenUrlsInText(
+          [
+            'https://example.com/very/long/abort-item/1',
+            'https://example.com/very/long/abort-item/2',
+            'https://example.com/very/long/abort-item/3',
+            'https://example.com/very/long/abort-item/4',
+          ].join('\n'),
+          undefined,
+          { signal: controller.signal },
+        );
+        await new Promise((r) => setTimeout(r, 0));
+        expect(seenSignals.length).toBeGreaterThanOrEqual(1);
+        controller.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(seenSignals.every((s) => s.aborted)).toBe(true);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
     });
 
     it('turns shortenUrl fetch timeout into a friendly Traditional Chinese error', async () => {

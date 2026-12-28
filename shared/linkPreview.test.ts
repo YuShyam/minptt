@@ -233,6 +233,45 @@ describe('parseLinkPreviewHtml', () => {
     expect(parseLinkPreviewHtml('', 'https://example.com')).toBeNull();
     expect(parseLinkPreviewHtml('<title>Ok</title>', 'not-a-url')).toBeNull();
   });
+
+  it('handles quoted angle brackets, script/style blocks, and uppercase tags', () => {
+    const html = `
+      <HEAD>
+        <SCRIPT>const s = '<meta property="og:title" content="Fake Script" />';</SCRIPT>
+        <style>/* <meta property="og:description" content="Fake Style" /> */</style>
+        <metatag property="og:title" content="Wrong Tag" />
+        <META PROPERTY="OG:TITLE" CONTENT="A > B &amp; 'C'" />
+        <meta name='description' content='One > Two' />
+        <titles>Wrong Title</titles>
+      </HEAD>
+    `;
+    expect(parseLinkPreviewHtml(html, 'https://example.com/q')).toEqual({
+      url: 'https://example.com/q',
+      title: "A > B & 'C'",
+      description: 'One > Two',
+      domain: 'example.com',
+    });
+  });
+
+  it('parses 96 KB adversarial ReDoS payloads in linear time (< 200ms)', () => {
+    const payloads = [
+      '<meta '.repeat(16_384),
+      '<!--'.repeat(24_576),
+      `<meta content="${'a'.repeat(98_000)}`,
+      '<script>'.repeat(12_288),
+      '<style>'.repeat(14_043),
+      '<title>'.repeat(14_043),
+      `<meta ${'a="'.repeat(16_000)}>`,
+    ];
+
+    for (const payload of payloads) {
+      const start = performance.now();
+      const res = parseLinkPreviewHtml(payload, 'https://example.com/redos');
+      const elapsed = performance.now() - start;
+      expect(res).toBeNull();
+      expect(elapsed, `payload starting with ${payload.slice(0, 24)} took ${elapsed.toFixed(1)}ms`).toBeLessThan(200);
+    }
+  });
 });
 
 describe('isDirectImageContentType & buildDirectImageLinkPreview', () => {

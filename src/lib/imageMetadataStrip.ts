@@ -383,6 +383,132 @@ function stripWebpMetadata(bytes: Uint8Array): StripImageMetadataResult {
   };
 }
 
+const ALLOWED_GIF_APP_EXTENSIONS: ReadonlySet<string> = new Set([
+  'NETSCAPE2.0',
+  'ANIMEXTS1.0',
+]);
+
+function skipGifSubBlocks(bytes: Uint8Array, start: number): number {
+  const len = bytes.byteLength;
+  let pos = start;
+  while (pos < len) {
+    const subLen = bytes[pos++];
+    if (subLen === 0) return pos;
+    if (subLen > len - pos) return -1;
+    pos += subLen;
+  }
+  return -1;
+}
+
+/**
+ * Strictly validates a GIF87a/GIF89a stream and strips non-animation metadata
+ * (Comment 0xFE, Plain Text 0x01, non-looping Application Extensions such as
+ * `XMP DataXMP` / `ICCRGBG1012`, and trailing bytes after the 0x3B trailer).
+ * Preserves image frames, color tables, Graphic Control Extensions (0xF9), and
+ * standard animation extensions (`NETSCAPE2.0`, `ANIMEXTS1.0`).
+ * Returns `null` (fail-closed) on invalid headers, truncation, missing trailer,
+ * or unknown block introducers/extension labels.
+ */
+export function stripGifMetadata(bytes: Uint8Array): Uint8Array | null {
+  if (!(bytes instanceof Uint8Array)) return null;
+  const len = bytes.byteLength;
+  // Minimum: 6-byte header + 7-byte Logical Screen Descriptor + 1-byte trailer (0x3B)
+  if (len < 14) return null;
+
+  if (
+    bytes[0] !== 0x47 || // G
+    bytes[1] !== 0x49 || // I
+    bytes[2] !== 0x46 || // F
+    bytes[3] !== 0x38 || // 8
+    (bytes[4] !== 0x37 && bytes[4] !== 0x39) || // 7 or 9
+    bytes[5] !== 0x61 // a
+  ) {
+    return null;
+  }
+
+  const lsdPacked = bytes[10];
+  const hasGct = (lsdPacked & 0x80) !== 0;
+  const gctSize = hasGct ? 3 * (1 << ((lsdPacked & 0x07) + 1)) : 0;
+  let offset = 13 + gctSize;
+  if (offset >= len) return null;
+
+  const parts: Uint8Array[] = [bytes.subarray(0, offset)];
+  let sawTrailer = false;
+
+  while (offset < len) {
+    const introducer = bytes[offset];
+
+    if (introducer === 0x3b) {
+      parts.push(new Uint8Array([0x3b]));
+      sawTrailer = true;
+      break;
+    }
+
+    if (introducer === 0x2c) {
+      // Image Descriptor: 1-byte introducer + 9-byte descriptor
+      const blockStart = offset;
+      if (offset + 10 > len) return null;
+      const imgPacked = bytes[offset + 9];
+      const hasLct = (imgPacked & 0x80) !== 0;
+      const lctSize = hasLct ? 3 * (1 << ((imgPacked & 0x07) + 1)) : 0;
+      const lzwMinPos = offset + 10 + lctSize;
+      // 1-byte LZW minimum code size + sub-blocks terminated by 0x00
+      if (lzwMinPos + 1 > len) return null;
+      const dataEnd = skipGifSubBlocks(bytes, lzwMinPos + 1);
+      if (dataEnd === -1) return null;
+      parts.push(bytes.subarray(blockStart, dataEnd));
+      offset = dataEnd;
+      continue;
+    }
+
+    if (introducer === 0x21) {
+      const blockStart = offset;
+      if (offset + 3 > len) return null;
+      const label = bytes[offset + 1];
+      const subEnd = skipGifSubBlocks(bytes, offset + 2);
+      if (subEnd === -1) return null;
+
+      if (label === 0xf9) {
+        // Graphic Control Extension (frame delay / disposal / transparency)
+        parts.push(bytes.subarray(blockStart, subEnd));
+      } else if (label === 0xff) {
+        // Application Extension: keep only standard looping animation identifiers
+        if (bytes[offset + 2] === 11) {
+          const appId = String.fromCharCode(
+            bytes[offset + 3],
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+            bytes[offset + 8],
+            bytes[offset + 9],
+            bytes[offset + 10],
+            bytes[offset + 11],
+            bytes[offset + 12],
+            bytes[offset + 13],
+          );
+          if (ALLOWED_GIF_APP_EXTENSIONS.has(appId)) {
+            parts.push(bytes.subarray(blockStart, subEnd));
+          }
+        }
+      } else if (label === 0xfe || label === 0x01) {
+        // Drop Comment (0xFE) and Plain Text (0x01) extensions
+      } else {
+        return null;
+      }
+
+      offset = subEnd;
+      continue;
+    }
+
+    // Unknown block introducer -> fail closed
+    return null;
+  }
+
+  if (!sawTrailer) return null;
+  return concatBytes(parts);
+}
+
 /**
  * Strips EXIF/GPS/XMP/IPTC/comment metadata from JPEG, PNG, and WebP binaries without
  * external dependencies or re-encoding. Fails closed by throwing `ImageMetadataStripError`

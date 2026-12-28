@@ -287,6 +287,18 @@ async function uploadViaCatbox(
   }
 }
 
+function hasGifMagicBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x47 && // G
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x38 && // 8
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && // 7 or 9
+    bytes[5] === 0x61 // a
+  );
+}
+
 export async function uploadImageServer(
   input: UploadImageServerInput,
   deps: MediaToolsServerDeps = {},
@@ -297,6 +309,9 @@ export async function uploadImageServer(
   }
 
   const bytes = decodeImageBase64(input?.dataBase64);
+  if (mimeType === 'image/gif' && !hasGifMagicBytes(bytes)) {
+    throw new MediaToolsError('無效的 GIF 圖片格式', 400);
+  }
   const safeFilename = sanitizeUploadFilename(input?.filename, mimeType);
   const fetchFn = deps.fetchFn ?? fetch;
   const timeoutMs = Math.max(2000, Math.min(deps.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS, 30_000));

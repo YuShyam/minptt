@@ -90,6 +90,7 @@ interface NativeArticlePollingSession {
 }
 
 const nativeCache = new LruTtlCache<string, unknown>({ maxEntries: 120 });
+const nativeCacheKeys = new Set<string>();
 const nativePollingSessions = new Map<string, NativeArticlePollingSession>();
 const MAX_NATIVE_POLLING_SESSIONS = 120;
 const NATIVE_POLLING_SESSION_IDLE_TTL_MS = 20 * 60_000;
@@ -131,17 +132,72 @@ function setNativePollingSession(key: string, session: NativeArticlePollingSessi
 
 export function clearPttApiCacheForTests(): void {
   nativeCache.clear();
+  nativeCacheKeys.clear();
   nativePollingSessions.clear();
   inflightHotBoards = null;
 }
 
+/**
+ * Evicts cached native board pages (index and search) matching `board` and, when
+ * `articleId` is provided, the cached article entry and active polling session.
+ * Matching is case-insensitive on both `board` and `articleId`.
+ */
+export function invalidateArticleCache(board: string, articleId?: string): void {
+  const trimmedBoard = board.trim();
+  if (!trimmedBoard) return;
+
+  const encodedBoardLower = encodeURIComponent(trimmedBoard).toLowerCase();
+  const boardIndexPrefix = `native:board:/bbs/${encodedBoardLower}/index`;
+  const boardSearchPrefix = `native:board:/bbs/${encodedBoardLower}/search`;
+
+  const cleanId = articleId?.replace(/\.html$/i, '').trim() || '';
+  const encodedIdLower = cleanId ? encodeURIComponent(cleanId).toLowerCase() : '';
+  const articlePrefix = encodedIdLower
+    ? `native:article:/bbs/${encodedBoardLower}/${encodedIdLower}.html`
+    : '';
+
+  for (const key of Array.from(nativeCacheKeys)) {
+    const keyLower = key.toLowerCase();
+    const matchesBoard =
+      keyLower.startsWith(boardIndexPrefix) || keyLower.startsWith(boardSearchPrefix);
+    const matchesArticle =
+      Boolean(articlePrefix) &&
+      (keyLower === articlePrefix || keyLower.startsWith(`${articlePrefix}:`));
+    if (matchesBoard || matchesArticle) {
+      nativeCache.delete(key);
+      nativeCacheKeys.delete(key);
+    }
+  }
+
+  if (cleanId) {
+    const targetSessionLower = `${trimmedBoard.toLowerCase()}:${cleanId.toLowerCase()}`;
+    for (const sessionKey of Array.from(nativePollingSessions.keys())) {
+      if (sessionKey.toLowerCase() === targetSessionLower) {
+        nativePollingSessions.delete(sessionKey);
+      }
+    }
+  }
+}
+
 function cacheGet<T>(key: string): T | null {
   const value = nativeCache.get(key);
-  return value === undefined ? null : (value as T);
+  if (value === undefined) {
+    nativeCacheKeys.delete(key);
+    return null;
+  }
+  return value as T;
 }
 
 function cacheSet<T>(key: string, value: T, ttlMs: number): void {
   nativeCache.set(key, value, ttlMs);
+  nativeCacheKeys.add(key);
+  if (nativeCacheKeys.size > nativeCache.size + 32) {
+    for (const tracked of nativeCacheKeys) {
+      if (!nativeCache.has(tracked)) {
+        nativeCacheKeys.delete(tracked);
+      }
+    }
+  }
 }
 
 function countArticleInlineReplies(detail: ArticleDetail): number {

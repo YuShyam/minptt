@@ -48,11 +48,10 @@ export async function openUpdateUrl(url: string): Promise<void> {
   await openExternalUrl(url.trim());
 }
 
-function isAbortError(err: unknown): boolean {
-  return (
-    err instanceof Error &&
-    (err.name === 'AbortError' || /abort/i.test(err.message))
-  );
+function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'AbortError' || name === 'TimeoutError';
 }
 
 /**
@@ -283,7 +282,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
 
           return { ok: true, update: validUpdate };
         } catch (err) {
-          if (controller?.signal.aborted || isAbortError(err)) {
+          if (controller?.signal.aborted) {
             return { ok: false, update: null };
           }
 
@@ -292,7 +291,12 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
 
           if (mountedRef.current && mode === 'manual') {
             setStatus('error');
-            setError(err instanceof Error ? err.message : '檢查更新失敗，請稍後重試');
+            const message = isAbortOrTimeoutError(err)
+              ? '檢查更新逾時，請稍後重試'
+              : err instanceof Error && err.message
+                ? err.message
+                : '檢查更新失敗，請稍後重試';
+            setError(message);
           }
           return { ok: false, update: null };
         } finally {

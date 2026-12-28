@@ -377,15 +377,169 @@ function resolveSafeImageUrl(raw: string | undefined, baseUrl: string): string |
   }
 }
 
-function extractHeadSlice(html: string): string {
+function toAsciiLower(input: string): string {
+  return input.replace(/[A-Z]+/g, (segment) => segment.toLowerCase());
+}
+
+function isAsciiWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  );
+}
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function findClosingTag(
+  lower: string,
+  tagName: string,
+  from: number,
+): { start: number; end: number } | null {
+  const needle = `</${tagName}`;
+  const len = lower.length;
+  let pos = from;
+  while (pos < len) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) return null;
+    let cur = idx + needle.length;
+    while (cur < len && isAsciiWhitespace(lower.charCodeAt(cur))) {
+      cur++;
+    }
+    if (cur < len && lower.charCodeAt(cur) === 62 /* '>' */) {
+      return { start: idx, end: cur + 1 };
+    }
+    pos = cur;
+  }
+  return null;
+}
+
+function stripHtmlComments(input: string): string {
+  let start = input.indexOf('<!--');
+  if (start === -1) return input;
+  const parts: string[] = [];
+  let cursor = 0;
+  while (start !== -1) {
+    parts.push(input.slice(cursor, start));
+    const end = input.indexOf('-->', start + 4);
+    if (end === -1) {
+      // Unclosed comment runs to EOF (matches HTML5 and stays strictly O(N))
+      return parts.join('');
+    }
+    cursor = end + 3;
+    start = input.indexOf('<!--', cursor);
+  }
+  parts.push(input.slice(cursor));
+  return parts.join('');
+}
+
+function stripRawTextElement(input: string, tagName: string): string {
+  const lower = toAsciiLower(input);
+  const needle = `<${tagName}`;
+  const len = input.length;
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let searchPos = 0;
+  while (searchPos < len) {
+    const start = lower.indexOf(needle, searchPos);
+    if (start === -1) break;
+    const afterName = start + needle.length;
+    if (afterName < len && isAsciiWordChar(lower.charCodeAt(afterName))) {
+      searchPos = afterName;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', afterName);
+    if (openEnd === -1) {
+      parts.push(input.slice(copyFrom, start));
+      return parts.join('');
+    }
+    const close = findClosingTag(lower, tagName, openEnd + 1);
+    if (!close) {
+      parts.push(input.slice(copyFrom, start));
+      return parts.join('');
+    }
+    parts.push(input.slice(copyFrom, start));
+    copyFrom = close.end;
+    searchPos = close.end;
+  }
+  if (copyFrom === 0) return input;
+  parts.push(input.slice(copyFrom));
+  return parts.join('');
+}
+
+function extractHeadSlice(html: string): { head: string; lowerHead: string } {
   const bounded = html.length > LINK_PREVIEW_MAX_BYTES ? html.slice(0, LINK_PREVIEW_MAX_BYTES) : html;
-  const headCloseMatch = /<\/head\s*>/i.exec(bounded);
-  const snippet = headCloseMatch ? bounded.slice(0, headCloseMatch.index + headCloseMatch[0].length) : bounded;
-  // Strip comments and inline script/style blocks so commented-out meta/title tags are ignored
-  return snippet
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '');
+  const headClose = findClosingTag(toAsciiLower(bounded), 'head', 0);
+  const snippet = headClose ? bounded.slice(0, headClose.end) : bounded;
+  // Strip comments and inline script/style blocks in linear time so commented-out meta/title tags are ignored
+  const withoutComments = stripHtmlComments(snippet);
+  const withoutScripts = stripRawTextElement(withoutComments, 'script');
+  const head = stripRawTextElement(withoutScripts, 'style');
+  return { head, lowerHead: toAsciiLower(head) };
+}
+
+function findMetaTagBodies(head: string, lowerHead: string): string[] {
+  const bodies: string[] = [];
+  const needle = '<meta';
+  const len = head.length;
+  let pos = 0;
+  while (pos < len) {
+    const start = lowerHead.indexOf(needle, pos);
+    if (start === -1) break;
+    const afterName = start + needle.length;
+    if (afterName < len && isAsciiWordChar(lowerHead.charCodeAt(afterName))) {
+      pos = afterName;
+      continue;
+    }
+    // Single forward pass honoring quoted attribute values; never backtracks on unclosed quotes/tags
+    let i = afterName;
+    let quote = 0; // 0 = unquoted, 34 = '"', 39 = "'"
+    let foundEnd = false;
+    while (i < len) {
+      const ch = lowerHead.charCodeAt(i);
+      if (quote !== 0) {
+        if (ch === quote) quote = 0;
+      } else if (ch === 34 || ch === 39) {
+        quote = ch;
+      } else if (ch === 62 /* '>' */) {
+        foundEnd = true;
+        break;
+      }
+      i++;
+    }
+    if (!foundEnd) break;
+    let bodyEnd = i;
+    if (bodyEnd > afterName && head.charCodeAt(bodyEnd - 1) === 47 /* '/' */) {
+      bodyEnd--;
+    }
+    bodies.push(head.slice(afterName, bodyEnd));
+    pos = i + 1;
+  }
+  return bodies;
+}
+
+function extractTitleText(head: string, lowerHead: string): string | undefined {
+  const needle = '<title';
+  const len = head.length;
+  let pos = 0;
+  while (pos < len) {
+    const start = lowerHead.indexOf(needle, pos);
+    if (start === -1) return undefined;
+    const afterName = start + needle.length;
+    if (afterName < len && isAsciiWordChar(lowerHead.charCodeAt(afterName))) {
+      pos = afterName;
+      continue;
+    }
+    const openEnd = lowerHead.indexOf('>', afterName);
+    if (openEnd === -1) return undefined;
+    const close = findClosingTag(lowerHead, 'title', openEnd + 1);
+    if (!close) return undefined;
+    return head.slice(openEnd + 1, close.start);
+  }
+  return undefined;
 }
 
 function parseTagAttributes(attrSource: string): Map<string, string> {
@@ -418,13 +572,11 @@ export function parseLinkPreviewHtml(html: string, baseUrl: string): LinkPreview
     return null;
   }
 
-  const head = extractHeadSlice(html);
+  const { head, lowerHead } = extractHeadSlice(html);
   const metaValues = new Map<string, string[]>();
 
-  const metaTagRe = /<meta\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/gi;
-  let tagMatch: RegExpExecArray | null;
-  while ((tagMatch = metaTagRe.exec(head)) !== null) {
-    const attrs = parseTagAttributes(tagMatch[1]);
+  for (const attrSource of findMetaTagBodies(head, lowerHead)) {
+    const attrs = parseTagAttributes(attrSource);
     const content = attrs.get('content');
     if (content === undefined || !content.trim()) continue;
 
@@ -454,10 +606,9 @@ export function parseLinkPreviewHtml(html: string, baseUrl: string): LinkPreview
     return undefined;
   };
 
-  const titleTagMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head);
   const title =
     firstNormalizedMeta(MAX_TITLE_LENGTH, 'og:title', 'twitter:title') ??
-    normalizeText(titleTagMatch?.[1], MAX_TITLE_LENGTH);
+    normalizeText(extractTitleText(head, lowerHead), MAX_TITLE_LENGTH);
   const description = firstNormalizedMeta(
     MAX_DESCRIPTION_LENGTH,
     'og:description',

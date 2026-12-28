@@ -509,7 +509,7 @@ export function stampNightlyDemoIndexHtml(html) {
   return html.replace(/(\s*)<\/head>/i, '\n    <meta name="robots" content="noindex, follow" />\n  </head>');
 }
 
-function verifyDemoAssets(demoDir, baseUrlPrefix, label, expectSnapshot) {
+export function verifyDemoAssets(demoDir, baseUrlPrefix, label, expectSnapshot) {
   const indexFile = join(demoDir, 'index.html');
   if (!existsSync(indexFile)) {
     throw new Error(`Missing ${label} index.html at ${indexFile}`);
@@ -554,7 +554,18 @@ function verifyDemoAssets(demoDir, baseUrlPrefix, label, expectSnapshot) {
       throw new Error(`${label} is missing demo-snapshot.json at ${snapFile}`);
     }
     const parsed = JSON.parse(readFileSync(snapFile, 'utf8'));
-    if (!parsed || !Array.isArray(parsed.hotBoards) || !parsed.boards || !parsed.articles) {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Array.isArray(parsed.hotBoards) ||
+      parsed.hotBoards.length === 0 ||
+      !parsed.boards ||
+      typeof parsed.boards !== 'object' ||
+      Object.keys(parsed.boards).length === 0 ||
+      !parsed.articles ||
+      typeof parsed.articles !== 'object' ||
+      Object.keys(parsed.articles).length === 0
+    ) {
       throw new Error(`${label} demo-snapshot.json failed schema validation`);
     }
   }

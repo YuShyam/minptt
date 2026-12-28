@@ -160,7 +160,34 @@ describe('server/mediaTools', () => {
         uploadImageServer({ dataBase64: 'not!valid@base64', mimeType: 'image/png' }, { fetchFn }),
       ).rejects.toMatchObject({ status: 400 });
 
+      // Non-GIF bytes (e.g. PNG header or JPEG) claiming image/gif must fail closed with 400
+      await expect(
+        uploadImageServer({ dataBase64: sampleBase64, mimeType: 'image/gif', filename: 'fake.gif' }, { fetchFn }),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        uploadImageServer(
+          { dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64'), mimeType: 'image/gif' },
+          { fetchFn },
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+
       expect(fetchFn).not.toHaveBeenCalled();
+
+      // Valid GIF87a / GIF89a magic bytes proceed
+      const okFetch = vi.fn(async () =>
+        new Response(JSON.stringify({ status_code: 200, image: { url: 'https://iili.io/ok.gif' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      const gif89a = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1').toString('base64');
+      const gif87a = Buffer.from('GIF87a\x01\x00\x01\x00\x00\x00\x00;', 'latin1').toString('base64');
+      await expect(
+        uploadImageServer({ dataBase64: gif89a, mimeType: 'image/gif' }, { fetchFn: okFetch as unknown as typeof fetch }),
+      ).resolves.toEqual({ url: 'https://iili.io/ok.gif', provider: 'freeimage.host' });
+      await expect(
+        uploadImageServer({ dataBase64: gif87a, mimeType: 'image/gif' }, { fetchFn: okFetch as unknown as typeof fetch }),
+      ).resolves.toEqual({ url: 'https://iili.io/ok.gif', provider: 'freeimage.host' });
     });
 
     it('rejects decoded images exceeding 10 MB with 413', async () => {

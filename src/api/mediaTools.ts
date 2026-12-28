@@ -12,7 +12,7 @@ import {
 } from '../../shared/mediaTools';
 import { LruTtlCache } from '../../shared/ttlCache';
 import { isDemoMode } from '../lib/demoMode';
-import { stripImageMetadata } from '../lib/imageMetadataStrip';
+import { stripGifMetadata, stripImageMetadata } from '../lib/imageMetadataStrip';
 import { bytesToBase64, isNativeApp, PttNative } from '../native/pttNative';
 
 const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -29,8 +29,10 @@ const SHORTEN_FETCH_TIMEOUT_MS = 14_000;
 const UPLOAD_FETCH_TIMEOUT_MS = 45_000;
 
 const METADATA_STRIP_FAILED_MESSAGE = '無法移除圖片 EXIF／中繼資料，為保護隱私已取消上傳';
+const GIF_VERIFY_FAILED_MESSAGE = '無法驗證 GIF 圖片格式或清除中繼資料，已取消上傳';
 const UPLOAD_ABORTED_MESSAGE = '已取消圖片上傳';
 const UPLOAD_TIMEOUT_MESSAGE = '圖片上傳逾時，請稍後再試';
+const SHORTEN_ABORTED_MESSAGE = '已取消縮網址';
 const SHORTEN_TIMEOUT_MESSAGE = '縮網址逾時，請稍後再試';
 
 export interface PrepareImageOptions {
@@ -38,6 +40,10 @@ export interface PrepareImageOptions {
 }
 
 export interface UploadImageOptions {
+  signal?: AbortSignal;
+}
+
+export interface ShortenUrlOptions {
   signal?: AbortSignal;
 }
 
@@ -65,11 +71,27 @@ export interface UploadImageResult {
   provider: string;
 }
 
+interface ShortenInflightEntry {
+  promise: Promise<ShortenUrlResult>;
+  controller: AbortController | null;
+  waiters: number;
+}
+
+let uploadRequestSeq = 0;
+
+function createUploadRequestId(): string {
+  uploadRequestSeq += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `upload-${crypto.randomUUID()}`;
+  }
+  return `upload-${Date.now().toString(36)}-${uploadRequestSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 const shortenCache = new LruTtlCache<string, ShortenUrlResult>({
   maxEntries: MAX_SHORTEN_CACHE_ENTRIES,
   defaultTtlMs: SHORTEN_CACHE_TTL_MS,
 });
-const shortenInflight = new Map<string, Promise<ShortenUrlResult>>();
+const shortenInflight = new Map<string, ShortenInflightEntry>();
 
 function getCachedShorten(key: string): ShortenUrlResult | undefined {
   return shortenCache.get(key);
@@ -269,8 +291,14 @@ async function raceWithSignalAndTimeout<T>(
   timeoutMs: number,
   abortMessage: string,
   timeoutMessage: string,
+  onCancel?: () => void,
 ): Promise<T> {
-  throwIfAborted(signal, abortMessage);
+  if (signal?.aborted) {
+    // Attach rejection handler before throwing so an already-aborted call cannot leak an unhandled rejection
+    promise.catch(() => {});
+    onCancel?.();
+    throw createAbortError(abortMessage);
+  }
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
@@ -281,12 +309,14 @@ async function raceWithSignalAndTimeout<T>(
       if (settled) return;
       settled = true;
       cleanup();
+      onCancel?.();
       reject(createAbortError(abortMessage));
     };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       cleanup();
+      onCancel?.();
       reject(createTimeoutError(timeoutMessage));
     }, timeoutMs);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -340,19 +370,23 @@ export async function prepareImageForUpload(
     throw new Error('圖片檔案過大（上限 25 MB）');
   }
 
-  // Keep GIF as-is so animation frames are preserved
+  // Validate GIF87a/GIF89a magic bytes and strip non-animation metadata (fail-closed)
   if (normalizedMime === 'image/gif') {
     if (originalBytes > MAX_GIF_BYTES) {
       throw new Error('GIF 動圖超過 8 MB 上限，請壓縮後再上傳');
     }
     const rawBytes = await readBlobBytes(file);
     throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
+    const strippedBytes = stripGifMetadata(rawBytes);
+    if (!strippedBytes) {
+      throw new Error(GIF_VERIFY_FAILED_MESSAGE);
+    }
     return {
-      dataBase64: bytesToBase64(rawBytes),
+      dataBase64: bytesToBase64(strippedBytes),
       filename: sanitizeUploadFilename(file.name, 'image/gif'),
       mimeType: 'image/gif',
       originalBytes,
-      finalBytes: rawBytes.byteLength,
+      finalBytes: strippedBytes.byteLength,
     };
   }
 
@@ -462,9 +496,20 @@ export async function prepareImageForUpload(
   };
 }
 
-async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResult> {
+async function performShortenUrl(
+  normalizedUrl: string,
+  signal?: AbortSignal,
+): Promise<ShortenUrlResult> {
+  throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
+
   if (isNativeApp()) {
-    const res = await PttNative.shortenUrl({ url: normalizedUrl });
+    const res = await raceWithSignalAndTimeout(
+      PttNative.shortenUrl({ url: normalizedUrl }),
+      signal,
+      SHORTEN_FETCH_TIMEOUT_MS,
+      SHORTEN_ABORTED_MESSAGE,
+      SHORTEN_TIMEOUT_MESSAGE,
+    );
     const shortUrl = typeof res?.shortUrl === 'string' ? res.shortUrl.trim() : '';
     const provider = typeof res?.provider === 'string' ? res.provider.trim() : '';
     if (!isSafeHttpsUrl(shortUrl)) {
@@ -475,6 +520,17 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
 
   const controller = new AbortController();
   let timedOut = false;
+  let userAborted = false;
+  const onExternalAbort = () => {
+    userAborted = true;
+    controller.abort(signal?.reason);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      throw createAbortError(SHORTEN_ABORTED_MESSAGE);
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -491,6 +547,9 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
       provider?: unknown;
       error?: unknown;
     } | null;
+    if (userAborted || signal?.aborted) {
+      throw createAbortError(SHORTEN_ABORTED_MESSAGE);
+    }
     if (timedOut) {
       throw createTimeoutError(SHORTEN_TIMEOUT_MESSAGE);
     }
@@ -508,19 +567,29 @@ async function performShortenUrl(normalizedUrl: string): Promise<ShortenUrlResul
     }
     return { shortUrl, provider: provider || 'unknown' };
   } catch (err) {
+    if (userAborted || signal?.aborted) {
+      throw createAbortError(SHORTEN_ABORTED_MESSAGE);
+    }
     if (timedOut || isAbortError(err)) {
       throw createTimeoutError(SHORTEN_TIMEOUT_MESSAGE);
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
-export async function shortenUrl(url: string): Promise<ShortenUrlResult> {
+export async function shortenUrl(
+  url: string,
+  options?: ShortenUrlOptions,
+): Promise<ShortenUrlResult> {
   if (isDemoMode()) {
     throw new Error('試用模式不支援縮網址，請下載 App 使用');
   }
+  const signal = options?.signal;
+  throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
+
   if (!isValidShortenTargetUrl(url)) {
     throw new Error('無效或不支援的網址');
   }
@@ -531,29 +600,77 @@ export async function shortenUrl(url: string): Promise<ShortenUrlResult> {
     return cached;
   }
 
-  let pending = shortenInflight.get(normalizedUrl);
-  if (!pending) {
-    pending = performShortenUrl(normalizedUrl)
+  let entry = shortenInflight.get(normalizedUrl);
+  if (!entry) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const created: ShortenInflightEntry = {
+      promise: Promise.resolve({ shortUrl: '', provider: '' }),
+      controller,
+      waiters: 0,
+    };
+    created.promise = performShortenUrl(normalizedUrl, controller?.signal)
       .then((result) => {
         setCachedShorten(normalizedUrl, result);
         return result;
       })
       .finally(() => {
-        shortenInflight.delete(normalizedUrl);
+        if (shortenInflight.get(normalizedUrl) === created) {
+          shortenInflight.delete(normalizedUrl);
+        }
       });
-    shortenInflight.set(normalizedUrl, pending);
+    shortenInflight.set(normalizedUrl, created);
+    entry = created;
   }
 
-  return pending;
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+
+  if (!signal) {
+    return activeEntry.promise;
+  }
+
+  return new Promise<ShortenUrlResult>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      activeEntry.waiters -= 1;
+      if (activeEntry.waiters <= 0) {
+        if (shortenInflight.get(normalizedUrl) === activeEntry) {
+          shortenInflight.delete(normalizedUrl);
+        }
+        activeEntry.controller?.abort(signal.reason);
+      }
+      reject(createAbortError(SHORTEN_ABORTED_MESSAGE));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    activeEntry.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function shortenUrlsInText(
   text: string,
   minLength = DEFAULT_SHORTEN_MIN_LENGTH,
+  options?: ShortenUrlOptions,
 ): Promise<ShortenUrlsInTextResult> {
   if (isDemoMode()) {
     throw new Error('試用模式不支援縮網址，請下載 App 使用');
   }
+  const signal = options?.signal;
+  throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
 
   const targets = extractShortenableUrls(text, minLength);
   if (targets.length === 0) {
@@ -572,12 +689,17 @@ export async function shortenUrlsInText(
     workers.push(
       (async () => {
         while (nextIdx < targets.length) {
+          throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
           const target = targets[nextIdx++];
           try {
-            const { shortUrl } = await shortenUrl(target);
+            const { shortUrl } = await shortenUrl(target, { signal });
+            throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
             replacements.set(target, shortUrl);
             shortenedCount += 1;
-          } catch {
+          } catch (err) {
+            if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+              throw createAbortError(SHORTEN_ABORTED_MESSAGE);
+            }
             failedCount += 1;
           }
         }
@@ -586,6 +708,7 @@ export async function shortenUrlsInText(
   }
 
   await Promise.all(workers);
+  throwIfAborted(signal, SHORTEN_ABORTED_MESSAGE);
 
   return {
     text: replaceUrlsInText(text, replacements),
@@ -609,16 +732,29 @@ export async function uploadImageFile(
   throwIfAborted(signal, UPLOAD_ABORTED_MESSAGE);
 
   if (isNativeApp()) {
+    const requestId = createUploadRequestId();
+    let cancelSent = false;
+    const cancelNativeUpload = () => {
+      if (cancelSent) return;
+      cancelSent = true;
+      try {
+        void PttNative.cancelUpload?.({ requestId })?.catch(() => {});
+      } catch {
+        // Ignore synchronous plugin bridge errors during cancellation
+      }
+    };
     const res = await raceWithSignalAndTimeout(
       PttNative.uploadImage({
         dataBase64: prepared.dataBase64,
         filename: prepared.filename,
         mimeType: prepared.mimeType,
+        requestId,
       }),
       signal,
       UPLOAD_FETCH_TIMEOUT_MS,
       UPLOAD_ABORTED_MESSAGE,
       UPLOAD_TIMEOUT_MESSAGE,
+      cancelNativeUpload,
     );
     const url = typeof res?.url === 'string' ? res.url.trim() : '';
     const provider = typeof res?.provider === 'string' ? res.provider.trim() : '';

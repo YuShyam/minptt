@@ -192,7 +192,7 @@ export async function fetchJsonWithTimeout(
   }
 
   const timer =
-    controller !== null
+    controller !== null && !controller.signal.aborted
       ? globalThis.setTimeout(() => {
           controller.abort();
         }, timeoutMs)
@@ -205,15 +205,67 @@ export async function fetchJsonWithTimeout(
       ...(controller ? { signal: controller.signal } : {}),
     };
 
+    let res: Response;
     if (options.fetchImpl) {
-      return await options.fetchImpl(url, init);
+      res = await options.fetchImpl(url, init);
+    } else {
+      const fn = globalThis.fetch;
+      if (typeof fn !== 'function') {
+        throw new Error('Fetch API is unavailable');
+      }
+      res = await fn.call(globalThis, url, init);
     }
 
-    const fn = globalThis.fetch;
-    if (typeof fn !== 'function') {
-      throw new Error('Fetch API is unavailable');
+    if (!res.ok) {
+      return res;
     }
-    return await fn.call(globalThis, url, init);
+
+    // Keep the timeout timer and abort listener active until JSON body parsing completes
+    const jsonPromise = res.json();
+    const payload = controller
+      ? await new Promise<unknown>((resolve, reject) => {
+          const makeAbortError = () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            return abortErr;
+          };
+          if (controller.signal.aborted) {
+            jsonPromise.catch(() => {});
+            reject(makeAbortError());
+            return;
+          }
+          const onAbort = () => {
+            jsonPromise.catch(() => {});
+            reject(makeAbortError());
+          };
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          jsonPromise.then(
+            (value) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(value);
+            },
+            (err) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            },
+          );
+        })
+      : await jsonPromise;
+
+    try {
+      Object.defineProperty(res, 'json', {
+        value: async () => payload,
+        configurable: true,
+        writable: true,
+      });
+      return res;
+    } catch {
+      return new Response(JSON.stringify(payload), {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
+    }
   } finally {
     if (timer !== null) {
       globalThis.clearTimeout(timer);
