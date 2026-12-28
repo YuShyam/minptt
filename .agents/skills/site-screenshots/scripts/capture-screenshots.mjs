@@ -787,12 +787,12 @@ async function main() {
 
     console.log('\n[3/4] Capturing live MinPtt Desktop & Mobile (Dark + High-Contrast Light) screenshots...');
 
-    // 1. Desktop 3-pane Dark (fresh load directly into picked article!)
+    // 1. Desktop 2-pane Dark (fresh load directly into picked article!)
     await setViewport(cdp, 1280, 804, 1.5, false);
     await openFreshUrl(articleUrl, 'dark');
     await waitUntil(
       cdp,
-      `Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && document.body.innerText.includes('推文討論')`,
+      `Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && Boolean(document.querySelector('#minptt-pushes'))`,
       15_000,
     );
     await waitUntil(
@@ -803,11 +803,11 @@ async function main() {
     await sleep(650);
     saveShot('desktop', await screenshotPng(cdp));
 
-    // 2. Desktop 3-pane High-Contrast Light
+    // 2. Desktop 2-pane High-Contrast Light
     await openFreshUrl(articleUrl, 'light');
     await waitUntil(
       cdp,
-      `document.documentElement.getAttribute('data-theme') === 'light' && Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0`,
+      `document.documentElement.getAttribute('data-theme') === 'light' && Boolean(document.querySelector('[data-testid="desktop-nav-rail"]')) && !document.querySelector('.animate-pulse') && document.querySelectorAll('article h1').length > 0 && Boolean(document.querySelector('#minptt-pushes'))`,
       15_000,
     );
     await sleep(550);

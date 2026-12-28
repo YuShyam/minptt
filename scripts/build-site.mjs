@@ -37,7 +37,7 @@ export const LOCALE_SEO = {
     ogDescription:
       '免費開源、無廣告的批踢踢實業坊 PTT App。進電梯、切換 Wi-Fi / 5G 也不斷線，內建 80 欄 ANSI 看板模式與流暢手勢，支援 Obtainium／Sideloadly 安裝。',
     imageAlt:
-      'MinPtt — 開源無廣告的現代化批踢踢實業坊 PTT App（支援 iOS、Android、平板與桌面三欄）',
+      'MinPtt — 開源無廣告的現代化批踢踢實業坊 PTT App（支援 iOS、Android、摺疊機、平板與桌面雙欄）',
   },
   en: {
     slug: 'en',
@@ -61,9 +61,9 @@ export const SUPPORTED_SITE_LOCALES = Object.keys(LOCALE_SEO);
 const IMAGE_ALTS_BY_LOCALE = {
   'zh-TW': {
     'icon-192.png': 'MinPtt App 圖示',
-    'desktop.png': 'MinPtt 桌面三欄式介面 — 批踢踢看板、文章列表與即時推文閱讀',
+    'desktop.png': 'MinPtt 桌面雙欄式介面 — 左側導覽列、文章列表與即時推文閱讀',
     'mobile-reader-dark.png': 'MinPtt 手機深色主題文章閱讀與即時推文介面',
-    'desktop-light.png': 'MinPtt 日間高對比淺色主題三欄式 PTT 閱讀介面',
+    'desktop-light.png': 'MinPtt 日間高對比淺色主題雙欄式 PTT 閱讀介面',
     'mobile-board-mode.png': 'MinPtt 80 欄 ANSI 看板模式 — NBA Boxscore 計分板原色零折行',
     'mobile-list.png': 'MinPtt 熱門文章與 6 小時／24 小時即時篩選列表',
     'mobile-boards.png': 'MinPtt 我的最愛看板自動同步與最近瀏覽紀錄',
@@ -71,9 +71,9 @@ const IMAGE_ALTS_BY_LOCALE = {
   },
   en: {
     'icon-192.png': 'MinPtt app icon',
-    'desktop.png': 'MinPtt desktop 3-pane workspace with PTT boards, article list, and live reader',
+    'desktop.png': 'MinPtt desktop 2-pane workspace with navigation rail, article list, and live reader',
     'mobile-reader-dark.png': 'MinPtt mobile dark theme article reader and live pushes',
-    'desktop-light.png': 'MinPtt high-contrast light theme 3-pane PTT reading workspace',
+    'desktop-light.png': 'MinPtt high-contrast light theme 2-pane PTT reading workspace',
     'mobile-board-mode.png': 'MinPtt 80-column ANSI Board Mode showing zero-wrap NBA boxscore',
     'mobile-list.png': 'MinPtt Hot Feed with 6h and 24h article filtering',
     'mobile-boards.png': 'MinPtt auto-synced PTT Favorites and recent boards list',
