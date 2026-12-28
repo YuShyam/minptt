@@ -28,11 +28,14 @@ import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
   FONT_SCALE_STEP,
+  readLastVisitedBoard,
   useAppStore,
   type AppTheme,
   type HotGroupSort,
   type ListDensity,
   type PushColorStyle,
+  type ReadTitleStyle,
+  type StartupPage,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
@@ -57,7 +60,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.1';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.2';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -724,6 +727,54 @@ export function SettingsPanel({
               })}
             </div>
           </div>
+          {/* Read Article Title Contrast */}
+          <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0">
+              <div className="text-[0.8125rem] font-semibold leading-snug">已讀文章標題區分</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                看過的文章會自動變淡變細，可依主題調整對比明顯度（皆維持可讀對比）
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="已讀文章標題區分"
+              data-testid="settings-read-title-style"
+              className="mt-2.5 grid grid-cols-2 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium"
+            >
+              {(
+                [
+                  { id: 'distinct', label: '明顯' },
+                  { id: 'subtle', label: '柔和' },
+                ] as Array<{ id: ReadTitleStyle; label: string }>
+              ).map((opt) => {
+                const active = settings.readTitleStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`settings-read-title-style-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ readTitleStyle: opt.id })}
+                    className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2.5 space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+              <div className="truncate font-medium text-[var(--text-primary)]">
+                未讀 · [閒聊] 這篇文章尚未點開閱讀
+              </div>
+              <div className="truncate font-normal text-[var(--text-read)]">
+                已讀 · [閒聊] 這篇文章已經看過了
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* Font Size (Continuous Scale + Optional Article Override + Live Preview) */}
@@ -1110,6 +1161,56 @@ export function SettingsPanel({
               </button>
             </div>
           ))}
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0">
+              <div className="text-[0.8125rem] font-semibold leading-snug">啟動首頁</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                開啟 App 時預設顯示的頁面（深層連結仍以網址優先）
+                {settings.startupPage === 'last_board'
+                  ? (() => {
+                      const lastBoard = readLastVisitedBoard();
+                      return lastBoard
+                        ? `；目前紀錄：${lastBoard}`
+                        : '；尚無紀錄時將開啟我的最愛';
+                    })()
+                  : ''}
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="啟動首頁"
+              data-testid="settings-startup-page"
+              className="mt-2.5 grid grid-cols-2 gap-0.5 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium sm:grid-cols-4"
+            >
+              {(
+                [
+                  { id: 'hot', label: '熱門文章' },
+                  { id: 'favorites', label: '我的最愛' },
+                  { id: 'hot_boards', label: '熱門看板' },
+                  { id: 'last_board', label: '上次看板' },
+                ] as Array<{ id: StartupPage; label: string }>
+              ).map((opt) => {
+                const active = settings.startupPage === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`settings-startup-page-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => updateSettings({ startupPage: opt.id })}
+                    className={`min-h-[2rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition active:scale-[0.98] ${
+                      active
+                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
             <div className="min-w-0">
