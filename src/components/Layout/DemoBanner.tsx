@@ -49,19 +49,19 @@ export function DemoBanner() {
     <div
       role="region"
       aria-label={isNightly ? 'Nightly 試用快照提示' : '網頁試用快照提示'}
-      className={`pt-safe shrink-0 border-b px-3 py-1.5 text-xs ${
+      className={`pt-safe pl-safe pr-safe shrink-0 border-b text-xs ${
         isNightly
-          ? 'border-fuchsia-500/25 bg-fuchsia-500/15 text-[var(--text-primary)]'
-          : 'border-emerald-500/25 bg-emerald-500/10 text-[var(--text-primary)]'
+          ? 'border-fuchsia-500/20 bg-fuchsia-500/10 text-[var(--text-primary)]'
+          : 'border-emerald-500/20 bg-emerald-500/10 text-[var(--text-primary)]'
       }`}
     >
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-h-[2.5rem] w-full items-center justify-between gap-3 px-3 py-1 md:pl-4 md:pr-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <span
-            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-bold ${
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold leading-tight ${
               isNightly
-                ? 'bg-[var(--bg-surface)] text-fuchsia-300 ring-1 ring-fuchsia-500/35'
-                : 'bg-[var(--bg-surface)] text-emerald-300 ring-1 ring-emerald-500/35'
+                ? 'bg-[var(--bg-surface)] text-fuchsia-400 ring-1 ring-fuchsia-500/35'
+                : 'bg-[var(--bg-surface)] text-emerald-400 ring-1 ring-emerald-500/35'
             }`}
           >
             {isNightly ? (
@@ -71,7 +71,7 @@ export function DemoBanner() {
             )}
             <span>{isNightly ? 'Nightly 試用快照' : '試用快照'}</span>
           </span>
-          <span className="truncate text-[0.75rem] text-[var(--text-secondary)]">
+          <span className="truncate text-[0.75rem] leading-snug text-[var(--text-secondary)]">
             <span className="sm:hidden">
               {formattedTime ? `更新 ${formattedTime}` : '純瀏覽試用快照'}
             </span>
@@ -88,16 +88,18 @@ export function DemoBanner() {
             href={DEMO_APP_DOWNLOAD_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[2rem] items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+            className="inline-flex min-h-[1.75rem] items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
           >
             <Download className="h-3 w-3 shrink-0" />
             <span>下載 App</span>
           </a>
           <a
             href={DEMO_SITE_URL}
-            className="hidden min-h-[2rem] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-[0.6875rem] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] sm:inline-flex"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden min-h-[1.75rem] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
           >
-            <span>返回官網</span>
+            <span>前往官網</span>
             <ExternalLink className="h-3 w-3 shrink-0" />
           </a>
           <button
@@ -105,9 +107,9 @@ export function DemoBanner() {
             onClick={handleDismiss}
             aria-label="關閉試用版提示"
             title="暫時隱藏"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-black/15 hover:text-[var(--text-primary)]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:h-7 sm:w-7"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
