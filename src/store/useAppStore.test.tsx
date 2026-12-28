@@ -574,6 +574,76 @@ describe('useAppStore', () => {
       }
     });
 
+    it('flushes cleared PTT favorites synchronously to localStorage on clearPttFavorites without waiting 300ms or double-writing', () => {
+      vi.useFakeTimers();
+      try {
+        const mounted = mountStore();
+        try {
+          act(() => {
+            mounted.store.syncPttFavorites('alice', ['NBA', 'Baseball'], [
+              { kind: 'board', board: 'NBA' },
+              { kind: 'board', board: 'Baseball' },
+            ]);
+            mounted.store.toggleBookmark({
+              id: 'M.1700000000.A.001',
+              board: 'NBA',
+              title: '共享收藏文章',
+              author: 'writer',
+              date: '12/27',
+            });
+          });
+          // Let initial synced favorites flush to localStorage
+          act(() => {
+            vi.advanceTimersByTime(350);
+          });
+          const beforeLogout = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as {
+            pttFavorites: string[] | null;
+            pttFavoritesOwner: string | null;
+            pttFavoriteTree: unknown;
+            bookmarks: Array<{ id: string }>;
+          };
+          expect(beforeLogout.pttFavorites).toEqual(['NBA', 'Baseball']);
+          expect(beforeLogout.pttFavoritesOwner).toBe('alice');
+          expect(beforeLogout.pttFavoriteTree).not.toBeNull();
+          expect(beforeLogout.bookmarks).toHaveLength(1);
+
+          // Queue a debounced PTT favorites update within the 300ms window, then clearPttFavorites
+          act(() => {
+            mounted.store.syncPttFavorites('alice', ['NBA', 'Baseball', 'Gossiping']);
+          });
+          const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+          act(() => {
+            mounted.store.clearPttFavorites();
+          });
+
+          // Must be flushed synchronously at 0ms (no timer advance!)
+          expect(setItemSpy).toHaveBeenCalledTimes(1);
+          const afterLogout = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || '{}') as {
+            pttFavorites: string[] | null;
+            pttFavoritesOwner: string | null;
+            pttFavoriteTree: unknown;
+            bookmarks: Array<{ id: string }>;
+          };
+          expect(afterLogout.pttFavorites).toBeNull();
+          expect(afterLogout.pttFavoritesOwner).toBeNull();
+          expect(afterLogout.pttFavoriteTree).toBeNull();
+          // Shared device-level state stays intact across logout
+          expect(afterLogout.bookmarks).toHaveLength(1);
+
+          // Advancing past the 300ms debounce window must not emit a duplicate write
+          act(() => {
+            vi.advanceTimersByTime(400);
+          });
+          expect(setItemSpy).toHaveBeenCalledTimes(1);
+          setItemSpy.mockRestore();
+        } finally {
+          mounted.unmount();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('optimistically adds & removes PTT favorites and rolls back cleanly with toast callback on rejection', async () => {
       let rejectAdd!: (err: Error) => void;
       let rejectRemove!: (err: Error) => void;

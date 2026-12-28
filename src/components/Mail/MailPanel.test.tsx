@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   },
   cachedMails: [] as MailSummary[],
   cachedUpdatedAt: Date.now(),
+  getCachedMailDetail: vi.fn<(index: number) => MailDetail | null>(() => null),
+  markCachedMailRead: vi.fn<(index: number) => void>(),
   fetchMailList: vi.fn<() => Promise<MailSummary[]>>(async () => []),
   fetchOlderMails: vi.fn<(minIndex: number) => Promise<MailSummary[]>>(async () => []),
   fetchMailDetail: vi.fn<(index: number, fallback?: unknown) => Promise<MailDetail>>(
@@ -69,7 +71,8 @@ vi.mock('../../bbs/session', () => ({
   pttBbsSession: {
     getSnapshot: () => mocks.bbsSnapshot,
     getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: mocks.cachedUpdatedAt }),
-    getCachedMailDetail: () => null,
+    getCachedMailDetail: (index: number) => mocks.getCachedMailDetail(index),
+    markCachedMailRead: (index: number) => mocks.markCachedMailRead(index),
     fetchMailList: () => mocks.fetchMailList(),
     fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
     fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
@@ -171,6 +174,9 @@ describe('MailPanel strict on-demand connection (no implicit background auto-rec
     clearAllBackHandlers();
     mocks.cachedMails = [];
     mocks.cachedUpdatedAt = Date.now();
+    mocks.getCachedMailDetail.mockReset();
+    mocks.getCachedMailDetail.mockReturnValue(null);
+    mocks.markCachedMailRead.mockReset();
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue([]);
     mocks.fetchOlderMails.mockReset();
@@ -491,6 +497,9 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     clearAllBackHandlers();
     mocks.cachedMails = [];
     mocks.cachedUpdatedAt = Date.now();
+    mocks.getCachedMailDetail.mockReset();
+    mocks.getCachedMailDetail.mockReturnValue(null);
+    mocks.markCachedMailRead.mockReset();
     mocks.fetchMailList.mockReset();
     mocks.fetchMailList.mockResolvedValue([]);
     mocks.fetchOlderMails.mockReset();
@@ -775,6 +784,262 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     const backBtn = view.container.querySelector('button[aria-label="返回收件匣"]') as HTMLButtonElement;
     act(() => backBtn.click());
     expect(view.container.textContent).toContain('重要站內信');
+
+    view.unmount();
+  });
+
+  it('clears mails, selectedMail, mailDetail, confirmDelete, and compose fields on direct userA -> userB switch without passing through logged_out', async () => {
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'userA',
+      savedUsername: 'userA',
+      effectiveUsername: 'userA',
+      accountState: 'connected',
+      isAuthenticated: true,
+      hasSavedCredentials: true,
+      savedAccounts: ['userA', 'userB'],
+    };
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(42, 'userA 機密站內信', true)]);
+    mocks.fetchMailDetail.mockResolvedValueOnce({
+      index: 42,
+      author: 'secretSender',
+      authorId: 'secretSender',
+      title: 'userA 機密站內信',
+      date: '12/27',
+      lines: ['userA 專屬私密內容'],
+    });
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open userA's mail, arm delete confirmation, and open compose sheet with draft text
+    const mailRow = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('userA 機密站內信'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      mailRow.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).toContain('userA 專屬私密內容');
+
+    const delBtn = view.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement;
+    act(() => delBtn.click());
+    expect(view.container.querySelector('button[aria-label="確認刪除此封信件"]')).not.toBeNull();
+
+    const replyBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '回覆',
+    ) as HTMLButtonElement;
+    act(() => replyBtn.click());
+    const dialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    act(() => {
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement, 'secretRecipient');
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement, 'userA 草稿主旨');
+      setNativeControlValue(dialog.querySelector('textarea') as HTMLTextAreaElement, 'userA 草稿內文');
+    });
+
+    // Switch directly userA -> userB via reconnecting (never hits logged_out!)
+    mocks.cachedMails = [];
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'connecting',
+      username: null,
+      savedUsername: 'userB',
+      effectiveUsername: 'userB',
+      isAuthenticated: false,
+      isReconnecting: true,
+      accountState: 'reconnecting',
+      hasSavedCredentials: true,
+      savedAccounts: ['userB', 'userA'],
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+    expect(view.container.querySelector('button[aria-label="確認刪除此封信件"]')).toBeNull();
+    expect(view.container.textContent).not.toContain('userA 機密站內信');
+    expect(view.container.textContent).not.toContain('userA 專屬私密內容');
+
+    // userB finishes connecting -> sees only userB's inbox and opening compose is completely blank
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(1, 'userB 的歡迎信', false)]);
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'userB',
+      savedUsername: 'userB',
+      effectiveUsername: 'userB',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(view.container.textContent).toContain('userB 的歡迎信');
+    expect(view.container.textContent).not.toContain('userA 機密站內信');
+
+    const composeBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => composeBtn.click());
+    const userBDialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    expect((userBDialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('');
+    expect((userBDialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement).value).toBe('');
+    expect((userBDialog.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(userBDialog.textContent).not.toContain('userA 草稿');
+
+    view.unmount();
+  });
+
+  it('resets compose state, listError, detailError, confirmDelete, loadingList, and loadingOlder on logged_out', async () => {
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(5, '舊帳號信件', false)]);
+    mocks.fetchMailDetail.mockRejectedValueOnce(new Error('讀取詳細失敗'));
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger listError via refresh failure
+    mocks.fetchMailList.mockRejectedValueOnce(new Error('列表載入失敗'));
+    const refreshBtn = view.container.querySelector('button[aria-label="重新整理信箱"]') as HTMLButtonElement;
+    await act(async () => {
+      refreshBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).toContain('列表載入失敗');
+
+    // Start in-flight fetchOlderMails (sets loadingOlder=true)
+    mocks.fetchOlderMails.mockImplementationOnce(() => new Promise<MailSummary[]>(() => {}));
+    const loadOlderBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('載入更早信件'),
+    ) as HTMLButtonElement;
+    act(() => loadOlderBtn.click());
+    expect(view.container.textContent).toContain('載入中…');
+
+    // Start in-flight refresh (sets loadingList=true) while keeping compose open and dirty
+    mocks.fetchMailList.mockImplementationOnce(() => new Promise<MailSummary[]>(() => {}));
+    act(() => refreshBtn.click());
+
+    // Open mail (triggers detailError) and arm confirmDelete
+    const mailRow = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('舊帳號信件'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      mailRow.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).toContain('讀取詳細失敗');
+    const delBtn = view.container.querySelector('button[aria-label="刪除信件"]') as HTMLButtonElement;
+    act(() => delBtn.click());
+    expect(view.container.querySelector('button[aria-label="確認刪除此封信件"]')).not.toBeNull();
+
+    // Open compose with draft content
+    const replyBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '回覆',
+    ) as HTMLButtonElement;
+    act(() => replyBtn.click());
+    const dialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    act(() => {
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement, 'someone');
+      setNativeControlValue(dialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement, '殘留主旨');
+      setNativeControlValue(dialog.querySelector('textarea') as HTMLTextAreaElement, '殘留草稿');
+    });
+
+    // Log out
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+    expect(view.container.textContent).toContain('登入 PTT 帳號');
+    expect(view.container.textContent).not.toContain('列表載入失敗');
+    expect(view.container.textContent).not.toContain('讀取詳細失敗');
+    expect(view.container.textContent).not.toContain('舊帳號信件');
+
+    // Re-login with fresh empty inbox and cached mail (no loadingList/loadingOlder/listError/detailError/compose leakage)
+    mocks.cachedMails = [makeMail(3, '新帳號信件', false)];
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'newuser',
+      savedUsername: 'newuser',
+      effectiveUsername: 'newuser',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+
+    expect(view.container.textContent).toContain('新帳號信件');
+    expect(view.container.textContent).not.toContain('列表載入失敗');
+    expect(view.container.textContent).not.toContain('讀取詳細失敗');
+    expect(view.container.textContent).not.toContain('載入中…');
+    expect(
+      (view.container.querySelector('button[aria-label="重新整理信箱"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(view.container.querySelector('button[aria-label="確認刪除此封信件"]')).toBeNull();
+    expect(view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')).toBeNull();
+
+    const composeBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('寫信'),
+    ) as HTMLButtonElement;
+    act(() => composeBtn.click());
+    const freshDialog = view.container.querySelector('[role="dialog"][aria-label="撰寫站內信"]')!;
+    expect((freshDialog.querySelector('input[placeholder="輸入對方 ID"]') as HTMLInputElement).value).toBe('');
+    expect((freshDialog.querySelector('input[placeholder="輸入信件標題"]') as HTMLInputElement).value).toBe('');
+    expect((freshDialog.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+
+    view.unmount();
+  });
+
+  it('calls pttBbsSession.markCachedMailRead when opening a cached unread mail', async () => {
+    mocks.cachedMails = [makeMail(7, '已快取未讀信', true)];
+    mocks.cachedUpdatedAt = Date.now();
+    mocks.getCachedMailDetail.mockReturnValue({
+      index: 7,
+      author: 'friend1',
+      authorId: 'friend1',
+      title: '已快取未讀信',
+      date: '12/27',
+      lines: ['秒開快取內文'],
+    });
+    const onUnread = vi.fn();
+
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} onUnreadCountChange={onUnread} />);
+    expect(onUnread).toHaveBeenLastCalledWith(1);
+
+    const row = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('已快取未讀信'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      row.click();
+      await Promise.resolve();
+    });
+
+    expect(mocks.fetchMailDetail).not.toHaveBeenCalled();
+    expect(mocks.markCachedMailRead).toHaveBeenCalledTimes(1);
+    expect(mocks.markCachedMailRead).toHaveBeenCalledWith(7);
+    expect(view.container.textContent).toContain('秒開快取內文');
+    expect(onUnread).toHaveBeenLastCalledWith(0);
 
     view.unmount();
   });

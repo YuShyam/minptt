@@ -813,6 +813,18 @@ function MinPttAppShell() {
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
   const [unreadMailCount, setUnreadMailCount] = useState(0);
   const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
+  const bbsAccountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const activeAccountKey =
+    bbsAccountState === 'logged_out'
+      ? 'logged_out'
+      : (bbs.username || bbs.savedUsername || '').trim().toLowerCase() || 'guest';
   const [globalToast, setGlobalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
@@ -2584,6 +2596,36 @@ function MinPttAppShell() {
     refreshFavorites,
   ]);
 
+  // Reset transient cross-account UI state on account switch or logout (skip initial mount)
+  const prevAccountKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prevKey = prevAccountKeyRef.current;
+    prevAccountKeyRef.current = activeAccountKey;
+    if (prevKey === null) return;
+    if (prevKey !== activeAccountKey || bbsAccountState === 'logged_out') {
+      setMailPrefill(null);
+      setUnreadMailCount(0);
+      setComposerTarget(null);
+    }
+  }, [activeAccountKey, bbsAccountState]);
+
+  // Keep unread mail count synced with session cache even when MailPanel is unmounted (zero network calls)
+  useEffect(() => {
+    if (bbsAccountState === 'logged_out') {
+      setUnreadMailCount(0);
+      return;
+    }
+    const cached = pttBbsSession.getCachedMailList();
+    if (cached.updatedAt > 0 || cached.mails.length > 0) {
+      setUnreadMailCount(cached.mails.filter((m) => m.isUnread).length);
+    }
+  }, [bbs, bbsAccountState, activeAccountKey]);
+
+  // Keep BBS enterBoard over-18 gate aligned with user setting
+  useEffect(() => {
+    pttBbsSession.setAllowOver18(settings.over18Confirmed);
+  }, [settings.over18Confirmed]);
+
   // Hydrate saved OS Keychain / Keystore account metadata on cold boot WITHOUT eagerly
   // opening a BBS WebSocket (true lazy on-demand auth). Foreground resume is keepalive-only.
   // Also send coarse anonymous heartbeat telemetry on mount & foreground resume.
@@ -3237,9 +3279,14 @@ function MinPttAppShell() {
         {/* Single Inline Mail Workspace (shared across Phone, Tablet & Desktop) */}
         {activeSection === 'mail' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <ErrorBoundary variant="panel" title="站內信箱載入失敗" resetKey="mail-panel">
+            <ErrorBoundary
+              variant="panel"
+              title="站內信箱載入失敗"
+              resetKey={`mail-panel-${activeAccountKey}`}
+            >
               <Suspense fallback={<LazyPanelFallback />}>
                 <MailPanel
+                  key={activeAccountKey}
                   onOpenLogin={() => openLoginModal('default')}
                   onUnreadCountChange={setUnreadMailCount}
                   composePrefill={mailPrefill}

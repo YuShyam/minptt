@@ -109,10 +109,15 @@ export function MailPanel({
   const isReconnecting = accountState === 'reconnecting';
   const isOfflineReady = accountState === 'offline_ready';
   const displayUsername = bbs.effectiveUsername || bbs.username;
+  const currentOwner =
+    accountState === 'logged_out'
+      ? null
+      : (bbs.username || bbs.savedUsername || '').trim().toLowerCase() || null;
 
   // Hydrate immediately from session cache so tab switch is 0ms with zero flash!
-  const initialCache = pttBbsSession.getCachedMailList();
-  const [mails, setMails] = useState<MailSummary[]>(initialCache.mails);
+  const [mails, setMails] = useState<MailSummary[]>(() =>
+    isSignedIn ? pttBbsSession.getCachedMailList().mails : [],
+  );
   const [loadingList, setLoadingList] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
@@ -139,6 +144,8 @@ export function MailPanel({
 
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
+  const prevOwnerRef = useRef<string | null>(currentOwner);
+  const ownerEpochRef = useRef(0);
   const inboxReqSeqRef = useRef(0);
   const olderReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
@@ -147,6 +154,40 @@ export function MailPanel({
   mailsCountRef.current = mails.length;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unreadCount = mails.filter((m) => m.isUnread).length;
+
+  const resetAllMailState = useCallback(() => {
+    didInitialEmptyConnectRef.current = false;
+    ownerEpochRef.current++;
+    inboxReqSeqRef.current++;
+    olderReqSeqRef.current++;
+    detailReqSeqRef.current++;
+    mailsCountRef.current = 0;
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setMails([]);
+    setLoadingList(false);
+    setLoadingOlder(false);
+    setListError(null);
+    setSelectedMail(null);
+    setMailDetail(null);
+    setLoadingDetail(false);
+    setDetailError(null);
+    setConfirmDelete(false);
+    setDeleting(false);
+    setComposeOpen(false);
+    setComposeTo('');
+    setComposeSubject('');
+    setComposeBody('');
+    setComposeInitialTo('');
+    setComposeInitialSubject('');
+    setConfirmDiscardMail(false);
+    setSaveCopy(false);
+    setSending(false);
+    setComposeError(null);
+    setToast(null);
+  }, []);
 
   useEffect(() => {
     onUnreadCountChange?.(unreadCount);
@@ -240,8 +281,20 @@ export function MailPanel({
   // (no loaded/cached mails and no active error), connect on demand at most once.
   // NEVER auto-reconnect when cached/loaded mails are already present or after a background
   // connected -> offline_ready disconnect while parked on the Mail tab.
-  // Clear mail state strictly on explicit logged_out (NEVER during reconnecting/offline_ready).
+  // Clear mail & transient state strictly on explicit logged_out or account owner change
+  // (NEVER during same-user reconnecting/offline_ready transitions).
   useEffect(() => {
+    const prevOwner = prevOwnerRef.current;
+    prevOwnerRef.current = currentOwner;
+    const ownerChanged = prevOwner !== currentOwner;
+
+    if (ownerChanged || accountState === 'logged_out') {
+      resetAllMailState();
+      if (accountState === 'logged_out') {
+        return;
+      }
+    }
+
     if (accountState === 'connected') {
       didInitialEmptyConnectRef.current = true;
       const cached = pttBbsSession.getCachedMailList();
@@ -263,18 +316,8 @@ export function MailPanel({
           void pttBbsSession.reconnectNow();
         }
       }
-    } else if (accountState === 'logged_out') {
-      didInitialEmptyConnectRef.current = false;
-      inboxReqSeqRef.current++;
-      olderReqSeqRef.current++;
-      detailReqSeqRef.current++;
-      setLoadingOlder(false);
-      setMails([]);
-      setSelectedMail(null);
-      setMailDetail(null);
-      setLoadingDetail(false);
     }
-  }, [accountState, bbs.lastError, loadInbox]);
+  }, [accountState, currentOwner, bbs.lastError, loadInbox, resetAllMailState]);
 
   // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
   useEffect(() => {
@@ -414,6 +457,9 @@ export function MailPanel({
     if (cached) {
       setMailDetail(cached);
       setLoadingDetail(false);
+      if (mail.isUnread) {
+        pttBbsSession.markCachedMailRead(mail.index);
+      }
       setMails((prev) =>
         prev.map((m) => (m.index === mail.index ? { ...m, isUnread: false } : m)),
       );
@@ -470,6 +516,7 @@ export function MailPanel({
 
   const handleSendMail = async (e: React.FormEvent) => {
     e.preventDefault();
+    const opEpoch = ownerEpochRef.current;
     setComposeError(null);
     setSending(true);
     try {
@@ -479,15 +526,19 @@ export function MailPanel({
         body: composeBody,
         saveCopy,
       });
+      if (opEpoch !== ownerEpochRef.current) return;
       setComposeOpen(false);
       showToast(`已寄出站內信給 ${composeTo.trim()}`);
       if (saveCopy) {
         void loadInbox(true);
       }
     } catch (err) {
+      if (opEpoch !== ownerEpochRef.current) return;
       setComposeError(err instanceof Error ? err.message : '寄信失敗');
     } finally {
-      setSending(false);
+      if (opEpoch === ownerEpochRef.current) {
+        setSending(false);
+      }
     }
   };
 
@@ -499,9 +550,11 @@ export function MailPanel({
     }
     const targetIndex = selectedMail.index;
     const deleteSeq = detailReqSeqRef.current;
+    const opEpoch = ownerEpochRef.current;
     setDeleting(true);
     try {
       await pttBbsSession.deleteMail(targetIndex);
+      if (opEpoch !== ownerEpochRef.current) return;
       setMails((prev) =>
         prev
           .filter((m) => m.index !== targetIndex)
@@ -513,12 +566,14 @@ export function MailPanel({
       showToast('已刪除信件');
       void loadInbox(true);
     } catch (err) {
-      if (deleteSeq === detailReqSeqRef.current) {
+      if (opEpoch === ownerEpochRef.current && deleteSeq === detailReqSeqRef.current) {
         setDetailError(err instanceof Error ? err.message : '刪除失敗');
       }
     } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      if (opEpoch === ownerEpochRef.current) {
+        setDeleting(false);
+        setConfirmDelete(false);
+      }
     }
   };
 

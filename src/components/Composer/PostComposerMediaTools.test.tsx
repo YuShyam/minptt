@@ -49,6 +49,7 @@ vi.mock('../../hooks/useBbsSession', () => ({
 }));
 
 vi.mock('../../bbs/session', () => ({
+  isEditPartialError: () => false,
   pttBbsSession: {
     getSnapshot: () => mocks.bbsSnapshot,
     postArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),

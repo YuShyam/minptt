@@ -76,6 +76,7 @@ const appMocks = vi.hoisted(() => ({
       isReply: false,
     },
   ] as MailSummary[],
+  cachedMailUpdatedAt: Date.now(),
   fetchHotArticles: vi.fn(),
   fetchBoardPage: vi.fn(),
   fetchArticleDetail: vi.fn(),
@@ -113,7 +114,9 @@ vi.mock('./hooks/useBbsSession', () => ({
 }));
 
 vi.mock('./bbs/session', () => ({
+  isEditPartialError: () => false,
   pttBbsSession: {
+    setAllowOver18: vi.fn(),
     getSnapshot: () => appMocks.bbsSnapshot,
     subscribe: () => () => {},
     getLastUsername: () => 'myuser',
@@ -130,8 +133,9 @@ vi.mock('./bbs/session', () => ({
     addFavoriteBoard: vi.fn(async () => {}),
     removeFavoriteBoard: vi.fn(async () => {}),
     moveFavoriteBoard: vi.fn(async () => {}),
-    getCachedMailList: () => ({ mails: appMocks.cachedMails, updatedAt: Date.now() }),
+    getCachedMailList: () => ({ mails: appMocks.cachedMails, updatedAt: appMocks.cachedMailUpdatedAt }),
     getCachedMailDetail: () => null,
+    markCachedMailRead: vi.fn(),
     fetchMailList: vi.fn(async () => appMocks.cachedMails),
     fetchOlderMails: vi.fn(async () => []),
     fetchMailDetail: vi.fn(async (index: number) => ({
@@ -266,6 +270,13 @@ async function renderApp() {
   });
   return {
     container,
+    async rerender() {
+      await act(async () => {
+        root.render(<App />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    },
     unmount() {
       act(() => root.unmount());
       container.remove();
@@ -277,6 +288,32 @@ describe('Unified responsive 4-tab App navigation shell', () => {
   beforeEach(() => {
     clearAllBackHandlers();
     appMocks.isNative = false;
+    appMocks.cachedMailUpdatedAt = Date.now();
+    appMocks.cachedMails = [
+      {
+        index: 1,
+        date: '12/27',
+        author: 'friend1',
+        title: '歡迎使用 MinPtt',
+        isUnread: true,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'myuser',
+      savedUsername: 'myuser',
+      effectiveUsername: 'myuser',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['myuser'],
+      lastError: null,
+    };
     appMocks.tryAutoLogin.mockReset();
     appMocks.tryAutoLogin.mockResolvedValue(false);
     appMocks.refreshSavedAccounts.mockReset();
@@ -499,6 +536,124 @@ describe('Unified responsive 4-tab App navigation shell', () => {
       isAuthenticated: true,
       accountState: 'connected',
     };
+    unmount();
+  });
+
+  it('Syncs unread mail dot while MailPanel is unmounted, keeps MailPanel mounted on same-user reconnect, and resets/remounts on direct account switch and logout', async () => {
+    mockViewport(1440);
+    appMocks.cachedMails = [
+      {
+        index: 10,
+        date: '12/27',
+        author: 'aliceFriend',
+        title: 'userA 未讀信',
+        isUnread: true,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    appMocks.cachedMailUpdatedAt = Date.now();
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'disconnected' as unknown as 'logged_in',
+      username: null,
+      savedUsername: 'userA',
+      effectiveUsername: 'userA',
+      isAuthenticated: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+      savedAccounts: ['userA', 'userB'],
+    };
+
+    const { container, rerender, unmount } = await renderApp();
+    // MailPanel is unmounted (on 熱門), yet unread dot reflects userA's cached unread mail
+    expect(container.querySelector('[data-testid="mail-panel-root"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-nav-dot"]')).not.toBeNull();
+
+    // Open Mail tab and capture the mounted DOM node
+    const rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement;
+    const mailBtn = Array.from(rail.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '信箱',
+    )!;
+    act(() => mailBtn.click());
+    const mailRootBefore = await waitForSelector(container, '[data-testid="mail-panel-root"]');
+    expect(mailRootBefore).not.toBeNull();
+
+    // Same userA: offline_ready -> connected must keep activeAccountKey === 'usera' (NO remount!)
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'userA',
+      savedUsername: 'userA',
+      effectiveUsername: 'userA',
+      isAuthenticated: true,
+      accountState: 'connected',
+    };
+    await rerender();
+    const mailRootAfterReconnect = container.querySelector('[data-testid="mail-panel-root"]');
+    expect(mailRootAfterReconnect).toBe(mailRootBefore);
+
+    // Direct userA -> userB switch (skipping logged_out) remounts MailPanel and clears unread dot when userB cache is empty
+    appMocks.cachedMails = [];
+    appMocks.cachedMailUpdatedAt = 0;
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'userB',
+      savedUsername: 'userB',
+      effectiveUsername: 'userB',
+      isAuthenticated: true,
+      accountState: 'connected',
+      savedAccounts: ['userB', 'userA'],
+    };
+    await rerender();
+    const mailRootUserB = container.querySelector('[data-testid="mail-panel-root"]');
+    expect(mailRootUserB).not.toBeNull();
+    expect(mailRootUserB).not.toBe(mailRootBefore);
+    expect(container.querySelector('[data-testid="mail-nav-dot"]')).toBeNull();
+    expect(container.textContent).not.toContain('userA 未讀信');
+
+    // Return to 熱門 (unmount MailPanel), simulate userB receiving a cached unread mail, then log out
+    const hotBtn = Array.from(rail.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '熱門',
+    )!;
+    act(() => hotBtn.click());
+    expect(container.querySelector('[data-testid="mail-panel-root"]')).toBeNull();
+
+    appMocks.cachedMails = [
+      {
+        index: 1,
+        date: '12/27',
+        author: 'bobFriend',
+        title: 'userB 未讀信',
+        isUnread: true,
+        isReplied: false,
+        isMarked: false,
+        isReply: false,
+      },
+    ];
+    appMocks.cachedMailUpdatedAt = Date.now();
+    appMocks.bbsSnapshot = { ...appMocks.bbsSnapshot };
+    await rerender();
+    expect(container.querySelector('[data-testid="mail-nav-dot"]')).not.toBeNull();
+
+    appMocks.cachedMails = [];
+    appMocks.cachedMailUpdatedAt = 0;
+    appMocks.bbsSnapshot = {
+      ...appMocks.bbsSnapshot,
+      status: 'disconnected' as unknown as 'logged_in',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+      savedAccounts: [],
+    };
+    await rerender();
+    expect(container.querySelector('[data-testid="mail-nav-dot"]')).toBeNull();
+
     unmount();
   });
 });

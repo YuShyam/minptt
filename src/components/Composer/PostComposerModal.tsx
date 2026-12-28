@@ -18,7 +18,7 @@ import {
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { fetchArticleDetail } from '../../api/pttApi';
-import { pttBbsSession } from '../../bbs/session';
+import { isEditPartialError, pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
@@ -168,13 +168,18 @@ interface DraftPayload {
   quoteOriginal: boolean;
 }
 
-function getDraftKey(target: PostComposerTarget): string {
+function normalizeDraftOwner(username?: string | null): string {
+  return (username || '').trim().toLowerCase() || 'guest';
+}
+
+function getDraftKey(target: PostComposerTarget, username?: string | null): string {
+  const owner = normalizeDraftOwner(username);
   if (target.kind === 'edit') {
-    return `minptt_draft_edit_${target.board.toLowerCase()}_${target.aid}`;
+    return `minptt_draft_${owner}_edit_${target.board.toLowerCase()}_${target.aid}`;
   }
   return target.kind === 'reply'
-    ? `minptt_draft_reply_${target.board.toLowerCase()}_${target.aid}`
-    : `minptt_draft_post_${target.board.toLowerCase()}`;
+    ? `minptt_draft_${owner}_reply_${target.board.toLowerCase()}_${target.aid}`
+    : `minptt_draft_${owner}_post_${target.board.toLowerCase()}`;
 }
 
 export function PostComposerModal({
@@ -187,6 +192,18 @@ export function PostComposerModal({
   const bbs = useBbsSession();
   const { settings } = useAppStore();
   const keyboardOpen = useKeyboardOpen();
+  const accountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const draftOwner = normalizeDraftOwner(
+    accountState === 'logged_out' ? null : bbs.username || bbs.savedUsername,
+  );
+  const [hydratedDraftKey, setHydratedDraftKey] = useState('');
   const [category, setCategory] = useState('閒聊');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -317,10 +334,14 @@ export function PostComposerModal({
   const shortenableUrls = useMemo(() => extractShortenableUrls(body), [body]);
   const shortenableCount = shortenableUrls.length;
 
-  // Restore saved draft whenever composer opens for a new target
+  // Restore saved draft whenever composer opens for a new target or account owner
   useEffect(() => {
     const activeTarget = targetRef.current;
-    if (!activeTarget || !targetIdentityKey) return;
+    if (!activeTarget || !targetIdentityKey) {
+      setHydratedDraftKey('');
+      return;
+    }
+    const draftKey = getDraftKey(activeTarget, draftOwner);
     skipFlushOnUnmountRef.current = false;
     restoredEditDraftBodyRef.current = false;
     mediaOpGenRef.current += 1;
@@ -332,6 +353,7 @@ export function PostComposerModal({
     setConfirmCloseDraft(false);
     setBodyLoadError(null);
     setBodyRetryTick(0);
+    setHydratedDraftKey(draftKey);
 
     if (activeTarget.kind === 'edit') {
       const hasInlineBody = activeTarget.originalBody !== undefined;
@@ -344,7 +366,7 @@ export function PostComposerModal({
       setCategory('');
       setQuoteOriginal(false);
       try {
-        const raw = window.localStorage.getItem(getDraftKey(activeTarget));
+        const raw = window.localStorage.getItem(draftKey);
         if (raw) {
           const draft = JSON.parse(raw) as Partial<DraftPayload>;
           setTitle(typeof draft.title === 'string' ? draft.title : activeTarget.originalTitle);
@@ -368,7 +390,7 @@ export function PostComposerModal({
     setBodyReady(true);
     setLoadingBody(false);
     try {
-      const raw = window.localStorage.getItem(getDraftKey(activeTarget));
+      const raw = window.localStorage.getItem(draftKey);
       if (raw) {
         const draft = JSON.parse(raw) as Partial<DraftPayload>;
         setCategory(typeof draft.category === 'string' ? draft.category : '閒聊');
@@ -390,7 +412,7 @@ export function PostComposerModal({
     setTitle(activeTarget.kind === 'reply' ? defaultReplyTitle : '');
     setBody('');
     setQuoteOriginal(false);
-  }, [targetIdentityKey, defaultReplyTitle, clearMediaFeedback]);
+  }, [targetIdentityKey, draftOwner, defaultReplyTitle, clearMediaFeedback]);
 
   // Fetch existing article body when edit mode is opened from ArticleList without originalBody
   useEffect(() => {
@@ -428,7 +450,7 @@ export function PostComposerModal({
     return () => {
       controller.abort();
     };
-  }, [isEdit, editOriginalBody, editBoard, editArticleId, bodyRetryTick]);
+  }, [isEdit, editOriginalBody, editBoard, editArticleId, draftOwner, bodyRetryTick]);
 
   // Reset per-post signature toggle whenever composer opens or global setting changes
   useEffect(() => {
@@ -469,15 +491,45 @@ export function PostComposerModal({
   const flushDraftRef = useRef<() => void>(() => {});
   const flushDraftSync = useCallback(() => {
     if (!target || skipFlushOnUnmountRef.current) return;
-    const key = getDraftKey(target);
+    const key = getDraftKey(target, draftOwner);
+    if (hydratedDraftKey !== key) return;
     try {
+      if (target.kind === 'edit' && !bodyReady) {
+        if (!titleChanged) {
+          return;
+        }
+        let preservedBody: string | undefined;
+        const existingRaw = window.localStorage.getItem(key);
+        if (existingRaw) {
+          try {
+            const existingDraft = JSON.parse(existingRaw) as Partial<DraftPayload>;
+            if (typeof existingDraft.body === 'string') {
+              preservedBody = existingDraft.body;
+            }
+          } catch {
+            // ignore corrupted draft
+          }
+        }
+        if (preservedBody === undefined && restoredEditDraftBodyRef.current) {
+          preservedBody = body;
+        }
+        const payload: DraftPayload = {
+          category: '',
+          title,
+          ...(preservedBody !== undefined ? { body: preservedBody } : {}),
+          quoteOriginal: false,
+        };
+        window.localStorage.setItem(key, JSON.stringify(payload));
+        return;
+      }
+
       if (hasDraftContent) {
         const payload: DraftPayload =
           target.kind === 'edit'
             ? {
                 category: '',
                 title,
-                ...(bodyReady ? { body } : {}),
+                body,
                 quoteOriginal: false,
               }
             : { category, title, body, quoteOriginal };
@@ -488,7 +540,18 @@ export function PostComposerModal({
     } catch {
       // ignore storage quota errors
     }
-  }, [target, hasDraftContent, bodyReady, category, title, body, quoteOriginal]);
+  }, [
+    target,
+    draftOwner,
+    hydratedDraftKey,
+    hasDraftContent,
+    titleChanged,
+    bodyReady,
+    category,
+    title,
+    body,
+    quoteOriginal,
+  ]);
   flushDraftRef.current = flushDraftSync;
 
   // Persist draft automatically while typing
@@ -550,23 +613,18 @@ export function PostComposerModal({
 
   const lineCount = body ? body.split('\n').length : 0;
   const charCount = body.trim().length;
+  const trimmedTitle = title.trim();
+  const isDefaultReplyTitle = Boolean(isReply && trimmedTitle === defaultReplyTitle.trim());
   const effectiveTitle = isEdit
     ? cleanEditTitle
-    : !isReply && category && !title.trim().startsWith('[')
-      ? `[${category}] ${title.trim()}`
-      : title.trim();
+    : !isReply && category && !trimmedTitle.startsWith('[')
+      ? `[${category}] ${trimmedTitle}`
+      : trimmedTitle;
   const titleMaxBytes = isEdit ? 64 : 44;
   const titleBytes = getBig5ByteLength(effectiveTitle);
-  const titleTooLong = titleBytes > titleMaxBytes;
+  const titleTooLong = !isDefaultReplyTitle && titleBytes > titleMaxBytes;
+  const isOverLimitDefaultReplyTitle = isDefaultReplyTitle && titleBytes > titleMaxBytes;
   const demoMode = isDemoMode();
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
   const isSignedIn = !demoMode && accountState !== 'logged_out';
   const needsLogin = !demoMode && accountState === 'logged_out';
   const effectiveUser = bbs.effectiveUsername || bbs.username;
@@ -576,7 +634,7 @@ export function PostComposerModal({
     skipFlushOnUnmountRef.current = true;
     restoredEditDraftBodyRef.current = false;
     try {
-      window.localStorage.removeItem(getDraftKey(target));
+      window.localStorage.removeItem(getDraftKey(target, draftOwner));
     } catch {
       // ignore
     }
@@ -609,11 +667,11 @@ export function PostComposerModal({
           board: target.board,
           aid: target.aid,
           ...(titleChanged ? { title: cleanEditTitle } : {}),
-          ...(bodyChanged ? { body: normalizedBody } : {}),
+          ...(bodyChanged ? { body: normalizedBody, originalBody: baselineBody } : {}),
         });
         skipFlushOnUnmountRef.current = true;
         try {
-          window.localStorage.removeItem(getDraftKey(target));
+          window.localStorage.removeItem(getDraftKey(target, draftOwner));
         } catch {
           // ignore
         }
@@ -628,12 +686,27 @@ export function PostComposerModal({
         });
         onClose();
       } catch (err) {
+        if (isEditPartialError(err) && err.bodyUpdated) {
+          setLoadedOriginalBody(normalizedBody);
+          restoredEditDraftBodyRef.current = false;
+          onEdited?.({
+            board: target.board,
+            articleId: target.articleId,
+            aid: target.aid,
+            title: target.originalTitle,
+            titleChanged: false,
+            body: normalizedBody,
+            bodyChanged: true,
+          });
+        }
         setError(err instanceof Error ? err.message : '儲存修改失敗，請稍後再試');
       } finally {
         setSubmitting(false);
       }
       return;
     }
+
+    if ((!isReply && !trimmedTitle) || !body.trim() || titleTooLong) return;
 
     setError(null);
     setSubmitting(true);
@@ -648,9 +721,8 @@ export function PostComposerModal({
       let publishedMeta: { aid?: string; articleId?: string } | undefined;
       let finalTitle: string;
       if (isReply) {
-        const cleanTitle = title.trim();
-        const customTitle =
-          cleanTitle && cleanTitle !== defaultReplyTitle.trim() ? cleanTitle : undefined;
+        const cleanTitle = trimmedTitle;
+        const customTitle = cleanTitle && !isDefaultReplyTitle ? cleanTitle : undefined;
         finalTitle = cleanTitle || defaultReplyTitle.trim();
         publishedMeta = await pttBbsSession.replyArticle({
           board: target.board,
@@ -670,7 +742,7 @@ export function PostComposerModal({
       }
       skipFlushOnUnmountRef.current = true;
       try {
-        window.localStorage.removeItem(getDraftKey(target));
+        window.localStorage.removeItem(getDraftKey(target, draftOwner));
       } catch {
         // ignore
       }
@@ -1159,9 +1231,18 @@ export function PostComposerModal({
                 titleTooLong ? 'font-bold text-rose-400' : 'text-[var(--text-muted)]'
               }`}
             >
-              {isEdit ? `${titleBytes} / 64 bytes` : `${titleBytes}/44B`}
+              {isEdit
+                ? `${titleBytes} / 64 bytes`
+                : isOverLimitDefaultReplyTitle
+                  ? '沿用原標題'
+                  : `${titleBytes}/44B`}
             </span>
           </div>
+          {isOverLimitDefaultReplyTitle && (
+            <p className="px-1 text-[0.6875rem] text-[var(--text-muted)]">
+              將沿用 PTT 原預設回文標題（{titleBytes}B）；若自行修改須不超過 44B
+            </p>
+          )}
 
           {/* Reply Quote Toggle */}
           {isReply && (

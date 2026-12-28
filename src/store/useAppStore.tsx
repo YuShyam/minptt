@@ -947,26 +947,32 @@ export function AppStoreProvider({
     return () => clearInterval(timer);
   }, [favoriteSyncState.phase, updateInProgressSyncState]);
 
-  const commitFavSlice = useCallback((next: FavSlice) => {
-    favSliceRef.current = next;
-    setState((prev) => {
-      if (
-        prev.favorites === next.favorites &&
-        prev.pttFavorites === next.pttFavorites &&
-        prev.pttFavoritesOwner === next.pttFavoritesOwner &&
-        prev.pttFavoriteTree === next.pttFavoriteTree
-      ) {
-        return prev;
-      }
-      return {
-        ...prev,
-        favorites: next.favorites,
-        pttFavorites: next.pttFavorites,
-        pttFavoritesOwner: next.pttFavoritesOwner,
-        pttFavoriteTree: next.pttFavoriteTree,
-      };
-    });
-  }, []);
+  const commitFavSlice = useCallback(
+    (next: FavSlice, expectedPrev?: StoreReactState, prebuiltNext?: StoreReactState) => {
+      favSliceRef.current = next;
+      setState((prev) => {
+        if (
+          prev.favorites === next.favorites &&
+          prev.pttFavorites === next.pttFavorites &&
+          prev.pttFavoritesOwner === next.pttFavoritesOwner &&
+          prev.pttFavoriteTree === next.pttFavoriteTree
+        ) {
+          return prev;
+        }
+        if (expectedPrev && prebuiltNext && prev === expectedPrev) {
+          return prebuiltNext;
+        }
+        return {
+          ...prev,
+          favorites: next.favorites,
+          pttFavorites: next.pttFavorites,
+          pttFavoritesOwner: next.pttFavoritesOwner,
+          pttFavoriteTree: next.pttFavoriteTree,
+        };
+      });
+    },
+    [],
+  );
 
   const setFavoriteSyncDelegate = useCallback(
     (delegate: FavoriteSyncDelegate | null) => {
@@ -978,6 +984,7 @@ export function AppStoreProvider({
 
   const isDirtyRef = useRef(false);
   const hasMountedPersistRef = useRef(false);
+  const lastFlushedStateRef = useRef<StoreReactState | null>(null);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const buildPersistedSnapshot = useCallback(
@@ -990,6 +997,7 @@ export function AppStoreProvider({
 
   const schedulePersist = useCallback(() => {
     isDirtyRef.current = true;
+    lastFlushedStateRef.current = null;
     if (persistTimerRef.current !== null) {
       clearTimeout(persistTimerRef.current);
     }
@@ -1013,12 +1021,35 @@ export function AppStoreProvider({
     }
   }, [buildPersistedSnapshot]);
 
+  const flushPersistNow = useCallback((nextState: StoreReactState) => {
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const snapshot: PersistedState = {
+      ...nextState,
+      lastReadFloors: lastReadFloorsRef.current,
+    };
+    if (persistStateToStorage(snapshot)) {
+      isDirtyRef.current = false;
+      lastFlushedStateRef.current = nextState;
+    } else {
+      isDirtyRef.current = true;
+      lastFlushedStateRef.current = null;
+    }
+  }, []);
+
   // Debounced localStorage persistence (only writes when state actually changes)
   useEffect(() => {
     if (!hasMountedPersistRef.current) {
       hasMountedPersistRef.current = true;
       return;
     }
+    if (lastFlushedStateRef.current === state) {
+      lastFlushedStateRef.current = null;
+      return;
+    }
+    lastFlushedStateRef.current = null;
     schedulePersist();
   }, [state, schedulePersist]);
 
@@ -1371,13 +1402,23 @@ export function AppStoreProvider({
     ) {
       return;
     }
-    commitFavSlice({
+    const nextFav: FavSlice = {
       ...cur,
       pttFavorites: null,
       pttFavoritesOwner: null,
       pttFavoriteTree: null,
-    });
-  }, [clearFavoriteSyncResetTimer, commitFavSlice]);
+    };
+    const prevBaseline = latestStateRef.current;
+    const nextState: StoreReactState = {
+      ...prevBaseline,
+      favorites: nextFav.favorites,
+      pttFavorites: null,
+      pttFavoritesOwner: null,
+      pttFavoriteTree: null,
+    };
+    flushPersistNow(nextState);
+    commitFavSlice(nextFav, prevBaseline, nextState);
+  }, [clearFavoriteSyncResetTimer, commitFavSlice, flushPersistNow]);
 
   const pumpMoveQueue = useCallback(() => {
     const pumpEpoch = moveQueueEpochRef.current;

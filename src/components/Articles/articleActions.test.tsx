@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
     }) => Promise<{ aid?: string; articleId?: string }>
   >(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
   editArticle: vi.fn<
-    (params: { board: string; aid: string; title?: string; body?: string }) => Promise<void>
+    (params: { board: string; aid: string; title?: string; body?: string; originalBody?: string }) => Promise<void>
   >(async () => {}),
   shareArticleNative: vi.fn<
     (opts: { title: string; url: string; text?: string }) => Promise<'shared' | 'copied' | 'cancelled'>
@@ -59,6 +59,7 @@ vi.mock('../../hooks/useBbsSession', () => ({
 }));
 
 vi.mock('../../bbs/session', () => ({
+  isEditPartialError: () => false,
   pttBbsSession: {
     getSnapshot: () => mocks.bbsSnapshot,
     deleteArticle: (board: string, aid: string) => mocks.deleteArticle(board, aid),
@@ -71,8 +72,13 @@ vi.mock('../../bbs/session', () => ({
       body: string;
       quoteOriginal?: boolean;
     }) => mocks.replyArticle(params),
-    editArticle: (params: { board: string; aid: string; title?: string; body?: string }) =>
-      mocks.editArticle(params),
+    editArticle: (params: {
+      board: string;
+      aid: string;
+      title?: string;
+      body?: string;
+      originalBody?: string;
+    }) => mocks.editArticle(params),
     pushArticle: vi.fn(async () => 1),
     tryAutoLogin: vi.fn(async () => {}),
     handleAppResume: vi.fn(async () => {}),

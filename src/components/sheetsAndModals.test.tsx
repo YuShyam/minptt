@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArticleDetail, ArticleSummary, HotArticleItem, MailSummary, MediaItem } from '../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../shared/types';
+import { getBig5ByteLength } from '../../shared/aid';
 import { clearAllBackHandlers, dispatchBackButton } from '../lib/backButton';
 import { SHEET_DISMISS_OUT_MS } from '../hooks/useSheetSwipeDismiss';
 
@@ -61,9 +62,9 @@ const mocks = vi.hoisted(() => ({
   replyArticle: vi.fn<(opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) => Promise<{ aid: string; articleId: string }>>(
     async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' }),
   ),
-  editArticle: vi.fn<(opts: { board: string; aid: string; title?: string; body?: string }) => Promise<void>>(
-    async () => {},
-  ),
+  editArticle: vi.fn<
+    (opts: { board: string; aid: string; title?: string; body?: string; originalBody?: string }) => Promise<void>
+  >(async () => {}),
   fetchArticleDetail: vi.fn<(params: { board: string; articleId: string; over18?: boolean; refresh?: boolean; signal?: AbortSignal }) => Promise<ArticleDetail>>(),
   getNativeDeviceInfo: vi.fn<() => Promise<{ platform: 'ios' | 'android'; model: string } | null>>(
     async () => null,
@@ -90,38 +91,50 @@ vi.mock('../hooks/useBbsSession', () => ({
   useBbsSession: () => mocks.bbsSnapshot,
 }));
 
-vi.mock('../bbs/session', () => ({
-  pttBbsSession: {
-    getSnapshot: () => mocks.bbsSnapshot,
-    getLastUsername: () => 'myuser',
-    getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: Date.now() }),
-    getCachedMailDetail: () => null,
-    fetchMailList: () => mocks.fetchMailList(),
-    fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
-    fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
-    sendMail: (opts: unknown) => mocks.sendMail(opts),
-    deleteMail: (index: number) => mocks.deleteMail(index),
-    login: (...args: unknown[]) => mocks.login(...args),
-    reconnectNow: () => mocks.reconnectNow(),
-    respondKickDuplicate: (kick: boolean) => mocks.respondKickDuplicate(kick),
-    submit2faCode: (code: string) => mocks.submit2faCode(code),
-    disconnect: (...args: unknown[]) => mocks.disconnect(...args),
-    refreshSavedAccounts: () => mocks.refreshSavedAccounts(),
-    loginSavedAccount: (username: string) => mocks.loginSavedAccount(username),
-    switchAccount: (username: string) => mocks.switchAccount(username),
-    removeSavedAccount: (username: string) => mocks.removeSavedAccount(username),
-    deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
-    postArticle: (opts: { board: string; category?: string; title: string; body: string }) =>
-      mocks.postArticle(opts),
-    replyArticle: (opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) =>
-      mocks.replyArticle(opts),
-    editArticle: (opts: { board: string; aid: string; title?: string; body?: string }) =>
-      mocks.editArticle(opts),
-    pushArticle: (...args: unknown[]) => mocks.pushArticle(...args),
-    tryAutoLogin: vi.fn(async () => false),
-    handleAppResume: vi.fn(async () => {}),
-  },
-}));
+vi.mock('../bbs/session', async () => {
+  const actual = await vi.importActual<typeof import('../bbs/session')>('../bbs/session');
+  return {
+    EditPartialError: actual.EditPartialError,
+    isEditPartialError: actual.isEditPartialError,
+    pttBbsSession: {
+      getSnapshot: () => mocks.bbsSnapshot,
+      getLastUsername: () => 'myuser',
+      getCachedMailList: () => ({ mails: mocks.cachedMails, updatedAt: Date.now() }),
+      getCachedMailDetail: () => null,
+      markCachedMailRead: vi.fn(),
+      setAllowOver18: vi.fn(),
+      fetchMailList: () => mocks.fetchMailList(),
+      fetchOlderMails: (minIndex: number) => mocks.fetchOlderMails(minIndex),
+      fetchMailDetail: (index: number, fallback?: unknown) => mocks.fetchMailDetail(index, fallback),
+      sendMail: (opts: unknown) => mocks.sendMail(opts),
+      deleteMail: (index: number) => mocks.deleteMail(index),
+      login: (...args: unknown[]) => mocks.login(...args),
+      reconnectNow: () => mocks.reconnectNow(),
+      respondKickDuplicate: (kick: boolean) => mocks.respondKickDuplicate(kick),
+      submit2faCode: (code: string) => mocks.submit2faCode(code),
+      disconnect: (...args: unknown[]) => mocks.disconnect(...args),
+      refreshSavedAccounts: () => mocks.refreshSavedAccounts(),
+      loginSavedAccount: (username: string) => mocks.loginSavedAccount(username),
+      switchAccount: (username: string) => mocks.switchAccount(username),
+      removeSavedAccount: (username: string) => mocks.removeSavedAccount(username),
+      deleteArticle: (...args: unknown[]) => mocks.deleteArticle(...args),
+      postArticle: (opts: { board: string; category?: string; title: string; body: string }) =>
+        mocks.postArticle(opts),
+      replyArticle: (opts: { board: string; aid: string; title?: string; body: string; quoteOriginal?: boolean }) =>
+        mocks.replyArticle(opts),
+      editArticle: (opts: {
+        board: string;
+        aid: string;
+        title?: string;
+        body?: string;
+        originalBody?: string;
+      }) => mocks.editArticle(opts),
+      pushArticle: (...args: unknown[]) => mocks.pushArticle(...args),
+      tryAutoLogin: vi.fn(async () => false),
+      handleAppResume: vi.fn(async () => {}),
+    },
+  };
+});
 
 vi.mock('../api/pttApi', async () => {
   const actual = await vi.importActual<typeof import('../api/pttApi')>('../api/pttApi');
@@ -153,6 +166,7 @@ vi.mock('../native/pttNative', async () => {
   };
 });
 
+import { EditPartialError } from '../bbs/session';
 import { resetDeviceSignatureCacheForTests } from '../lib/deviceSignature';
 
 import { AppStoreProvider, useAppStore } from '../store/useAppStore';
@@ -172,6 +186,7 @@ import {
   extractEditableArticleBody,
   PostComposerModal,
   type EditedArticleInfo,
+  type PostComposerTarget,
 } from './Composer/PostComposerModal';
 import { SettingsPanel } from './Settings/SettingsPanel';
 
@@ -990,7 +1005,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     swipeDown(dialog2.querySelector('[data-sheet-grabber="true"]')!, 120);
     expect(onClose).not.toHaveBeenCalled();
     expect(dialog2.textContent).toContain('草稿已暫存於本機，確定離開撰文？');
-    expect(window.localStorage.getItem('minptt_draft_post_test')).toContain('重要未發表文章');
+    expect(window.localStorage.getItem('minptt_draft_myuser_post_test')).toContain('重要未發表文章');
 
     // Click 保留並離開 -> closes while keeping saved draft
     const leaveBtn = Array.from(dialog2.querySelectorAll('button')).find(
@@ -998,7 +1013,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     )!;
     act(() => leaveBtn.click());
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem('minptt_draft_post_test')).toContain('重要未發表文章');
+    expect(window.localStorage.getItem('minptt_draft_myuser_post_test')).toContain('重要未發表文章');
 
     second.unmount();
   });
@@ -1114,7 +1129,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     });
 
     // Draft must contain raw user text only (no auto-appended signature)
-    const savedDraft = JSON.parse(window.localStorage.getItem('minptt_draft_post_test') || '{}');
+    const savedDraft = JSON.parse(window.localStorage.getItem('minptt_draft_myuser_post_test') || '{}');
     expect(savedDraft.body).toBe('這是內文\n');
     expect(savedDraft.body).not.toContain('Sent from MinPtt');
 
@@ -1915,7 +1930,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
   });
 
   it('PostComposerModal never resurrects deleted drafts on unmount after publish or discard', async () => {
-    const draftKey = 'minptt_draft_post_test';
+    const draftKey = 'minptt_draft_myuser_post_test';
 
     // 1. Publish -> onClose unmounts immediately -> draft MUST NOT be resurrected in localStorage
     function ComposerHarness() {
@@ -2454,7 +2469,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
   });
 
   it('PostComposerModal edit mode supports title-only, body-only, combined edits, unchanged guard, no duplicate signature, and draft non-resurrection', async () => {
-    const draftKey = 'minptt_draft_edit_test_#1Kcjcttm';
+    const draftKey = 'minptt_draft_myuser_edit_test_#1Kcjcttm';
     const onEdited = vi.fn<(info: EditedArticleInfo) => void>();
 
     function EditHarness({
@@ -2559,6 +2574,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       board: 'Test',
       aid: '#1Kcjcttm',
       body: '第一行\n更新後第二行',
+      originalBody: '第一行\n第二行',
     });
     expect('title' in bodyOnlyPayload).toBe(false);
     expect(bodyOnlyPayload.body).not.toContain('Sent from MinPtt');
@@ -2602,6 +2618,7 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       aid: '#1Kcjcttm',
       title: '[測試] 雙修改標題',
       body: '全新內文內容',
+      originalBody: '第一行\n第二行',
     });
     expect(onEdited).toHaveBeenCalledWith({
       board: 'Test',
@@ -3448,6 +3465,385 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(footer.textContent).toContain('+1 則新推文');
     expect(view.container.querySelector('[data-testid="pull-up-indicator"]')).toBeNull();
 
+    view.unmount();
+  });
+
+  it('PostComposerModal namespaces draft keys by lowercase username and isolates drafts across userA, userB, and guest while sharing offline_ready/connected', () => {
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'UserA',
+      savedUsername: 'UserA',
+      effectiveUsername: 'UserA',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+
+    const viewA = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    const titleA = viewA.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyA = viewA.container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(titleA, 'A 的秘密標題');
+      setNativeInputValue(bodyA, 'A 的秘密草稿');
+      vi.advanceTimersByTime(350);
+    });
+    expect(window.localStorage.getItem('minptt_draft_usera_post_test')).toContain('A 的秘密草稿');
+    expect(window.localStorage.getItem('minptt_draft_post_test')).toBeNull();
+    viewA.unmount();
+
+    // Same userA while offline_ready (username: null, savedUsername: 'UserA') resolves the SAME draft key
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: 'UserA',
+      effectiveUsername: 'UserA',
+      isAuthenticated: false,
+      accountState: 'offline_ready',
+      hasSavedCredentials: true,
+    };
+    const viewAOffline = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    expect((viewAOffline.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe(
+      'A 的秘密草稿',
+    );
+    viewAOffline.unmount();
+
+    // Switching to userB does NOT load userA's draft
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'UserB',
+      savedUsername: 'UserB',
+      effectiveUsername: 'UserB',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+    const viewB = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    expect((viewB.container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('');
+    expect((viewB.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    // userA's draft remains intact and untouched
+    expect(window.localStorage.getItem('minptt_draft_usera_post_test')).toContain('A 的秘密草稿');
+    expect(window.localStorage.getItem('minptt_draft_userb_post_test')).toBeNull();
+    viewB.unmount();
+
+    // In-place rerender from userA -> userB must NOT leak userA's unsaved text into userB's key
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'UserA',
+      savedUsername: 'UserA',
+      effectiveUsername: 'UserA',
+    };
+    const liveView = renderWithStore(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    act(() => {
+      setNativeInputValue(
+        liveView.container.querySelector('textarea') as HTMLTextAreaElement,
+        'A 剛打的未送出字',
+      );
+    });
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      username: 'UserB',
+      savedUsername: 'UserB',
+      effectiveUsername: 'UserB',
+    };
+    liveView.rerender(
+      <PostComposerModal
+        target={{ kind: 'post', board: 'Test' }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    expect(window.localStorage.getItem('minptt_draft_userb_post_test')).toBeNull();
+    expect((liveView.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    liveView.unmount();
+  });
+
+  it('PostComposerModal edit mode preserves saved edit draft body while !bodyReady across slow fetch, failure, close/unmount, and title edits', async () => {
+    const draftKey = 'minptt_draft_myuser_edit_test_#1Kcjcttm';
+    const editTarget = {
+      kind: 'edit' as const,
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      articleId: 'M.1419434423.A.DF0',
+      originalTitle: '[測試] 原始標題',
+    };
+
+    window.localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        category: '',
+        title: '[測試] 原始標題',
+        body: '珍貴的未儲存內文',
+        quoteOriginal: false,
+      }),
+    );
+
+    // 1. Slow fetch (> 300ms) & unmount before bodyReady must NOT wipe the stored edit draft
+    mocks.fetchArticleDetail.mockImplementationOnce(() => new Promise<ArticleDetail>(() => {}));
+    const slowView = renderWithStore(
+      <PostComposerModal
+        target={editTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe('珍貴的未儲存內文');
+    const closeBtn = slowView.container.querySelector('button[aria-label="關閉撰文視窗"]') as HTMLButtonElement;
+    act(() => closeBtn.click());
+    slowView.unmount();
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe('珍貴的未儲存內文');
+
+    // 2. Failed fetch & unmount must NOT wipe the stored edit draft
+    mocks.fetchArticleDetail.mockRejectedValueOnce(new Error('網路逾時'));
+    const failView = renderWithStore(
+      <PostComposerModal
+        target={editTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(500);
+    });
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe('珍貴的未儲存內文');
+    failView.unmount();
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe('珍貴的未儲存內文');
+
+    // 3. Editing title while !bodyReady preserves the existing draft body, and resolving originalBody does not overwrite it
+    let resolveDetail!: (d: ArticleDetail) => void;
+    mocks.fetchArticleDetail.mockImplementationOnce(
+      () =>
+        new Promise<ArticleDetail>((resolve) => {
+          resolveDetail = resolve;
+        }),
+    );
+    const titleEditView = renderWithStore(
+      <PostComposerModal
+        target={editTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    const titleInput = titleEditView.container.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(titleInput, '[測試] 載入中改的標題');
+      vi.advanceTimersByTime(400);
+    });
+    const persisted = JSON.parse(window.localStorage.getItem(draftKey) || '{}') as {
+      title?: string;
+      body?: string;
+    };
+    expect(persisted.title).toBe('[測試] 載入中改的標題');
+    expect(persisted.body).toBe('珍貴的未儲存內文');
+
+    await act(async () => {
+      resolveDetail(
+        makeDetail({
+          lines: [{ segments: [{ type: 'text', text: '伺服器原始內文' }] }],
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const bodyTa = titleEditView.container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(bodyTa.value).toBe('珍貴的未儲存內文');
+    expect(bodyTa.disabled).toBe(false);
+    // Once bodyReady is true and both fields are reverted to original, draft clears normally
+    act(() => {
+      setNativeInputValue(titleInput, '[測試] 原始標題');
+      setNativeInputValue(bodyTa, '伺服器原始內文');
+      vi.advanceTimersByTime(400);
+    });
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    titleEditView.unmount();
+  });
+
+  it('PostComposerModal allows unchanged default Re: reply titles when original title is 42 Big5 bytes (46B with Re:), while blocking custom 46B titles', async () => {
+    const originalTitle42 = '[討論] 一二三四五六七八九十一二三四五六七X';
+    expect(getBig5ByteLength(originalTitle42)).toBe(42);
+    expect(getBig5ByteLength(`Re: ${originalTitle42}`)).toBe(46);
+
+    const view = renderWithStore(
+      <PostComposerModal
+        target={{
+          kind: 'reply',
+          board: 'Test',
+          aid: '#1Kcjcttm',
+          originalTitle: originalTitle42,
+        }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+
+    const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
+    const titleInput = dialog.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    const submitBtn = dialog.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const form = dialog.querySelector('form') as HTMLFormElement;
+
+    expect(titleInput.value).toBe(`Re: ${originalTitle42}`);
+    act(() => setNativeInputValue(bodyTa, '這是一篇回覆內容'));
+
+    // Unchanged default Re: title is allowed (no red error styling, helper explains default title)
+    expect(submitBtn.disabled).toBe(false);
+    expect(dialog.textContent).toContain('沿用原標題');
+    expect(titleInput.parentElement?.className).not.toContain('border-rose-500/60');
+
+    // Modifying to a custom 46-byte title immediately re-enables the 44B limit and blocks submit
+    const customTitle46 = 'Re: [討論] 改寫三四五六七八九十一二三四五六七X';
+    expect(getBig5ByteLength(customTitle46)).toBe(46);
+    act(() => setNativeInputValue(titleInput, customTitle46));
+    expect(submitBtn.disabled).toBe(true);
+    expect(titleInput.parentElement?.className).toContain('border-rose-500/60');
+
+    // Reverting to the exact default Re: title re-enables submit and submits with title: undefined
+    act(() => setNativeInputValue(titleInput, `Re: ${originalTitle42}`));
+    expect(submitBtn.disabled).toBe(false);
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.replyArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.replyArticle.mock.calls[0]?.[0]).toMatchObject({
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: undefined,
+    });
+    view.unmount();
+  });
+
+  it('PostComposerModal syncs committed body on EditPartialError and retries title-only without re-sending body', async () => {
+    const onEdited = vi.fn<(info: EditedArticleInfo) => void>();
+    const onClose = vi.fn();
+    mocks.editArticle
+      .mockRejectedValueOnce(
+        new EditPartialError('內文已更新，但標題修改失敗：權限不足', {
+          bodyUpdated: true,
+          titleUpdated: false,
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const target: PostComposerTarget = {
+      kind: 'edit',
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      articleId: 'M.1419434423.A.DF0',
+      originalTitle: '[測試] 原標題',
+      originalBody: '原本內文\n※ 發信站: 引用測試',
+    };
+    const view = renderWithStore(
+      <PostComposerModal
+        target={target}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+        onEdited={onEdited}
+      />,
+    );
+    const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
+    const titleInput = dialog.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyTa = dialog.querySelector('textarea') as HTMLTextAreaElement;
+    const form = dialog.querySelector('form') as HTMLFormElement;
+
+    act(() => {
+      setNativeInputValue(titleInput, '[測試] 新標題');
+      setNativeInputValue(bodyTa, '更新後內文');
+    });
+
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // First call sends both body + originalBody + title
+    expect(mocks.editArticle).toHaveBeenCalledTimes(1);
+    expect(mocks.editArticle).toHaveBeenNthCalledWith(1, {
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: '[測試] 新標題',
+      body: '更新後內文',
+      originalBody: '原本內文\n※ 發信站: 引用測試',
+    });
+    // Modal stays open, surfaces error, and notifies parent of the committed body only
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('內文已更新，但標題修改失敗：權限不足');
+    expect(onEdited).toHaveBeenCalledTimes(1);
+    expect(onEdited).toHaveBeenNthCalledWith(1, {
+      board: 'Test',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+      title: '[測試] 原標題',
+      titleChanged: false,
+      body: '更新後內文',
+      bodyChanged: true,
+    });
+
+    // Retrying submits ONLY the pending title change (no body / originalBody)
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.editArticle).toHaveBeenCalledTimes(2);
+    expect(mocks.editArticle).toHaveBeenNthCalledWith(2, {
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: '[測試] 新標題',
+    });
+    expect(onEdited).toHaveBeenCalledTimes(2);
+    expect(onEdited).toHaveBeenNthCalledWith(2, {
+      board: 'Test',
+      articleId: 'M.1419434423.A.DF0',
+      aid: '#1Kcjcttm',
+      title: '[測試] 新標題',
+      titleChanged: true,
+      bodyChanged: false,
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 });
