@@ -2367,9 +2367,13 @@ export function ArticleList({
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)]"
     >
       {/* Sticky Top Header */}
-      <div className="pt-safe relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
-        <div className="flex items-center justify-between gap-2 px-3 py-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="pt-safe @container relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
+        <div
+          className={`flex items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2 ${
+            isHotFeed ? '@max-[21.5rem]:flex-wrap' : ''
+          }`}
+        >
+          <div className="order-1 flex min-w-0 flex-1 items-center gap-2">
             {showBackButton && !isHotFeed && (
               <button
                 type="button"
@@ -2412,35 +2416,36 @@ export function ArticleList({
             </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {isHotFeed && (
-              <div
-                role="group"
-                aria-label="時間範圍篩選"
-                className="flex shrink-0 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium"
-              >
-                {(
-                  [
-                    { id: '6h', label: '6h' },
-                    { id: '24h', label: '24h' },
-                    { id: '72h', label: '3天' },
-                  ] as const
-                ).map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => setHotTimeWindow(w.id)}
-                    className={`min-h-[2rem] min-w-[2.25rem] rounded-lg px-2.5 py-1.5 transition ${
-                      hotTimeWindow === w.id
-                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {w.label}
-                  </button>
-                ))}
-              </div>
-            )}
+          {isHotFeed && (
+            <div
+              role="group"
+              aria-label="時間範圍篩選"
+              className="order-2 flex shrink-0 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium @max-[21.5rem]:order-3 @max-[21.5rem]:grid @max-[21.5rem]:w-full @max-[21.5rem]:grid-cols-3"
+            >
+              {(
+                [
+                  { id: '6h', label: '6h' },
+                  { id: '24h', label: '24h' },
+                  { id: '72h', label: '3天' },
+                ] as const
+              ).map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => setHotTimeWindow(w.id)}
+                  className={`min-h-[2rem] min-w-[2.125rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition ${
+                    hotTimeWindow === w.id
+                      ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="order-3 flex shrink-0 items-center gap-0.5 @max-[21.5rem]:order-2">
             {!isHotFeed && onComposePost && (
               <button
                 type="button"
@@ -2496,15 +2501,15 @@ export function ArticleList({
         {isHotFeed && (
           <div
             data-testid="hot-filter-strip"
-            className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 px-3 py-2 text-xs"
+            className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 px-3 py-2 text-xs @max-[20.5rem]:gap-1.5 @max-[20.5rem]:text-[0.71875rem]"
           >
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5 @max-[20.5rem]:gap-1">
               {hasFavorites && (
                 <button
                   type="button"
                   aria-pressed={effectiveHotMode === 'favorites'}
                   onClick={() => onHotModeChange?.('favorites')}
-                  className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 ${
+                  className={`inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 @max-[20.5rem]:px-2.5 ${
                     effectiveHotMode === 'favorites'
                       ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
                       : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -2523,7 +2528,7 @@ export function ArticleList({
                 type="button"
                 aria-pressed={effectiveHotMode === 'all'}
                 onClick={() => onHotModeChange?.('all')}
-                className={`inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 ${
+                className={`inline-flex min-h-[2rem] shrink-0 items-center whitespace-nowrap rounded-full px-3 py-1 transition active:scale-95 @max-[20.5rem]:px-2.5 ${
                   effectiveHotMode === 'all'
                     ? 'bg-[var(--accent)] font-semibold text-[var(--accent-fg)] shadow-xs'
                     : 'bg-[var(--bg-elevated)] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -2537,7 +2542,7 @@ export function ArticleList({
               role="group"
               aria-label="熱門文章排版"
               data-testid="hot-layout-toggle"
-              className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium"
+              className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium @max-[20.5rem]:text-[0.71875rem]"
             >
               {(
                 [
@@ -2552,7 +2557,7 @@ export function ArticleList({
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateSettings({ hotFeedLayout: opt.id })}
-                    className={`min-h-[1.875rem] whitespace-nowrap rounded-full px-2.5 py-1 transition ${
+                    className={`min-h-[1.875rem] whitespace-nowrap rounded-full px-2.5 py-1 transition @max-[20.5rem]:px-2 ${
                       active
                         ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'

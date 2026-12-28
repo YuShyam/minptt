@@ -399,7 +399,7 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     document.body.innerHTML = '';
   });
 
-  it('Desktop (xl+): renders Left Nav Rail with 4 shared tabs, 3-pane browsing, inline scrollable Settings & Mail (zero modals), and guards shortcuts', async () => {
+  it('Desktop (1440px): renders Left Nav Rail with 4 shared tabs, unified 2-pane browsing switching cleanly between Hot & Boards, inline Settings & Mail, and guards shortcuts', async () => {
     mockViewport(1440);
     const { container, unmount } = await renderApp();
 
@@ -407,6 +407,7 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     const rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement;
     expect(rail).not.toBeNull();
     expect(rail.className).toContain('w-[4.5rem]');
+    expect(rail.className).toContain('pl-safe');
     expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).toBeNull();
 
     // Exact 4 shared tabs in Left Nav Rail
@@ -419,14 +420,52 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     // Bottom account status button present
     expect(rail.querySelector('[data-testid="nav-rail-account-btn"]')).not.toBeNull();
 
-    // 3-pane browsing: BoardsPanel + ArticleList + ArticleReader all visible; no menu/back button on xl+
-    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    // Starts on 熱門: unified 2-pane (ArticleList + ArticleReader, NO stuck BoardsPanel!)
+    expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
     const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
     const readerPane = container.querySelector('[data-testid="article-reader-pane"]') as HTMLElement;
     expect(listPane.classList.contains('hidden')).toBe(false);
     expect(readerPane.classList.contains('hidden')).toBe(false);
+    expect(listPane.className).toContain('w-[clamp(18.5rem,35vw,25rem)]');
     expect(listPane.querySelector('button[aria-label="返回看板列表"]')).toBeNull();
     expect(listPane.querySelector('button[aria-label="切換看板"]')).toBeNull();
+
+    // Click 看板 -> switches master pane cleanly to BoardsPanel with identical width class (no jump)
+    const boardsBtn = railButtons.find((b) => b.textContent?.trim() === '看板')!;
+    act(() => boardsBtn.click());
+    const boardsPane = container.querySelector('[data-testid="boards-pane"]') as HTMLElement;
+    expect(boardsPane).not.toBeNull();
+    expect(boardsPane.className).toContain('w-[clamp(18.5rem,35vw,25rem)]');
+    expect(listPane.classList.contains('hidden')).toBe(true);
+
+    // Keyboard shortcuts j / k MUST NOT navigate the hidden article list while BoardsPanel is open
+    appMocks.fetchArticleDetail.mockClear();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    });
+    expect(appMocks.fetchArticleDetail).not.toHaveBeenCalled();
+
+    // Selecting a board drills into ArticleList with ← back arrow (even at 1440px)
+    const nbaRowBtn = container.querySelector(
+      '[data-favorite-board="NBA"] button',
+    ) as HTMLButtonElement;
+    expect(nbaRowBtn).not.toBeNull();
+    await act(async () => {
+      nbaRowBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(false);
+    const backBtn = listPane.querySelector(
+      'button[aria-label="返回看板列表"]',
+    ) as HTMLButtonElement;
+    expect(backBtn).not.toBeNull();
+
+    // Clicking ← returns to BoardsPanel
+    act(() => backBtn.click());
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(listPane.classList.contains('hidden')).toBe(true);
 
     // Click 設定 -> mounts ONE inline scrollable SettingsPanel (NO modal dialog!)
     const settingsBtn = railButtons.find((b) => b.textContent?.trim() === '設定')!;
@@ -462,12 +501,65 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     expect(mailRoot!.className).toContain('min-h-0');
     expect(mailRoot!.className).toContain('flex-1');
 
-    // Click 熱門 -> returns to 3-pane browsing workspace
+    // Click 熱門 -> returns to 2-pane Hot Articles workspace (BoardsPanel stays closed)
     const hotBtn = railButtons.find((b) => b.textContent?.trim() === '熱門')!;
     act(() => hotBtn.click());
     expect(container.querySelector('[data-testid="mail-panel-root"]')).toBeNull();
-    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
     expect(listPane.classList.contains('hidden')).toBe(false);
+
+    unmount();
+  });
+
+  it('Foldable / iPhone Duo (768px): engages unified 2-pane split view and keeps BoardsPanel open when picking a saved bookmark', async () => {
+    mockViewport(768);
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        bookmarks: [
+          {
+            id: 'M.1798265140.A.C62',
+            board: 'NBA',
+            title: '[Live] 熱門測試文章',
+            author: 'tester',
+            date: '12/27',
+            savedAt: Date.now(),
+          },
+        ],
+      }),
+    );
+    const { container, unmount } = await renderApp();
+
+    const rail = container.querySelector('[data-testid="desktop-nav-rail"]') as HTMLElement;
+    expect(rail).not.toBeNull();
+    expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).toBeNull();
+
+    const boardsBtn = Array.from(rail.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '看板',
+    )!;
+    act(() => boardsBtn.click());
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+
+    // Switch to 收藏 tab and click the bookmark -> reader opens while BoardsPanel stays visible
+    const bookmarksTab = Array.from(container.querySelectorAll('[data-testid="boards-pane"] button')).find(
+      (b) => b.textContent?.trim() === '收藏',
+    ) as HTMLButtonElement;
+    expect(bookmarksTab).toBeDefined();
+    act(() => bookmarksTab.click());
+
+    const bookmarkBtn = Array.from(container.querySelectorAll('[data-testid="boards-pane"] button')).find(
+      (b) => b.textContent?.includes('熱門測試文章'),
+    ) as HTMLButtonElement;
+    expect(bookmarkBtn).toBeDefined();
+    await act(async () => {
+      bookmarkBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="boards-pane"]')).not.toBeNull();
+    expect(appMocks.fetchArticleDetail).toHaveBeenCalledWith(
+      expect.objectContaining({ board: 'NBA', articleId: 'M.1798265140.A.C62' }),
+    );
 
     unmount();
   });
@@ -706,11 +798,10 @@ describe('Unified responsive 4-tab App navigation shell', () => {
         startupPage: 'favorites',
         lastVisitedBoard: 'MobileComm',
         favorites: ['Gossiping'],
-        isXlViewport: false,
       }),
     ).toMatchObject({ board: 'NBA', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
 
-    // Mobile favorites skips initial hot fetch
+    // Favorites startup launches straight into BoardsPanel (both phone & unified 2-pane) and defers hot fetch
     expect(
       resolveInitialLaunch({
         initialRoute: { board: '__HOT__', article: null },
@@ -718,23 +809,21 @@ describe('Unified responsive 4-tab App navigation shell', () => {
         startupPage: 'favorites',
         lastVisitedBoard: null,
         favorites: ['Gossiping'],
-        isXlViewport: false,
       }),
     ).toMatchObject({ activeSection: 'boards', boardDrillOpen: false, boardTab: 'favorites', skipInitialBoardFetch: true });
 
-    // Desktop xl+ favorites populates middle pane with last board or first favorite
+    // Hot boards startup lands cleanly on BoardsPanel 'hot' tab
     expect(
       resolveInitialLaunch({
         initialRoute: { board: '__HOT__', article: null },
         hasExplicitHash: false,
-        startupPage: 'favorites',
-        lastVisitedBoard: null,
+        startupPage: 'hot_boards',
+        lastVisitedBoard: 'MobileComm',
         favorites: ['Gossiping'],
-        isXlViewport: true,
       }),
-    ).toMatchObject({ board: 'Gossiping', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
+    ).toMatchObject({ activeSection: 'boards', boardDrillOpen: false, boardTab: 'hot', skipInitialBoardFetch: true });
 
-    // Mobile last_board opens directly into lastVisitedBoard
+    // last_board opens directly into lastVisitedBoard
     expect(
       resolveInitialLaunch({
         initialRoute: { board: '__HOT__', article: null },
@@ -742,7 +831,6 @@ describe('Unified responsive 4-tab App navigation shell', () => {
         startupPage: 'last_board',
         lastVisitedBoard: 'MobileComm',
         favorites: ['Gossiping'],
-        isXlViewport: false,
       }),
     ).toMatchObject({ board: 'MobileComm', activeSection: 'boards', boardDrillOpen: true, skipInitialBoardFetch: false });
 

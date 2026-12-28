@@ -1098,6 +1098,8 @@ export function hasExplicitHashRoute(hashInput?: string): boolean {
   return rawHash.replace(/^#\/?/, '').trim().length > 0;
 }
 
+const DESKTOP_MASTER_PANE_WIDTH_CLASS = 'w-[clamp(18.5rem,35vw,25rem)]';
+
 export interface InitialLaunchState {
   board: string;
   activeSection: NavSection;
@@ -1113,10 +1115,8 @@ export function resolveInitialLaunch(params: {
   startupPage: StartupPage;
   lastVisitedBoard: string | null;
   favorites: readonly string[];
-  isXlViewport: boolean;
 }): InitialLaunchState {
-  const { initialRoute, hasExplicitHash, startupPage, lastVisitedBoard, favorites, isXlViewport } =
-    params;
+  const { initialRoute, hasExplicitHash, startupPage, lastVisitedBoard } = params;
   if (hasExplicitHash || startupPage === 'hot') {
     const isHot = initialRoute.board === HOT_ARTICLES_BOARD;
     return {
@@ -1135,7 +1135,6 @@ export function resolveInitialLaunch(params: {
     isValidBoardName(lastVisitedBoard)
       ? lastVisitedBoard
       : null;
-  const firstFav = favorites.find((b) => b !== HOT_ARTICLES_BOARD && isValidBoardName(b)) ?? null;
 
   if (startupPage === 'last_board' && cleanLast) {
     return {
@@ -1149,21 +1148,6 @@ export function resolveInitialLaunch(params: {
   }
 
   const boardTab: BoardTab = startupPage === 'hot_boards' ? 'hot' : 'favorites';
-  if (isXlViewport) {
-    const xlBoard =
-      boardTab === 'hot'
-        ? cleanLast || HOT_ARTICLES_BOARD
-        : cleanLast || firstFav || HOT_ARTICLES_BOARD;
-    return {
-      board: xlBoard,
-      activeSection: 'boards',
-      boardDrillOpen: xlBoard !== HOT_ARTICLES_BOARD,
-      boardTab,
-      skipInitialBoardFetch: false,
-      hasExplicitHash: false,
-    };
-  }
-
   return {
     board: HOT_ARTICLES_BOARD,
     activeSection: 'boards',
@@ -1196,10 +1180,6 @@ function MinPttAppShell() {
         startupPage: settings.startupPage,
         lastVisitedBoard: readLastVisitedBoard(),
         favorites,
-        isXlViewport:
-          typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-            ? window.matchMedia('(min-width: 1280px)').matches
-            : false,
       }),
     // Evaluate startup destination once on initial mount so changing settings doesn't jump away.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1325,29 +1305,17 @@ function MinPttAppShell() {
       ? window.matchMedia('(min-width: 768px)').matches
       : false,
   );
-  const [isXlViewport, setIsXlViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 1280px)').matches
-      : false,
-  );
   const isDesktopViewportRef = useRef(isDesktopViewport);
   isDesktopViewportRef.current = isDesktopViewport;
-  const isXlViewportRef = useRef(isXlViewport);
-  isXlViewportRef.current = isXlViewport;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mdMq = window.matchMedia('(min-width: 768px)');
-    const xlMq = window.matchMedia('(min-width: 1280px)');
     const onMdChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
-    const onXlChange = (e: MediaQueryListEvent) => setIsXlViewport(e.matches);
     setIsDesktopViewport(mdMq.matches);
-    setIsXlViewport(xlMq.matches);
     mdMq.addEventListener('change', onMdChange);
-    xlMq.addEventListener('change', onXlChange);
     return () => {
       mdMq.removeEventListener('change', onMdChange);
-      xlMq.removeEventListener('change', onXlChange);
     };
   }, []);
 
@@ -1545,6 +1513,10 @@ function MinPttAppShell() {
   articleDetailRef.current = articleDetail;
   const selectedBoardRef = useRef(selectedBoard);
   selectedBoardRef.current = selectedBoard;
+  const activeSectionRef = useRef(activeSection);
+  activeSectionRef.current = activeSection;
+  const boardDrillOpenRef = useRef(boardDrillOpen);
+  boardDrillOpenRef.current = boardDrillOpen;
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
   const selectedArticleRef = useRef(selectedArticle);
@@ -1680,8 +1652,7 @@ function MinPttAppShell() {
       selectedBoard === HOT_ARTICLES_BOARD &&
       activeSection === 'boards' &&
       !boardDrillOpen &&
-      !selectedArticle &&
-      !isXlViewport
+      !selectedArticle
     ) {
       return;
     }
@@ -1698,7 +1669,7 @@ function MinPttAppShell() {
     if (window.location.hash !== nextHash) {
       window.history.replaceState(null, '', nextHash);
     }
-  }, [selectedBoard, selectedArticle, activeSection, boardDrillOpen, isXlViewport]);
+  }, [selectedBoard, selectedArticle, activeSection, boardDrillOpen]);
 
   const hotBoardsReqSeqRef = useRef(0);
   const hotBoardsAbortRef = useRef<AbortController | null>(null);
@@ -2079,25 +2050,6 @@ function MinPttAppShell() {
       controller.abort();
     };
   }, [selectedBoard, activeQuery, loadBoard]);
-
-  // If the user started on Boards in a narrow viewport (deferring Hot Articles) and later resizes
-  // into xl+ where ArticleList is persistently visible, populate the middle pane immediately.
-  useEffect(() => {
-    if (!isXlViewport || !deferInitialHotFetchRef.current) return;
-    deferInitialHotFetchRef.current = false;
-    const fallbackBoard =
-      readLastVisitedBoard() ||
-      (boardTab === 'favorites' ? favoritesRef.current[0] : null) ||
-      HOT_ARTICLES_BOARD;
-    if (fallbackBoard !== HOT_ARTICLES_BOARD && fallbackBoard !== selectedBoardRef.current) {
-      resetBoardFeedState(fallbackBoard);
-      setSelectedBoard(fallbackBoard);
-      setBoardDrillOpen(true);
-    } else {
-      resetBoardFeedState(HOT_ARTICLES_BOARD);
-      void loadBoard(HOT_ARTICLES_BOARD, { query: activeQueryRef.current, refresh: false });
-    }
-  }, [isXlViewport, boardTab, loadBoard, resetBoardFeedState]);
 
   // Fall back to 全站 cleanly if the user's favorites list becomes empty
   useEffect(() => {
@@ -3370,7 +3322,15 @@ function MinPttAppShell() {
         setBoardDrillOpen(false);
       } else {
         setActiveSection('boards');
-        setBoardDrillOpen(true);
+        // On 2-pane tablet/desktop, keep BoardsPanel open while picking from Bookmarks/History
+        // so users can read saved entries sequentially without getting kicked into the board list.
+        const stayInBoardsList =
+          isDesktopViewportRef.current &&
+          activeSectionRef.current === 'boards' &&
+          !boardDrillOpenRef.current;
+        if (!stayInBoardsList) {
+          setBoardDrillOpen(true);
+        }
       }
       setMobileView('reader');
     },
@@ -3743,19 +3703,17 @@ function MinPttAppShell() {
     };
   }, [clearPttFavorites, clearExitBackArm]);
 
-  // Unified workspace visibility flags across Phone (< md), Tablet (md..xl), and Desktop (xl+)
+  // Unified workspace visibility flags across Phone (< md) and Foldable/Tablet/Desktop (>= md 2-pane)
   const isBrowsing = activeSection === 'hot' || activeSection === 'boards';
   const showBoardsPane =
     isBrowsing &&
-    (isXlViewport ||
-      (activeSection === 'boards' &&
-        !boardDrillOpen &&
-        (isDesktopViewport || mobileView === 'list')));
+    activeSection === 'boards' &&
+    !boardDrillOpen &&
+    (isDesktopViewport || mobileView === 'list');
   const showArticleList =
     isBrowsing &&
-    (isXlViewport ||
-      ((activeSection === 'hot' || boardDrillOpen) &&
-        (isDesktopViewport || mobileView === 'list')));
+    (activeSection === 'hot' || boardDrillOpen) &&
+    (isDesktopViewport || mobileView === 'list');
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
   const isPeekingBoards =
     !isDesktopViewport &&
@@ -4046,7 +4004,7 @@ function MinPttAppShell() {
       return;
     }
     if (isDesktopViewportRef.current) {
-      if (!isXlViewportRef.current && activeSection === 'boards') {
+      if (activeSection === 'boards') {
         if (boardDrillOpen) {
           clearExitBackArm();
           if (activeQuery) {
@@ -4151,7 +4109,7 @@ function MinPttAppShell() {
       if (document.querySelector('[role="dialog"]')) return;
 
       if (e.key === 'j' || e.key === 'k') {
-        if (!showArticleList && !showArticleReader) return;
+        if (!showArticleList) return;
         const readable = articles.filter((a) => !a.isDeleted);
         if (readable.length === 0) return;
         const curIdx = readable.findIndex(
@@ -4302,7 +4260,7 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
-          if (activeSection === 'boards' && (!boardDrillOpen || isXlViewportRef.current)) {
+          if (activeSection === 'boards' && !boardDrillOpen) {
             boardsContainerRef.current
               ?.querySelector('.overflow-y-auto')
               ?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4358,12 +4316,13 @@ function MinPttAppShell() {
       <div
         className={`${isPeekingArticleList ? 'overflow-visible' : 'relative overflow-hidden'} flex min-h-0 flex-1`}
       >
-        {/* Tablet & Desktop Left Navigation Rail (>= md, 72px) */}
+        {/* Foldable / Tablet / Desktop Left Navigation Rail (>= md, 72px + left safe inset) */}
         {isDesktopViewport && (
           <nav
             aria-label="主導覽列"
             data-testid="desktop-nav-rail"
-            className="pt-safe pb-safe flex w-[4.5rem] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3"
+            style={{ width: 'calc(4.5rem + env(safe-area-inset-left, 0px))' }}
+            className="pt-safe pb-safe pl-safe flex w-[4.5rem] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3"
           >
             <div className="flex w-full flex-col items-center gap-1.5 px-1.5">
               <button
@@ -4461,9 +4420,9 @@ function MinPttAppShell() {
           </nav>
         )}
 
-        {/* Single Inline Mail Workspace (shared across Phone, Tablet & Desktop) */}
+        {/* Single Inline Mail Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'mail' && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="pr-safe flex min-h-0 flex-1 flex-col overflow-hidden">
             <ErrorBoundary
               variant="panel"
               title="站內信箱載入失敗"
@@ -4482,9 +4441,9 @@ function MinPttAppShell() {
           </div>
         )}
 
-        {/* Single Inline Settings Workspace (shared across Phone, Tablet & Desktop) */}
+        {/* Single Inline Settings Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'settings' && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="pr-safe flex min-h-0 flex-1 flex-col overflow-hidden">
             <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="settings-panel">
               <Suspense fallback={<LazyPanelFallback />}>
                 <SettingsPanel
@@ -4498,7 +4457,7 @@ function MinPttAppShell() {
           </div>
         )}
 
-        {/* Single Boards Panel (xl+: persistent 252px sidebar; Tablet: 340px pane when browsing boards; Mobile: fullscreen when browsing boards) */}
+        {/* Single Boards Panel (>= md: shared fluid master pane when browsing boards; Mobile: fullscreen) */}
         {mountBoardsPane && (
           <aside
             ref={boardsContainerRef}
@@ -4507,11 +4466,9 @@ function MinPttAppShell() {
             className={
               showBoardsPane
                 ? `flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
-                    isXlViewport
-                      ? 'w-[252px] shrink-0 border-r'
-                      : isDesktopViewport
-                        ? 'w-[340px] shrink-0 border-r'
-                        : 'w-full flex-1'
+                    isDesktopViewport
+                      ? `${DESKTOP_MASTER_PANE_WIDTH_CLASS} shrink-0 border-r`
+                      : 'w-full flex-1'
                   }`
                 : isPeekingBoards
                   ? 'pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]'
@@ -4542,7 +4499,7 @@ function MinPttAppShell() {
           />
         )}
 
-        {/* Article List Pane (Desktop xl+: 360px; Tablet: 350px; Mobile: full-width) */}
+        {/* Article List Pane (>= md: shared fluid master pane matching BoardsPanel; Mobile: full-width) */}
         <section
           ref={articleListPaneRef}
           data-testid="article-list-pane"
@@ -4550,7 +4507,7 @@ function MinPttAppShell() {
           className={`h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] md:border-r ${
             showArticleList
               ? isDesktopViewport
-                ? 'block w-[350px] xl:w-[360px]'
+                ? `block ${DESKTOP_MASTER_PANE_WIDTH_CLASS}`
                 : isPeekingBoards
                   ? 'swipe-back-surface-active absolute inset-0 z-20 block w-full bg-[var(--bg-app)]'
                   : 'block w-full'
@@ -4578,7 +4535,7 @@ function MinPttAppShell() {
             requiresOver18={requiresOver18}
             activeQuery={activeQuery}
             hasMore={!isHotFeed && Boolean(prevPage)}
-            showBackButton={!isXlViewport && !isHotFeed}
+            showBackButton={!isHotFeed}
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
@@ -4636,7 +4593,7 @@ function MinPttAppShell() {
           </ErrorBoundary>
         </section>
 
-        {/* Article Reader Pane (Desktop/Tablet: flex-1; Mobile: fullscreen when reader is active) */}
+        {/* Article Reader Pane (Foldable/Tablet/Desktop: flex-1; Mobile: fullscreen when reader is active) */}
         <main
           ref={articleReaderPaneRef}
           data-testid="article-reader-pane"
@@ -4644,7 +4601,7 @@ function MinPttAppShell() {
             showArticleReader
               ? isPeekingArticleList
                 ? 'swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]'
-                : 'block h-full w-full min-w-0 flex-1'
+                : 'pr-safe block h-full w-full min-w-0 flex-1'
               : 'hidden h-full min-w-0 flex-1'
           }
         >

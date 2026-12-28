@@ -1357,7 +1357,7 @@ export function BoardsPanel({
   const headerRefreshSpinning = loadingHot || (tab === 'favorites' && isFavoriteSyncActive);
 
   return (
-    <div className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-surface)]">
+    <div className="@container flex h-full min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
       {/* Desktop / Tablet Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
       <div className="pt-safe hidden shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5 md:flex">
         <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
@@ -1390,53 +1390,53 @@ export function BoardsPanel({
 
         {/* Segmented Tabs */}
         <div className="px-3 pt-2.5">
-          <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium">
+          <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium @max-[20rem]:text-[0.6875rem]">
             <button
               type="button"
               onClick={() => setTab('favorites')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
                 tab === 'favorites'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Star className="h-3.5 w-3.5 shrink-0" />
+              <Star className="h-3.5 w-3.5 shrink-0 @max-[19rem]:hidden" />
               最愛
             </button>
             <button
               type="button"
               onClick={() => setTab('hot')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
                 tab === 'hot'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Flame className="h-3.5 w-3.5 shrink-0" />
+              <Flame className="h-3.5 w-3.5 shrink-0 @max-[19rem]:hidden" />
               熱門
             </button>
             <button
               type="button"
               onClick={() => setTab('bookmarks')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
                 tab === 'bookmarks'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Bookmark className="h-3.5 w-3.5 shrink-0" />
+              <Bookmark className="h-3.5 w-3.5 shrink-0 @max-[19rem]:hidden" />
               收藏
             </button>
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 rounded-lg py-2 transition ${
+              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
                 tab === 'history'
                   ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Clock className="h-3.5 w-3.5 shrink-0" />
+              <Clock className="h-3.5 w-3.5 shrink-0 @max-[19rem]:hidden" />
               紀錄
             </button>
           </div>
@@ -1716,24 +1716,24 @@ export function BoardsPanel({
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                              className={`min-w-0 flex-1 truncate font-semibold ${fontScale.boardName} ${
                                 active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                               }`}
                             >
                               {board.name}
                             </span>
+                          </div>
+                          <p
+                            className={`mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                          >
                             {board.className && (
                               <span
-                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                               >
                                 {board.className}
                               </span>
                             )}
-                          </div>
-                          <p
-                            className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                          >
-                            {board.title || '自訂最愛看板'}
+                            <span className="min-w-0 truncate">{board.title || '自訂最愛看板'}</span>
                           </p>
                         </button>
 
@@ -1799,24 +1799,24 @@ export function BoardsPanel({
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                              className={`min-w-0 flex-1 truncate font-semibold ${fontScale.boardName} ${
                                 active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                               }`}
                             >
                               {board.name}
                             </span>
+                          </div>
+                          <p
+                            className={`mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                          >
                             {board.className && (
                               <span
-                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                                className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                               >
                                 {board.className}
                               </span>
                             )}
-                          </div>
-                          <p
-                            className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                          >
-                            {board.title}
+                            <span className="min-w-0 truncate">{board.title}</span>
                           </p>
                         </button>
 
@@ -2090,22 +2090,22 @@ export function BoardsPanel({
                   <div className="no-touch-callout min-w-0 flex-1 select-none text-left">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className={`min-w-0 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
+                        className={`min-w-0 flex-1 truncate font-semibold text-[var(--text-primary)] ${fontScale.boardName}`}
                       >
                         {displayName}
                       </span>
+                    </div>
+                    <p
+                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                    >
                       {info?.className && (
                         <span
-                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                         >
                           {info.className}
                         </span>
                       )}
-                    </div>
-                    <p
-                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                    >
-                      {info?.title || '自訂最愛看板'}
+                      <span className="min-w-0 truncate">{info?.title || '自訂最愛看板'}</span>
                     </p>
                   </div>
                 ) : (
@@ -2126,24 +2126,24 @@ export function BoardsPanel({
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                        className={`min-w-0 flex-1 truncate font-semibold ${fontScale.boardName} ${
                           active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                         }`}
                       >
                         {displayName}
                       </span>
+                    </div>
+                    <p
+                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                    >
                       {info?.className && (
                         <span
-                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                          className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                         >
                           {info.className}
                         </span>
                       )}
-                    </div>
-                    <p
-                      className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                    >
-                      {info?.title || '自訂最愛看板'}
+                      <span className="min-w-0 truncate">{info?.title || '自訂最愛看板'}</span>
                     </p>
                   </button>
                 )}
@@ -2368,24 +2368,24 @@ export function BoardsPanel({
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span
-                      className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                      className={`min-w-0 flex-1 truncate font-semibold ${fontScale.boardName} ${
                         active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                       }`}
                     >
                       {displayName}
                     </span>
+                  </div>
+                  <p
+                    className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
+                  >
                     {info?.className && (
                       <span
-                        className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                        className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                       >
                         {info.className}
                       </span>
                     )}
-                  </div>
-                  <p
-                    className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
-                  >
-                    {info?.title || '自訂最愛看板'}
+                    <span className="min-w-0 truncate">{info?.title || '自訂最愛看板'}</span>
                   </p>
                 </button>
                 {info?.nuserRaw && (
@@ -2657,29 +2657,29 @@ export function BoardsPanel({
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span
-                          className={`font-mono-num shrink-0 text-[var(--text-muted)] ${fontScale.rank}`}
+                          className={`font-mono-num shrink-0 text-right text-[var(--text-muted)] ${fontScale.rank}`}
                         >
                           {idx + 1}
                         </span>
                         <span
-                          className={`min-w-0 truncate font-semibold ${fontScale.boardName} ${
+                          className={`min-w-0 flex-1 truncate font-semibold ${fontScale.boardName} ${
                             active ? 'text-[var(--accent-strong)]' : 'text-[var(--text-primary)]'
                           }`}
                         >
                           {board.name}
                         </span>
+                      </div>
+                      <p
+                        className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)] ${fontScale.hotSubtitleIndent} ${fontScale.subtitle}`}
+                      >
                         {board.className && (
                           <span
-                            className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
+                            className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-[0.0625rem] text-[var(--text-muted)] ${fontScale.badge}`}
                           >
                             {board.className}
                           </span>
                         )}
-                      </div>
-                      <p
-                        className={`${isUltraDensity ? 'mt-0' : 'mt-0.5'} truncate text-[var(--text-secondary)] ${fontScale.hotSubtitleIndent} ${fontScale.subtitle}`}
-                      >
-                        {board.title}
+                        <span className="min-w-0 truncate">{board.title}</span>
                       </p>
                     </button>
 
