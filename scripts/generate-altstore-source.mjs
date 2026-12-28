@@ -343,8 +343,7 @@ export function buildNightlyAltStoreSource({
   const shortSha = String(sha ?? '').trim().slice(0, 7);
   const cleanRef = String(refName ?? 'main').trim() || 'main';
   const cleanDate = formatAltStoreIsoDate(date);
-  const assetName =
-    String(ipaAssetName ?? '').trim() || `minptt-nightly-${normalizedBuild}-ios-unsigned.ipa`;
+  const assetName = String(ipaAssetName ?? '').trim() || 'minptt-nightly-ios-unsigned.ipa';
   const cacheBuster = shortSha
     ? `build=${normalizedBuild}&sha=${shortSha}`
     : `build=${normalizedBuild}`;

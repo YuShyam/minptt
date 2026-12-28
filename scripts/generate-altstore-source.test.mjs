@@ -98,6 +98,32 @@ describe('generate-altstore-source', () => {
     });
   });
 
+  it('defaults to the single cutting-edge nightly IPA asset with build/sha cache-buster', () => {
+    const releases = [
+      {
+        tag_name: 'nightly',
+        name: 'Nightly Preview (v0.4.4-nightly+107 · e920e70)',
+        prerelease: true,
+        draft: false,
+        published_at: '2026-12-28T11:00:00Z',
+        body: 'Built from main @ `e920e70`, run #107',
+        assets: [
+          {
+            name: 'minptt-nightly-ios-unsigned.ipa',
+            size: 1115793,
+            browser_download_url:
+              'https://github.com/chiehmin/minptt/releases/download/nightly/minptt-nightly-ios-unsigned.ipa',
+          },
+        ],
+      },
+    ];
+    const nightly = buildNightlyAltStoreSourceFromReleases(releases);
+    expect(nightly).not.toBeNull();
+    expect(nightly.apps[0].downloadURL).toContain(
+      'minptt-nightly-ios-unsigned.ipa?build=107&sha=e920e70',
+    );
+  });
+
   it('generates valid CLI nightly source directly', () => {
     const m = buildNightlyAltStoreSource({
       version: '0.1.0',
@@ -106,6 +132,7 @@ describe('generate-altstore-source', () => {
       sha: '1234567890',
     });
     expect(m.apps[0].buildVersion).toBe('7');
+    expect(m.apps[0].downloadURL).toContain('minptt-nightly-ios-unsigned.ipa?build=7&sha=1234567');
     expect(m.apps[0].size).toBe(4500000);
     expect(m.news[0].imageURL).toBe(`${SITE_BASE_URL}/og-image.png`);
     expect(m.news[0].imageURL).not.toContain('desktop_3pane');

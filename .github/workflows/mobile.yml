@@ -450,14 +450,13 @@ jobs:
           APK_SRC="$(ls nightly-raw/*.apk | head -n 1)"
           IPA_SRC="$(ls nightly-raw/*.ipa | head -n 1)"
           cp "${APK_SRC}" "nightly-assets/minptt-nightly-android.apk"
-          cp "${IPA_SRC}" "nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa"
           cp "${IPA_SRC}" "nightly-assets/minptt-nightly-ios-unsigned.ipa"
-          IPA_SIZE="$(wc -c < "nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" | tr -d '[:space:]')"
+          IPA_SIZE="$(wc -c < "nightly-assets/minptt-nightly-ios-unsigned.ipa" | tr -d '[:space:]')"
           node scripts/generate-altstore-source.mjs --nightly nightly-assets/altstore-nightly-source.json \
             --version "${IOS_MARKETING_VERSION}" \
             --build-version "${APP_VERSION_CODE}" \
             --ipa-size "${IPA_SIZE}" \
-            --ipa-asset "minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" \
+            --ipa-asset "minptt-nightly-ios-unsigned.ipa" \
             --sha "${SHA}" \
             --ref "${REF_NAME}" \
             --repo "${REPO}"
@@ -480,7 +479,6 @@ jobs:
           SHORT_SHA="${SHA:0:7}"
           NIGHTLY_OS_VERSION="${IOS_MARKETING_VERSION}-nightly+${RUN_NUMBER}"
           RELEASE_TITLE="Nightly Preview (v${NIGHTLY_OS_VERSION} · ${SHORT_SHA})"
-          VERSIONED_IPA="nightly-assets/minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa"
           SIGN_NOTE="signed with the fixed release keystore — upgrades in-place cleanly"
           if [ "${SIGNING_MODE}" != "release-secret" ]; then
             SIGN_NOTE="signed with ephemeral CI keystore (add ANDROID_KEYSTORE_* repo secrets for in-place APK upgrades)"
@@ -489,7 +487,7 @@ jobs:
           Rolling **Nightly Preview** (\`v${NIGHTLY_VERSION}\`, built from \`${REF_NAME}\` @ \`${SHORT_SHA}\`, run #${RUN_NUMBER}).
 
           - **Android APK:** \`minptt-nightly-android.apk\` (${SIGN_NOTE}; track via Obtainium)
-          - **iOS IPA (Unsigned):** \`minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa\` (build-pinned for AltStore) & \`minptt-nightly-ios-unsigned.ipa\` (latest direct link)
+          - **iOS IPA (Unsigned):** \`minptt-nightly-ios-unsigned.ipa\` (cutting-edge latest; track via AltStore)
           - **iOS Nightly AltStore Source:** \`https://cmwang.dev/minptt/altstore-nightly-source.json\`
           - **Android Nightly Obtainium JSON:** \`https://cmwang.dev/minptt/obtainium-nightly.json\`
           - **Workflow Run:** https://github.com/${REPO}/actions/runs/${RUN_ID}
@@ -499,7 +497,6 @@ jobs:
             gh api --method PATCH "repos/${REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true >/dev/null 2>&1 || true
             gh release upload nightly --repo "${REPO}" --clobber \
               nightly-assets/minptt-nightly-android.apk \
-              "${VERSIONED_IPA}" \
               nightly-assets/minptt-nightly-ios-unsigned.ipa
             gh release upload nightly --repo "${REPO}" --clobber \
               nightly-assets/altstore-nightly-source.json
@@ -507,12 +504,10 @@ jobs:
               --title "${RELEASE_TITLE}" \
               --notes "${NOTES}" \
               --prerelease
-            gh release view nightly --repo "${REPO}" --json assets --jq '.assets[].name' \
-              | grep -E '^minptt-nightly-[0-9]+-ios-unsigned\.ipa$' \
-              | sort -t'-' -k3,3nr \
-              | tail -n +6 \
+            { gh release view nightly --repo "${REPO}" --json assets --jq '.assets[].name' \
+              | grep -E '^minptt-nightly-[0-9]+-ios-unsigned\.ipa$' || true; } \
               | while IFS= read -r stale_asset; do
-                  [ -n "${stale_asset}" ] && [ "${stale_asset}" != "minptt-nightly-${APP_VERSION_CODE}-ios-unsigned.ipa" ] \
+                  [ -n "${stale_asset}" ] \
                     && gh release delete-asset nightly "${stale_asset}" --repo "${REPO}" --yes || true
                 done
           else
@@ -522,7 +517,6 @@ jobs:
               --notes "${NOTES}" \
               --prerelease \
               nightly-assets/minptt-nightly-android.apk \
-              "${VERSIONED_IPA}" \
               nightly-assets/minptt-nightly-ios-unsigned.ipa \
               nightly-assets/altstore-nightly-source.json
             gh api --method PATCH "repos/${REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true >/dev/null 2>&1 || true
