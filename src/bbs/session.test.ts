@@ -59,7 +59,9 @@ import {
   AUTO_LOGIN_MAX_PER_WINDOW,
   AUTO_LOGIN_MIN_INTERVAL_MS,
   AUTO_LOGIN_WINDOW_MS,
+  EditPartialError,
   evaluateAutoLoginGuard,
+  isEditPartialError,
   PttBbsSession,
   PushPartialError,
   type PushProgressInfo,
@@ -590,6 +592,12 @@ describe('PttBbsSession protocol state machine', () => {
         if (text.startsWith('#')) {
           ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
           setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+        } else if (text === 'Q') {
+          ws.emitScreen({
+            ...BOARD_LIST_SCREEN,
+            14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+            23: ' 文章資訊',
+          });
         } else if (text === 'd') {
           if (mode === 'marked_reject') {
             ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '文章被標記，無法刪除，請洽板主' });
@@ -3434,6 +3442,134 @@ describe('PttBbsSession protocol state machine', () => {
         vi.useRealTimers();
       }
     });
+
+    it('rejects queued userA ops on switchAccount(userB) and prevents cache poisoning during ensureMainMenu (Issue #13)', async () => {
+      let activeUser = 'userA';
+      let stage = 'login_user';
+      let releaseFirstOp: (() => void) | null = null;
+      let triggerSwitchOnFavUnwind = false;
+      let triggerSwitchOnMailUnwind = false;
+      let switchPromise: Promise<void> | null = null;
+      let session!: PttBbsSession;
+      const userBCommands: string[] = [];
+
+      const env = installNativeEnv({
+        onConnect: (c) => {
+          stage = 'login_user';
+          c.emitOpen();
+          c.emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        },
+        onSend: (text, emitScreen) => {
+          if (activeUser === 'userB' && stage !== 'login_user' && stage !== 'login_pass') {
+            userBCommands.push(text);
+          }
+          if (stage === 'login_user' && text.includes(',')) {
+            activeUser = text.replace(/,\r$/, '');
+            stage = 'login_pass';
+            emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'f\r') {
+            stage = 'fav';
+            const emitFav = () =>
+              emitScreen({
+                0: '【看板列表】                     批踢踢實業坊',
+                2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+                3:
+                  activeUser === 'userA'
+                    ? '●    1   SecretBoardA 綜合 ◎A板'
+                    : '●    1   BoardB       綜合 ◎B板',
+                23: ' 我的最愛  (a)增加看板 (d)刪除 (←)回上層 (h)說明',
+              });
+            if (releaseFirstOp === null && !triggerSwitchOnFavUnwind && activeUser === 'userA') {
+              releaseFirstOp = emitFav;
+            } else {
+              emitFav();
+            }
+          } else if (stage === 'fav' && text.includes('\x1b[D')) {
+            if (triggerSwitchOnFavUnwind && activeUser === 'userA') {
+              triggerSwitchOnFavUnwind = false;
+              switchPromise = session.switchAccount('userB');
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'm\r') {
+            stage = 'mail_menu';
+            emitScreen(MAIL_MENU_SCREEN);
+          } else if (stage === 'mail_menu' && text === 'r\r') {
+            stage = 'inbox';
+            emitScreen({
+              0: '【私人信件區】',
+              2: '  編號    日 期  作 者       信 件 標 題',
+              3: '●    1 + 12/27 senderA      □ [機密] userA private mail',
+              23: ' 閱讀信件  (r)回信 (d)刪除 (←)離開',
+            });
+          } else if (stage === 'inbox' && text === '$') {
+            emitScreen({
+              0: '【私人信件區】',
+              2: '  編號    日 期  作 者       信 件 標 題',
+              3: '●    1 + 12/27 senderA      □ [機密] userA private mail',
+              23: ' 閱讀信件  (r)回信 (d)刪除 (←)離開',
+            });
+          } else if (stage === 'inbox' && text.includes('\x1b[D')) {
+            if (triggerSwitchOnMailUnwind && activeUser === 'userA') {
+              triggerSwitchOnMailUnwind = false;
+              switchPromise = session.switchAccount('userB');
+              return;
+            }
+            stage = 'main';
+            emitScreen(MAIN_MENU_SCREEN);
+          }
+        },
+      });
+      cleanup = env.restore;
+      nativeBridge.vaultAccounts = [
+        { username: 'userA', password: 'pwA' },
+        { username: 'userB', password: 'pwB' },
+      ];
+      nativeBridge.activeUsername = 'userA';
+
+      session = new PttBbsSession();
+      await session.login('userA', 'pwA', { remember: true });
+
+      // 1. Queue op2 (sendMail) behind blocked op1 (fetchFavoriteTree) under userA, then switchAccount('userB')
+      const op1 = session.fetchFavoriteTree({ force: true }).catch((e) => e as Error);
+      const op2 = session
+        .sendMail({ to: 'victim', subject: 'FromA', body: 'Do not send as B' })
+        .catch((e) => e as Error);
+      await new Promise((r) => setTimeout(r, 15));
+      await session.switchAccount('userB');
+      await op1;
+      const op2Err = await op2;
+      expect(op2Err).toBeInstanceOf(Error);
+      expect((op2Err as Error).message).toContain('帳號已變更或已登出');
+      expect(userBCommands).not.toContain('m\r');
+
+      // 2. switchAccount('userB') while userA's fetchFavoriteTree is in ensureMainMenu() must NOT poison userB cache
+      await session.switchAccount('userA');
+      releaseFirstOp = () => {};
+      triggerSwitchOnFavUnwind = true;
+      switchPromise = null;
+      await session.fetchFavoriteTree({ force: true }).catch(() => {});
+      expect(switchPromise).not.toBeNull();
+      await switchPromise;
+      expect(session.getSnapshot().username).toBe('userB');
+      expect(session.getCachedFavorites()).toBeNull();
+
+      // 3. switchAccount('userB') while userA's fetchMailList is in ensureMainMenu() must NOT poison userB mail cache
+      await session.switchAccount('userA');
+      triggerSwitchOnMailUnwind = true;
+      switchPromise = null;
+      await session.fetchMailList(1).catch(() => {});
+      expect(switchPromise).not.toBeNull();
+      await switchPromise;
+      expect(session.getSnapshot().username).toBe('userB');
+      expect(session.getCachedMailList().mails).toEqual([]);
+
+      session.disconnect(true);
+    });
   });
 
   describe('P0/P1 concurrency, authEpoch, pre-open WS close, snapshot memoization & push resilience', () => {
@@ -3646,6 +3782,13 @@ describe('PttBbsSession protocol state machine', () => {
           if (text.startsWith('#')) {
             ws.emitScreen(renderBoard({ 23: '搜尋文章代碼(AID): #1Kd-77xF' }));
             setTimeout(() => ws.emitScreen(renderBoard()), 15);
+          } else if (text === 'Q') {
+            ws.emitScreen(
+              renderBoard({
+                14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Original Title       │',
+                23: ' 文章資訊',
+              }),
+            );
           } else if (text === 'T') {
             if (mode === 'not_author') {
               // Real pttbbs silently returns DONOTHING when not author
@@ -3819,6 +3962,14 @@ describe('PttBbsSession protocol state machine', () => {
           if (text.startsWith('#')) {
             ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
             setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 15);
+          } else if (text === 'Q') {
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Original             │',
+              23: ' 文章資訊',
+            });
+          } else if (text === ' ') {
+            ws.emitScreen(BOARD_LIST_SCREEN);
           } else if (text === 'E') {
             if (mode === 'not_author') return;
             stage = 'vedit';
@@ -3951,13 +4102,13 @@ describe('PttBbsSession protocol state machine', () => {
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).message).toContain('無法編輯內文，請確認您為該篇文章作者');
 
-      // 4. Combined editArticle validation & dispatch order (body then title)
+      // 4. Combined editArticle validation & single-field delegation (body+title single-op is covered in P0 regressions)
       await expect(session.editArticle({ board: 'Test', aid: '#1Kd-77xF' })).rejects.toThrow(
         '請提供要修改的標題或內文',
       );
       const spyBody = vi.spyOn(session, 'editArticleBody').mockResolvedValue();
       const spyTitle = vi.spyOn(session, 'editArticleTitle').mockResolvedValue();
-      // Overlong title must fail BEFORE calling editArticleBody!
+      // Overlong title must fail BEFORE calling editArticleBody or entering the board!
       await expect(
         session.editArticle({
           board: 'Test',
@@ -3968,29 +4119,25 @@ describe('PttBbsSession protocol state machine', () => {
       ).rejects.toThrow('64 Bytes');
       expect(spyBody).not.toHaveBeenCalled();
 
-      const callOrder: string[] = [];
-      spyBody.mockImplementation(async () => {
-        callOrder.push('body');
+      await session.editArticle({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: 'Body only',
       });
-      spyTitle.mockImplementation(async () => {
-        callOrder.push('title');
+      expect(spyBody).toHaveBeenCalledWith({
+        board: 'Test',
+        aid: '#1Kd-77xF',
+        body: 'Body only',
       });
       await session.editArticle({
         board: 'Test',
         aid: '#1Kd-77xF',
-        title: '[測試] Combined',
-        body: 'Combined body',
-      });
-      expect(callOrder).toEqual(['body', 'title']);
-      expect(spyBody).toHaveBeenCalledWith({
-        board: 'Test',
-        aid: '#1Kd-77xF',
-        body: 'Combined body',
+        title: '[測試] Title only',
       });
       expect(spyTitle).toHaveBeenCalledWith({
         board: 'Test',
         aid: '#1Kd-77xF',
-        title: '[測試] Combined',
+        title: '[測試] Title only',
       });
 
       session.disconnect(false);
@@ -7151,6 +7298,709 @@ describe('PttBbsSession protocol state machine', () => {
       expect(stage).toBe('main');
 
       session.disconnect(false);
+    });
+  });
+
+  describe('P0 regressions: Issues #10, #11, #12, #13', () => {
+    function createVeditHarness(opts: {
+      fileLines: string[];
+      partialBatch?: boolean;
+      freezeAfterDeletes?: number;
+      statusFlags?: string;
+    }) {
+      let stage: 'login_user' | 'login_pass' | 'main' | 'select_board' | 'board' | 'q_info' | 'vedit' | 'save_menu' =
+        'login_user';
+      let fileLines = [...opts.fileLines];
+      let savedLines: string[] | null = null;
+      let editLines: string[] = [];
+      let cursorLine = 0;
+      let topLine = 0;
+      let deletedCount = 0;
+      let statusFlags = opts.statusFlags ?? 'aipr';
+      const seenCommands: string[] = [];
+
+      const emitVedit = (ws: FakePttWebSocket) => {
+        if (cursorLine < topLine) topLine = cursorLine;
+        if (cursorLine >= topLine + 23) topLine = cursorLine - 22;
+        const chunks = ['\x1b[2J'];
+        for (let r = 0; r < 23; r++) {
+          const idx = topLine + r;
+          chunks.push(`\x1b[${r + 1};1H${idx < editLines.length ? editLines[idx] : '~'}`);
+        }
+        chunks.push(
+          `\x1b[24;1H 編輯文章  (^X)存檔 (^C)色碼         (Esc-h)按鍵 (^Z)說明║插入│${statusFlags}║${String(cursorLine + 1).padStart(3, ' ')}:  1`,
+        );
+        chunks.push(`\x1b[${cursorLine - topLine + 1};1H`);
+        const bytes = new TextEncoder().encode(chunks.join(''));
+        ws.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+      };
+
+      const env = installMockWs((text, ws) => {
+        seenCommands.push(text);
+        if (stage === 'login_user' && text.includes(',')) {
+          stage = 'login_pass';
+          ws.emitScreen({ 20: '請輸入您的密碼：' });
+        } else if (stage === 'login_pass') {
+          stage = 'main';
+          ws.emitScreen(MAIN_MENU_SCREEN);
+        } else if (stage === 'main' && text === 's') {
+          stage = 'select_board';
+          ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+        } else if (stage === 'select_board' && text === 'Test\r') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        } else if (stage === 'board') {
+          if (text.startsWith('#')) {
+            ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: `搜尋文章代碼(AID): ${text.trim()}` });
+            setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 5);
+          } else if (text === 'Q') {
+            stage = 'q_info';
+            ws.emitScreen({
+              ...BOARD_LIST_SCREEN,
+              14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Hello                │',
+              23: ' 文章資訊  (Q)價格列表 (V)推噓明細',
+            });
+          } else if (text === 'E') {
+            stage = 'vedit';
+            editLines = [...fileLines];
+            cursorLine = 0;
+            topLine = 0;
+            deletedCount = 0;
+            emitVedit(ws);
+          } else if (text.includes('\x1b[D')) {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+        } else if (stage === 'q_info' && text === ' ') {
+          stage = 'board';
+          ws.emitScreen(BOARD_LIST_SCREEN);
+        } else if (stage === 'vedit') {
+          if (text === '\x1b[B') {
+            if (cursorLine + 1 < editLines.length) cursorLine++;
+            emitVedit(ws);
+          } else if (text === '\x1bI') {
+            statusFlags = statusFlags[0] + (statusFlags[1] === 'I' ? 'i' : 'I') + statusFlags.slice(2);
+            emitVedit(ws);
+          } else if (/^\x19+$/.test(text)) {
+            if (opts.freezeAfterDeletes !== undefined && deletedCount >= opts.freezeAfterDeletes) {
+              return;
+            }
+            const total = text.length;
+            if (opts.partialBatch && total >= 4) {
+              // Packet 1 renders only 2 deletions; packet 2 renders the rest 200ms later
+              editLines.splice(cursorLine, 2);
+              deletedCount += 2;
+              emitVedit(ws);
+              setTimeout(() => {
+                editLines.splice(cursorLine, total - 2);
+                deletedCount += total - 2;
+                emitVedit(ws);
+              }, 200);
+            } else {
+              editLines.splice(cursorLine, total);
+              deletedCount += total;
+              emitVedit(ws);
+            }
+          } else if (text === '\x18a\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (text === '\x18') {
+            stage = 'save_menu';
+            ws.emitScreen({ 0: '【檔案處理】', 1: '[S/V]儲存 (A)放棄', 2: '確定要儲存檔案嗎？' });
+          } else if (text.endsWith('\r')) {
+            editLines.splice(cursorLine, 0, text.slice(0, -1));
+            cursorLine++;
+            emitVedit(ws);
+          }
+        } else if (stage === 'save_menu') {
+          if (text === 's\r') {
+            savedLines = [...editLines];
+            fileLines = [...editLines];
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (text === 'a\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+        }
+      });
+
+      return {
+        env,
+        seenCommands,
+        getSavedLines: () => savedLines,
+      };
+    }
+
+    it('editArticleBody waits for split partial-batch Ctrl-Y renders without overshooting into origin/pushes (Issue #10)', async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = createVeditHarness({
+          partialBatch: true,
+          fileLines: [
+            '作者: demo () 看板: Test',
+            '標題: [測試] Partial batch',
+            '時間: Sun Dec 27 16:00:00 2026',
+            '',
+            ...Array.from({ length: 24 }, (_, i) => `Body line #${i + 1}`),
+            '--',
+            '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+            '*[1;37m推 *[33malice*[m: must survive partial render',
+          ],
+        });
+        cleanup = harness.env.restore;
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        harness.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        const editP = session.editArticleBody({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'Safe replacement',
+        });
+        await vi.advanceTimersByTimeAsync(15_000);
+        await editP;
+
+        expect(harness.getSavedLines()).toEqual([
+          '作者: demo () 看板: Test',
+          '標題: [測試] Partial batch',
+          '時間: Sun Dec 27 16:00:00 2026',
+          '',
+          'Safe replacement',
+          '--',
+          '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+          '*[1;37m推 *[33malice*[m: must survive partial render',
+        ]);
+        // Once the boundary became visible on screen, deletes must have stepped 1 Ctrl-Y at a time
+        const delCmds = harness.seenCommands.filter((c) => /^\x19+$/.test(c));
+        expect(delCmds.some((c) => c.length > 1)).toBe(true);
+        expect(delCmds[delCmds.length - 1]).toBe('\x19');
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('editArticleBody deletes 32 identical blank lines cleanly and aborts without inserting if frozen mid-body (Issue #10)', async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = createVeditHarness({
+          fileLines: [
+            '作者: demo () 看板: Test',
+            '標題: [測試] Blank lines',
+            '時間: Sun Dec 27 16:00:00 2026',
+            '',
+            ...Array.from({ length: 32 }, () => ''),
+            '--',
+            '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+          ],
+        });
+        cleanup = harness.env.restore;
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        harness.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        const editP = session.editArticleBody({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'After 32 blanks',
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        await editP;
+
+        expect(harness.getSavedLines()).toEqual([
+          '作者: demo () 看板: Test',
+          '標題: [測試] Blank lines',
+          '時間: Sun Dec 27 16:00:00 2026',
+          '',
+          'After 32 blanks',
+          '--',
+          '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+        ]);
+        session.disconnect(false);
+        harness.env.restore();
+        cleanup = null;
+
+        // Frozen mid-body (32 blank lines, stops responding after 3 deletes) -> MUST abort via Ctrl-X a\r
+        const frozen = createVeditHarness({
+          freezeAfterDeletes: 3,
+          fileLines: [
+            '作者: demo () 看板: Test',
+            '標題: [測試] Frozen',
+            '時間: Sun Dec 27 16:00:00 2026',
+            '',
+            ...Array.from({ length: 32 }, () => ''),
+            '--',
+            '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+          ],
+        });
+        cleanup = frozen.env.restore;
+        const session2 = new PttBbsSession();
+        const loginP2 = session2.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        frozen.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP2;
+
+        const frozenP = session2
+          .editArticleBody({ board: 'Test', aid: '#1Kd-77xF', body: 'NEVER_INSERT' })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(20_000);
+        const frozenErr = await frozenP;
+        expect(frozenErr).toBeInstanceOf(Error);
+        expect(frozen.getSavedLines()).toBeNull();
+        expect(frozen.seenCommands).not.toContain('NEVER_INSERT\r');
+        expect(frozen.seenCommands).toContain('\x18a\r');
+        session2.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('editArticleBody skips quoted ※ 發信站: / push lines via originalBody and toggles off vedit auto-indent I (Issue #10)', async () => {
+      vi.useFakeTimers();
+      try {
+        const quotedBody = [
+          'Intro line',
+          '--',
+          '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 9.9.9.9',
+          '推 bob: quoted push',
+          'Lower half of original body',
+        ];
+        const harness = createVeditHarness({
+          statusFlags: 'aIpr',
+          fileLines: [
+            '作者: demo () 看板: Test',
+            '標題: [測試] Quoted',
+            '時間: Sun Dec 27 16:00:00 2026',
+            '',
+            ...quotedBody,
+            '--',
+            '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+            '*[1;37m推 *[33mcarol*[m: real push',
+          ],
+        });
+        cleanup = harness.env.restore;
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        harness.env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        const editP = session.editArticleBody({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          originalBody: quotedBody.join('\n'),
+          body: '  Indented replacement',
+        });
+        await vi.advanceTimersByTimeAsync(15_000);
+        await editP;
+
+        expect(harness.seenCommands).toContain('\x1bI');
+        expect(harness.getSavedLines()).toEqual([
+          '作者: demo () 看板: Test',
+          '標題: [測試] Quoted',
+          '時間: Sun Dec 27 16:00:00 2026',
+          '',
+          '  Indented replacement',
+          '--',
+          '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 1.2.3.4',
+          '*[1;37m推 *[33mcarol*[m: real push',
+        ]);
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('editArticle runs body+title in a single board entry and throws EditPartialError when title fails (Issue #10)', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let titleFails = false;
+        let currentTitle = '[測試] Old';
+        let savedBody: string[] = [];
+        let editLines: string[] = [];
+        let cursorLine = 0;
+        const seenCommands: string[] = [];
+
+        const emitVedit = (ws: FakePttWebSocket) => {
+          const chunks = ['\x1b[2J'];
+          for (let r = 0; r < 23; r++) {
+            chunks.push(`\x1b[${r + 1};1H${r < editLines.length ? editLines[r] : '~'}`);
+          }
+          chunks.push(`\x1b[24;1H 編輯文章  (^X)存檔║插入│aipr║${String(cursorLine + 1).padStart(3, ' ')}:  1`);
+          chunks.push(`\x1b[${cursorLine + 1};1H`);
+          const bytes = new TextEncoder().encode(chunks.join(''));
+          ws.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+        };
+
+        const env = installMockWs((text, ws) => {
+          seenCommands.push(text);
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          } else if (stage === 'select_board' && text === 'Test\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'board') {
+            if (text.startsWith('#')) {
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '搜尋文章代碼(AID): #1Kd-77xF' });
+              setTimeout(() => ws.emitScreen(BOARD_LIST_SCREEN), 5);
+            } else if (text === 'Q') {
+              stage = 'q_info';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                14: '│ 文章代碼(AID): #1Kd-77xF (Test) [ptt.cc] [測試] Old                  │',
+                23: ' 文章資訊',
+              });
+            } else if (text === 'E') {
+              stage = 'vedit';
+              editLines = ['作者: demo () 看板: Test', '標題: [測試] Old', '時間: Sun Dec 27 16:00:00 2026', '', 'Old', '--', '※ 發信站: 批踢踢實業坊(ptt.cc)'];
+              cursorLine = 0;
+              emitVedit(ws);
+            } else if (text === 'T') {
+              if (titleFails) {
+                ws.emitScreen({ ...BOARD_LIST_SCREEN, 23: '此文章已被鎖定，無法修改' });
+              } else {
+                stage = 'edit_title';
+                ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: `標題：${currentTitle}` });
+              }
+            } else if (text === ' ') {
+              ws.emitScreen(BOARD_LIST_SCREEN);
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'q_info' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'vedit') {
+            if (text === '\x1b[B') {
+              cursorLine++;
+              emitVedit(ws);
+            } else if (/^\x19+$/.test(text)) {
+              editLines.splice(cursorLine, text.length);
+              emitVedit(ws);
+            } else if (text === '\x18') {
+              stage = 'save_menu';
+              ws.emitScreen({ 0: '【檔案處理】', 1: '[S/V]儲存' });
+            } else if (text.endsWith('\r')) {
+              editLines.splice(cursorLine, 0, text.slice(0, -1));
+              cursorLine++;
+              emitVedit(ws);
+            }
+          } else if (stage === 'save_menu' && text === 's\r') {
+            savedBody = [...editLines];
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          } else if (stage === 'edit_title') {
+            if (text === '\x19') {
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: '標題：' });
+            } else if (text.endsWith('\r')) {
+              currentTitle = text.slice(0, -1);
+              stage = 'edit_confirm';
+              ws.emitScreen({ ...BOARD_LIST_SCREEN, 22: '確定(Y/N)?[n]' });
+            }
+          } else if (stage === 'edit_confirm' && text === 'y\r') {
+            stage = 'board';
+            ws.emitScreen(BOARD_LIST_SCREEN);
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        // 1. Both succeed in a single board entry & single jumpToAid
+        const bothP = session.editArticle({
+          board: 'Test',
+          aid: '#1Kd-77xF',
+          body: 'New body',
+          title: '[測試] New Title',
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await bothP;
+        expect(seenCommands.filter((c) => c === 'Test\r')).toHaveLength(1);
+        expect(seenCommands.filter((c) => c === '#1Kd-77xF\r')).toHaveLength(1);
+        expect(savedBody).toContain('New body');
+        expect(currentTitle).toBe('[測試] New Title');
+
+        // 2. Body succeeds, title rejected -> EditPartialError { bodyUpdated: true, titleUpdated: false }
+        titleFails = true;
+        const partialP = session
+          .editArticle({
+            board: 'Test',
+            aid: '#1Kd-77xF',
+            body: 'Body before title fail',
+            title: '[測試] Locked',
+          })
+          .catch((e) => e as unknown);
+        await vi.advanceTimersByTimeAsync(10_000);
+        const partialErr = await partialP;
+        expect(isEditPartialError(partialErr)).toBe(true);
+        expect(partialErr).toBeInstanceOf(EditPartialError);
+        expect((partialErr as EditPartialError).bodyUpdated).toBe(true);
+        expect((partialErr as EditPartialError).titleUpdated).toBe(false);
+        expect(savedBody).toContain('Body before title fail');
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('jumpToAid survives RTT > 300ms, ignores pinned row-22 title, validates AID/board, and aborts destructive ops on Q mismatch (Issue #11)', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let boardMode: 'ok' | 'wrong_board' | 'over18' = 'ok';
+        let qAid = '#1Kd-77xF';
+        let aidRttMs = 500;
+        const seenCommands: string[] = [];
+
+        const boardWithRow22NotFound: Record<number, string> = {
+          ...BOARD_LIST_SCREEN,
+          22: '    ★  !  1/19 mod          □ [公告] 找不到這個文章代碼 的說明',
+        };
+
+        const env = installMockWs((text, ws) => {
+          seenCommands.push(text);
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 's') {
+            stage = 'select_board';
+            ws.emitScreen({ 0: '【 選擇看板 】', 1: '請輸入看板名稱(按空白鍵自動搜尋):' });
+          } else if (stage === 'select_board' && text.endsWith('\r')) {
+            if (boardMode === 'wrong_board') {
+              stage = 'board';
+              ws.emitScreen({
+                ...BOARD_LIST_SCREEN,
+                0: '【板主:SYSOP】 錯誤看板                                   看板《OtherBoard》',
+              });
+            } else if (boardMode === 'over18') {
+              stage = 'over18';
+              ws.emitScreen({ 10: '本看板內容需年滿十八歲方可進入，您是否已滿十八歲？[y/N]' });
+            } else {
+              stage = 'board';
+              ws.emitScreen(boardWithRow22NotFound);
+            }
+          } else if (stage === 'over18' && text === 'n\r') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'board') {
+            if (text.startsWith('#')) {
+              setTimeout(() => {
+                ws.emitScreen({ ...boardWithRow22NotFound, 23: `搜尋文章代碼(AID): ${text.trim()}` });
+                setTimeout(() => ws.emitScreen(boardWithRow22NotFound), 50);
+              }, aidRttMs);
+            } else if (text === 'Q') {
+              stage = 'q_info';
+              ws.emitScreen({
+                ...boardWithRow22NotFound,
+                14: `│ 文章代碼(AID): ${qAid} (Test) [ptt.cc] [測試] Target              │`,
+                23: ' 文章資訊',
+              });
+            } else if (text === 'd') {
+              stage = 'del_confirm';
+              ws.emitScreen({ ...boardWithRow22NotFound, 23: '請確定刪除(Y/N)?[N]' });
+            } else if (text.includes('\x1b[D')) {
+              stage = 'main';
+              ws.emitScreen(MAIN_MENU_SCREEN);
+            }
+          } else if (stage === 'q_info' && text === ' ') {
+            stage = 'board';
+            ws.emitScreen(boardWithRow22NotFound);
+          } else if (stage === 'del_confirm' && text === 'y\r') {
+            stage = 'board';
+            ws.emitScreen(boardWithRow22NotFound);
+          }
+        });
+        cleanup = env.restore;
+
+        const session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        // 1. RTT 500ms (> old 300ms race) + row-22 `找不到這個文章代碼` succeeds cleanly
+        const delOk = session.deleteArticle('Test', '#1Kd-77xF');
+        await vi.advanceTimersByTimeAsync(2_000);
+        await delOk;
+        expect(seenCommands).toContain('Q');
+        expect(seenCommands).toContain('d');
+
+        const expectErrorMessage = (val: void | Error, expected: string, exact = false) => {
+          expect(val).toBeInstanceOf(Error);
+          if (exact) {
+            expect((val as Error).message).toBe(expected);
+          } else {
+            expect((val as Error).message).toContain(expected);
+          }
+        };
+
+        // 2. Q mismatch aborts deleteArticle, editArticleTitle, and editArticleBody without sending d/T/E
+        qAid = '#1Wrong999';
+        aidRttMs = 10;
+        seenCommands.length = 0;
+        const delMismatch = session.deleteArticle('Test', '#1Kd-77xF').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await delMismatch, '無法確認 Test 板目標文章');
+        expect(seenCommands).not.toContain('d');
+
+        const titleMismatch = session
+          .editArticleTitle({ board: 'Test', aid: '#1Kd-77xF', title: 'New' })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await titleMismatch, '無法確認 Test 板目標文章');
+        expect(seenCommands).not.toContain('T');
+
+        const bodyMismatch = session
+          .editArticleBody({ board: 'Test', aid: '#1Kd-77xF', body: 'New' })
+          .catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await bodyMismatch, '無法確認 Test 板目標文章');
+        expect(seenCommands).not.toContain('E');
+
+        // 3. Invalid AID and invalid board name rejected
+        const badAid = session.deleteArticle('Test', 'bad\rd').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await badAid, '無效的文章代碼');
+
+        const badBoard = session.deleteArticle('..', '#1Kd-77xF').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await badBoard, '無效的看板名稱');
+
+        // 4. enterBoard rejects mismatched row-0 看板《...》
+        boardMode = 'wrong_board';
+        const wrongBoard = session.deleteArticle('Test', '#1Kd-77xF').catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await wrongBoard, '進入看板不符');
+
+        // 5. enterBoard rejects over-18 when allowOver18 is false
+        boardMode = 'over18';
+        const enterBoard = (
+          session as unknown as {
+            enterBoard(board: string, opts?: { allowOver18?: boolean }): Promise<void>;
+          }
+        ).enterBoard.bind(session);
+        const over18Err = enterBoard('Gossiping', { allowOver18: false }).catch((e) => e as Error);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expectErrorMessage(await over18Err, '此看板為 18 禁看板', true);
+
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('debounces split-packet initial DDoS banner and never auto-flips connected_guest to logged_in (Issue #12)', async () => {
+      vi.useFakeTimers();
+      try {
+        const env = installMockWs((text, ws) => {
+          if (text === 'demo,\r') {
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (text === 'secret\r') {
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          }
+        });
+        cleanup = env.restore;
+        const session = new PttBbsSession();
+
+        // 1. connect() stays connected_guest even if raw screen contains 【主功能表】
+        const connP = session.connect();
+        await vi.advanceTimersByTimeAsync(5);
+        await connP;
+        expect(session.getSnapshot().status).toBe('connected_guest');
+        env.getWs().emitScreen({ 5: '【主功能表】 banner quote' });
+        expect(session.getSnapshot().status).toBe('connected_guest');
+        expect(session.getSnapshot().isAuthenticated).toBe(false);
+
+        // 2. login() split-packet initial banner mentioning DDoS/BOT followed by 請輸入代號 succeeds
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(5);
+        env.getWs().emitScreen({ 2: '公告：系統已啟用 DDoS/BOT 偵測保護' });
+        await vi.advanceTimersByTimeAsync(80);
+        env.getWs().emitPatch({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(200);
+        await loginP;
+        expect(session.getSnapshot().status).toBe('logged_in');
+        session.disconnect(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('disconnect() during ensureMainMenu() inside a queued op does not resurrect logged_in (Issue #13)', async () => {
+      vi.useFakeTimers();
+      try {
+        let stage = 'login_user';
+        let session!: PttBbsSession;
+        let disconnectedDuringUnwind = false;
+        const env = installMockWs((text, ws) => {
+          if (stage === 'login_user' && text.includes(',')) {
+            stage = 'login_pass';
+            ws.emitScreen({ 20: '請輸入您的密碼：' });
+          } else if (stage === 'login_pass') {
+            stage = 'main';
+            ws.emitScreen(MAIN_MENU_SCREEN);
+          } else if (stage === 'main' && text === 'f\r') {
+            stage = 'fav';
+            ws.emitScreen({
+              0: '【看板列表】                     批踢踢實業坊',
+              2: '   編號   看  板       類別   中   文   敘   述                 … 板   主',
+              3: '●    1   Gossiping    綜合 ◎八卦板',
+              23: ' 我的最愛  (a)增加看板 (d)刪除 (←)回上層 (h)說明',
+            });
+          } else if (stage === 'fav' && text.includes('\x1b[D') && !disconnectedDuringUnwind) {
+            disconnectedDuringUnwind = true;
+            // User clicks Logout while fetchFavoriteTree is awaiting ensureMainMenu()
+            session.disconnect(false);
+          }
+        });
+        cleanup = env.restore;
+        session = new PttBbsSession();
+        const loginP = session.login('demo', 'secret', { remember: false });
+        await vi.advanceTimersByTimeAsync(10);
+        env.getWs().emitScreen({ 20: '請輸入代號，或以 guest 參觀：' });
+        await vi.advanceTimersByTimeAsync(100);
+        await loginP;
+
+        const favP = session.fetchFavoriteTree({ force: true }).catch(() => null);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await favP;
+
+        expect(disconnectedDuringUnwind).toBe(true);
+        expect(session.getSnapshot().status).toBe('disconnected');
+        expect(session.getSnapshot().isAuthenticated).toBe(false);
+        expect(session.getSnapshot().accountState).toBe('logged_out');
+        expect(session.getSnapshot().username).toBeNull();
+        expect(session.getCachedFavorites()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

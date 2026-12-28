@@ -108,6 +108,19 @@ describe('Title extraction & validators', () => {
   it('validates board names and article IDs strictly', () => {
     expect(isValidBoardName('Gossiping')).toBe(true);
     expect(isValidBoardName('C_Chat')).toBe(true);
+    expect(isValidBoardName('Boy-Girl')).toBe(true);
+    expect(isValidBoardName('C.Chat')).toBe(true);
+    expect(isValidBoardName('1A2B')).toBe(true);
+    expect(isValidBoardName('.')).toBe(false);
+    expect(isValidBoardName('..')).toBe(false);
+    expect(isValidBoardName('...')).toBe(false);
+    expect(isValidBoardName('a..b')).toBe(false);
+    expect(isValidBoardName('_hidden')).toBe(false);
+    expect(isValidBoardName('-dash')).toBe(false);
+    expect(isValidBoardName('__HOT__')).toBe(false);
+    expect(isValidBoardName('')).toBe(false);
+    expect(isValidBoardName('Test\r')).toBe(false);
+    expect(isValidBoardName('a'.repeat(33))).toBe(false);
     expect(isValidBoardName('../etc/passwd')).toBe(false);
     expect(isValidArticleId('M.1798289718.A.B98')).toBe(true);
     expect(isValidArticleId('M.1234.A.XYZ')).toBe(false);

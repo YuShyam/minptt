@@ -12,7 +12,7 @@ import {
   type PushType,
   type VoteDetailItem,
 } from '../../shared/types';
-import { getBig5ByteLength, splitPushText } from '../../shared/aid';
+import { getBig5ByteLength, isValidBoardName, splitPushText } from '../../shared/aid';
 import { parseBbsTailLines } from '../../shared/bbsTailPushes';
 import { NEST_COMMENT_MAX_ROWS, wrapCommentForNest } from '../../shared/nestComments';
 import {
@@ -29,6 +29,7 @@ import {
 } from './mailParser';
 import {
   choosePushOptionKey,
+  countVeditOriginBoundariesInBody,
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
@@ -38,6 +39,7 @@ import {
   findLatestRegularBoardArticle,
   formatScreenDebugSnippet,
   getBottomPromptText,
+  hasBoardListChrome,
   isAddFavoritePrompt,
   isArticleReaderScreen,
   isBoardListScreen,
@@ -64,6 +66,7 @@ import {
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
+  isPostInfoOverlayScreen,
   isPostTitlePrompt,
   isPushConfirmPrompt,
   isPushTextInputPrompt,
@@ -137,6 +140,7 @@ export interface EditArticleBodyParams {
   board: string;
   aid: string;
   body: string;
+  originalBody?: string;
 }
 
 export interface EditArticleParams {
@@ -144,6 +148,32 @@ export interface EditArticleParams {
   aid: string;
   title?: string;
   body?: string;
+  originalBody?: string;
+}
+
+export interface EditPartialErrorDetails {
+  bodyUpdated: boolean;
+  titleUpdated: boolean;
+  cause?: unknown;
+}
+
+export class EditPartialError extends Error {
+  readonly bodyUpdated: boolean;
+  readonly titleUpdated: boolean;
+  override readonly cause?: unknown;
+
+  constructor(message: string, details: EditPartialErrorDetails) {
+    super(message);
+    this.name = 'EditPartialError';
+    this.bodyUpdated = details.bodyUpdated;
+    this.titleUpdated = details.titleUpdated;
+    this.cause = details.cause;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isEditPartialError(err: unknown): err is EditPartialError {
+  return err instanceof EditPartialError;
 }
 
 export interface BbsEndpointConfig {
@@ -208,6 +238,7 @@ const KEY_DOWN = '\x1b[B';
 const KEY_LEFT = '\x1b[D';
 const KEY_HOME = '\x1b[1~';
 const KEY_INSERT = '\x1b[2~';
+const KEY_ESC_INDENT = '\x1bI';
 const KEY_PAGE_UP = '\x1b[5~';
 const KEY_PAGE_DOWN = '\x1b[6~';
 const KEY_CTRL_A = '\x01';
@@ -416,6 +447,9 @@ export class PttBbsSession {
   private autoLoginGuards = new Map<string, AutoLoginGuardEntry>();
   private loginBlocks = new Map<string, LoginBlockState>();
   private authEpoch = 0;
+  private disconnectSeq = 0;
+  private sessionAbortController = new AbortController();
+  private allowOver18 = true;
   private pendingRememberCreds: { username: string; password: string; remember: boolean } | null =
     null;
   private version = 0;
@@ -428,6 +462,7 @@ export class PttBbsSession {
   }> = [];
   private pendingConnectReject: ((err: Error) => void) | null = null;
   private opLock = false;
+  private activeOpToken: symbol | null = null;
   private opQueue: Promise<void> = Promise.resolve();
   private inFlightMailLists = new Map<number, Promise<MailSummary[]>>();
   private inFlightFavoriteTree: Promise<{ boards: string[]; tree: FavoriteTreeNode[] }> | null =
@@ -1122,6 +1157,10 @@ export class PttBbsSession {
     );
   }
 
+  setAllowOver18(allowed: boolean): void {
+    this.allowOver18 = Boolean(allowed);
+  }
+
   private clearMailCache(): void {
     this.cachedMailList = [];
     this.cachedMailUpdatedAt = 0;
@@ -1130,20 +1169,74 @@ export class PttBbsSession {
     this.inFlightMailLists.clear();
   }
 
+  private isEpochActive(epoch: number): boolean {
+    return (
+      epoch === this.authEpoch &&
+      this.authenticated &&
+      this.isTransportOpen() &&
+      this.username !== null
+    );
+  }
+
+  private resetSessionAbortController(reason = '與 PTT 的連線已中斷'): void {
+    const prev = this.sessionAbortController;
+    this.sessionAbortController = new AbortController();
+    if (!prev.signal.aborted) {
+      prev.abort(new Error(reason));
+    }
+  }
+
+  private bumpAuthEpoch(reason = '與 PTT 的連線已中斷'): number {
+    this.authEpoch++;
+    this.resetSessionAbortController(reason);
+    return this.authEpoch;
+  }
+
   /**
    * Runs interactive BBS operations strictly sequentially on a FIFO queue
    * instead of rejecting concurrent calls with a busy error banner.
+   * Captures the originating user & disconnect/switch sequence at enqueue time so an op
+   * queued under one account can never execute under a different account after `switchAccount`
+   * or `disconnect()`, while still permitting same-user lazy auto-login from `offline_ready`.
    */
-  private runQueuedOp<T>(busyMessage: string, fn: () => Promise<T>): Promise<T> {
+  private runQueuedOp<T>(busyMessage: string, fn: (opEpoch: number) => Promise<T>): Promise<T> {
+    const enqueuedUser = this.getEffectiveUser();
+    const enqueuedDisconnectSeq = this.disconnectSeq;
+    const assertEnqueueStillValid = () => {
+      if (this.disconnectSeq !== enqueuedDisconnectSeq) {
+        throw new Error('帳號已變更或已登出，已取消操作');
+      }
+      if (enqueuedUser) {
+        const currentUser = this.getEffectiveUser();
+        if (!currentUser || !this.isSameUser(enqueuedUser, currentUser)) {
+          throw new Error('帳號已變更或已登出，已取消操作');
+        }
+      }
+    };
+
     const run = async (): Promise<T> => {
+      assertEnqueueStillValid();
       await this.ensureAuthenticated();
+      assertEnqueueStillValid();
+      const opEpoch = this.authEpoch;
+      if (!this.authenticated || !this.isTransportOpen() || this.username === null) {
+        throw new Error('與 PTT 的連線已中斷');
+      }
+      if (enqueuedUser && !this.isSameUser(enqueuedUser, this.username)) {
+        throw new Error('帳號已變更或已登出，已取消操作');
+      }
+      const token = Symbol('bbsOp');
+      this.activeOpToken = token;
       this.opLock = true;
       this.setStatus('busy', busyMessage);
       try {
-        return await fn();
+        return await fn(opEpoch);
       } finally {
-        this.opLock = false;
-        if (this.authenticated && this.status === 'busy') {
+        if (this.activeOpToken === token) {
+          this.activeOpToken = null;
+          this.opLock = false;
+        }
+        if (this.isEpochActive(opEpoch) && this.status === 'busy') {
           this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
         }
       }
@@ -1185,6 +1278,9 @@ export class PttBbsSession {
     errorOwner?: string | null,
   ): void {
     const nextAuth = status === 'logged_in' || status === 'busy';
+    if (nextAuth && (!this.isTransportOpen() || this.username === null)) {
+      return;
+    }
     const nextErrorOwner = error
       ? this.normalizeUserKey(errorOwner !== undefined ? errorOwner : this.getEffectiveUser())
       : null;
@@ -1215,7 +1311,7 @@ export class PttBbsSession {
     if (this.keepaliveTimer) return;
     this.keepaliveTimer = setInterval(() => {
       if (this.authenticated && !this.opLock && this.isTransportOpen()) {
-        this.sendBytes(TELNET_NOP);
+        this.sendBytes(TELNET_NOP, this.authEpoch);
       }
     }, KEEPALIVE_INTERVAL_MS);
   }
@@ -1240,13 +1336,6 @@ export class PttBbsSession {
     this.screenRevision++;
     // Wake protocol waiters immediately without triggering expensive React re-renders per frame!
     this.wakeWaiters();
-
-    if (this.status === 'connected_guest') {
-      const plain = this.screen.getPlainText();
-      if (plain.includes('【主功能表】')) {
-        this.setStatus('logged_in', '已登入 PTT');
-      }
-    }
   }
 
   private resolveWebWsUrl(): string {
@@ -1385,9 +1474,11 @@ export class PttBbsSession {
 
     const prevUser = this.getEffectiveUser();
     const isSwitchingUser = Boolean(prevUser && !this.isSameUser(prevUser, storedUser));
+    if (isSwitchingUser) {
+      this.disconnectSeq++;
+    }
     this.autoLoginPromise = null;
     this.pendingRememberCreds = null;
-    this.opLock = false;
     if (isSwitchingUser || !this.isSameUser(this.cachedMailOwner, storedUser)) {
       this.clearMailCache();
     }
@@ -1401,6 +1492,7 @@ export class PttBbsSession {
       this.status === 'needs_2fa' ||
       this.status === 'needs_kick_confirm'
     ) {
+      this.bumpAuthEpoch(isSwitchingUser ? '切換帳號' : '重新連線');
       this.teardownTransportOnly();
       this.authenticated = false;
       this.username = null;
@@ -1447,14 +1539,14 @@ export class PttBbsSession {
 
     if (matchesActive) {
       const versionBefore = this.version;
-      this.authEpoch++;
+      this.disconnectSeq++;
+      this.bumpAuthEpoch('帳號已移除');
       this.autoLoginSuppressed = true;
       this.autoLoginPromise = null;
       this.pendingRememberCreds = null;
       this.username = null;
       this.hasSavedCredentials = false;
       this.persistSavedUsername(null);
-      this.opLock = false;
       this.clearMailCache();
       this.clearFavoritesCache();
       this.setStatus('disconnected', '尚未連線至 PTT');
@@ -1506,7 +1598,7 @@ export class PttBbsSession {
       return false;
     }
 
-    const epoch = ++this.authEpoch;
+    const epoch = this.bumpAuthEpoch('開始自動重連');
     this.autoLoginSilent = silent;
     let attemptedUser: string | null = expectedUser;
     let loginInvoked = false;
@@ -1804,7 +1896,6 @@ export class PttBbsSession {
         const isCurrent = this.ws === ws;
         if (isCurrent) {
           this.ws = null;
-          this.opLock = false;
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
@@ -1817,6 +1908,7 @@ export class PttBbsSession {
           } else if (this.status !== 'error') {
             this.setStatus('disconnected', '已中斷與 PTT 的連線');
           }
+          this.resetSessionAbortController('與 PTT 的連線已中斷');
           this.abortWaiters('與 PTT 的連線已中斷');
         } else if (!settled) {
           settled = true;
@@ -1904,7 +1996,6 @@ export class PttBbsSession {
           clearTimeout(timeout);
           const msg = ev?.message || '連線發生網路錯誤';
           this.nativeConnected = false;
-          this.opLock = false;
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
@@ -1919,13 +2010,13 @@ export class PttBbsSession {
               this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '連線中斷，將於操作時自動重連',
             );
           }
+          this.resetSessionAbortController(msg);
           this.abortWaiters(msg);
         }),
         PttNative.addListener('wsClose', () => {
           if (!isCurrentConn()) return;
           clearTimeout(timeout);
           this.nativeConnected = false;
-          this.opLock = false;
           if (!settled) {
             settled = true;
             if (this.pendingConnectReject === cancelConnect) {
@@ -1940,6 +2031,7 @@ export class PttBbsSession {
               this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '已中斷與 PTT 的連線',
             );
           }
+          this.resetSessionAbortController('與 PTT 的連線已中斷');
           this.abortWaiters('與 PTT 的連線已中斷');
         }),
       ])
@@ -2008,6 +2100,7 @@ export class PttBbsSession {
     if (cancelConnect) {
       cancelConnect(new Error('連線已中斷'));
     }
+    this.resetSessionAbortController('與 PTT 的連線已中斷');
     this.abortWaiters('與 PTT 的連線已中斷');
   }
 
@@ -2019,14 +2112,14 @@ export class PttBbsSession {
       this.username !== null ||
       this.autoLoginPromise !== null ||
       (clearSavedCredentials && this.savedAccounts.length > 0);
-    this.authEpoch++;
+    this.disconnectSeq++;
+    this.bumpAuthEpoch('與 PTT 的連線已中斷');
     this.autoLoginSuppressed = true;
     this.autoLoginPromise = null;
     this.pendingRememberCreds = null;
     this.username = null;
     this.hasSavedCredentials = false;
     this.persistSavedUsername(null);
-    this.opLock = false;
     this.clearMailCache();
     this.clearFavoritesCache();
     if (clearSavedCredentials) {
@@ -2046,7 +2139,10 @@ export class PttBbsSession {
     this.teardownTransportOnly();
   }
 
-  sendBytes(bytes: Uint8Array): void {
+  sendBytes(bytes: Uint8Array, expectedEpoch?: number): void {
+    if (expectedEpoch !== undefined && expectedEpoch !== this.authEpoch) {
+      return;
+    }
     if (isNativeApp()) {
       if (!this.nativeConnected) return;
       const connId = this.nativeConnId;
@@ -2059,7 +2155,6 @@ export class PttBbsSession {
         const msg = `與 PTT 的連線中斷（${detail}）`;
         this.nativeConnected = false;
         this.nativeConnId++;
-        this.opLock = false;
         this.stopKeepalive();
         PttNative.wsClose().catch(() => {});
         void this.clearNativeListeners();
@@ -2069,6 +2164,7 @@ export class PttBbsSession {
             this.hasSavedCredentials ? STANDBY_STATUS_MESSAGE : '連線中斷，將於操作時自動重連',
           );
         }
+        this.resetSessionAbortController(msg);
         this.abortWaiters(msg);
       });
       return;
@@ -2078,8 +2174,8 @@ export class PttBbsSession {
     }
   }
 
-  sendRaw(text: string): void {
-    this.sendBytes(encodeUtf8Bytes(text));
+  sendRaw(text: string, expectedEpoch?: number): void {
+    this.sendBytes(encodeUtf8Bytes(text), expectedEpoch);
   }
 
   private formatTimeoutError(stageLabel?: string): Error {
@@ -2147,6 +2243,7 @@ export class PttBbsSession {
     timeoutMs = 2_500,
     beforeRevision?: number,
   ): Promise<string> {
+    const startEpoch = this.authEpoch;
     try {
       await this.waitForCondition(
         (t) =>
@@ -2156,7 +2253,7 @@ export class PttBbsSession {
       );
       await this.delay(65);
     } catch (err) {
-      if (!this.isTransportOpen()) {
+      if (!this.isTransportOpen() || startEpoch !== this.authEpoch) {
         throw err;
       }
       // Timed out without screen change
@@ -2164,23 +2261,195 @@ export class PttBbsSession {
     return this.screen.getPlainText();
   }
 
+  /**
+   * Waits until no new terminal bytes arrive for `quietMs` (capped at `maxWaitMs`).
+   * Rejects immediately if the transport aborts/disconnects.
+   */
+  private waitForVeditQuietSettle(quietMs: number, maxWaitMs: number): Promise<void> {
+    if (!this.isTransportOpen()) {
+      return Promise.reject(new Error('與 PTT 的連線已中斷'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      let done = false;
+      let quietTimer: ReturnType<typeof setTimeout> | null = null;
+      const removeWaiter = () => {
+        const idx = this.screenWaiters.indexOf(waiter);
+        if (idx !== -1) this.screenWaiters.splice(idx, 1);
+      };
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(maxTimer);
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        removeWaiter();
+        resolve();
+      };
+      const armQuiet = () => {
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        quietTimer = setTimeout(finish, quietMs);
+      };
+      const maxTimer = setTimeout(finish, maxWaitMs);
+      const waiter = {
+        onUpdate: () => {
+          if (done) return;
+          if (!isEditorScreen(this.getScreenLines())) {
+            finish();
+            return;
+          }
+          armQuiet();
+          this.screenWaiters.push(waiter);
+        },
+        onAbort: (err: Error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(maxTimer);
+          if (quietTimer !== null) clearTimeout(quietTimer);
+          reject(err);
+        },
+      };
+      this.screenWaiters.push(waiter);
+      armQuiet();
+    });
+  }
+
+  /**
+   * Waits for a `Ctrl-Y` delete (single or batched) inside `vedit` to settle:
+   * - When `expectedAnchor` is provided (distinct line originally at `curRow + batch`), waits
+   *   until that line reaches the cursor row (or the editor exits), then waits `anchorSettleMs`
+   *   of silence so the rest of the frame finishes rendering.
+   * - When `expectedAnchor` is null (e.g. repeated identical blank lines), waits for at least
+   *   one `screenRevision` increment, then waits `quietMs` of silence.
+   * Always bounded by `maxWaitMs` and aborted immediately on disconnect/epoch switch.
+   */
+  private waitForVeditDeleteAck(opts: {
+    revBefore: number;
+    curRow: number;
+    expectedAnchor: string | null;
+    quietMs: number;
+    anchorSettleMs: number;
+    maxWaitMs: number;
+  }): Promise<{ updated: boolean; anchorMatched: boolean }> {
+    const { revBefore, curRow, expectedAnchor, quietMs, anchorSettleMs, maxWaitMs } = opts;
+    if (!this.isTransportOpen()) {
+      return Promise.reject(new Error('與 PTT 的連線已中斷'));
+    }
+    return new Promise<{ updated: boolean; anchorMatched: boolean }>((resolve, reject) => {
+      let done = false;
+      let updated = this.screenRevision !== revBefore;
+      let anchorMatched = false;
+      let quietTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const checkAnchor = (): boolean => {
+        if (expectedAnchor === null) return false;
+        const lines = this.getScreenLines();
+        const actualRow = this.getEditorCursorRow(lines, curRow);
+        return (lines[actualRow] ?? '') === expectedAnchor;
+      };
+
+      const removeWaiter = () => {
+        const idx = this.screenWaiters.indexOf(waiter);
+        if (idx !== -1) this.screenWaiters.splice(idx, 1);
+      };
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(maxTimer);
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        removeWaiter();
+        resolve({ updated, anchorMatched });
+      };
+      const armQuiet = (ms: number) => {
+        if (quietTimer !== null) clearTimeout(quietTimer);
+        quietTimer = setTimeout(finish, ms);
+      };
+      const evaluate = () => {
+        if (this.screenRevision !== revBefore) {
+          updated = true;
+        }
+        if (!updated) return;
+        if (!isEditorScreen(this.getScreenLines())) {
+          finish();
+          return;
+        }
+        if (expectedAnchor !== null) {
+          if (checkAnchor()) {
+            anchorMatched = true;
+            armQuiet(anchorSettleMs);
+          } else {
+            // Do NOT settle early on a partial batch render where expectedAnchor hasn't arrived yet
+            anchorMatched = false;
+            if (quietTimer !== null) {
+              clearTimeout(quietTimer);
+              quietTimer = null;
+            }
+          }
+        } else {
+          armQuiet(quietMs);
+        }
+      };
+
+      const maxTimer = setTimeout(finish, maxWaitMs);
+      const waiter = {
+        onUpdate: () => {
+          if (done) return;
+          evaluate();
+          if (!done) {
+            this.screenWaiters.push(waiter);
+          }
+        },
+        onAbort: (err: Error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(maxTimer);
+          if (quietTimer !== null) clearTimeout(quietTimer);
+          reject(err);
+        },
+      };
+      this.screenWaiters.push(waiter);
+      evaluate();
+    });
+  }
+
   private delay(ms: number): Promise<void> {
-    return new Promise((r) => setTimeout(r, ms));
+    const signal = this.sessionAbortController.signal;
+    if (signal.aborted) {
+      return Promise.reject(
+        signal.reason instanceof Error ? signal.reason : new Error('與 PTT 的連線已中斷'),
+      );
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason instanceof Error ? signal.reason : new Error('與 PTT 的連線已中斷'));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private delayAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+    const sessionSignal = this.sessionAbortController.signal;
+    if (signal?.aborted || sessionSignal.aborted) return Promise.resolve(false);
     if (ms <= 0) return Promise.resolve(true);
     return new Promise((resolve) => {
-      const onAbort = () => {
+      const cleanup = () => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        sessionSignal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
         resolve(false);
       };
       const timer = setTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
+        cleanup();
         resolve(true);
       }, ms);
       signal?.addEventListener('abort', onAbort, { once: true });
+      sessionSignal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -2223,7 +2492,13 @@ export class PttBbsSession {
       throw new Error('請輸入帳號與密碼');
     }
 
-    const epoch = opts.isAutoLogin && this.autoLoginPromise ? this.authEpoch : ++this.authEpoch;
+    const prevUser = this.getEffectiveUser();
+    const isDifferentUser = Boolean(prevUser && !this.isSameUser(prevUser, cleanId));
+    if (!opts.isAutoLogin && (isDifferentUser || this.authenticated)) {
+      this.disconnectSeq++;
+    }
+    const epoch =
+      opts.isAutoLogin && this.autoLoginPromise ? this.authEpoch : this.bumpAuthEpoch('開始登入');
     if (!opts.isAutoLogin) {
       this.autoLoginPromise = null;
       this.clearLoginCooldown(cleanId);
@@ -2248,7 +2523,7 @@ export class PttBbsSession {
         opts.isAutoLogin ? '正在自動重連 PTT…' : '等待 PTT 帳號提示...',
       );
 
-      const initialScreen = await this.waitForCondition(
+      let initialScreen = await this.waitForCondition(
         (t) =>
           t.includes('請輸入代號') ||
           t.includes('guest') ||
@@ -2258,22 +2533,38 @@ export class PttBbsSession {
       );
       this.assertAuthEpoch(epoch);
       if (!initialScreen.includes('請輸入代號') && !initialScreen.includes('guest')) {
-        const initialBlock = detectPttLoginBlock(initialScreen);
+        let initialBlock = detectPttLoginBlock(initialScreen);
         if (initialBlock) {
-          this.pendingRememberCreds = null;
-          this.recordLoginBlockCooldown(initialBlock, cleanId);
-          this.teardownTransportOnly();
-          this.setStatus(
-            'error',
-            initialBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
-            initialBlock.message,
-            cleanId,
-          );
-          throw new Error(initialBlock.message);
+          // Split-packet guard: briefly wait for `請輸入代號`/`guest` (or transport close)
+          // before persisting a cooldown, in case a normal welcome banner mentions DDoS/BOT first.
+          try {
+            initialScreen = await this.waitForCondition(
+              (t) => t.includes('請輸入代號') || t.includes('guest'),
+              250,
+            );
+          } catch {
+            initialScreen = this.screen.getPlainText();
+          }
+          this.assertAuthEpoch(epoch);
+          if (!initialScreen.includes('請輸入代號') && !initialScreen.includes('guest')) {
+            initialBlock = detectPttLoginBlock(initialScreen) ?? initialBlock;
+            this.pendingRememberCreds = null;
+            this.recordLoginBlockCooldown(initialBlock, cleanId);
+            this.teardownTransportOnly();
+            this.setStatus(
+              'error',
+              initialBlock.kind === 'ddos_bot' ? 'PTT 暫時限制連線' : '登入失敗',
+              initialBlock.message,
+              cleanId,
+            );
+            throw new Error(initialBlock.message);
+          }
         }
       }
 
       // Trailing comma instructs PTT to switch output stream to UTF-8
+      const initialBannerHadBlock = Boolean(detectPttLoginBlock(initialScreen));
+      const beforeUserRev = this.screenRevision;
       this.decoder.armAutoUtf8Switch();
       this.sendRaw(`${cleanId},\r`);
       this.setStatus(
@@ -2285,7 +2576,9 @@ export class PttBbsSession {
         (t) =>
           t.includes('請輸入您的密碼') ||
           t.includes('無此帳號') ||
-          Boolean(detectPttLoginBlock(t)),
+          (this.screenRevision !== beforeUserRev &&
+            (!initialBannerHadBlock || !t.includes('請輸入代號')) &&
+            Boolean(detectPttLoginBlock(t))),
         8_000,
         '驗證帳號',
       );
@@ -2783,47 +3076,54 @@ export class PttBbsSession {
   }
 
   private async ensureMainMenu(): Promise<void> {
+    const startEpoch = this.authEpoch;
     for (let i = 0; i < 12; i++) {
+      if (startEpoch !== this.authEpoch || !this.isTransportOpen()) {
+        throw new Error('與 PTT 的連線已中斷');
+      }
       const lines = this.getScreenLines();
       if (isMainMenuScreen(lines)) return;
       const snap = this.screen.getPlainText();
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
+      const row23 = lines[23] ?? '';
 
       if (isEditorScreen(lines)) {
-        this.sendRaw(`${KEY_CTRL_X}a\r`);
+        this.sendRaw(`${KEY_CTRL_X}a\r`, startEpoch);
       } else if (full.includes('【檔案處理】') || full.includes('確定要儲存檔案嗎')) {
-        this.sendRaw('a\r');
+        this.sendRaw('a\r', startEpoch);
       } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
-        this.sendRaw(KEY_CTRL_C);
+        this.sendRaw(KEY_CTRL_C, startEpoch);
       } else if (isAddFavoritePrompt(lines)) {
         // pttbbs CompleteBoard ignores Ctrl-Y / Left; backspaces + Enter cancels cleanly
         const echoedLen = parseAddFavoriteEcho(lines)?.length ?? 0;
-        this.sendRaw(`${'\x08'.repeat(Math.max(echoedLen + 4, 24))}\r`);
+        this.sendRaw(`${'\x08'.repeat(Math.max(echoedLen + 4, 24))}\r`, startEpoch);
       } else if (isMoveFavoritePrompt(lines)) {
         // Backspaces + blank Enter cancels `請輸入新次序:` into `輸入範圍有誤! [按任意鍵繼續]`,
         // which the next iteration dismisses cleanly via Space.
-        this.sendRaw(`${'\x08'.repeat(12)}\r`);
+        this.sendRaw(`${'\x08'.repeat(12)}\r`, startEpoch);
+      } else if (row23.includes('搜尋文章代碼')) {
+        this.sendRaw(`${KEY_CTRL_Y}\r`, startEpoch);
       } else if (isDeleteMyCommentConfirmPrompt(lines)) {
         // pttbbs psb_comment_editor delete uses vans() -> vgets(buf, 3): clear buffer + n\r
-        this.sendRaw('\x08\x08\x08n\r');
+        this.sendRaw('\x08\x08\x08n\r', startEpoch);
       } else if (
         isFavoriteDeleteConfirmPrompt(lines) ||
         isDeleteConfirmPrompt(lines) ||
         isEditTitleConfirmPrompt(lines)
       ) {
-        this.sendRaw('n\r');
+        this.sendRaw('n\r', startEpoch);
       } else if (isEditTitlePrompt(lines)) {
-        this.sendRaw(`${KEY_CTRL_Y}\r`);
+        this.sendRaw(`${KEY_CTRL_Y}\r`, startEpoch);
       } else if (isModRemovalFormScreen(lines)) {
-        this.sendRaw(KEY_CTRL_C);
+        this.sendRaw(KEY_CTRL_C, startEpoch);
       } else if (isNewCommentMultilineSubmitConfirmPrompt(lines)) {
         // vtextarea Ctrl-X uses vans() -> vgets(buf, 3): clear any partial input then submit 'q\r'
-        this.sendRaw('\x08\x08\x08q\r');
+        this.sendRaw('\x08\x08\x08q\r', startEpoch);
       } else if (isNewCommentSingleLineSubmitConfirmPrompt(lines)) {
-        this.sendRaw('\x08\x08\x08n\r');
+        this.sendRaw('\x08\x08\x08n\r', startEpoch);
       } else if (isNewCommentDiscardConfirmPrompt(lines)) {
-        this.sendRaw('\x08\x08\x08y\r');
+        this.sendRaw('\x08\x08\x08y\r', startEpoch);
       } else if (
         isNewCommentMultilinePrompt(lines) ||
         isNewCommentSingleLinePrompt(lines) ||
@@ -2832,41 +3132,44 @@ export class PttBbsSession {
         isIndependentRatingPrompt(lines)
       ) {
         // Ctrl-C aborts Nest comment/rating/legacy-vote prompts cleanly without submitting
-        this.sendRaw(KEY_CTRL_C);
+        this.sendRaw(KEY_CTRL_C, startEpoch);
       } else if (isEditChoicePrompt(lines)) {
         // edit_post() disambiguation uses vans() -> vgets(buf, 3): clear partial input + 'q\r'
-        this.sendRaw('\x08\x08\x08q\r');
+        this.sendRaw('\x08\x08\x08q\r', startEpoch);
       } else if (isMyCommentsListScreen(lines) || isVoteDetailsScreen(lines)) {
-        this.sendRaw('q');
+        this.sendRaw('q', startEpoch);
       } else if (isPushConfirmPrompt(lines)) {
-        this.sendRaw('n\r');
+        this.sendRaw('n\r', startEpoch);
       } else if (isPushTextInputPrompt(lines)) {
         // Blank Enter cancels classic push cleanly back to board list
-        this.sendRaw('\r');
+        this.sendRaw('\r', startEpoch);
       } else if (isReplyDestPrompt(lines)) {
-        this.sendRaw('q\r');
+        this.sendRaw('q\r', startEpoch);
       } else if (isPostFormScreen(lines)) {
         // Left arrow is ignored by pttbbs getdata() prompts inside post/reply forms:
         // cancel via empty title (`n\r` -> `\r`) or enter editor to abort cleanly via ^X a.
         if (isPostTitlePrompt(lines)) {
-          this.sendRaw('\r');
+          this.sendRaw('\r', startEpoch);
         } else if (isReplyAdoptTitlePrompt(lines)) {
-          this.sendRaw('n\r');
+          this.sendRaw('n\r', startEpoch);
         } else if (isReplyQuotePrompt(lines)) {
-          this.sendRaw('n\r');
+          this.sendRaw('n\r', startEpoch);
         } else {
-          this.sendRaw('\r');
+          this.sendRaw('\r', startEpoch);
         }
       } else if (isArticleReaderScreen(lines) || isPagerScreen(lines)) {
-        this.sendRaw('q');
+        this.sendRaw('q', startEpoch);
       } else if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
-        this.sendRaw(' ');
+        this.sendRaw(' ', startEpoch);
       } else if (i >= 5) {
-        this.sendRaw(`q${KEY_LEFT}`);
+        this.sendRaw(`q${KEY_LEFT}`, startEpoch);
       } else {
-        this.sendRaw(KEY_LEFT);
+        this.sendRaw(KEY_LEFT, startEpoch);
       }
       await this.waitForScreenUpdate(snap, 700);
+    }
+    if (startEpoch !== this.authEpoch || !this.isTransportOpen()) {
+      throw new Error('與 PTT 的連線已中斷');
     }
     if (!isMainMenuScreen(this.getScreenLines())) {
       throw new Error('無法返回 PTT 主選單，請重新登入後再試');
@@ -3384,7 +3687,7 @@ export class PttBbsSession {
       }));
     }
 
-    const promise = this.runQueuedOp('正在同步 PTT 我的最愛...', async () => {
+    const promise = this.runQueuedOp('正在同步 PTT 我的最愛...', async (opEpoch) => {
       if (!force) {
         const cachedTreeAfterQueue = this.getCachedFavoriteTree();
         const cachedBoardsAfterQueue = this.getCachedFavorites();
@@ -3398,15 +3701,21 @@ export class PttBbsSession {
         const tree = await this.scanFavoriteLevel(initial, 0, budget);
         const boards = flattenFavoriteBoards(tree);
 
-        await this.ensureMainMenu().catch(() => {});
-        this.cachedFavorites = [...boards];
-        this.cachedFavoriteTree = cloneFavoriteTree(tree);
-        this.cachedFavoritesOwner = this.username;
-        this.setStatus('logged_in', `已同步 ${boards.length} 個最愛看板`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedFavorites = [...boards];
+          this.cachedFavoriteTree = cloneFavoriteTree(tree);
+          this.cachedFavoritesOwner = this.username;
+          this.setStatus('logged_in', `已同步 ${boards.length} 個最愛看板`);
+        }
         void trackBbsAction('favorites_sync', 'ok');
         return { boards: [...boards], tree: cloneFavoriteTree(tree) };
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
@@ -3450,7 +3759,7 @@ export class PttBbsSession {
     }
     const targetLower = cleanBoard.toLowerCase();
 
-    return this.runQueuedOp(`正在將 ${cleanBoard} 加入我的最愛...`, async () => {
+    return this.runQueuedOp(`正在將 ${cleanBoard} 加入我的最愛...`, async (opEpoch) => {
       try {
         let page = await this.enterFavorites();
         let prevMaxIndex = page.maxIndex ?? 0;
@@ -3541,44 +3850,49 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
-          if (this.cachedFavoriteTree !== null) {
-            const nextTree = cloneFavoriteTree(this.cachedFavoriteTree);
-            const existingTopIdx = nextTree.findIndex(
-              (node) => node.kind === 'board' && node.board.toLowerCase() === targetLower,
-            );
-            if (existingTopIdx >= 0) {
-              const existingNode = nextTree[existingTopIdx];
-              if (existingNode.kind === 'board') {
-                nextTree[existingTopIdx] = {
-                  ...existingNode,
+        if (this.isEpochActive(opEpoch)) {
+          if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+            if (this.cachedFavoriteTree !== null) {
+              const nextTree = cloneFavoriteTree(this.cachedFavoriteTree);
+              const existingTopIdx = nextTree.findIndex(
+                (node) => node.kind === 'board' && node.board.toLowerCase() === targetLower,
+              );
+              if (existingTopIdx >= 0) {
+                const existingNode = nextTree[existingTopIdx];
+                if (existingNode.kind === 'board') {
+                  nextTree[existingTopIdx] = {
+                    ...existingNode,
+                    board: canonicalBoard,
+                    ...(matched.index !== null ? { pttIndex: matched.index } : {}),
+                  };
+                }
+              } else {
+                nextTree.push({
+                  kind: 'board',
                   board: canonicalBoard,
                   ...(matched.index !== null ? { pttIndex: matched.index } : {}),
-                };
+                });
               }
-            } else {
-              nextTree.push({
-                kind: 'board',
-                board: canonicalBoard,
-                ...(matched.index !== null ? { pttIndex: matched.index } : {}),
-              });
-            }
-            this.cachedFavoriteTree = nextTree;
-            this.cachedFavorites = flattenFavoriteBoards(nextTree);
-          } else if (this.cachedFavorites !== null) {
-            if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
-              this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
+              this.cachedFavoriteTree = nextTree;
+              this.cachedFavorites = flattenFavoriteBoards(nextTree);
+            } else if (this.cachedFavorites !== null) {
+              if (!this.cachedFavorites.some((b) => b.toLowerCase() === targetLower)) {
+                this.cachedFavorites = [...this.cachedFavorites, canonicalBoard];
+              }
             }
           }
+          this.setStatus('logged_in', `已將 ${canonicalBoard} 加入我的最愛`);
         }
-
-        this.setStatus('logged_in', `已將 ${canonicalBoard} 加入我的最愛`);
         void trackBbsAction('favorites_sync', 'ok');
       } catch (err) {
-        if (isAddFavoritePrompt(this.getScreenLines())) {
-          await this.cancelAddFavoritePrompt(cleanBoard.length).catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          if (isAddFavoritePrompt(this.getScreenLines())) {
+            await this.cancelAddFavoritePrompt(cleanBoard.length).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
@@ -3598,7 +3912,7 @@ export class PttBbsSession {
     }
     const targetLower = cleanBoard.toLowerCase();
 
-    return this.runQueuedOp(`正在將 ${cleanBoard} 移出我的最愛...`, async () => {
+    return this.runQueuedOp(`正在將 ${cleanBoard} 移出我的最愛...`, async (opEpoch) => {
       try {
         const initial = await this.enterFavorites();
         const { matchedEntry, currentPage } = await this.scanAllFavorites(
@@ -3607,28 +3921,32 @@ export class PttBbsSession {
         );
 
         if (!matchedEntry || !matchedEntry.board) {
-          await this.ensureMainMenu().catch(() => {});
-          if (
-            this.isSameUser(this.cachedFavoritesOwner, this.username) &&
-            this.cachedFavoriteTree !== null &&
-            hasBoardInFavoriteFolders(this.cachedFavoriteTree, targetLower)
-          ) {
-            throw new Error('此看板位於自訂目錄內，請於 PTT 調整目錄內容');
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
           }
-          if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
-            if (this.cachedFavoriteTree !== null) {
-              const nextTree = this.cachedFavoriteTree.filter(
-                (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
-              );
-              this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
-              this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
-            } else if (this.cachedFavorites !== null) {
-              this.cachedFavorites = this.cachedFavorites.filter(
-                (b) => b.toLowerCase() !== targetLower,
-              );
+          if (this.isEpochActive(opEpoch)) {
+            if (
+              this.isSameUser(this.cachedFavoritesOwner, this.username) &&
+              this.cachedFavoriteTree !== null &&
+              hasBoardInFavoriteFolders(this.cachedFavoriteTree, targetLower)
+            ) {
+              throw new Error('此看板位於自訂目錄內，請於 PTT 調整目錄內容');
             }
+            if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+              if (this.cachedFavoriteTree !== null) {
+                const nextTree = this.cachedFavoriteTree.filter(
+                  (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
+                );
+                this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+                this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
+              } else if (this.cachedFavorites !== null) {
+                this.cachedFavorites = this.cachedFavorites.filter(
+                  (b) => b.toLowerCase() !== targetLower,
+                );
+              }
+            }
+            this.setStatus('logged_in', `${cleanBoard} 已不在我的最愛中`);
           }
-          this.setStatus('logged_in', `${cleanBoard} 已不在我的最愛中`);
           void trackBbsAction('favorites_sync', 'ok');
           return;
         }
@@ -3660,28 +3978,33 @@ export class PttBbsSession {
         // Exit Favorites to Main Menu so pttbbs flushes .fav cleanly to disk
         await this.ensureMainMenu();
 
-        if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
-          if (this.cachedFavoriteTree !== null) {
-            const nextTree = this.cachedFavoriteTree.filter(
-              (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
-            );
-            this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
-            this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
-          } else if (this.cachedFavorites !== null) {
-            this.cachedFavorites = this.cachedFavorites.filter(
-              (b) => b.toLowerCase() !== targetLower,
-            );
+        if (this.isEpochActive(opEpoch)) {
+          if (this.isSameUser(this.cachedFavoritesOwner, this.username)) {
+            if (this.cachedFavoriteTree !== null) {
+              const nextTree = this.cachedFavoriteTree.filter(
+                (node) => !(node.kind === 'board' && node.board.toLowerCase() === targetLower),
+              );
+              this.cachedFavoriteTree = cloneFavoriteTree(nextTree);
+              this.cachedFavorites = flattenFavoriteBoards(this.cachedFavoriteTree);
+            } else if (this.cachedFavorites !== null) {
+              this.cachedFavorites = this.cachedFavorites.filter(
+                (b) => b.toLowerCase() !== targetLower,
+              );
+            }
           }
+          this.setStatus('logged_in', `已將 ${matchedEntry.board} 移出我的最愛`);
         }
-
-        this.setStatus('logged_in', `已將 ${matchedEntry.board} 移出我的最愛`);
         void trackBbsAction('favorites_sync', 'ok');
       } catch (err) {
-        if (isFavoriteDeleteConfirmPrompt(this.getScreenLines())) {
-          this.sendRaw('n\r');
-          await this.delay(150);
+        if (this.isEpochActive(opEpoch)) {
+          if (isFavoriteDeleteConfirmPrompt(this.getScreenLines())) {
+            this.sendRaw('n\r', opEpoch);
+            await this.delay(150).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
@@ -3708,7 +4031,7 @@ export class PttBbsSession {
     }
     const targetLower = cleanBoard.toLowerCase();
 
-    return this.runQueuedOp(`正在調整最愛看板「${cleanBoard}」順序...`, async () => {
+    return this.runQueuedOp(`正在調整最愛看板「${cleanBoard}」順序...`, async (opEpoch) => {
       try {
         const initial = await this.enterFavorites();
         const { boards, boardEntries } = await this.scanAllFavorites(initial);
@@ -3717,8 +4040,12 @@ export class PttBbsSession {
           (e) => e.kind === 'board' && e.board?.toLowerCase() === targetLower,
         );
         if (fromBoardIndex < 0) {
-          await this.ensureMainMenu().catch(() => {});
-          this.syncTopLevelBoardsIntoCache(boards);
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            this.syncTopLevelBoardsIntoCache(boards);
+          }
           throw new Error(`在 PTT 我的最愛中找不到看板「${cleanBoard}」`);
         }
 
@@ -3727,9 +4054,13 @@ export class PttBbsSession {
           Math.min(boardEntries.length - 1, Math.trunc(toBoardIndex)),
         );
         if (fromBoardIndex === clampedToBoardIndex) {
-          await this.ensureMainMenu().catch(() => {});
-          this.syncTopLevelBoardsIntoCache(boards);
-          this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            this.syncTopLevelBoardsIntoCache(boards);
+            this.setStatus('logged_in', `已登入 PTT（${this.username}）`);
+          }
           void trackBbsAction('favorites_sync', 'ok');
           return [...boards];
         }
@@ -3743,8 +4074,12 @@ export class PttBbsSession {
         const srcPttIndex = srcEntry.index;
         const destPttIndex = destEntry.index;
         if (srcPttIndex === destPttIndex) {
-          await this.ensureMainMenu().catch(() => {});
-          this.syncTopLevelBoardsIntoCache(boards);
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            this.syncTopLevelBoardsIntoCache(boards);
+          }
           return [...boards];
         }
 
@@ -3849,34 +4184,68 @@ export class PttBbsSession {
         const [movedBoard] = nextBoards.splice(fromBoardIndex, 1);
         nextBoards.splice(clampedToBoardIndex, 0, movedBoard);
 
-        this.syncTopLevelBoardsIntoCache(nextBoards);
-        this.setStatus('logged_in', `已調整最愛看板「${movedBoard}」順序`);
+        if (this.isEpochActive(opEpoch)) {
+          this.syncTopLevelBoardsIntoCache(nextBoards);
+          this.setStatus('logged_in', `已調整最愛看板「${movedBoard}」順序`);
+        }
         void trackBbsAction('favorites_sync', 'ok');
         return [...nextBoards];
       } catch (err) {
-        const errLines = this.getScreenLines();
-        if (isMoveFavoritePrompt(errLines)) {
-          await this.cancelMoveFavoritePrompt().catch(() => {});
-        } else {
-          const row23 = errLines[23] ?? '';
-          if (row23.includes('輸入範圍有誤') || row23.includes('任意鍵')) {
-            this.sendRaw(' ');
-            await this.delay(150);
+        if (this.isEpochActive(opEpoch)) {
+          const errLines = this.getScreenLines();
+          if (isMoveFavoritePrompt(errLines)) {
+            await this.cancelMoveFavoritePrompt().catch(() => {});
+          } else {
+            const row23 = errLines[23] ?? '';
+            if (row23.includes('輸入範圍有誤') || row23.includes('任意鍵')) {
+              this.sendRaw(' ', opEpoch);
+              await this.delay(150).catch(() => {});
+            }
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
           }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('favorites_sync', 'error', classifyBbsError(err));
         throw err;
       }
     });
   }
 
-  private async enterBoard(board: string): Promise<void> {
+  private hasPostTemplatePrompt(lines: string[], inPostScreen: boolean): boolean {
+    if (!inPostScreen || hasBoardListChrome(lines)) return false;
+    const area = lines.slice(20, 24).join('\n');
+    return area.includes('範本') && (area.includes('[Y/n]') || area.includes('[y/N]'));
+  }
+
+  private assertEnteredExpectedBoard(lines: string[], expectedBoard: string): void {
+    const row0 = lines[0] ?? '';
+    const match = /看板《([^》]+)》/.exec(row0);
+    if (match) {
+      const actual = match[1].trim();
+      if (actual.toLowerCase() !== expectedBoard.toLowerCase()) {
+        throw new Error(
+          `進入看板不符（預期 ${expectedBoard}，實際 ${actual}），已取消操作`,
+        );
+      }
+    } else if (row0.includes('看板《')) {
+      throw new Error(`無法確認目前所在看板（預期 ${expectedBoard}），已取消操作`);
+    }
+  }
+
+  private async enterBoard(
+    board: string,
+    opts: { allowOver18?: boolean } = {},
+  ): Promise<void> {
+    const cleanBoard = board.trim();
+    if (!isValidBoardName(cleanBoard)) {
+      throw new Error(`無效的看板名稱「${board}」`);
+    }
     await this.ensureMainMenu();
     this.sendRaw('s');
     await this.waitForCondition((t) => t.includes('請輸入看板名稱'), 5_000, '開啟看板選擇');
     const beforeEnter = this.screen.getPlainText();
-    this.sendRaw(`${board}\r`);
+    this.sendRaw(`${cleanBoard}\r`);
     await this.waitForScreenUpdate(beforeEnter, 1_800);
 
     let mainMenuStillCount = 0;
@@ -3884,21 +4253,28 @@ export class PttBbsSession {
 
     for (let i = 0; i < 12; i++) {
       const lines = this.getScreenLines();
-      if (isBoardListScreen(lines)) return;
+      if (isBoardListScreen(lines)) {
+        this.assertEnteredExpectedBoard(lines, cleanBoard);
+        return;
+      }
 
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
 
       if (bottom.includes('您沒有進入此看板的權限') || full.includes('您沒有進入此看板的權限')) {
         this.sendRaw(' ');
-        throw new Error(`你沒有進入 ${board} 板的權限`);
+        throw new Error(`你沒有進入 ${cleanBoard} 板的權限`);
       }
       if (bottom.includes('沒有這個看板') || bottom.includes('無法建立或進入看板目錄')) {
         this.sendRaw(' ');
-        throw new Error(`找不到看板「${board}」`);
+        throw new Error(`找不到看板「${cleanBoard}」`);
       }
 
       if (full.includes('滿十八歲') || full.includes('滿18歲') || full.includes('年滿十八歲')) {
+        if ((opts.allowOver18 ?? this.allowOver18) === false) {
+          this.sendRaw('n\r');
+          throw new Error('此看板為 18 禁看板');
+        }
         const snap = this.screen.getPlainText();
         this.sendRaw('y\r');
         await this.waitForScreenUpdate(snap, 1_000);
@@ -3932,7 +4308,7 @@ export class PttBbsSession {
         // pttbbs ReadSelect() quietly stays on MainMenu if board_enterable() < 0
         mainMenuStillCount++;
         if (mainMenuStillCount >= 3) {
-          throw new Error(`無法進入 ${board} 板（找不到該看板或無權限進入）`);
+          throw new Error(`無法進入 ${cleanBoard} 板（找不到該看板或無權限進入）`);
         }
         await this.delay(250);
         continue;
@@ -3949,9 +4325,10 @@ export class PttBbsSession {
     const finalLines = this.getScreenLines();
     if (!isBoardListScreen(finalLines)) {
       throw new Error(
-        `無法進入 ${board} 板，請確認看板名稱或連線狀態（${formatScreenDebugSnippet(finalLines)}）`,
+        `無法進入 ${cleanBoard} 板，請確認看板名稱或連線狀態（${formatScreenDebugSnippet(finalLines)}）`,
       );
     }
+    this.assertEnteredExpectedBoard(finalLines, cleanBoard);
   }
 
   /**
@@ -3979,6 +4356,9 @@ export class PttBbsSession {
       // On boards with pinned (★) notices, `$` lands on the last pinned notice.
       // Move cursor up to the newest regular numbered article (preferring our own username) before pressing `Q`.
       const target = findLatestRegularBoardArticle(afterEndLines, this.username);
+      if (!target && this.username) {
+        return {};
+      }
       if (target && !target.isCursorOnTarget && remaining() > 180) {
         const snapBeforeJump = this.screen.getPlainText();
         if (target.cursorRow !== null && target.cursorRow > target.row) {
@@ -4132,7 +4512,7 @@ export class PttBbsSession {
       throw new Error('文章標題過長（PTT 上限為 22 個中文字／44 Bytes），請稍微精簡標題');
     }
 
-    return this.runQueuedOp(`正在發表文章至 ${board} 板...`, async () => {
+    return this.runQueuedOp(`正在發表文章至 ${board} 板...`, async (opEpoch) => {
       try {
         await this.enterBoard(board);
         this.sendRaw(KEY_CTRL_P);
@@ -4146,8 +4526,7 @@ export class PttBbsSession {
               const full = l.join('\n');
               const bottom = getBottomPromptText(l);
               const inPostScreen = full.includes('發表文章於【');
-              const hasTemplatePrompt =
-                full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
+              const hasTemplatePrompt = this.hasPostTemplatePrompt(l, inPostScreen);
               return (
                 isEditorScreen(l) ||
                 isPagerScreen(l) ||
@@ -4181,7 +4560,7 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'))) {
+          if (this.hasPostTemplatePrompt(lines, inPostScreen)) {
             const snap = this.screen.getPlainText();
             this.sendRaw('n\r');
             await this.waitForScreenUpdate(snap, 900);
@@ -4212,15 +4591,21 @@ export class PttBbsSession {
         }
 
         const published = await this.writeEditorAndPublish(body);
-        this.setStatus('logged_in', `已發表文章至 ${board}`);
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已發表文章至 ${board}`);
+        }
         void trackBbsAction('post', 'ok');
         return published;
       } catch (err) {
-        if (isEditorScreen(this.getScreenLines())) {
-          this.sendRaw(`${KEY_CTRL_X}a\r`);
-          await this.delay(180);
+        if (this.isEpochActive(opEpoch)) {
+          if (isEditorScreen(this.getScreenLines())) {
+            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
+            await this.delay(180).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('post', 'error', classifyBbsError(err));
         throw err;
       }
@@ -4232,38 +4617,125 @@ export class PttBbsSession {
    * when the cursor is already on that article, while never racing ahead before
    * PTT finishes processing `搜尋文章代碼(AID)`.
    */
-  private async jumpToAid(board: string, aid: string): Promise<void> {
-    const aidCmd = aid.startsWith('#') ? aid : `#${aid}`;
-    this.sendRaw(`${aidCmd}\r`);
-
-    await this.waitForLines(
-      (l) => {
-        const bottom = getBottomPromptText(l);
-        return (
-          bottom.includes('找不到這個文章代碼') ||
-          bottom.includes('搜尋文章代碼') ||
-          !isBoardListScreen(l)
-        );
-      },
-      300,
-    ).catch(() => {});
-
-    const afterAid = await this.waitForLines(
-      (l) => {
-        const bottom = getBottomPromptText(l);
-        return (
-          bottom.includes('找不到這個文章代碼') ||
-          (isBoardListScreen(l) && !bottom.includes('搜尋文章代碼'))
-        );
-      },
-      2_500,
-    ).catch(() => this.getScreenLines());
-
-    if (getBottomPromptText(afterAid).includes('找不到這個文章代碼')) {
-      this.sendRaw(' ');
-      throw new Error(`在 ${board} 板找不到文章代碼 ${aidCmd}`);
+  private async jumpToAid(board: string, aid: string): Promise<string> {
+    const trimmed = aid.trim();
+    const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    if (!/^#[0-9A-Za-z\-_]{8}$/.test(normalized)) {
+      throw new Error('無效的文章代碼');
     }
-    await this.delay(70);
+    const getAidPromptText = (l: string[]): string =>
+      hasBoardListChrome(l) ? (l[23] ?? '') : getBottomPromptText(l);
+
+    const beforeRev = this.screenRevision;
+    this.sendRaw(`${normalized}\r`);
+
+    try {
+      await this.waitForLines(
+        () => this.screenRevision !== beforeRev,
+        2_500,
+        '搜尋文章代碼',
+      );
+
+      let afterAid = await this.waitForLines(
+        (l) => {
+          const prompt = getAidPromptText(l);
+          return (
+            prompt.includes('找不到這個文章代碼') ||
+            (isBoardListScreen(l) && !prompt.includes('搜尋文章代碼'))
+          );
+        },
+        2_500,
+        '跳轉至文章代碼',
+      );
+
+      if (getAidPromptText(afterAid).includes('找不到這個文章代碼')) {
+        this.sendRaw(' ');
+        throw new Error(`在 ${board} 板找不到文章代碼 ${normalized}`);
+      }
+
+      await this.delay(70);
+
+      // Re-check after brief settle in case a late `搜尋文章代碼` prompt arrived right after a stale redraw
+      const settled = this.getScreenLines();
+      if (getAidPromptText(settled).includes('搜尋文章代碼')) {
+        afterAid = await this.waitForLines(
+          (l) => {
+            const prompt = getAidPromptText(l);
+            return (
+              prompt.includes('找不到這個文章代碼') ||
+              (isBoardListScreen(l) && !prompt.includes('搜尋文章代碼'))
+            );
+          },
+          2_500,
+          '跳轉至文章代碼',
+        );
+      } else {
+        afterAid = settled;
+      }
+
+      const finalPrompt = getAidPromptText(afterAid);
+      if (finalPrompt.includes('找不到這個文章代碼')) {
+        this.sendRaw(' ');
+        throw new Error(`在 ${board} 板找不到文章代碼 ${normalized}`);
+      }
+      if (!isBoardListScreen(afterAid) || finalPrompt.includes('搜尋文章代碼')) {
+        throw new Error(`無法跳轉至 ${board} 板文章代碼 ${normalized}`);
+      }
+    } catch (err) {
+      if (getAidPromptText(this.getScreenLines()).includes('搜尋文章代碼')) {
+        this.sendRaw(`${KEY_CTRL_C}\x1b`);
+      }
+      throw err;
+    }
+
+    return normalized;
+  }
+
+  /**
+   * Opens PTT's `Q` (`view_postinfo`) overlay to verify the highlighted article matches
+   * `expectedAid` before executing destructive operations (`d`, `E`, `T`), then dismisses it.
+   */
+  private async verifyArticleAidViaQ(board: string, expectedAid: string): Promise<void> {
+    const beforeRev = this.screenRevision;
+    this.sendRaw('Q');
+    let qLines = await this.waitForLines(
+      (l) =>
+        this.screenRevision !== beforeRev &&
+        (Boolean(parseArticleInfoFromScreen(l)) ||
+          isPostInfoOverlayScreen(l) ||
+          Boolean(detectBbsRestriction(l))),
+      3_000,
+      '確認目標文章代碼',
+    );
+    let parsed = parseArticleInfoFromScreen(qLines);
+    if (!parsed && isPostInfoOverlayScreen(qLines)) {
+      qLines = await this.waitForLines(
+        (l) => Boolean(parseArticleInfoFromScreen(l)),
+        600,
+      ).catch(() => this.getScreenLines());
+      parsed = parseArticleInfoFromScreen(qLines);
+    }
+    const curLines = this.getScreenLines();
+    if (Boolean(parsed) || isPostInfoOverlayScreen(curLines) || !isBoardListScreen(curLines)) {
+      const beforeDismissRev = this.screenRevision;
+      this.sendRaw(' ');
+      await this.waitForLines(
+        (l) =>
+          this.screenRevision !== beforeDismissRev &&
+          isBoardListScreen(l) &&
+          !isPostInfoOverlayScreen(l),
+        2_000,
+      ).catch(() => {});
+    }
+    const restriction = detectBbsRestriction(qLines);
+    if (restriction && !parsed) {
+      throw new Error(restriction);
+    }
+    if (!parsed || parsed.aid !== expectedAid) {
+      throw new Error(
+        `無法確認 ${board} 板目標文章（預期 ${expectedAid}，實際 ${parsed?.aid ?? '未知'}），已取消操作`,
+      );
+    }
   }
 
   /**
@@ -4286,7 +4758,7 @@ export class PttBbsSession {
       throw new Error('回文標題過長（PTT 上限為 22 個中文字／44 Bytes），請稍微精簡標題');
     }
 
-    return this.runQueuedOp(`正在回覆 ${board} 板文章...`, async () => {
+    return this.runQueuedOp(`正在回覆 ${board} 板文章...`, async (opEpoch) => {
       try {
         await this.enterBoard(board);
         await this.jumpToAid(board, aid);
@@ -4302,8 +4774,7 @@ export class PttBbsSession {
               const bottom = getBottomPromptText(l);
               const full = l.join('\n');
               const inPostScreen = isPostFormScreen(l);
-              const hasTemplatePrompt =
-                full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'));
+              const hasTemplatePrompt = this.hasPostTemplatePrompt(l, inPostScreen);
               return (
                 isEditorScreen(l) ||
                 isPagerScreen(l) ||
@@ -4338,7 +4809,7 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (full.includes('範本') && (full.includes('[Y/n]') || full.includes('[y/N]'))) {
+          if (this.hasPostTemplatePrompt(lines, inPostScreen)) {
             const snap = this.screen.getPlainText();
             this.sendRaw('n\r');
             await this.waitForScreenUpdate(snap, 900);
@@ -4387,15 +4858,21 @@ export class PttBbsSession {
         }
 
         const published = await this.writeEditorAndPublish(body);
-        this.setStatus('logged_in', `已回文至 ${board}`);
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已回文至 ${board}`);
+        }
         void trackBbsAction('reply', 'ok');
         return published;
       } catch (err) {
-        if (isEditorScreen(this.getScreenLines())) {
-          this.sendRaw(`${KEY_CTRL_X}a\r`);
-          await this.delay(180);
+        if (this.isEpochActive(opEpoch)) {
+          if (isEditorScreen(this.getScreenLines())) {
+            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
+            await this.delay(180).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('reply', 'error', classifyBbsError(err));
         throw err;
       }
@@ -4414,10 +4891,11 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法刪除文章');
     }
 
-    return this.runQueuedOp(`正在刪除 ${cleanBoard} 板文章...`, async () => {
+    return this.runQueuedOp(`正在刪除 ${cleanBoard} 板文章...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
-        await this.jumpToAid(cleanBoard, cleanAid);
+        const normalizedAid = await this.jumpToAid(cleanBoard, cleanAid);
+        await this.verifyArticleAidViaQ(cleanBoard, normalizedAid);
 
         const beforeDelete = this.screen.getPlainText();
         this.sendRaw('d');
@@ -4539,18 +5017,26 @@ export class PttBbsSession {
           throw new Error('刪除文章後未收到看板更新回應，請重新確認');
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已刪除 ${cleanBoard} 板文章`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已刪除 ${cleanBoard} 板文章`);
+        }
         void trackBbsAction('delete_post', 'ok');
       } catch (err) {
-        if (isDeleteConfirmPrompt(this.getScreenLines())) {
-          this.sendRaw('n\r');
-          await this.delay(150);
-        } else if (isModRemovalFormScreen(this.getScreenLines())) {
-          this.sendRaw(KEY_CTRL_C);
-          await this.delay(150);
+        if (this.isEpochActive(opEpoch)) {
+          if (isDeleteConfirmPrompt(this.getScreenLines())) {
+            this.sendRaw('n\r', opEpoch);
+            await this.delay(150).catch(() => {});
+          } else if (isModRemovalFormScreen(this.getScreenLines())) {
+            this.sendRaw(KEY_CTRL_C, opEpoch);
+            await this.delay(150).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('delete_post', 'error', classifyBbsError(err));
         throw err;
       }
@@ -4583,6 +5069,153 @@ export class PttBbsSession {
     return Math.max(0, Math.min(22, fallbackRow));
   }
 
+  private async performEditArticleTitleOnBoard(cleanTitle: string): Promise<void> {
+    const beforeT = this.screen.getPlainText();
+    this.sendRaw('T');
+
+    // pttbbs edit_title() silently returns DONOTHING (no screen change) if user is not author
+    const afterT = await this.waitForLines(
+      (l) =>
+        isEditTitlePrompt(l) ||
+        Boolean(detectEditRejection(l)) ||
+        Boolean(detectBbsRestriction(l)) ||
+        !isBoardListScreen(l) ||
+        this.screen.getPlainText() !== beforeT,
+      2_500,
+    ).catch(() => this.getScreenLines());
+
+    const rejection = detectEditRejection(afterT);
+    if (rejection) {
+      this.sendRaw(' ');
+      throw new Error(rejection);
+    }
+    const restriction = detectBbsRestriction(afterT);
+    if (restriction && restriction !== 'RATE_LIMIT') {
+      this.sendRaw(' ');
+      throw new Error(restriction);
+    }
+
+    if (!isEditTitlePrompt(afterT)) {
+      if (isBoardListScreen(afterT) && this.screen.getPlainText() === beforeT) {
+        throw new Error('無法修改標題，請確認您為該篇文章作者');
+      }
+      const settled = await this.waitForLines(
+        (l) => isEditTitlePrompt(l) || Boolean(detectEditRejection(l)),
+        800,
+      ).catch(() => this.getScreenLines());
+      const settledRejection = detectEditRejection(settled);
+      if (settledRejection) {
+        this.sendRaw(' ');
+        throw new Error(settledRejection);
+      }
+      if (!isEditTitlePrompt(settled)) {
+        throw new Error('無法修改標題，請確認您為該篇文章作者');
+      }
+    }
+
+    // Ctrl-Y clears prefilled text in pttbbs getdata_str (verified live on 2026 pttbbs)
+    const beforeClear = this.screen.getPlainText();
+    const beforeClearRev = this.screenRevision;
+    this.sendRaw(KEY_CTRL_Y);
+    await this.waitForScreenUpdate(beforeClear, 600, beforeClearRev);
+
+    this.sendBytes(encodeUtf8Bytes(`${cleanTitle}\r`));
+
+    const afterTitle = await this.waitForLines(
+      (l) =>
+        isEditTitleConfirmPrompt(l) ||
+        Boolean(detectEditRejection(l)) ||
+        isBoardListScreen(l) ||
+        isMainMenuScreen(l),
+      4_000,
+    ).catch(() => this.getScreenLines());
+
+    const titleRejection = detectEditRejection(afterTitle);
+    if (titleRejection) {
+      this.sendRaw(' ');
+      throw new Error(titleRejection);
+    }
+
+    if (isEditTitleConfirmPrompt(afterTitle)) {
+      this.sendRaw('y\r');
+
+      let returnedToBoard = false;
+      for (let step = 0; step < 8; step++) {
+        const lines = await this.waitForLines(
+          (l) => {
+            const full = l.join('\n');
+            const bottom = getBottomPromptText(l);
+            return (
+              isBoardListScreen(l) ||
+              isMainMenuScreen(l) ||
+              Boolean(detectEditRejection(l)) ||
+              bottom.includes('任意鍵') ||
+              full.includes('請按任意鍵')
+            );
+          },
+          4_000,
+        ).catch(() => this.getScreenLines());
+
+        const postRejection = detectEditRejection(lines);
+        if (postRejection) {
+          this.sendRaw(' ');
+          throw new Error(postRejection);
+        }
+        if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
+          returnedToBoard = true;
+          break;
+        }
+        const full = lines.join('\n');
+        const bottom = getBottomPromptText(lines);
+        if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+          const snap = this.screen.getPlainText();
+          this.sendRaw(' ');
+          await this.waitForScreenUpdate(snap, 1_200);
+          continue;
+        }
+        await this.delay(180);
+      }
+
+      if (
+        !returnedToBoard &&
+        !isBoardListScreen(this.getScreenLines()) &&
+        !isMainMenuScreen(this.getScreenLines())
+      ) {
+        throw new Error('修改標題後未收到看板更新回應，請重新確認');
+      }
+    } else if (!isBoardListScreen(afterTitle) && !isMainMenuScreen(afterTitle)) {
+      if (isEditTitlePrompt(afterTitle)) {
+        this.sendRaw(`${KEY_CTRL_Y}\r`);
+      }
+      throw new Error('無法修改標題，請確認您為該篇文章作者');
+    }
+  }
+
+  private async unwindEditTitlePrompt(opEpoch: number): Promise<void> {
+    if (!this.isEpochActive(opEpoch)) return;
+    const curLines = this.getScreenLines();
+    if (isEditTitleConfirmPrompt(curLines)) {
+      this.sendRaw('n\r', opEpoch);
+      await this.delay(150).catch(() => {});
+    } else if (isEditTitlePrompt(curLines)) {
+      this.sendRaw(`${KEY_CTRL_Y}\r`, opEpoch);
+      await this.delay(150).catch(() => {});
+    }
+  }
+
+  private async unwindEditBodyEditor(opEpoch: number): Promise<void> {
+    if (!this.isEpochActive(opEpoch)) return;
+    const curLines = this.getScreenLines();
+    const curFull = curLines.join('\n');
+    if (isEditorScreen(curLines)) {
+      this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
+      await this.delay(180).catch(() => {});
+    } else if (curFull.includes('檔案處理') || curFull.includes('確定要儲存檔案嗎')) {
+      this.sendRaw('a\r', opEpoch);
+      await this.delay(180).catch(() => {});
+    }
+  }
+
   /**
    * Edit the title of an article authored by the logged-in user via `#AID` + `T`.
    * Live-verified on 2026 pttbbs:
@@ -4598,148 +5231,493 @@ export class PttBbsSession {
     }
     const cleanTitle = this.normalizeAndValidateEditTitle(params.title);
 
-    return this.runQueuedOp(`正在修改 ${cleanBoard} 板文章標題...`, async () => {
+    return this.runQueuedOp(`正在修改 ${cleanBoard} 板文章標題...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
-        await this.jumpToAid(cleanBoard, cleanAid);
+        const normalizedAid = await this.jumpToAid(cleanBoard, cleanAid);
+        await this.verifyArticleAidViaQ(cleanBoard, normalizedAid);
+        await this.performEditArticleTitleOnBoard(cleanTitle);
 
-        const beforeT = this.screen.getPlainText();
-        this.sendRaw('T');
-
-        // pttbbs edit_title() silently returns DONOTHING (no screen change) if user is not author
-        const afterT = await this.waitForLines(
-          (l) =>
-            isEditTitlePrompt(l) ||
-            Boolean(detectEditRejection(l)) ||
-            Boolean(detectBbsRestriction(l)) ||
-            !isBoardListScreen(l) ||
-            this.screen.getPlainText() !== beforeT,
-          2_500,
-        ).catch(() => this.getScreenLines());
-
-        const rejection = detectEditRejection(afterT);
-        if (rejection) {
-          this.sendRaw(' ');
-          throw new Error(rejection);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
         }
-        const restriction = detectBbsRestriction(afterT);
-        if (restriction && restriction !== 'RATE_LIMIT') {
-          this.sendRaw(' ');
-          throw new Error(restriction);
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章標題`);
         }
-
-        if (!isEditTitlePrompt(afterT)) {
-          if (isBoardListScreen(afterT) && this.screen.getPlainText() === beforeT) {
-            throw new Error('無法修改標題，請確認您為該篇文章作者');
-          }
-          const settled = await this.waitForLines(
-            (l) => isEditTitlePrompt(l) || Boolean(detectEditRejection(l)),
-            800,
-          ).catch(() => this.getScreenLines());
-          const settledRejection = detectEditRejection(settled);
-          if (settledRejection) {
-            this.sendRaw(' ');
-            throw new Error(settledRejection);
-          }
-          if (!isEditTitlePrompt(settled)) {
-            throw new Error('無法修改標題，請確認您為該篇文章作者');
-          }
-        }
-
-        // Ctrl-Y clears prefilled text in pttbbs getdata_str (verified live on 2026 pttbbs)
-        const beforeClear = this.screen.getPlainText();
-        const beforeClearRev = this.screenRevision;
-        this.sendRaw(KEY_CTRL_Y);
-        await this.waitForScreenUpdate(beforeClear, 600, beforeClearRev);
-
-        this.sendBytes(encodeUtf8Bytes(`${cleanTitle}\r`));
-
-        const afterTitle = await this.waitForLines(
-          (l) =>
-            isEditTitleConfirmPrompt(l) ||
-            Boolean(detectEditRejection(l)) ||
-            isBoardListScreen(l) ||
-            isMainMenuScreen(l),
-          4_000,
-        ).catch(() => this.getScreenLines());
-
-        const titleRejection = detectEditRejection(afterTitle);
-        if (titleRejection) {
-          this.sendRaw(' ');
-          throw new Error(titleRejection);
-        }
-
-        if (isEditTitleConfirmPrompt(afterTitle)) {
-          this.sendRaw('y\r');
-
-          let returnedToBoard = false;
-          for (let step = 0; step < 8; step++) {
-            const lines = await this.waitForLines(
-              (l) => {
-                const full = l.join('\n');
-                const bottom = getBottomPromptText(l);
-                return (
-                  isBoardListScreen(l) ||
-                  isMainMenuScreen(l) ||
-                  Boolean(detectEditRejection(l)) ||
-                  bottom.includes('任意鍵') ||
-                  full.includes('請按任意鍵')
-                );
-              },
-              4_000,
-            ).catch(() => this.getScreenLines());
-
-            const postRejection = detectEditRejection(lines);
-            if (postRejection) {
-              this.sendRaw(' ');
-              throw new Error(postRejection);
-            }
-            if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
-              returnedToBoard = true;
-              break;
-            }
-            const full = lines.join('\n');
-            const bottom = getBottomPromptText(lines);
-            if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
-              const snap = this.screen.getPlainText();
-              this.sendRaw(' ');
-              await this.waitForScreenUpdate(snap, 1_200);
-              continue;
-            }
-            await this.delay(180);
-          }
-
-          if (
-            !returnedToBoard &&
-            !isBoardListScreen(this.getScreenLines()) &&
-            !isMainMenuScreen(this.getScreenLines())
-          ) {
-            throw new Error('修改標題後未收到看板更新回應，請重新確認');
-          }
-        } else if (!isBoardListScreen(afterTitle) && !isMainMenuScreen(afterTitle)) {
-          if (isEditTitlePrompt(afterTitle)) {
-            this.sendRaw(`${KEY_CTRL_Y}\r`);
-          }
-          throw new Error('無法修改標題，請確認您為該篇文章作者');
-        }
-
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章標題`);
         void trackBbsAction('edit_title', 'ok');
       } catch (err) {
-        const curLines = this.getScreenLines();
-        if (isEditTitleConfirmPrompt(curLines)) {
-          this.sendRaw('n\r');
-          await this.delay(150);
-        } else if (isEditTitlePrompt(curLines)) {
-          this.sendRaw(`${KEY_CTRL_Y}\r`);
-          await this.delay(150);
+        await this.unwindEditTitlePrompt(opEpoch);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('edit_title', 'error', classifyBbsError(err));
         throw err;
       }
     });
+  }
+
+  private async performEditArticleBodyOnBoard(
+    body: string,
+    originalBody?: string,
+  ): Promise<void> {
+    const beforeE = this.screen.getPlainText();
+    this.sendRaw('E');
+
+    // pttbbs edit_post() silently returns DONOTHING if user is not author, OR prompts
+    // `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ` when OP also has own comments on the post.
+    let afterE = await this.waitForLines(
+      (l) =>
+        isEditorScreen(l) ||
+        isEditChoicePrompt(l) ||
+        isMyCommentsListScreen(l) ||
+        Boolean(detectEditRejection(l)) ||
+        Boolean(detectBbsRestriction(l)) ||
+        !isBoardListScreen(l) ||
+        this.screen.getPlainText() !== beforeE,
+      2_500,
+    ).catch(() => this.getScreenLines());
+
+    if (isEditChoicePrompt(afterE)) {
+      this.sendRaw('1\r');
+      afterE = await this.waitForLines(
+        (l) =>
+          isEditorScreen(l) ||
+          Boolean(detectEditRejection(l)) ||
+          Boolean(detectBbsRestriction(l)),
+        5_000,
+        '開啟文章編輯器',
+      );
+    } else if (isMyCommentsListScreen(afterE)) {
+      this.sendRaw('q');
+      await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
+      throw new Error('無法編輯內文，請確認您為該篇文章作者');
+    }
+
+    const rejection = detectEditRejection(afterE);
+    if (rejection) {
+      this.sendRaw(' ');
+      throw new Error(rejection);
+    }
+    const restriction = detectBbsRestriction(afterE);
+    if (restriction && restriction !== 'RATE_LIMIT') {
+      this.sendRaw(' ');
+      throw new Error(restriction);
+    }
+
+    if (!isEditorScreen(afterE)) {
+      if (isBoardListScreen(afterE) && this.screen.getPlainText() === beforeE) {
+        throw new Error('無法編輯內文，請確認您為該篇文章作者');
+      }
+      let settled = await this.waitForLines(
+        (l) =>
+          isEditorScreen(l) ||
+          isEditChoicePrompt(l) ||
+          Boolean(detectEditRejection(l)) ||
+          Boolean(detectBbsRestriction(l)),
+        1_200,
+      ).catch(() => this.getScreenLines());
+      if (isEditChoicePrompt(settled)) {
+        this.sendRaw('1\r');
+        settled = await this.waitForLines(
+          (l) =>
+            isEditorScreen(l) ||
+            Boolean(detectEditRejection(l)) ||
+            Boolean(detectBbsRestriction(l)),
+          5_000,
+          '開啟文章編輯器',
+        );
+      }
+      const settledRejection = detectEditRejection(settled);
+      if (settledRejection) {
+        this.sendRaw(' ');
+        throw new Error(settledRejection);
+      }
+      const settledRestriction = detectBbsRestriction(settled);
+      if (settledRestriction && settledRestriction !== 'RATE_LIMIT') {
+        this.sendRaw(' ');
+        throw new Error(settledRestriction);
+      }
+      if (!isEditorScreen(settled)) {
+        throw new Error('無法編輯內文，請確認您為該篇文章作者');
+      }
+    }
+
+    // Wait until header lines (作者/標題/時間) arrive or the buffer settles quietly
+    // instead of blindly relying on a fixed delay before inspecting row 0..2.
+    const hasFullHeader = (l: string[]) =>
+      /^作者\s*[:：]/.test(stripVeditAnsiEscapes(l[0] ?? '').trim()) &&
+      /^標題\s*[:：]/.test(stripVeditAnsiEscapes(l[1] ?? '').trim()) &&
+      /^時間\s*[:：]/.test(stripVeditAnsiEscapes(l[2] ?? '').trim());
+    const hasAnyBufferContent = (l: string[]) =>
+      l.slice(0, 23).some((row) => row.trim() !== '');
+
+    if (!hasFullHeader(this.getScreenLines())) {
+      await this.waitForLines(
+        (l) => !isEditorScreen(l) || hasFullHeader(l) || hasAnyBufferContent(l),
+        1_200,
+      ).catch(() => {});
+      if (isEditorScreen(this.getScreenLines()) && !hasFullHeader(this.getScreenLines())) {
+        await this.waitForVeditQuietSettle(120, 600);
+      } else if (isEditorScreen(this.getScreenLines())) {
+        await this.waitForVeditQuietSettle(60, 400);
+      }
+    } else {
+      await this.waitForVeditQuietSettle(60, 400);
+    }
+
+    const initialEditorLines = this.getScreenLines();
+    if (!isEditorScreen(initialEditorLines)) {
+      throw new Error('編輯文章時意外離開編輯器，已取消修改');
+    }
+    const bodyStartRow = detectVeditBodyStartRow(initialEditorLines);
+
+    // Step down strictly past header lines (作者/標題/時間 + optional blank line),
+    // confirming cursor row or row-23 status-bar line number actually incremented on each KEY_DOWN.
+    for (let step = 0; step < bodyStartRow + 2; step++) {
+      const curLines = this.getScreenLines();
+      if (!isEditorScreen(curLines)) {
+        throw new Error('編輯文章時意外離開編輯器，已取消修改');
+      }
+      const curRow = this.getEditorCursorRow(curLines, 0);
+      if (curRow >= bodyStartRow) {
+        break;
+      }
+      if (isVeditOriginBoundary(curLines, curRow) || isVeditEofTilde(curLines, curRow)) {
+        break;
+      }
+      const prevStatusLine = parseVeditStatusPosition(curLines)?.line ?? null;
+      const expectedRow = curRow + 1;
+      this.sendRaw(KEY_DOWN);
+      const movedLines = await this.waitForLines(
+        (l) => {
+          if (!isEditorScreen(l)) return true;
+          const nextRow = this.screen.getCursor().row;
+          if (nextRow >= 0 && nextRow <= 22 && nextRow >= expectedRow) {
+            return true;
+          }
+          const nextStatusLine = parseVeditStatusPosition(l)?.line ?? null;
+          if (nextStatusLine !== null) {
+            if (prevStatusLine !== null && nextStatusLine >= prevStatusLine + 1) return true;
+            if (prevStatusLine === null && nextStatusLine >= expectedRow + 1) return true;
+          }
+          return false;
+        },
+        1_500,
+        '移動編輯器游標',
+      );
+      if (!isEditorScreen(movedLines)) {
+        throw new Error('編輯文章時意外離開編輯器，已取消修改');
+      }
+    }
+
+    const afterHeaderLines = this.getScreenLines();
+    if (!isEditorScreen(afterHeaderLines)) {
+      throw new Error('編輯文章時意外離開編輯器，已取消修改');
+    }
+    const afterHeaderRow = this.getEditorCursorRow(afterHeaderLines, 0);
+    if (
+      afterHeaderRow < bodyStartRow &&
+      !isVeditOriginBoundary(afterHeaderLines, afterHeaderRow) &&
+      !isVeditEofTilde(afterHeaderLines, afterHeaderRow)
+    ) {
+      throw new Error('無法移動編輯器游標至內文起點，已取消編輯以保護標頭');
+    }
+
+    const isVeditEmptyEofLine = (lines: string[], row: number): boolean =>
+      row >= 0 &&
+      row <= 21 &&
+      (lines[row] ?? '').trim() === '' &&
+      isVeditEofTilde(lines, row + 1);
+
+    // Delete ONLY body lines strictly BEFORE the protected origin/footer/push boundary.
+    // Skip the first `k` in-body quoted boundary matches when `originalBody` is provided.
+    let remainingSkipBoundaries = originalBody
+      ? countVeditOriginBoundariesInBody(originalBody)
+      : 0;
+    let totalDeleted = 0;
+    let noResponseRounds = 0;
+
+    while (totalDeleted < MAX_EDIT_DELETE_LINES) {
+      const curLines = this.getScreenLines();
+      if (!isEditorScreen(curLines)) {
+        throw new Error('編輯文章時意外離開編輯器，已取消修改');
+      }
+      const curRow = this.getEditorCursorRow(curLines, bodyStartRow);
+
+      if (isVeditEofTilde(curLines, curRow)) {
+        break;
+      }
+      if (remainingSkipBoundaries === 0 && isVeditEmptyEofLine(curLines, curRow)) {
+        break;
+      }
+      if (isVeditOriginBoundary(curLines, curRow)) {
+        if (remainingSkipBoundaries > 0) {
+          // Delete 1 known in-body quoted origin/push boundary line at a time
+          const snapBeforeDel = this.screen.getPlainText();
+          const revBeforeDel = this.screenRevision;
+          const nextRowText = curRow + 1 <= 22 ? (curLines[curRow + 1] ?? '') : null;
+          const expectedAnchor =
+            nextRowText !== null && nextRowText !== (curLines[curRow] ?? '')
+              ? nextRowText
+              : null;
+          this.sendRaw(KEY_CTRL_Y);
+          const ack = await this.waitForVeditDeleteAck({
+            revBefore: revBeforeDel,
+            curRow,
+            expectedAnchor,
+            quietMs: 110,
+            anchorSettleMs: 40,
+            maxWaitMs: 2_000,
+          });
+          if (!ack.updated && this.screen.getPlainText() === snapBeforeDel) {
+            noResponseRounds++;
+            if (noResponseRounds >= 2) break;
+          } else {
+            if (expectedAnchor !== null && !ack.anchorMatched && isEditorScreen(this.getScreenLines())) {
+              throw new Error('編輯器刪除回應逾時或不完整，已取消編輯以保護原文與推文');
+            }
+            noResponseRounds = 0;
+            remainingSkipBoundaries--;
+            totalDeleted += 1;
+          }
+          continue;
+        }
+        break;
+      }
+
+      let boundaryRow = -1;
+      for (let r = curRow; r <= 22; r++) {
+        if (
+          isVeditOriginBoundary(curLines, r) ||
+          isVeditEofTilde(curLines, r) ||
+          // Never blindly delete `--` at bottom row 22 before its next line scrolls into view
+          (r === 22 && stripVeditAnsiEscapes(curLines[22] ?? '').trim() === '--')
+        ) {
+          boundaryRow = r;
+          break;
+        }
+      }
+
+      const safeCount =
+        boundaryRow !== -1 ? boundaryRow - curRow : Math.max(1, 22 - curRow);
+      if (safeCount <= 0) {
+        break;
+      }
+
+      const remainingCap = MAX_EDIT_DELETE_LINES - totalDeleted;
+      let batch = Math.min(safeCount, VEDIT_DELETE_BATCH_SIZE, remainingCap);
+      // Once a protected origin boundary, EOF tilde, or bottom-row `--` is visible on screen,
+      // step 1 Ctrl-Y at a time so partial-batch rendering can never overshoot into pushes.
+      if (boundaryRow !== -1) {
+        batch = 1;
+      }
+
+      // For batched deletion, verify `curLines[curRow + batch]` is distinct from all deleted rows
+      // so we can confirm the entire batch was rendered. Fall back to 1 Ctrl-Y when ambiguous
+      // (e.g. repeated identical blank/divider lines) and rely on quiet-window settle.
+      let expectedAnchor: string | null = null;
+      if (batch > 1) {
+        const anchorIdx = curRow + batch;
+        if (anchorIdx <= 22) {
+          const candidate = curLines[anchorIdx] ?? '';
+          let isDistinct = true;
+          for (let r = curRow; r < anchorIdx; r++) {
+            if ((curLines[r] ?? '') === candidate) {
+              isDistinct = false;
+              break;
+            }
+          }
+          if (isDistinct) {
+            expectedAnchor = candidate;
+          } else {
+            batch = 1;
+            if (curRow + 1 <= 22 && (curLines[curRow + 1] ?? '') !== (curLines[curRow] ?? '')) {
+              expectedAnchor = curLines[curRow + 1] ?? '';
+            }
+          }
+        } else {
+          batch = 1;
+        }
+      } else if (curRow + 1 <= 22) {
+        const candidate = curLines[curRow + 1] ?? '';
+        if (candidate !== (curLines[curRow] ?? '')) {
+          expectedAnchor = candidate;
+        }
+      }
+      if (batch <= 0) break;
+
+      const snapBeforeDel = this.screen.getPlainText();
+      const revBeforeDel = this.screenRevision;
+      this.sendRaw(KEY_CTRL_Y.repeat(batch));
+      const ack = await this.waitForVeditDeleteAck({
+        revBefore: revBeforeDel,
+        curRow,
+        expectedAnchor,
+        quietMs: 110,
+        anchorSettleMs: 40,
+        maxWaitMs: 2_000,
+      });
+
+      if (!ack.updated && this.screen.getPlainText() === snapBeforeDel) {
+        noResponseRounds++;
+        if (noResponseRounds >= 2) {
+          break;
+        }
+      } else {
+        if (expectedAnchor !== null && !ack.anchorMatched && isEditorScreen(this.getScreenLines())) {
+          throw new Error('編輯器刪除回應逾時或不完整，已取消編輯以保護原文與推文');
+        }
+        noResponseRounds = 0;
+        totalDeleted += batch;
+      }
+    }
+
+    // Mandatory post-delete boundary check: NEVER insert unless cursor is verified at the real
+    // protected origin boundary, EOF tilde, or trailing empty line immediately above EOF tildes.
+    const preInsertLines = this.getScreenLines();
+    if (!isEditorScreen(preInsertLines)) {
+      throw new Error('編輯文章時意外離開編輯器，已取消修改');
+    }
+    const preInsertRow = this.getEditorCursorRow(preInsertLines, bodyStartRow);
+    const reachedBoundary =
+      (remainingSkipBoundaries === 0 && isVeditOriginBoundary(preInsertLines, preInsertRow)) ||
+      isVeditEofTilde(preInsertLines, preInsertRow) ||
+      (remainingSkipBoundaries === 0 && isVeditEmptyEofLine(preInsertLines, preInsertRow));
+    if (!reachedBoundary) {
+      throw new Error(
+        totalDeleted >= MAX_EDIT_DELETE_LINES
+          ? '文章內容過長或無法定位結尾，已取消編輯以保護推文'
+          : '無法確認編輯器已抵達文章結尾，已取消編輯以保護原文與推文',
+      );
+    }
+
+    // Guarantee column 0, insert mode (插入), and auto-indent OFF (`i`, not `I`) before typing.
+    // Per upstream pttbbs `mbbsd/edit.c` `edit_msg()`, row 23 renders `║插入│aipr║` where:
+    //   pos 0: `A`/`a` = ansimode, pos 1: `I`/`i` = indent_mode (toggled via ESC + 'I').
+    if (this.screen.getCursor().col > 0) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(KEY_CTRL_A);
+      await this.waitForScreenUpdate(snap, 400);
+    }
+    if ((this.getScreenLines()[23] ?? '').includes('取代')) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(KEY_INSERT);
+      await this.waitForScreenUpdate(snap, 400);
+    }
+    if (/[║│]\s*(?:插入|取代)\s*[│|][Aa]I[Pp][Rr]?[║│]/.test(this.getScreenLines()[23] ?? '')) {
+      const snap = this.screen.getPlainText();
+      this.sendRaw(KEY_ESC_INDENT);
+      await this.waitForScreenUpdate(snap, 400);
+    }
+
+    const normalizedBody = body.replace(/\r\n/g, '\n');
+    const bodyLines = normalizedBody.split('\n');
+    for (let i = 0; i < bodyLines.length; i++) {
+      const safeLine = bodyLines[i].replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+      this.sendBytes(encodeUtf8Bytes(`${safeLine}\r`));
+      if (i % 8 === 7) {
+        await this.delay(55);
+      }
+    }
+    await this.delay(160);
+
+    // Save via Ctrl-X -> s\r -> wait for board list
+    this.sendRaw(KEY_CTRL_X);
+    await this.waitForLines(
+      (lines) => {
+        const full = lines.join('\n');
+        return (
+          full.includes('確定要儲存檔案嗎') ||
+          full.includes('檔案處理') ||
+          full.includes('儲存檔案') ||
+          full.includes('[S/V]儲存') ||
+          full.includes('(S)儲存')
+        );
+      },
+      5_000,
+      '開啟存檔確認',
+    );
+
+    let sentSave = false;
+    let sentConfirm = false;
+    let returnedToBoard = false;
+
+    for (let step = 0; step < 12; step++) {
+      const lines = this.getScreenLines();
+      if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
+        returnedToBoard = true;
+        break;
+      }
+
+      const postRejection = detectEditRejection(lines);
+      if (postRejection) {
+        this.sendRaw(' ');
+        throw new Error(postRejection);
+      }
+
+      const full = lines.join('\n');
+      const bottom = getBottomPromptText(lines);
+
+      if (
+        !sentSave &&
+        (full.includes('確定要儲存檔案嗎') ||
+          full.includes('檔案處理') ||
+          full.includes('儲存檔案') ||
+          full.includes('[S/V]儲存') ||
+          full.includes('(S)儲存'))
+      ) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('s\r');
+        sentSave = true;
+        await this.waitForLines(
+          (l) => {
+            const f = l.join('\n');
+            const b = getBottomPromptText(l);
+            return (
+              isBoardListScreen(l) ||
+              isMainMenuScreen(l) ||
+              Boolean(detectEditRejection(l)) ||
+              isPushConfirmPrompt(l) ||
+              b.includes('任意鍵') ||
+              f.includes('請按任意鍵') ||
+              f !== snap
+            );
+          },
+          4_500,
+        ).catch(() => this.getScreenLines());
+        continue;
+      }
+      if (!sentConfirm && isPushConfirmPrompt(lines)) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw('y\r');
+        sentConfirm = true;
+        await this.waitForScreenUpdate(snap, 1_500);
+        continue;
+      }
+      if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+        const snap = this.screen.getPlainText();
+        this.sendRaw(' ');
+        await this.waitForScreenUpdate(snap, 1_500);
+        continue;
+      }
+
+      await this.waitForLines(
+        (l) =>
+          isBoardListScreen(l) ||
+          isMainMenuScreen(l) ||
+          Boolean(detectEditRejection(l)) ||
+          getBottomPromptText(l).includes('任意鍵'),
+        800,
+      ).catch(() => {});
+    }
+
+    if (
+      !returnedToBoard &&
+      !isBoardListScreen(this.getScreenLines()) &&
+      !isMainMenuScreen(this.getScreenLines())
+    ) {
+      throw new Error('編輯文章存檔後未收到看板更新回應，請重新確認');
+    }
   }
 
   /**
@@ -4748,7 +5726,8 @@ export class PttBbsSession {
    * ABSOLUTE SAFETY INVARIANT:
    * - Steps strictly past header lines (`作者:`, `標題:`, `時間:` + optional blank separator).
    * - Deletes ONLY body lines strictly before the origin/footer/push boundary (`--` + `※ 發信站:`,
-   *   or fallback `※ 發信站:` / `※ 文章網址:` / `※ 編輯:` / push lines) in lookahead-verified batches.
+   *   or fallback `※ 發信站:` / `※ 文章網址:` / `※ 編輯:` / push lines) in anchor-verified batches,
+   *   stepping 1 line at a time when a boundary is visible or adjacent lines are ambiguous.
    * - Inserts the new body cleanly ABOVE `--`, leaving header, origin footer, URL, and ALL pushes
    *   100% intact.
    */
@@ -4759,336 +5738,25 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法編輯內文');
     }
 
-    return this.runQueuedOp(`正在編輯 ${cleanBoard} 板文章內文...`, async () => {
+    return this.runQueuedOp(`正在編輯 ${cleanBoard} 板文章內文...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
-        await this.jumpToAid(cleanBoard, cleanAid);
+        const normalizedAid = await this.jumpToAid(cleanBoard, cleanAid);
+        await this.verifyArticleAidViaQ(cleanBoard, normalizedAid);
+        await this.performEditArticleBodyOnBoard(params.body, params.originalBody);
 
-        const beforeE = this.screen.getPlainText();
-        this.sendRaw('E');
-
-        // pttbbs edit_post() silently returns DONOTHING if user is not author, OR prompts
-        // `編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ` when OP also has own comments on the post.
-        let afterE = await this.waitForLines(
-          (l) =>
-            isEditorScreen(l) ||
-            isEditChoicePrompt(l) ||
-            isMyCommentsListScreen(l) ||
-            Boolean(detectEditRejection(l)) ||
-            Boolean(detectBbsRestriction(l)) ||
-            !isBoardListScreen(l) ||
-            this.screen.getPlainText() !== beforeE,
-          2_500,
-        ).catch(() => this.getScreenLines());
-
-        if (isEditChoicePrompt(afterE)) {
-          this.sendRaw('1\r');
-          afterE = await this.waitForLines(
-            (l) =>
-              isEditorScreen(l) ||
-              Boolean(detectEditRejection(l)) ||
-              Boolean(detectBbsRestriction(l)),
-            5_000,
-            '開啟文章編輯器',
-          );
-        } else if (isMyCommentsListScreen(afterE)) {
-          this.sendRaw('q');
-          await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
-          throw new Error('無法編輯內文，請確認您為該篇文章作者');
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
         }
-
-        const rejection = detectEditRejection(afterE);
-        if (rejection) {
-          this.sendRaw(' ');
-          throw new Error(rejection);
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章內文`);
         }
-        const restriction = detectBbsRestriction(afterE);
-        if (restriction && restriction !== 'RATE_LIMIT') {
-          this.sendRaw(' ');
-          throw new Error(restriction);
-        }
-
-        if (!isEditorScreen(afterE)) {
-          if (isBoardListScreen(afterE) && this.screen.getPlainText() === beforeE) {
-            throw new Error('無法編輯內文，請確認您為該篇文章作者');
-          }
-          let settled = await this.waitForLines(
-            (l) =>
-              isEditorScreen(l) ||
-              isEditChoicePrompt(l) ||
-              Boolean(detectEditRejection(l)) ||
-              Boolean(detectBbsRestriction(l)),
-            1_200,
-          ).catch(() => this.getScreenLines());
-          if (isEditChoicePrompt(settled)) {
-            this.sendRaw('1\r');
-            settled = await this.waitForLines(
-              (l) =>
-                isEditorScreen(l) ||
-                Boolean(detectEditRejection(l)) ||
-                Boolean(detectBbsRestriction(l)),
-              5_000,
-              '開啟文章編輯器',
-            );
-          }
-          const settledRejection = detectEditRejection(settled);
-          if (settledRejection) {
-            this.sendRaw(' ');
-            throw new Error(settledRejection);
-          }
-          const settledRestriction = detectBbsRestriction(settled);
-          if (settledRestriction && settledRestriction !== 'RATE_LIMIT') {
-            this.sendRaw(' ');
-            throw new Error(settledRestriction);
-          }
-          if (!isEditorScreen(settled)) {
-            throw new Error('無法編輯內文，請確認您為該篇文章作者');
-          }
-        }
-
-        // Wait briefly for initial vedit buffer render to settle
-        await this.delay(120);
-
-        const initialEditorLines = this.getScreenLines();
-        const bodyStartRow = detectVeditBodyStartRow(initialEditorLines);
-
-        // Step down strictly past header lines (作者/標題/時間 + optional blank line)
-        let startCursorRow = this.getEditorCursorRow(initialEditorLines, 0);
-        for (let step = startCursorRow; step < bodyStartRow; step++) {
-          const curLines = this.getScreenLines();
-          if (!isEditorScreen(curLines)) {
-            throw new Error('編輯文章時意外離開編輯器，已取消修改');
-          }
-          const curRow = this.getEditorCursorRow(curLines, step);
-          if (isVeditOriginBoundary(curLines, curRow) || isVeditEofTilde(curLines, curRow)) {
-            break;
-          }
-          const snapBeforeDown = this.screen.getPlainText();
-          const revBeforeDown = this.screenRevision;
-          const expectedRow = curRow + 1;
-          this.sendRaw(KEY_DOWN);
-          await this.waitForLines(
-            (l) =>
-              !isEditorScreen(l) ||
-              this.screen.getCursor().row >= expectedRow ||
-              (parseVeditStatusPosition(l)?.line ?? 0) >= expectedRow + 1 ||
-              this.screenRevision !== revBeforeDown,
-            1_500,
-          ).catch(() => this.waitForScreenUpdate(snapBeforeDown, 250, revBeforeDown));
-          startCursorRow = expectedRow;
-        }
-
-        // Delete ONLY body lines strictly BEFORE the protected origin/footer/push boundary
-        let totalDeleted = 0;
-        let noResponseRounds = 0;
-        let identicalScreenRounds = 0;
-        while (totalDeleted < MAX_EDIT_DELETE_LINES) {
-          const curLines = this.getScreenLines();
-          if (!isEditorScreen(curLines)) {
-            throw new Error('編輯文章時意外離開編輯器，已取消修改');
-          }
-          const curRow = this.getEditorCursorRow(curLines, bodyStartRow);
-
-          if (isVeditOriginBoundary(curLines, curRow) || isVeditEofTilde(curLines, curRow)) {
-            break;
-          }
-
-          let boundaryRow = -1;
-          for (let r = curRow; r <= 22; r++) {
-            if (
-              isVeditOriginBoundary(curLines, r) ||
-              isVeditEofTilde(curLines, r) ||
-              // Never blindly delete `--` at bottom row 22 before its next line scrolls into view
-              (r === 22 && stripVeditAnsiEscapes(curLines[22] ?? '').trim() === '--')
-            ) {
-              boundaryRow = r;
-              break;
-            }
-          }
-
-          const safeCount =
-            boundaryRow !== -1 ? boundaryRow - curRow : Math.max(1, 22 - curRow);
-          if (safeCount <= 0) {
-            break;
-          }
-
-          const remainingCap = MAX_EDIT_DELETE_LINES - totalDeleted;
-          const batch = Math.min(safeCount, VEDIT_DELETE_BATCH_SIZE, remainingCap);
-          if (batch <= 0) break;
-
-          const snapBeforeDel = this.screen.getPlainText();
-          const revBeforeDel = this.screenRevision;
-          this.sendRaw(KEY_CTRL_Y.repeat(batch));
-          const afterDelText = await this.waitForScreenUpdate(snapBeforeDel, 1_500, revBeforeDel);
-
-          if (this.screenRevision === revBeforeDel && afterDelText === snapBeforeDel) {
-            noResponseRounds++;
-            if (noResponseRounds >= 2) {
-              break;
-            }
-          } else if (afterDelText === snapBeforeDel) {
-            noResponseRounds = 0;
-            identicalScreenRounds++;
-            totalDeleted += batch;
-            if (identicalScreenRounds >= 4) {
-              break;
-            }
-          } else {
-            noResponseRounds = 0;
-            identicalScreenRounds = 0;
-            totalDeleted += batch;
-          }
-        }
-
-        // Double-check cursor landed safely on boundary before inserting new body
-        const preInsertLines = this.getScreenLines();
-        if (!isEditorScreen(preInsertLines)) {
-          throw new Error('編輯文章時意外離開編輯器，已取消修改');
-        }
-        const preInsertRow = this.getEditorCursorRow(preInsertLines, bodyStartRow);
-        if (
-          totalDeleted >= MAX_EDIT_DELETE_LINES &&
-          !isVeditOriginBoundary(preInsertLines, preInsertRow) &&
-          !isVeditEofTilde(preInsertLines, preInsertRow)
-        ) {
-          throw new Error('文章內容過長或無法定位結尾，已取消編輯以保護推文');
-        }
-
-        // Guarantee column 0 & insert mode (插入) so new lines insert cleanly ABOVE `--`
-        if (this.screen.getCursor().col > 0) {
-          const snap = this.screen.getPlainText();
-          this.sendRaw(KEY_CTRL_A);
-          await this.waitForScreenUpdate(snap, 400);
-        }
-        if ((this.getScreenLines()[23] ?? '').includes('取代')) {
-          const snap = this.screen.getPlainText();
-          this.sendRaw(KEY_INSERT);
-          await this.waitForScreenUpdate(snap, 400);
-        }
-
-        const normalizedBody = params.body.replace(/\r\n/g, '\n');
-        const bodyLines = normalizedBody.split('\n');
-        for (let i = 0; i < bodyLines.length; i++) {
-          const safeLine = bodyLines[i].replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
-          this.sendBytes(encodeUtf8Bytes(`${safeLine}\r`));
-          if (i % 8 === 7) {
-            await this.delay(55);
-          }
-        }
-        await this.delay(160);
-
-        // Save via Ctrl-X -> s\r -> wait for board list
-        this.sendRaw(KEY_CTRL_X);
-        await this.waitForLines(
-          (lines) => {
-            const full = lines.join('\n');
-            return (
-              full.includes('確定要儲存檔案嗎') ||
-              full.includes('檔案處理') ||
-              full.includes('儲存檔案') ||
-              full.includes('[S/V]儲存') ||
-              full.includes('(S)儲存')
-            );
-          },
-          5_000,
-          '開啟存檔確認',
-        );
-
-        let sentSave = false;
-        let sentConfirm = false;
-        let returnedToBoard = false;
-
-        for (let step = 0; step < 12; step++) {
-          const lines = this.getScreenLines();
-          if (isBoardListScreen(lines) || isMainMenuScreen(lines)) {
-            returnedToBoard = true;
-            break;
-          }
-
-          const postRejection = detectEditRejection(lines);
-          if (postRejection) {
-            this.sendRaw(' ');
-            throw new Error(postRejection);
-          }
-
-          const full = lines.join('\n');
-          const bottom = getBottomPromptText(lines);
-
-          if (
-            !sentSave &&
-            (full.includes('確定要儲存檔案嗎') ||
-              full.includes('檔案處理') ||
-              full.includes('儲存檔案') ||
-              full.includes('[S/V]儲存') ||
-              full.includes('(S)儲存'))
-          ) {
-            const snap = this.screen.getPlainText();
-            this.sendRaw('s\r');
-            sentSave = true;
-            await this.waitForLines(
-              (l) => {
-                const f = l.join('\n');
-                const b = getBottomPromptText(l);
-                return (
-                  isBoardListScreen(l) ||
-                  isMainMenuScreen(l) ||
-                  Boolean(detectEditRejection(l)) ||
-                  isPushConfirmPrompt(l) ||
-                  b.includes('任意鍵') ||
-                  f.includes('請按任意鍵') ||
-                  f !== snap
-                );
-              },
-              4_500,
-            ).catch(() => this.getScreenLines());
-            continue;
-          }
-          if (!sentConfirm && isPushConfirmPrompt(lines)) {
-            const snap = this.screen.getPlainText();
-            this.sendRaw('y\r');
-            sentConfirm = true;
-            await this.waitForScreenUpdate(snap, 1_500);
-            continue;
-          }
-          if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
-            const snap = this.screen.getPlainText();
-            this.sendRaw(' ');
-            await this.waitForScreenUpdate(snap, 1_500);
-            continue;
-          }
-
-          await this.waitForLines(
-            (l) =>
-              isBoardListScreen(l) ||
-              isMainMenuScreen(l) ||
-              Boolean(detectEditRejection(l)) ||
-              getBottomPromptText(l).includes('任意鍵'),
-            800,
-          ).catch(() => {});
-        }
-
-        if (
-          !returnedToBoard &&
-          !isBoardListScreen(this.getScreenLines()) &&
-          !isMainMenuScreen(this.getScreenLines())
-        ) {
-          throw new Error('編輯文章存檔後未收到看板更新回應，請重新確認');
-        }
-
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章內文`);
         void trackBbsAction('edit_body', 'ok');
       } catch (err) {
-        const curLines = this.getScreenLines();
-        const curFull = curLines.join('\n');
-        if (isEditorScreen(curLines)) {
-          this.sendRaw(`${KEY_CTRL_X}a\r`);
-          await this.delay(180);
-        } else if (curFull.includes('檔案處理') || curFull.includes('確定要儲存檔案嗎')) {
-          this.sendRaw('a\r');
-          await this.delay(180);
+        await this.unwindEditBodyEditor(opEpoch);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('edit_body', 'error', classifyBbsError(err));
         throw err;
       }
@@ -5098,7 +5766,9 @@ export class PttBbsSession {
   /**
    * Edit an article's body (`E`) and/or title (`T`).
    * Validates title constraints up front before mutating body so invalid title input
-   * never leaves a partially edited article.
+   * never leaves a partially edited article. When both body and title are updated, executes
+   * inside a single queued operation (single board entry + AID jump) and throws
+   * `EditPartialError` (`bodyUpdated: true, titleUpdated: false`) if title fails after body saves.
    */
   async editArticle(params: EditArticleParams): Promise<void> {
     const hasBody = params.body !== undefined;
@@ -5106,26 +5776,84 @@ export class PttBbsSession {
     if (!hasBody && !hasTitle) {
       throw new Error('請提供要修改的標題或內文');
     }
-    if (!params.board.trim() || !params.aid.trim()) {
+    const cleanBoard = params.board.trim();
+    const cleanAid = params.aid.trim();
+    if (!cleanBoard || !cleanAid) {
       throw new Error('缺少看板或文章代碼，無法編輯文章');
     }
-    if (hasTitle) {
-      this.normalizeAndValidateEditTitle(params.title!);
-    }
-    if (hasBody) {
-      await this.editArticleBody({
-        board: params.board,
-        aid: params.aid,
-        body: params.body!,
-      });
-    }
-    if (hasTitle) {
+    const cleanTitle = hasTitle ? this.normalizeAndValidateEditTitle(params.title!) : undefined;
+
+    if (!hasBody) {
       await this.editArticleTitle({
-        board: params.board,
-        aid: params.aid,
+        board: cleanBoard,
+        aid: cleanAid,
         title: params.title!,
       });
+      return;
     }
+    if (!hasTitle) {
+      await this.editArticleBody({
+        board: cleanBoard,
+        aid: cleanAid,
+        body: params.body!,
+        ...(params.originalBody !== undefined ? { originalBody: params.originalBody } : {}),
+      });
+      return;
+    }
+
+    return this.runQueuedOp(`正在編輯 ${cleanBoard} 板文章...`, async (opEpoch) => {
+      let bodyUpdated = false;
+      try {
+        await this.enterBoard(cleanBoard);
+        const normalizedAid = await this.jumpToAid(cleanBoard, cleanAid);
+        await this.verifyArticleAidViaQ(cleanBoard, normalizedAid);
+
+        try {
+          await this.performEditArticleBodyOnBoard(params.body!, params.originalBody);
+          bodyUpdated = true;
+          void trackBbsAction('edit_body', 'ok');
+        } catch (bodyErr) {
+          void trackBbsAction('edit_body', 'error', classifyBbsError(bodyErr));
+          throw bodyErr;
+        }
+
+        try {
+          if (!isBoardListScreen(this.getScreenLines())) {
+            await this.enterBoard(cleanBoard);
+            const reNormalizedAid = await this.jumpToAid(cleanBoard, normalizedAid);
+            await this.verifyArticleAidViaQ(cleanBoard, reNormalizedAid);
+          }
+          await this.performEditArticleTitleOnBoard(cleanTitle!);
+          void trackBbsAction('edit_title', 'ok');
+        } catch (titleErr) {
+          void trackBbsAction('edit_title', 'error', classifyBbsError(titleErr));
+          const detail =
+            titleErr instanceof Error && titleErr.message ? titleErr.message : '修改標題失敗';
+          throw new EditPartialError(`內文已更新，但標題修改失敗：${detail}`, {
+            bodyUpdated: true,
+            titleUpdated: false,
+            cause: titleErr,
+          });
+        }
+
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已更新 ${cleanBoard} 板文章`);
+        }
+      } catch (err) {
+        if (bodyUpdated) {
+          await this.unwindEditTitlePrompt(opEpoch);
+        } else {
+          await this.unwindEditBodyEditor(opEpoch);
+        }
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        throw err;
+      }
+    });
   }
 
   /**
@@ -5175,7 +5903,7 @@ export class PttBbsSession {
         },
       );
 
-    return this.runQueuedOp(`正在前往 ${board} 板推文...`, async () => {
+    return this.runQueuedOp(`正在前往 ${board} 板推文...`, async (opEpoch) => {
       try {
         await this.enterBoard(board);
         await this.jumpToAid(board, aid);
@@ -5505,12 +6233,18 @@ export class PttBbsSession {
           if (handledAsNest) break;
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `推文已送出至 ${board}`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `推文已送出至 ${board}`);
+        }
         void trackBbsAction('push', 'ok');
         return sentLinesTotal;
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('push', 'error', classifyBbsError(err));
         throw err;
       }
@@ -5607,7 +6341,7 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法評分');
     }
 
-    return this.runQueuedOp(`正在對 ${cleanBoard} 板文章評分...`, async () => {
+    return this.runQueuedOp(`正在對 ${cleanBoard} 板文章評分...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
@@ -5636,8 +6370,12 @@ export class PttBbsSession {
 
         if (isIndependentRatingPrompt(afterPercent)) {
           const result = await this.submitIndependentRatingChoice(afterPercent, vote);
-          await this.ensureMainMenu().catch(() => {});
-          this.setStatus('logged_in', `已完成評分：${result.message}`);
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            this.setStatus('logged_in', `已完成評分：${result.message}`);
+          }
           return result;
         }
 
@@ -5661,7 +6399,7 @@ export class PttBbsSession {
             (l) =>
               Boolean(parsePostInfoRating(l)) ||
               Boolean(parseArticleInfoFromScreen(l)) ||
-              l.join('\n').includes('文章代碼') ||
+              isPostInfoOverlayScreen(l) ||
               Boolean(detectBbsRestriction(l)),
             5_000,
             '開啟文章資訊',
@@ -5726,8 +6464,12 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 1_200);
           }
 
-          await this.ensureMainMenu().catch(() => {});
-          this.setStatus('logged_in', `已完成評分：${result.message}`);
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            this.setStatus('logged_in', `已完成評分：${result.message}`);
+          }
           return result;
         }
 
@@ -5736,7 +6478,9 @@ export class PttBbsSession {
         await this.waitForLines((l) => isBoardListScreen(l), 2_000).catch(() => {});
         throw new Error('本站尚不支援單獨評分');
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         throw err;
       }
     });
@@ -5756,7 +6500,7 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法讀取評分明細');
     }
 
-    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板文章評分明細...`, async () => {
+    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板文章評分明細...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
@@ -5766,7 +6510,7 @@ export class PttBbsSession {
           (l) =>
             Boolean(parsePostInfoRating(l)) ||
             Boolean(parseArticleInfoFromScreen(l)) ||
-            l.join('\n').includes('文章代碼') ||
+            isPostInfoOverlayScreen(l) ||
             Boolean(detectBbsRestriction(l)),
           5_000,
           '讀取文章資訊',
@@ -5818,7 +6562,9 @@ export class PttBbsSession {
             this.sendRaw(' ');
             await this.waitForScreenUpdate(qSnap, 1_000);
           }
-          await this.ensureMainMenu().catch(() => {});
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
           return { summary, items: [] };
         }
 
@@ -5869,11 +6615,15 @@ export class PttBbsSession {
           await this.waitForScreenUpdate(qSnap, 1_000);
         }
 
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         const items = Array.from(itemsByIndex.values()).sort((a, b) => a.index - b.index);
         return { summary, items };
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         throw err;
       }
     });
@@ -6000,7 +6750,7 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法讀取我的留言');
     }
 
-    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板我的留言...`, async () => {
+    return this.runQueuedOp(`正在讀取 ${cleanBoard} 板我的留言...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
@@ -6010,7 +6760,9 @@ export class PttBbsSession {
           lines = await this.enterMyCommentsScreen();
         } catch (err) {
           if (err instanceof Error && err.message === '您在此文章沒有留言') {
-            await this.ensureMainMenu().catch(() => {});
+            if (this.isEpochActive(opEpoch)) {
+              await this.ensureMainMenu().catch(() => {});
+            }
             return [];
           }
           throw err;
@@ -6039,10 +6791,14 @@ export class PttBbsSession {
           this.sendRaw('q');
           await this.waitForScreenUpdate(snap, 1_200);
         }
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         return Array.from(byFloor.values()).sort((a, b) => a.floor - b.floor);
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         throw err;
       }
     });
@@ -6073,7 +6829,7 @@ export class PttBbsSession {
       throw new Error('留言內容不可為空');
     }
 
-    return this.runQueuedOp(`正在修改第 ${floor} 樓留言...`, async () => {
+    return this.runQueuedOp(`正在修改第 ${floor} 樓留言...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
@@ -6224,10 +6980,16 @@ export class PttBbsSession {
           await this.waitForScreenUpdate(snap, 1_200);
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已修改第 ${floor} 樓留言`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已修改第 ${floor} 樓留言`);
+        }
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         throw err;
       }
     });
@@ -6246,7 +7008,7 @@ export class PttBbsSession {
       throw new Error('無效的留言樓層');
     }
 
-    return this.runQueuedOp(`正在刪除第 ${floor} 樓留言...`, async () => {
+    return this.runQueuedOp(`正在刪除第 ${floor} 樓留言...`, async (opEpoch) => {
       try {
         await this.enterBoard(cleanBoard);
         await this.jumpToAid(cleanBoard, cleanAid);
@@ -6303,10 +7065,16 @@ export class PttBbsSession {
           await this.waitForScreenUpdate(snap, 1_200);
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `已刪除第 ${floor} 樓留言`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `已刪除第 ${floor} 樓留言`);
+        }
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         throw err;
       }
     });
@@ -6350,13 +7118,15 @@ export class PttBbsSession {
       return existingInFlight;
     }
 
-    const promise = this.runQueuedOp('正在同步站內信...', async () => {
+    const promise = this.runQueuedOp('正在同步站內信...', async (opEpoch) => {
       try {
         const hasMail = await this.enterMailInbox();
         if (!hasMail) {
-          this.cachedMailList = [];
-          this.cachedMailUpdatedAt = Date.now();
-          this.cachedMailOwner = this.username;
+          if (this.isEpochActive(opEpoch)) {
+            this.cachedMailList = [];
+            this.cachedMailUpdatedAt = Date.now();
+            this.cachedMailOwner = this.username;
+          }
           void trackBbsAction('mail_list', 'ok');
           return [];
         }
@@ -6401,15 +7171,21 @@ export class PttBbsSession {
           }
         }
 
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
-        this.cachedMailList = list;
-        this.cachedMailUpdatedAt = Date.now();
-        this.cachedMailOwner = this.username;
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedMailList = list;
+          this.cachedMailUpdatedAt = Date.now();
+          this.cachedMailOwner = this.username;
+        }
         void trackBbsAction('mail_list', 'ok');
         return list;
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('mail_list', 'error', classifyBbsError(err));
         throw err;
       }
@@ -6434,7 +7210,7 @@ export class PttBbsSession {
         : [];
     }
 
-    return this.runQueuedOp('正在載入更早信件...', async () => {
+    return this.runQueuedOp('正在載入更早信件...', async (opEpoch) => {
       try {
         const hasMail = await this.enterMailInbox();
         if (!hasMail) return [];
@@ -6458,15 +7234,21 @@ export class PttBbsSession {
           byIndex.set(item.index, item);
         }
 
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         const list = Array.from(byIndex.values()).sort((a, b) => b.index - a.index);
-        this.cachedMailList = list;
-        this.cachedMailUpdatedAt = Date.now();
-        this.cachedMailOwner = this.username;
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedMailList = list;
+          this.cachedMailUpdatedAt = Date.now();
+          this.cachedMailOwner = this.username;
+        }
         void trackBbsAction('mail_list', 'ok');
         return list;
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('mail_list', 'error', classifyBbsError(err));
         throw err;
       }
@@ -6486,7 +7268,7 @@ export class PttBbsSession {
       }
     }
 
-    return this.runQueuedOp(`正在讀取第 ${index} 封信件...`, async () => {
+    return this.runQueuedOp(`正在讀取第 ${index} 封信件...`, async (opEpoch) => {
       if (!refresh) {
         const cachedAfterQueue = this.getCachedMailDetail(index);
         if (cachedAfterQueue) {
@@ -6541,7 +7323,9 @@ export class PttBbsSession {
 
         this.sendRaw(KEY_LEFT);
         await this.delay(100);
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
 
         const parsed = parseMailContent(accumulated, fallback);
         const detail: MailDetail = {
@@ -6552,16 +7336,20 @@ export class PttBbsSession {
           date: parsed.date,
           lines: parsed.bodyLines,
         };
-        if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, this.username)) {
-          this.cachedMailDetails.clear();
+        if (this.isEpochActive(opEpoch)) {
+          if (this.cachedMailOwner && !this.isSameUser(this.cachedMailOwner, this.username)) {
+            this.cachedMailDetails.clear();
+          }
+          this.setCachedMailDetail(index, detail);
+          this.cachedMailOwner = this.username;
+          this.markCachedMailRead(index);
         }
-        this.setCachedMailDetail(index, detail);
-        this.cachedMailOwner = this.username;
-        this.markCachedMailRead(index);
         void trackBbsAction('mail_read', 'ok');
         return detail;
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('mail_read', 'error', classifyBbsError(err));
         throw err;
       }
@@ -6580,7 +7368,7 @@ export class PttBbsSession {
     if (!recipient) throw new Error('請輸入收件人 PTT ID');
     if (!subject) throw new Error('請輸入信件主旨');
 
-    return this.runQueuedOp(`正在寄信給 ${recipient}...`, async () => {
+    return this.runQueuedOp(`正在寄信給 ${recipient}...`, async (opEpoch) => {
       try {
         await this.ensureMainMenu();
         this.sendRaw('m\r');
@@ -6656,15 +7444,23 @@ export class PttBbsSession {
           }
         }
 
-        await this.ensureMainMenu().catch(() => {});
-        this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
+        if (this.isEpochActive(opEpoch)) {
+          this.setStatus('logged_in', `信件已寄出給 ${recipient}`);
+        }
         void trackBbsAction('mail_send', 'ok');
       } catch (err) {
-        if (isEditorScreen(this.getScreenLines())) {
-          this.sendRaw(`${KEY_CTRL_X}a\r`);
-          await this.delay(180);
+        if (this.isEpochActive(opEpoch)) {
+          if (isEditorScreen(this.getScreenLines())) {
+            this.sendRaw(`${KEY_CTRL_X}a\r`, opEpoch);
+            await this.delay(180).catch(() => {});
+          }
+          if (this.isEpochActive(opEpoch)) {
+            await this.ensureMainMenu().catch(() => {});
+          }
         }
-        await this.ensureMainMenu().catch(() => {});
         void trackBbsAction('mail_send', 'error', classifyBbsError(err));
         throw err;
       }
@@ -6672,7 +7468,7 @@ export class PttBbsSession {
   }
 
   async deleteMail(index: number): Promise<void> {
-    return this.runQueuedOp('正在刪除信件...', async () => {
+    return this.runQueuedOp('正在刪除信件...', async (opEpoch) => {
       try {
         const hasMail = await this.enterMailInbox();
         if (!hasMail) return;
@@ -6692,16 +7488,22 @@ export class PttBbsSession {
 
         // pttbbs compacts .DIR upon leaving the mailbox, decrementing every mail index > deleted index by 1.
         // Clear cached mail details and re-index cachedMailList so subsequent opens never hit off-by-1 letters.
-        this.cachedMailDetails.clear();
-        this.cachedMailList = this.cachedMailList
-          .filter((m) => m.index !== index)
-          .map((m) => (m.index > index ? { ...m, index: m.index - 1 } : m));
-        this.cachedMailUpdatedAt = 0;
+        if (this.isEpochActive(opEpoch)) {
+          this.cachedMailDetails.clear();
+          this.cachedMailList = this.cachedMailList
+            .filter((m) => m.index !== index)
+            .map((m) => (m.index > index ? { ...m, index: m.index - 1 } : m));
+          this.cachedMailUpdatedAt = 0;
+        }
 
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('mail_delete', 'ok');
       } catch (err) {
-        await this.ensureMainMenu().catch(() => {});
+        if (this.isEpochActive(opEpoch)) {
+          await this.ensureMainMenu().catch(() => {});
+        }
         void trackBbsAction('mail_delete', 'error', classifyBbsError(err));
         throw err;
       }
@@ -6768,7 +7570,7 @@ export class PttBbsSession {
       throw new Error('缺少看板或文章代碼，無法同步推文');
     }
 
-    return this.runQueuedOp(`正在從 BBS 同步 ${cleanBoard} 板最新推文...`, async () => {
+    return this.runQueuedOp(`正在從 BBS 同步 ${cleanBoard} 板最新推文...`, async (opEpoch) => {
       let inArticleViewer = false;
       let caughtError = false;
       try {
@@ -6892,19 +7694,22 @@ export class PttBbsSession {
         throw err;
       } finally {
         if (
-          (inArticleViewer || isArticleReaderScreen(this.getScreenLines())) &&
-          this.isTransportOpen()
+          this.isEpochActive(opEpoch) &&
+          (inArticleViewer || isArticleReaderScreen(this.getScreenLines()))
         ) {
           const beforeLeave = this.screen.getPlainText();
-          this.sendRaw(KEY_LEFT);
+          this.sendRaw(KEY_LEFT, opEpoch);
           await this.waitForLines(
             (l) => isBoardListScreen(l) || isMainMenuScreen(l),
             1_500,
-          ).catch(() => this.waitForScreenUpdate(beforeLeave, 350));
+          ).catch(() =>
+            this.isEpochActive(opEpoch) ? this.waitForScreenUpdate(beforeLeave, 350) : '',
+          );
         }
         if (
-          caughtError ||
-          (!isBoardListScreen(this.getScreenLines()) && !isMainMenuScreen(this.getScreenLines()))
+          this.isEpochActive(opEpoch) &&
+          (caughtError ||
+            (!isBoardListScreen(this.getScreenLines()) && !isMainMenuScreen(this.getScreenLines())))
         ) {
           await this.ensureMainMenu().catch(() => {});
         }

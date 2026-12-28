@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { flattenFavoriteBoards, type FavoriteTreeNode } from '../../shared/types';
 import {
   choosePushOptionKey,
+  countVeditOriginBoundariesInBody,
   detectBbsRestriction,
   detectDeleteRejection,
   detectEditRejection,
@@ -23,6 +24,7 @@ import {
   isIndependentRatingPrompt,
   isLegacyCompatVotePrompt,
   isLegacyPushTypePrompt,
+  isMainMenuScreen,
   isModRemovalFormScreen,
   isMoveFavoritePrompt,
   isMyCommentsListScreen,
@@ -35,6 +37,7 @@ import {
   isPagerScreen,
   isPostCategoryPrompt,
   isPostFormScreen,
+  isPostInfoOverlayScreen,
   isPostTitlePrompt,
   isPushConfirmPrompt,
   isPushTextInputPrompt,
@@ -1387,5 +1390,128 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
       23: '推 demo: 請再等 5 秒                                          確定[y/N]?',
     });
     expect(detectBbsRestriction(userPushConfirm)).toBeNull();
+  });
+
+  it('rejects row-22 board titles, echoed push text, 文章代碼 titles, and article-body main menu false positives (Issues #11/#12)', () => {
+    const boardRow22Tricky = makeScreen({
+      0: '【板主:SYSOP】 測試板                                     看板《Test》',
+      2: '   編號    日 期 作  者       文  章  標  題                             人氣:3',
+      10: '   701    12/27 alice        □ [問卦] 文章代碼 推:100 噓:50 價值:0',
+      22: '    ★  !   1/19 mod          □ [教學] 編輯文章 ^X Ctrl-X 輔助說明 游標移動 瀏覽 第1/2頁',
+      23: ' 文章列表  (^P)發表 (y)回應 (X)推文 (d)刪除 (→)閱讀 (b)進板  (←)離開 (h)說明',
+    });
+    expect(isBoardListScreen(boardRow22Tricky)).toBe(true);
+    expect(isEditorScreen(boardRow22Tricky)).toBe(false);
+    expect(isPagerScreen(boardRow22Tricky)).toBe(false);
+    expect(isPostInfoOverlayScreen(boardRow22Tricky)).toBe(false);
+    expect(parsePostInfoRating(boardRow22Tricky)).toBeNull();
+
+    // Even when row 23 is transiently overwritten by 文章資訊 or AID search, bare article titles must NOT parse
+    const boardWithArticleInfoFooter = makeScreen({
+      ...Object.fromEntries(boardRow22Tricky.map((v, i) => [i, v])),
+      23: ' 文章資訊  (Q)價格列表 (V)推噓明細',
+    });
+    expect(isPostInfoOverlayScreen(boardWithArticleInfoFooter)).toBe(true);
+    expect(parsePostInfoRating(boardWithArticleInfoFooter)).toBeNull();
+    expect(isEditorScreen(boardWithArticleInfoFooter)).toBe(false);
+
+    // Row 22 in vedit (when row 23 is NOT a vedit status bar) must NOT match isEditorScreen
+    expect(
+      isEditorScreen(makeScreen({ 0: '編輯文章', 22: '編輯文章 ^X 輔助說明 游標移動', 23: '檔案處理' })),
+    ).toBe(false);
+    // Genuine vedit status bars on row 23 match (both classic and 2026 Markdown/compact)
+    expect(
+      isEditorScreen(makeScreen({ 23: '編輯文章 (^X)存檔 輔助說明' })),
+    ).toBe(true);
+    expect(
+      isEditorScreen(makeScreen({ 23: ' 編輯 Markdown  (^X)存檔║插入│aipr║  1:  1' })),
+    ).toBe(true);
+    // Article reader quoting vedit status bar on row 22 and multiline prompt in body
+    const readerWithQuotes = makeScreen({
+      0: ' 作者  alice (A)                                              看板  Test',
+      5: '【主功能表】 (F)avorite (M)ail (G)oodbye 離開，再見',
+      6: '無法發文: 未達看板要求權限',
+      7: '使用者不可發言',
+      10: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      22: '編輯文章 (^X)存檔 輔助說明 太快了 唯讀',
+      23: '  瀏覽 第 1/2 頁 (50%)  目前顯示: 第 01~23 行  (y)回應(X%)推文(h)說明(←)離開',
+    });
+    expect(isMainMenuScreen(readerWithQuotes)).toBe(false);
+    expect(isEditorScreen(readerWithQuotes)).toBe(false);
+    expect(isNewCommentMultilinePrompt(readerWithQuotes)).toBe(false);
+    expect(detectBbsRestriction(readerWithQuotes)).toBeNull();
+
+    // Standalone mail/article body without reader footer containing a single main-menu keyword
+    expect(
+      isMainMenuScreen(makeScreen({ 0: '作者: alice', 5: '(F)avorite', 6: '(M)ail', 7: '離開，再見' })),
+    ).toBe(false);
+    expect(isMainMenuScreen(makeScreen({ 5: '請回到【主功能表】按 (F)avorite' }))).toBe(false);
+    expect(
+      isMainMenuScreen(
+        makeScreen({
+          0: '【主功能表】                     批踢踢實業坊',
+          23: ' 主選單  | demo | 線上100人 (h)說明',
+        }),
+      ),
+    ).toBe(true);
+
+    // vedit quoting vtextarea prompt stays isEditorScreen=true, isNewCommentMultilinePrompt=false
+    const veditQuotingNest = makeScreen({
+      10: '請輸入留言 (Enter換行, ^Y刪行, ^X送出, ^C取消)',
+      23: ' 編輯文章  (^X)存檔  ║插入│aipr║  1:  1',
+    });
+    expect(isEditorScreen(veditQuotingNest)).toBe(true);
+    expect(isNewCommentMultilinePrompt(veditQuotingNest)).toBe(false);
+
+    // Echoed push text containing restriction keywords must NOT trigger detectBbsRestriction
+    expect(detectBbsRestriction(makeScreen({ 23: '推 demo: 太快了吧' }))).toBeNull();
+    expect(detectBbsRestriction(makeScreen({ 23: '→ demo: 這板好像唯讀' }))).toBeNull();
+    expect(detectBbsRestriction(makeScreen({ 23: '噓 demo: 禁止推薦 禁止留言 劣文' }))).toBeNull();
+    expect(detectBbsRestriction(makeScreen({ 23: 'demo: 太快了吧' }))).toBeNull();
+  });
+
+  it('parses #AID ending in "-" and ptt2.cc URLs, returns null for missing preferredAuthor, and counts quoted boundaries', () => {
+    // `#1Kd-77x-` ends with `-` (non-word char where \b would fail before space / │ / EOL)
+    const trailingDashQ = makeScreen({
+      14: '│ 文章代碼(AID): #1Kd-77x- (Test) [ptt2.cc] [測試] Dash AID │',
+    });
+    const parsedDash = parseArticleInfoFromScreen(trailingDashQ);
+    expect(parsedDash?.aid).toBe('#1Kd-77x-');
+    expect(parsedDash?.articleId).toMatch(/^M\.\d+\.A\.[0-9A-F]{3}$/);
+
+    // ptt2.cc URL fallback when AID header is absent
+    const ptt2UrlOnly = makeScreen({
+      15: '│ 文章網址: https://www.ptt2.cc/bbs/Test/M.1419434423.A.DF0.html │',
+    });
+    expect(parseArticleInfoFromScreen(ptt2UrlOnly)).toEqual({
+      aid: '#1Kcjcttm',
+      articleId: 'M.1419434423.A.DF0',
+    });
+
+    // findLatestRegularBoardArticle must return null (not a stranger's row) when preferredAuthor is missing
+    const busyBoard = makeScreen({
+      17: '   708   12/27 alice        □ [測試] Stranger 1',
+      18: '   709   12/27 bob          □ [測試] Stranger 2',
+      19: '    ★  !  1/19 mod          □ [公告] Pinned',
+    });
+    expect(findLatestRegularBoardArticle(busyBoard, 'demo')).toBeNull();
+    expect(findLatestRegularBoardArticle(busyBoard, 'bob')?.articleNum).toBe(709);
+
+    // countVeditOriginBoundariesInBody reuses isVeditOriginBoundary including `--` + `※ 發信站:` pairs and >23 lines
+    const longQuotedBody = [
+      ...Array.from({ length: 25 }, (_, i) => `line ${i + 1}`),
+      '--',
+      '※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 9.9.9.9',
+      'middle body',
+      '--',
+      'just a divider',
+      '推 alice: quoted push',
+      '※ bob:轉錄至看板 Other 12/27 10:00',
+      'tail body',
+    ].join('\n');
+    // Matches: `--` (before 發信站), `※ 發信站:`, `推 alice:`, `※ bob:轉錄至看板` = 4
+    expect(countVeditOriginBoundariesInBody(longQuotedBody)).toBe(4);
+    expect(countVeditOriginBoundariesInBody('')).toBe(0);
+    expect(countVeditOriginBoundariesInBody('plain text only')).toBe(0);
   });
 });

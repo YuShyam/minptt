@@ -204,7 +204,7 @@ export function extractTitleParts(rawTitle: string): {
 }
 
 export function isValidBoardName(board: string): boolean {
-  return /^[A-Za-z0-9_.-]{1,32}$/.test(board);
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(board) && !board.includes('..');
 }
 
 export function isValidArticleId(articleId: string): boolean {

@@ -148,13 +148,75 @@ export function isUnfinishedEditRecoveryPrompt(text: string): boolean {
   );
 }
 
+const VEDIT_CAPTION_RE = /編輯\s*(?:文章|Markdown)/;
+const VEDIT_MODE_BOX_RE = /[║│]\s*(?:插入|取代)\s*[│|]/;
+const VEDIT_POS_RE = /\d+\s*:\s*\d+\s*$/;
+
+const ARTICLE_VIEWER_PAGE_RE = /瀏覽\s+第\s+(\d+)(?:~(\d+))?\s*\/\s*(\d+)\s*頁/;
+const ARTICLE_VIEWER_LINES_RE = /目前顯示\s*[:：]\s*第\s*(\d+)\s*~\s*(\d+)\s*行/;
+const ARTICLE_VIEWER_PCT_RE = /\(\s*(\d+)\s*%\s*\)/;
+
+function hasArticleReaderChrome(lines: string[]): boolean {
+  const row23 = lines[23] ?? '';
+  if (ARTICLE_VIEWER_PAGE_RE.test(row23)) return true;
+  if (
+    ARTICLE_VIEWER_LINES_RE.test(row23) &&
+    (row23.includes('(←)離開') || row23.includes('離開') || row23.includes('瀏覽'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasVeditStatusBar(lines: string[]): boolean {
+  const row23 = lines[23] ?? '';
+  if (!row23) return false;
+  if (VEDIT_MODE_BOX_RE.test(row23)) return true;
+  if (
+    VEDIT_CAPTION_RE.test(row23) &&
+    (row23.includes('║') ||
+      row23.includes('│') ||
+      row23.includes('^X') ||
+      row23.includes('Ctrl-X') ||
+      row23.includes('輔助說明') ||
+      row23.includes('游標移動') ||
+      row23.includes('插入') ||
+      row23.includes('取代'))
+  ) {
+    return true;
+  }
+  if (row23.includes('輔助說明') && row23.includes('游標移動')) return true;
+  if (
+    (row23.includes('^X') || row23.includes('Ctrl-X')) &&
+    (VEDIT_POS_RE.test(row23) || row23.includes('插入') || row23.includes('取代'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isMainMenuScreen(lines: string[]): boolean {
+  if (hasBoardListChrome(lines) || hasArticleReaderChrome(lines) || hasVeditStatusBar(lines)) {
+    return false;
+  }
+  const line0 = lines[0] ?? '';
+  if (/^\s*作者\s*[:：]/.test(line0)) {
+    return false;
+  }
+  const footer = lines[23] ?? '';
   const full = lines.join('\n');
-  return (
-    full.includes('離開，再見') ||
-    full.includes('【主功能表】') ||
-    full.includes('(F)avorite')
-  );
+  const hasFav = full.includes('(F)avorite');
+  const hasMail = full.includes('(M)ail');
+  const hasGoodbye = full.includes('離開，再見') || full.includes('(G)oodbye');
+  const hasMainFooter =
+    footer.includes('主選單') ||
+    footer.includes('主功能表') ||
+    footer.includes('呼叫器') ||
+    /線上\s*\d+\s*人/.test(footer);
+  if (line0.includes('【主功能表】')) {
+    return hasMainFooter || hasFav || hasMail || hasGoodbye;
+  }
+  return hasFav && (hasMail || hasGoodbye);
 }
 
 /**
@@ -162,7 +224,7 @@ export function isMainMenuScreen(lines: string[]): boolean {
  * meaning rows 3..22 contain user article titles even if row 23 is overwritten by `vmsg()`
  * or an interactive prompt like `搜尋文章代碼(AID):`.
  */
-function hasBoardListChrome(lines: string[]): boolean {
+export function hasBoardListChrome(lines: string[]): boolean {
   const line0 = lines[0] ?? '';
   const line1 = lines[1] ?? '';
   const line2 = lines[2] ?? '';
@@ -175,6 +237,42 @@ function hasBoardListChrome(lines: string[]): boolean {
     line0.includes('【板主:') ||
     line1.includes('看板資訊/設定') ||
     line1.includes('看板設定')
+  );
+}
+
+function hasBoardListFooter(lines: string[]): boolean {
+  const footer = lines[23] ?? '';
+  if (
+    /(?:^|\s)留言\s+\d+\/\d+\b/.test(footer) ||
+    footer.includes('文章資訊') ||
+    footer.includes('您覺得這篇') ||
+    footer.includes('取消評分') ||
+    footer.includes('評分明細') ||
+    footer.includes('此文章尚無評分紀錄') ||
+    footer.includes('禁止評分') ||
+    footer.includes('未開放評分') ||
+    footer.includes('無法評分') ||
+    footer.includes('評分失敗') ||
+    footer.includes('單獨評分') ||
+    footer.includes('已評分過') ||
+    footer.includes('確定[y/N]') ||
+    footer.includes('確定[Y/n]') ||
+    footer.includes('確定要送出嗎') ||
+    footer.includes('任意鍵') ||
+    EDIT_CHOICE_PROMPT_RE.test(footer) ||
+    PUSH_OR_COMMENT_INPUT_ROW_RE.test(footer)
+  ) {
+    return false;
+  }
+  return (
+    footer.includes('文章選讀') ||
+    footer.includes('文章列表') ||
+    footer.includes('系列文章') ||
+    footer.includes('相關主題') ||
+    footer.includes('進板') ||
+    footer.includes('評分') ||
+    footer.includes('找作者') ||
+    footer.includes('發表')
   );
 }
 
@@ -221,39 +319,8 @@ export function isBoardListScreen(lines: string[]): boolean {
     return false;
   }
 
-  // Exclude row-23 prompts / vmsg / echoed push-or-comment input lines that may contain board-footer keywords
-  if (
-    footer.includes('文章資訊') ||
-    footer.includes('您覺得這篇') ||
-    footer.includes('取消評分') ||
-    footer.includes('評分明細') ||
-    footer.includes('此文章尚無評分紀錄') ||
-    footer.includes('禁止評分') ||
-    footer.includes('未開放評分') ||
-    footer.includes('無法評分') ||
-    footer.includes('評分失敗') ||
-    footer.includes('單獨評分') ||
-    footer.includes('已評分過') ||
-    footer.includes('確定[y/N]') ||
-    footer.includes('確定[Y/n]') ||
-    footer.includes('任意鍵') ||
-    EDIT_CHOICE_PROMPT_RE.test(footer) ||
-    PUSH_OR_COMMENT_INPUT_ROW_RE.test(footer)
-  ) {
-    return false;
-  }
-
   const hasHeader = hasBoardListChrome(lines) || header.includes('看板《');
-  const hasFooter =
-    footer.includes('文章選讀') ||
-    footer.includes('文章列表') ||
-    footer.includes('系列文章') ||
-    footer.includes('相關主題') ||
-    footer.includes('進板') ||
-    footer.includes('評分') ||
-    footer.includes('找作者') ||
-    footer.includes('發表');
-  return hasHeader && hasFooter;
+  return hasHeader && hasBoardListFooter(lines);
 }
 
 export interface ArticleViewerPageInfo {
@@ -264,10 +331,6 @@ export interface ArticleViewerPageInfo {
   endLine?: number;
 }
 
-const ARTICLE_VIEWER_PAGE_RE = /瀏覽\s+第\s+(\d+)(?:~(\d+))?\s*\/\s*(\d+)\s*頁/;
-const ARTICLE_VIEWER_LINES_RE = /目前顯示\s*[:：]\s*第\s*(\d+)\s*~\s*(\d+)\s*行/;
-const ARTICLE_VIEWER_PCT_RE = /\(\s*(\d+)\s*%\s*\)/;
-
 /**
  * Matches PTT `more.c` article viewer status bar strictly on row 23
  * (e.g. `瀏覽 第 3/3 頁 (100%) 目前顯示: 第 33~55 行 (y)回應(X%)推文(h)說明(←)離開`).
@@ -275,15 +338,7 @@ const ARTICLE_VIEWER_PCT_RE = /\(\s*(\d+)\s*%\s*\)/;
  */
 export function isArticleReaderScreen(lines: string[]): boolean {
   if (isMainMenuScreen(lines)) return false;
-  const row23 = lines[23] ?? '';
-  if (ARTICLE_VIEWER_PAGE_RE.test(row23)) return true;
-  if (
-    ARTICLE_VIEWER_LINES_RE.test(row23) &&
-    (row23.includes('(←)離開') || row23.includes('離開') || row23.includes('瀏覽'))
-  ) {
-    return true;
-  }
-  return false;
+  return hasArticleReaderChrome(lines);
 }
 
 /**
@@ -330,10 +385,11 @@ export function parseArticleViewerPageInfo(lines: string[]): ArticleViewerPageIn
   };
 }
 
-/** Matches multi-page pttbbs `more_doc()` pagers (board welcome screens & post notices). */
+/** Matches multi-page pttbbs `more_doc()` pagers strictly on row 23 (never board titles). */
 export function isPagerScreen(lines: string[]): boolean {
-  const bottom = getBottomPromptText(lines);
-  return bottom.includes('瀏覽') && bottom.includes('頁');
+  if (hasBoardListChrome(lines)) return false;
+  const row23 = lines[23] ?? '';
+  return row23.includes('瀏覽') && row23.includes('頁');
 }
 
 /** Matches the `發表文章於【 ... 】` header inside post/reply form screens (rows 18..21). */
@@ -372,16 +428,24 @@ export function isReplyQuotePrompt(lines: string[]): boolean {
 }
 
 export function isEditorScreen(lines: string[]): boolean {
-  if (isMainMenuScreen(lines)) return false;
+  if (
+    isMainMenuScreen(lines) ||
+    hasBoardListChrome(lines) ||
+    hasArticleReaderChrome(lines) ||
+    isFavoritesScreen(lines)
+  ) {
+    return false;
+  }
+  const row22 = lines[22] ?? '';
+  const row23 = lines[23] ?? '';
   // Never false-match Nest comment vtextarea (`^X送出`), edit-choice, my-comments, or vote-details screens
   if (
-    lines.some((l) => NEW_COMMENT_MULTILINE_RE.test(l)) ||
-    /(?:^|\s)留言\s+\d+\/\d+\b/.test(lines[23] ?? '') ||
+    /(?:^|\s)留言\s+\d+\/\d+\b/.test(row23) ||
     lines.slice(16, 24).some((l) => NEW_COMMENT_SINGLE_LINE_RE.test(l)) ||
-    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[23] ?? '') ||
-    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(lines[22] ?? '') ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(row23) ||
+    NEW_COMMENT_MULTILINE_SUBMIT_CONFIRM_RE.test(row22) ||
     lines.slice(20, 24).some((l) => NEW_COMMENT_SINGLE_LINE_SUBMIT_CONFIRM_RE.test(l)) ||
-    EDIT_CHOICE_PROMPT_RE.test(lines[23] ?? '')
+    EDIT_CHOICE_PROMPT_RE.test(row23)
   ) {
     return false;
   }
@@ -397,16 +461,8 @@ export function isEditorScreen(lines: string[]): boolean {
   ) {
     return false;
   }
-  const top = lines[0] ?? '';
-  const bottom = `${lines[22] ?? ''}\n${lines[23] ?? ''}`;
-  return (
-    bottom.includes('編輯文章') ||
-    bottom.includes('^X') ||
-    bottom.includes('Ctrl-X') ||
-    bottom.includes('輔助說明') ||
-    bottom.includes('游標移動') ||
-    top.includes('編輯文章')
-  );
+  // Match strictly on vedit's row-23 status bar (never row 22 or row 0, which hold user content)
+  return hasVeditStatusBar(lines);
 }
 
 const NEW_COMMENT_SINGLE_LINE_RE =
@@ -449,7 +505,15 @@ export function isNewCommentSingleLinePrompt(lines: string[]): boolean {
  * Strictly anchored at line start so board list article titles can never false-match.
  */
 export function isNewCommentMultilinePrompt(lines: string[]): boolean {
-  if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return false;
+  if (
+    isMainMenuScreen(lines) ||
+    hasArticleReaderChrome(lines) ||
+    hasVeditStatusBar(lines) ||
+    isBoardListScreen(lines) ||
+    (hasBoardListChrome(lines) && hasBoardListFooter(lines))
+  ) {
+    return false;
+  }
   return lines.some((line) => NEW_COMMENT_MULTILINE_RE.test(line));
 }
 
@@ -683,21 +747,29 @@ export function extractBbsCooldownSeconds(lines: string[]): number | null {
  */
 export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | null {
   if (isMainMenuScreen(lines) || isBoardListScreen(lines)) return null;
-  const bottom = hasBoardListChrome(lines) ? (lines[23] ?? '') : getBottomPromptText(lines);
+  const isBoardOrReader = hasBoardListChrome(lines) || hasArticleReaderChrome(lines);
+  const rawBottomLines = isBoardOrReader
+    ? [lines[23] ?? '']
+    : [lines[22] ?? '', lines[23] ?? ''];
+  // Skip echoed user push/comment input lines (`推 user: 太快了吧`, `→ user: 唯讀`) before ANY
+  // keyword checks so user-typed content never triggers false restriction or rate-limit errors.
+  const bottom = rawBottomLines
+    .filter((line) => !PUSH_OR_COMMENT_INPUT_ROW_RE.test(line))
+    .join('\n');
   const full = lines.join('\n');
 
-  // Exact official PTT error banners (not present in normal article titles)
-  if (!hasBoardListChrome(lines) && full.includes('無法發文: 未達看板要求權限')) {
+  // Exact official PTT error banners (never scan board-list titles or article-reader bodies)
+  if (!isBoardOrReader && full.includes('無法發文: 未達看板要求權限')) {
     return '權限不足，尚未達本板發文門檻';
   }
   if (
     bottom.includes('使用者不可發言') ||
-    (!hasBoardListChrome(lines) && full.includes('使用者不可發言'))
+    (!isBoardOrReader && full.includes('使用者不可發言'))
   ) {
     return '你目前無法在此看板發言（可能水桶中或未達發文資格）';
   }
 
-  // Bottom prompt line (row 23 when board chrome is visible, else 22..23) — never scan article titles!
+  // Bottom prompt line (row 23 when board/reader chrome is visible, else 22..23) — never scan article titles!
   if (
     bottom.includes('禁止快速連續推文') ||
     bottom.includes('禁止短時間內大量推文') ||
@@ -705,9 +777,7 @@ export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | n
     bottom.includes('本文已過長, 禁止快速連續留言') ||
     bottom.includes('禁止快速連續留言') ||
     bottom.includes('太快了') ||
-    (!PUSH_OR_COMMENT_INPUT_ROW_RE.test(bottom) &&
-      !isPushConfirmPrompt(lines) &&
-      matchCooldownSecondsInText(bottom) !== null)
+    (!isPushConfirmPrompt(lines) && matchCooldownSecondsInText(bottom) !== null)
   ) {
     return 'RATE_LIMIT';
   }
@@ -997,17 +1067,22 @@ const VEDIT_ORIGIN_PREFIXES = [
 ];
 
 const VEDIT_PUSH_LINE_RE = /^(?:推|噓|→)\s+[A-Za-z0-9_]{2,16}\s*[:：]/;
+const VEDIT_CROSSPOST_META_RE = /^※\s*[A-Za-z0-9_]+[:：]轉錄至看板\s/;
 
 function isOriginMetadataText(trimmed: string): boolean {
-  return VEDIT_ORIGIN_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+  return (
+    VEDIT_ORIGIN_PREFIXES.some((prefix) => trimmed.startsWith(prefix)) ||
+    VEDIT_CROSSPOST_META_RE.test(trimmed)
+  );
 }
 
 /**
  * Returns true when `row` (0..22) inside `vedit` is at or past the protected origin/footer/push
  * boundary (`--` followed immediately by `※ 發信站:` / origin metadata, or fallback `※ 發信站:` /
- * `※ 文章網址:` / `※ 編輯:` / `※ 轉錄者:` / push line `^(?:推|噓|→)\s+<id>:`).
+ * `※ 文章網址:` / `※ 編輯:` / `※ 轉錄者:` / crosspost line / push line `^(?:推|噓|→)\s+<id>:`).
  *
- * ABSOLUTE SAFETY INVARIANT: `editArticleBody` must NEVER delete this row or anything below it.
+ * ABSOLUTE SAFETY INVARIANT: `editArticleBody` must NEVER delete this row or anything below it
+ * (except for explicitly counted in-body occurrences derived from `originalBody`).
  */
 export function isVeditOriginBoundary(lines: string[], row: number): boolean {
   if (row < 0 || row > 22) return false;
@@ -1032,6 +1107,24 @@ export function isVeditOriginBoundary(lines: string[], row: number): boolean {
   }
 
   return false;
+}
+
+/**
+ * Counts how many lines in an editable body string (with the trailing PTT origin footer already
+ * stripped) match `isVeditOriginBoundary`, reusing the exact same line predicate (including
+ * `--` immediately followed by origin metadata) so `editArticleBody` skips known quoted
+ * origin/push lines instead of stopping early and duplicating the lower half of the article.
+ */
+export function countVeditOriginBoundariesInBody(body: string): number {
+  if (!body) return 0;
+  const bodyLines = body.replace(/\r\n?/g, '\n').split('\n');
+  let count = 0;
+  for (let i = 0; i < bodyLines.length; i++) {
+    if (isVeditOriginBoundary([bodyLines[i], bodyLines[i + 1] ?? ''], 0)) {
+      count++;
+    }
+  }
+  return count;
 }
 
 /**
@@ -1148,6 +1241,7 @@ export function findLatestRegularBoardArticle(
         };
       }
     }
+    return null;
   }
 
   const last = regularRows[regularRows.length - 1];
@@ -1168,7 +1262,9 @@ export function parseArticleInfoFromScreen(
   const full = lines.join('\n');
 
   const aidMatch =
-    /(?:文章代碼\s*\(AID\)\s*[:：]\s*|┌[\s\S]*?│[^\n]*?)(#[0-9A-Za-z\-_]{8})\b/.exec(full);
+    /(?:文章代碼\s*\(AID\)\s*[:：]\s*|┌[\s\S]*?│[^\n]*?)(#[0-9A-Za-z\-_]{8})(?=$|[^0-9A-Za-z\-_])/.exec(
+      full,
+    );
   if (aidMatch) {
     const aid = aidMatch[1];
     const articleId = aidToArticleId(aid);
@@ -1178,7 +1274,7 @@ export function parseArticleInfoFromScreen(
   }
 
   const urlMatch =
-    /https?:\/\/www\.ptt\.cc\/bbs\/[A-Za-z0-9_.-]+\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)\.html/i.exec(
+    /https?:\/\/www\.ptt2?\.cc\/bbs\/[A-Za-z0-9_.-]+\/([MG]\.\d+\.A(?:\.[0-9A-Fa-f]{1,3})?)\.html/i.exec(
       full,
     );
   if (urlMatch) {
@@ -1193,15 +1289,25 @@ export function parseArticleInfoFromScreen(
 }
 
 /**
+ * Matches PTT's `Q` (`view_postinfo`) overlay box without false-matching board article titles
+ * that merely contain the substring `文章代碼`.
+ */
+export function isPostInfoOverlayScreen(lines: string[]): boolean {
+  if (isMainMenuScreen(lines)) return false;
+  const row23 = lines[23] ?? '';
+  if (row23.includes('文章資訊')) return true;
+  return lines.some((line) => line.includes('│') && line.includes('文章代碼'));
+}
+
+/**
  * Parses `Q` (`view_postinfo`) rating/comment counts:
  * e.g. `│ 價值:0 Ptt幣  留言:12  推:5  噓:2  轉錄:0`
+ * Strictly requires the `│` dialog box border so board article titles can never false-match.
  */
 export function parsePostInfoRating(lines: string[]): ArticleRatingInfo | null {
   if (isMainMenuScreen(lines)) return null;
-  const boardVisible = isBoardListScreen(lines);
   for (const line of lines) {
-    if (!line.includes('推') || !line.includes('噓')) continue;
-    if (boardVisible && !line.includes('│') && !line.includes('價值')) continue;
+    if (!line.includes('│') || !line.includes('推') || !line.includes('噓')) continue;
     const upMatch = /推\s*[:：]\s*(\d+)/.exec(line);
     const downMatch = /噓\s*[:：]\s*(\d+)/.exec(line);
     if (!upMatch || !downMatch) continue;

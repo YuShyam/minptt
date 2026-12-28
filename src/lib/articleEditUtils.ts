@@ -1,11 +1,5 @@
 import type { ArticleLine } from '../../shared/types';
-
-export const ORIGIN_META_PREFIXES: readonly string[] = [
-  '※ 發信站:',
-  '※ 文章網址:',
-  '※ 編輯:',
-  '※ 轉錄者:',
-];
+import { isFooterMetaLine } from '../../shared/pttParserCore';
 
 export function getArticleLinePlainText(line: ArticleLine): string {
   return line.segments
@@ -27,23 +21,38 @@ export function findOriginFooterStartIndex(plainLines: readonly string[]): numbe
   let footerStart = -1;
   while (idx >= 0) {
     const trimmed = plainLines[idx].trim();
-    if (ORIGIN_META_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+    if (isFooterMetaLine(trimmed)) {
       footerStart = idx;
       idx--;
       continue;
     }
+    if (trimmed === '' && footerStart >= 0) {
+      let probe = idx - 1;
+      while (probe >= 0 && plainLines[probe].trim() === '') {
+        probe--;
+      }
+      if (probe >= 0 && isFooterMetaLine(plainLines[probe].trim())) {
+        footerStart = probe;
+        idx = probe - 1;
+        continue;
+      }
+    }
     break;
   }
   if (footerStart < 0) return -1;
-  if (footerStart > 0 && plainLines[footerStart - 1].trim() === '--') {
-    footerStart--;
+  let probe = footerStart - 1;
+  while (probe >= 0 && plainLines[probe].trim() === '') {
+    probe--;
+  }
+  if (probe >= 0 && plainLines[probe].trim() === '--') {
+    footerStart = probe;
   }
   return footerStart;
 }
 
 /**
  * Extracts editable body text from parsed `ArticleLine[]`, stripping only PTT's
- * trailing origin footer (`--` + `※ 發信站:` / `※ 文章網址:` / `※ 編輯:` / `※ 轉錄者:`)
+ * trailing origin footer (`--` + `※ 發信站:` / `※ 文章網址:` / `※ 編輯:` / `※ 轉錄者:` / crosspost lines)
  * so editing preserves existing origin metadata and pushes cleanly without duplicating them.
  */
 export function extractEditableBody(lines: ArticleLine[]): string {
