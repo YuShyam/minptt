@@ -104,12 +104,10 @@ import {
   usePullToRefresh,
   usePullUpToRefresh,
   useSwipeBack,
+  type SwipeBackHost,
 } from '../../hooks/useMobileGestures';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
-import {
-  PullToRefreshIndicator,
-  SwipeBackEdgeBadge,
-} from '../Layout/PullToRefreshIndicator';
+import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 type PushFilter = 'all' | 'op' | 'push' | 'boo' | 'media';
 
@@ -406,6 +404,8 @@ interface ArticleReaderProps {
   onConfirmOver18?: () => void;
   showBackButton?: boolean;
   isVisible?: boolean;
+  /** Optional parent-owned swipe-back host so the whole reader slides over ArticleList. */
+  swipeBackHost?: SwipeBackHost;
   onBack?: () => void;
   onRefresh: () => void;
   /** Optional BBS tail push sync fallback / 2nd-tap / long-press in live-bottom-footer. */
@@ -2804,6 +2804,7 @@ export function ArticleReader({
   onConfirmOver18,
   showBackButton,
   isVisible = true,
+  swipeBackHost,
   onBack,
   onRefresh,
   onBbsTailSync,
@@ -2830,6 +2831,12 @@ export function ArticleReader({
         : 'logged_out'));
   const isReaderSignedIn = readerAccountState !== 'logged_out';
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
+  const readerRootElRef = useRef<HTMLDivElement | null>(null);
+  readerRootElRef.current = readerRootEl;
+  const fallbackSwipeBackHost = useMemo<SwipeBackHost>(
+    () => ({ getSurface: () => readerRootElRef.current }),
+    [],
+  );
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const [articleContentEl, setArticleContentEl] = useState<HTMLElement | null>(null);
   const scrollElRef = useRef<HTMLDivElement | null>(null);
@@ -3697,7 +3704,7 @@ export function ArticleReader({
       !showRatingDetails,
   });
 
-  const swipeBack = useSwipeBack({
+  useSwipeBack({
     target: readerRootEl,
     onBack: () => onBack?.(),
     enabled:
@@ -3709,6 +3716,7 @@ export function ArticleReader({
       !showAuthorMenu &&
       !showRatingDetails,
     edgeOnly: false,
+    host: swipeBackHost ?? fallbackSwipeBackHost,
   });
 
   // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter > user highlight),
@@ -5090,23 +5098,7 @@ export function ArticleReader({
 
   return (
     <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
-      <SwipeBackEdgeBadge
-        offsetX={swipeBack.offsetX}
-        progress={swipeBack.progress}
-        label="返回列表"
-      />
-
-      <div
-        style={
-          swipeBack.offsetX > 0
-            ? {
-                transform: `translate3d(${Math.round(swipeBack.offsetX * 0.32)}px, 0, 0)`,
-                transition: swipeBack.isSwiping ? 'none' : 'transform 180ms ease-out',
-              }
-            : undefined
-        }
-        className="relative flex h-full flex-col bg-[var(--bg-app)]"
-      >
+      <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
         {/* Sticky Top Reader Bar */}
         <div className="pt-safe relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
           {/* Zero-shift hairline indeterminate progress bar during in-place refresh */}

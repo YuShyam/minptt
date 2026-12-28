@@ -7,13 +7,18 @@ import {
   PTR_THRESHOLD,
   PULL_UP_BOTTOM_TOLERANCE,
   SWIPE_BACK_DISTANCE,
+  SWIPE_BACK_PARALLAX_RATIO,
+  SWIPE_BACK_SCRIM_MAX_OPACITY,
   computeDampedPull,
   isScrolledNearBottom,
+  shouldCommitInteractiveSwipeBack,
   shouldTriggerSwipeBack,
   usePullToRefresh,
   usePullUpToRefresh,
   useSwipeBack,
   type PullToRefreshResult,
+  type SwipeBackHost,
+  type SwipeBackPhase,
   type SwipeBackResult,
 } from './useMobileGestures';
 
@@ -250,7 +255,7 @@ describe('usePullToRefresh & useSwipeBack hardening', () => {
     const onRefresh = vi.fn();
     const onBack = vi.fn();
     let ptrState: PullToRefreshResult = { pullDistance: 0, state: 'idle', isDragging: false };
-    let swipeState: SwipeBackResult = { offsetX: 0, progress: 0, isSwiping: false };
+    let swipeState: SwipeBackResult = { offsetX: 0, progress: 0, isSwiping: false, phase: 'idle' };
     let outerEl: HTMLDivElement | null = null;
     let innerEl: HTMLDivElement | null = null;
 
@@ -312,5 +317,146 @@ describe('usePullToRefresh & useSwipeBack hardening', () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('decides interactive swipe-back commit using width ratio, fast flick, and leftward reversal cancellation', () => {
+    // 390px viewport -> slow drag threshold = round(390 * 0.34) = 133px
+    expect(shouldCommitInteractiveSwipeBack(100, 390, 0, 500)).toBe(false);
+    expect(shouldCommitInteractiveSwipeBack(133, 390, 0, 600)).toBe(true);
+    // Fast flick past 44px commits even below 34% width
+    expect(shouldCommitInteractiveSwipeBack(55, 390, 0.78, 70)).toBe(true);
+    expect(shouldCommitInteractiveSwipeBack(25, 390, 1.2, 20)).toBe(false);
+    // Decisive leftward reversal cancels even past 34% width
+    expect(shouldCommitInteractiveSwipeBack(200, 390, -0.5, 300)).toBe(false);
+    // Synthetic single-frame drag (dt === 0) falls back to duration
+    expect(shouldCommitInteractiveSwipeBack(100, 390, 0, 1)).toBe(true);
+  });
+
+  it('drives 1:1 surface, underlay parallax, and scrim directly on DOM with zero per-frame re-renders and cleans up when onBack unmounts', () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+      const phases: SwipeBackPhase[] = [];
+      let renderCount = 0;
+      const surface = document.createElement('div');
+      const underlay = document.createElement('div');
+      const scrim = document.createElement('div');
+      vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+        width: 390,
+        height: 844,
+        top: 0,
+        left: 0,
+        right: 390,
+        bottom: 844,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      document.body.append(underlay, scrim, surface);
+
+      const host: SwipeBackHost = {
+        getSurface: () => surface,
+        getUnderlay: () => underlay,
+        getScrim: () => scrim,
+        onPhaseChange: (p) => phases.push(p),
+      };
+
+      const onBackSpy = vi.fn();
+
+      function Child({ onBack }: { onBack: () => void }) {
+        renderCount += 1;
+        useSwipeBack({ target: surface, onBack, host });
+        return null;
+      }
+
+      function Parent() {
+        const [mounted, setMounted] = useState(true);
+        return mounted
+          ? React.createElement(Child, {
+              onBack: () => {
+                onBackSpy();
+                setMounted(false);
+              },
+            })
+          : null;
+      }
+
+      const mountNode = document.createElement('div');
+      document.body.appendChild(mountNode);
+      const root: Root = createRoot(mountNode);
+      act(() => root.render(React.createElement(Parent)));
+      expect(renderCount).toBe(1);
+
+      // 1. Short slow drag -> lock without initial jump, track 1:1 without React re-renders, then cancel
+      act(() => {
+        surface.dispatchEvent(makeTouchEvent('touchstart', 50, 200));
+        vi.advanceTimersByTime(16);
+        surface.dispatchEvent(makeTouchEvent('touchmove', 65, 201)); // locks at x=65 (offset 0)
+      });
+      expect(phases).toEqual(['dragging']);
+      expect(surface.style.transform).toBe('translate3d(0px, 0, 0)');
+      expect(underlay.style.transform).toBe(
+        `translate3d(${(-SWIPE_BACK_PARALLAX_RATIO * 100).toFixed(3)}%, 0, 0)`,
+      );
+      expect(scrim.style.opacity).toBe(SWIPE_BACK_SCRIM_MAX_OPACITY.toFixed(3));
+      const rendersAfterLock = renderCount;
+
+      act(() => {
+        for (let x = 75; x <= 125; x += 10) {
+          vi.advanceTimersByTime(16);
+          surface.dispatchEvent(makeTouchEvent('touchmove', x, 201));
+        }
+      });
+      // 6 extra touchmove frames -> ZERO React re-renders
+      expect(renderCount).toBe(rendersAfterLock);
+      expect(surface.style.transform).toBe('translate3d(60px, 0, 0)'); // 125 - 65
+
+      // Pause 200ms then release -> below 133px threshold, cancels cleanly
+      act(() => {
+        vi.advanceTimersByTime(200);
+        surface.dispatchEvent(makeTouchEvent('touchend', 125, 201));
+      });
+      expect(phases).toEqual(['dragging', 'cancelling']);
+      expect(onBackSpy).not.toHaveBeenCalled();
+      expect(surface.style.transform).toBe('translate3d(0, 0, 0)');
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(phases).toEqual(['dragging', 'cancelling', 'idle']);
+      expect(surface.style.transform).toBe('');
+      expect(underlay.style.transform).toBe('');
+      expect(scrim.style.opacity).toBe('');
+
+      // 2. Drag past commit threshold -> animates out to 390px, then fires onBack (unmounting Child) & clears styles
+      phases.length = 0;
+      act(() => {
+        surface.dispatchEvent(makeTouchEvent('touchstart', 40, 200));
+        vi.advanceTimersByTime(16);
+        surface.dispatchEvent(makeTouchEvent('touchmove', 56, 200)); // locks at x=56
+        vi.advanceTimersByTime(300);
+        surface.dispatchEvent(makeTouchEvent('touchmove', 256, 200)); // offset 200, totalDx 216
+        vi.advanceTimersByTime(150);
+        surface.dispatchEvent(makeTouchEvent('touchend', 256, 200));
+      });
+      expect(phases).toEqual(['dragging', 'committing']);
+      expect(surface.style.transform).toBe('translate3d(390px, 0, 0)');
+      expect(underlay.style.transform).toBe('translate3d(0, 0, 0)');
+      expect(scrim.style.opacity).toBe('0');
+      expect(onBackSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(onBackSpy).toHaveBeenCalledTimes(1);
+      expect(surface.style.transform).toBe('');
+      expect(surface.style.willChange).toBe('');
+      expect(underlay.style.transform).toBe('');
+      expect(scrim.style.opacity).toBe('');
+
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1035,15 +1035,52 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     });
     expect(onOpenBoardsDrawer).toHaveBeenCalledTimes(1);
 
-    // 3. Left-swipe on a regular board does NOT invoke onOpenBoardsDrawer
+    // 3. Left-swipe on a regular board does NOT invoke onOpenBoardsDrawer or rubber-band the pane
+    const rootPane = container.firstElementChild as HTMLElement;
+    expect(container.querySelector('[data-swipe-drag-container="true"]')).toBeNull();
     onOpenBoardsDrawer.mockClear();
     act(() => {
       dispatchSingleTouch(row, 'touchstart', 260, 240);
       vi.advanceTimersByTime(40);
       dispatchSingleTouch(row, 'touchmove', 140, 240);
+    });
+    expect(rootPane.style.transform).toBe('');
+    act(() => {
       dispatchSingleTouch(row, 'touchend', 140, 240);
     });
     expect(onOpenBoardsDrawer).not.toHaveBeenCalled();
+
+    // 3b. Mid-drag right translates the entire board pane (including header) with no floating 「看板」 pill
+    vi.spyOn(rootPane, 'getBoundingClientRect').mockReturnValue({
+      width: 390,
+      height: 844,
+      top: 0,
+      left: 0,
+      right: 390,
+      bottom: 844,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    act(() => {
+      dispatchSingleTouch(row, 'touchstart', 80, 240);
+      vi.advanceTimersByTime(16);
+      dispatchSingleTouch(row, 'touchmove', 96, 240); // lock at x=96
+      vi.advanceTimersByTime(16);
+      dispatchSingleTouch(row, 'touchmove', 166, 240); // offset 70px
+    });
+    expect(rootPane.style.transform).toBe('translate3d(70px, 0, 0)');
+    expect(
+      Array.from(container.querySelectorAll('[aria-hidden="true"]')).some(
+        (el) => el.textContent?.trim() === '看板',
+      ),
+    ).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(200);
+      dispatchSingleTouch(row, 'touchend', 166, 240);
+      vi.advanceTimersByTime(300);
+    });
+    expect(rootPane.style.transform).toBe('');
 
     // 4. Right-swipe starting on the horizontally scrollable category chip bar is IGNORED
     const chipStrip = container.querySelector('[data-testid="board-category-strip"]') as HTMLDivElement;

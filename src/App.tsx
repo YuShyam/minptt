@@ -56,6 +56,11 @@ import {
   type StartupPage,
 } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
+import {
+  SWIPE_BACK_SCRIM_MAX_OPACITY,
+  type SwipeBackHost,
+  type SwipeBackPhase,
+} from './hooks/useMobileGestures';
 import { BoardsPanel, type BoardTab } from './components/Boards/BoardsPanel';
 import { ArticleList, type HotFeedMeta } from './components/Articles/ArticleList';
 import {
@@ -1352,6 +1357,30 @@ function MinPttAppShell() {
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
   const boardsContainerRef = useRef<HTMLElement | null>(null);
+  const articleListPaneRef = useRef<HTMLElement | null>(null);
+  const articleReaderPaneRef = useRef<HTMLElement | null>(null);
+  const boardsScrimRef = useRef<HTMLDivElement | null>(null);
+  const readerScrimRef = useRef<HTMLDivElement | null>(null);
+  const [boardSwipePhase, setBoardSwipePhase] = useState<SwipeBackPhase>('idle');
+  const [readerSwipePhase, setReaderSwipePhase] = useState<SwipeBackPhase>('idle');
+  const boardSwipeBackHost = useMemo<SwipeBackHost>(
+    () => ({
+      getSurface: () => articleListPaneRef.current,
+      getUnderlay: () => boardsContainerRef.current,
+      getScrim: () => boardsScrimRef.current,
+      onPhaseChange: setBoardSwipePhase,
+    }),
+    [],
+  );
+  const readerSwipeBackHost = useMemo<SwipeBackHost>(
+    () => ({
+      getSurface: () => articleReaderPaneRef.current,
+      getUnderlay: () => articleListPaneRef.current,
+      getScrim: () => readerScrimRef.current,
+      onPhaseChange: setReaderSwipePhase,
+    }),
+    [],
+  );
 
   const handleFeedScrollTopChange = useCallback((scrollTop: number) => {
     feedScrollTopRef.current = scrollTop;
@@ -3436,7 +3465,21 @@ function MinPttAppShell() {
       ((activeSection === 'hot' || boardDrillOpen) &&
         (isDesktopViewport || mobileView === 'list')));
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
-  const showMobileBottomNav = !isDesktopViewport && !(isBrowsing && mobileView === 'reader');
+  const isPeekingBoards =
+    !isDesktopViewport &&
+    boardSwipePhase !== 'idle' &&
+    activeSection === 'boards' &&
+    boardDrillOpen &&
+    mobileView === 'list';
+  const isPeekingArticleList =
+    !isDesktopViewport && readerSwipePhase !== 'idle' && isBrowsing && mobileView === 'reader';
+  // Keep BoardsPanel mounted (hidden) on mobile while drilled into a board so interactive swipe-back
+  // reveals it immediately on frame 0 without remount jank or losing scroll position.
+  const mountBoardsPane =
+    showBoardsPane ||
+    (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list');
+  const showMobileBottomNav =
+    !isDesktopViewport && (!(isBrowsing && mobileView === 'reader') || isPeekingArticleList);
   const isSelectedArticleLoaded = Boolean(
     selectedArticle &&
       articleDetail &&
@@ -3998,8 +4041,12 @@ function MinPttAppShell() {
       <DemoBanner />
       <PwaInstallPrompt />
 
+      {/* Unified Shell (workspace + mobile bottom nav) so interactive reader swipe-back spans both */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Main Unified Responsive Workspace */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className={`${isPeekingArticleList ? 'overflow-visible' : 'relative overflow-hidden'} flex min-h-0 flex-1`}
+      >
         {/* Tablet & Desktop Left Navigation Rail (>= md, 72px) */}
         {isDesktopViewport && (
           <nav
@@ -4141,31 +4188,57 @@ function MinPttAppShell() {
         )}
 
         {/* Single Boards Panel (xl+: persistent 252px sidebar; Tablet: 340px pane when browsing boards; Mobile: fullscreen when browsing boards) */}
-        {showBoardsPane && (
+        {mountBoardsPane && (
           <aside
             ref={boardsContainerRef}
             data-testid="boards-pane"
-            className={`flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
-              isXlViewport
-                ? 'w-[252px] shrink-0 border-r'
-                : isDesktopViewport
-                  ? 'w-[340px] shrink-0 border-r'
-                  : 'w-full flex-1'
-            }`}
+            aria-hidden={!showBoardsPane ? true : undefined}
+            className={
+              showBoardsPane
+                ? `flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
+                    isXlViewport
+                      ? 'w-[252px] shrink-0 border-r'
+                      : isDesktopViewport
+                        ? 'w-[340px] shrink-0 border-r'
+                        : 'w-full flex-1'
+                  }`
+                : isPeekingBoards
+                  ? 'pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]'
+                  : 'hidden'
+            }
           >
-            <BoardsPanel {...boardsPanelProps} isVisible={true} />
+            <BoardsPanel
+              {...boardsPanelProps}
+              isVisible={showBoardsPane}
+              isPeeking={isPeekingBoards}
+            />
           </aside>
+        )}
+        {isPeekingBoards && (
+          <div
+            ref={boardsScrimRef}
+            data-testid="boards-swipe-scrim"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-10 bg-black"
+            style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+          />
         )}
 
         {/* Article List Pane (Desktop xl+: 360px; Tablet: 350px; Mobile: full-width) */}
         <section
+          ref={articleListPaneRef}
           data-testid="article-list-pane"
+          aria-hidden={!showArticleList ? true : undefined}
           className={`h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] md:border-r ${
             showArticleList
               ? isDesktopViewport
                 ? 'block w-[350px] xl:w-[360px]'
-                : 'block w-full'
-              : 'hidden'
+                : isPeekingBoards
+                  ? 'swipe-back-surface-active absolute inset-0 z-20 block w-full bg-[var(--bg-app)]'
+                  : 'block w-full'
+              : isPeekingArticleList
+                ? 'pointer-events-none relative z-0 block w-full bg-[var(--bg-app)]'
+                : 'hidden'
           }`}
         >
           <ArticleList
@@ -4187,9 +4260,11 @@ function MinPttAppShell() {
             hotBoards={hotBoards}
             hasPendingHotUpdate={isHotFeed && pendingHotUpdate !== null}
             isVisible={showArticleList}
+            isPeeking={isPeekingArticleList}
             canSwipeBackToBoards={
               !isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list'
             }
+            swipeBackHost={boardSwipeBackHost}
             scrollToTopSignal={listScrollTopTick}
             onHotModeChange={handleHotModeChange}
             onApplyPendingHotUpdate={handleApplyPendingHotUpdate}
@@ -4237,8 +4312,15 @@ function MinPttAppShell() {
 
         {/* Article Reader Pane (Desktop/Tablet: flex-1; Mobile: fullscreen when reader is active) */}
         <main
+          ref={articleReaderPaneRef}
           data-testid="article-reader-pane"
-          className={`h-full min-w-0 flex-1 ${showArticleReader ? 'block w-full' : 'hidden'}`}
+          className={
+            showArticleReader
+              ? isPeekingArticleList
+                ? 'swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]'
+                : 'block h-full w-full min-w-0 flex-1'
+              : 'hidden h-full min-w-0 flex-1'
+          }
         >
           <ErrorBoundary
             variant="panel"
@@ -4260,6 +4342,7 @@ function MinPttAppShell() {
                   onConfirmOver18={handleConfirmOver18}
                   showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
                   isVisible={showArticleReader}
+                  swipeBackHost={readerSwipeBackHost}
                   onBack={() => {
                     setMobileView('list');
                     if (!isDesktopViewport) {
@@ -4317,12 +4400,24 @@ function MinPttAppShell() {
         </main>
       </div>
 
+      {isPeekingArticleList && (
+        <div
+          ref={readerScrimRef}
+          data-testid="reader-swipe-scrim"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20 bg-black"
+          style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+        />
+      )}
+
       {/* Mobile Bottom Navigation Bar (< md, exact same 4 shared navItems) */}
       {showMobileBottomNav && (
         <nav
           aria-label="主導覽列"
           data-testid="mobile-bottom-nav"
-          className="pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md"
+          className={`pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md ${
+            isPeekingArticleList ? 'pointer-events-none relative z-10' : ''
+          }`}
         >
           {navItems.map((item) => (
             <button
@@ -4351,6 +4446,7 @@ function MinPttAppShell() {
           ))}
         </nav>
       )}
+      </div>
 
       {/* Dismissible Self-Update Notification Banner (auto-disabled on Play Store / App Store) */}
       <UpdateBanner

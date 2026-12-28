@@ -257,8 +257,7 @@ function mockViewport(width: number) {
   const listeners = new Map<string, Set<(e: MediaQueryListEvent) => void>>();
   window.matchMedia = vi.fn((query: string) => {
     const matchMin = /min-width:\s*(\d+)px/.exec(query);
-    const minPx = matchMin ? Number(matchMin[1]) : 0;
-    const matches = width >= minPx;
+    const matches = matchMin ? width >= Number(matchMin[1]) : false;
     if (!listeners.has(query)) listeners.set(query, new Set());
     return {
       matches,
@@ -934,5 +933,81 @@ describe('Unified responsive 4-tab App navigation shell', () => {
     await fireBack();
     expect(appMocks.exitApp).toHaveBeenCalledTimes(1);
     tabletView.unmount();
+  });
+
+  it('Mobile (< md): interactive swipe-back on a drilled board slides the full article-list pane over the peeking BoardsPanel with scrim and clears transforms after commit', async () => {
+    vi.useFakeTimers();
+    try {
+      window.localStorage.clear();
+      window.history.replaceState(null, '', '#/NBA');
+      mockViewport(390);
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+      const { container, unmount } = await renderApp();
+
+      const boardsPane = container.querySelector('[data-testid="boards-pane"]') as HTMLElement;
+      const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+      expect(boardsPane).not.toBeNull();
+      expect(boardsPane.classList.contains('hidden')).toBe(true);
+      expect(listPane.classList.contains('hidden')).toBe(false);
+      expect(container.querySelector('[data-testid="boards-swipe-scrim"]')).toBeNull();
+
+      vi.spyOn(listPane, 'getBoundingClientRect').mockReturnValue({
+        width: 390,
+        height: 780,
+        top: 0,
+        left: 0,
+        right: 390,
+        bottom: 780,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      const makeTouch = (type: string, x: number, y: number) => {
+        const list = type === 'touchend' ? [] : [{ clientX: x, clientY: y, identifier: 1, target: listPane }];
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+        Object.defineProperty(ev, 'touches', { value: list });
+        Object.defineProperty(ev, 'changedTouches', {
+          value: [{ clientX: x, clientY: y, identifier: 1, target: listPane }],
+        });
+        return ev;
+      };
+
+      const swipeTarget = listPane.firstElementChild as HTMLElement;
+      act(() => {
+        swipeTarget.dispatchEvent(makeTouch('touchstart', 60, 240));
+        vi.advanceTimersByTime(16);
+        swipeTarget.dispatchEvent(makeTouch('touchmove', 76, 240)); // lock at x=76
+        vi.advanceTimersByTime(200);
+        swipeTarget.dispatchEvent(makeTouch('touchmove', 276, 240)); // offset 200px
+      });
+
+      expect(boardsPane.classList.contains('hidden')).toBe(false);
+      expect(container.querySelector('[data-testid="boards-swipe-scrim"]')).not.toBeNull();
+      expect(listPane.classList.contains('swipe-back-surface-active')).toBe(true);
+      expect(listPane.style.transform).toBe('translate3d(200px, 0, 0)');
+
+      act(() => {
+        vi.advanceTimersByTime(16);
+        swipeTarget.dispatchEvent(makeTouch('touchend', 276, 240));
+      });
+      // Still animating out before commit fires
+      expect(listPane.style.transform).toBe('translate3d(390px, 0, 0)');
+      expect(listPane.classList.contains('hidden')).toBe(false);
+
+      await act(async () => {
+        vi.advanceTimersByTime(320);
+      });
+      // After commit: BoardsPanel visible, ArticleList hidden, inline transforms cleared
+      expect(boardsPane.classList.contains('hidden')).toBe(false);
+      expect(listPane.classList.contains('hidden')).toBe(true);
+      expect(container.querySelector('[data-testid="boards-swipe-scrim"]')).toBeNull();
+      expect(boardsPane.style.transform).toBe('');
+      expect(listPane.style.transform).toBe('');
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -25,13 +25,16 @@ import {
   isDemoMode,
 } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { usePullToRefresh, useSwipeBack } from '../../hooks/useMobileGestures';
+import {
+  SWIPE_BACK_SCRIM_MAX_OPACITY,
+  usePullToRefresh,
+  useSwipeBack,
+  type SwipeBackHost,
+  type SwipeBackPhase,
+} from '../../hooks/useMobileGestures';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
-import {
-  PullToRefreshIndicator,
-  SwipeBackEdgeBadge,
-} from '../Layout/PullToRefreshIndicator';
+import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 import { safeHttpUrl } from '../Reader/MediaWidgets';
 
 export interface MailComposePrefill {
@@ -397,6 +400,21 @@ export function MailPanel({
 
   const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
   const [readerEl, setReaderEl] = useState<HTMLDivElement | null>(null);
+  const readerElRef = useRef<HTMLDivElement | null>(null);
+  readerElRef.current = readerEl;
+  const inboxPaneRef = useRef<HTMLDivElement | null>(null);
+  const mailScrimRef = useRef<HTMLDivElement | null>(null);
+  const inboxScrollTopRef = useRef(0);
+  const [mailSwipePhase, setMailSwipePhase] = useState<SwipeBackPhase>('idle');
+  const mailSwipeBackHost = useMemo<SwipeBackHost>(
+    () => ({
+      getSurface: () => readerElRef.current,
+      getUnderlay: () => inboxPaneRef.current,
+      getScrim: () => mailScrimRef.current,
+      onPhaseChange: setMailSwipePhase,
+    }),
+    [],
+  );
   const prevOwnerRef = useRef<string | null>(currentOwner);
   const ownerEpochRef = useRef(0);
   const inboxReqSeqRef = useRef(0);
@@ -724,11 +742,21 @@ export function MailPanel({
     clearSelectionState,
   ]);
 
-  const swipeBack = useSwipeBack({
+  const isPeekingInbox = Boolean(selectedMail) && mailSwipePhase !== 'idle';
+
+  useLayoutEffect(() => {
+    if ((selectedMail && !isPeekingInbox) || !listScrollEl) return;
+    if (inboxScrollTopRef.current > 0) {
+      listScrollEl.scrollTop = inboxScrollTopRef.current;
+    }
+  }, [selectedMail, isPeekingInbox, listScrollEl]);
+
+  useSwipeBack({
     target: readerEl,
     onBack: handleCloseReader,
     enabled: Boolean(selectedMail) && !composeOpen && !deleting,
     edgeOnly: false,
+    host: mailSwipeBackHost,
   });
 
   // Android back-button sub-views in priority order (compose > delete confirm > selection > mail detail)
@@ -1056,25 +1084,16 @@ export function MailPanel({
       )}
 
       {/* Reader View when a mail is open */}
-      {selectedMail ? (
-        <div ref={setReaderEl} className="relative flex min-h-0 flex-1 h-full flex-col overflow-hidden">
-          <SwipeBackEdgeBadge
-            offsetX={swipeBack.offsetX}
-            progress={swipeBack.progress}
-            label="返回信箱"
-          />
-
-          <div
-            style={
-              swipeBack.offsetX > 0
-                ? {
-                    transform: `translate3d(${Math.round(swipeBack.offsetX * 0.32)}px, 0, 0)`,
-                    transition: swipeBack.isSwiping ? 'none' : 'transform 180ms ease-out',
-                  }
-                : undefined
-            }
-            className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-app)]"
-          >
+      {selectedMail && (
+        <div
+          ref={setReaderEl}
+          className={
+            isPeekingInbox
+              ? 'swipe-back-surface-active absolute inset-0 z-20 flex min-h-0 flex-col overflow-hidden bg-[var(--bg-app)]'
+              : 'relative flex min-h-0 flex-1 h-full flex-col overflow-hidden bg-[var(--bg-app)]'
+          }
+        >
+          <div className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-app)]">
             {/* Mail Reader Header */}
             <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
               <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
@@ -1198,9 +1217,29 @@ export function MailPanel({
             </div>
           </div>
         </div>
-      ) : (
-        /* Inbox List View */
-        <>
+      )}
+
+      {isPeekingInbox && (
+        <div
+          ref={mailScrimRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 bg-black"
+          style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+        />
+      )}
+
+      {/* Inbox List View (kept hidden behind reader so swipe-back reveals it with preserved scroll) */}
+      <div
+        ref={inboxPaneRef}
+        aria-hidden={selectedMail ? true : undefined}
+        className={
+          selectedMail
+            ? isPeekingInbox
+              ? 'pointer-events-none absolute inset-0 z-0 flex min-h-0 flex-col bg-[var(--bg-app)]'
+              : 'hidden'
+            : 'flex min-h-0 flex-1 flex-col'
+        }
+      >
           <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
             <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
             {selectionMode ? (
@@ -1500,6 +1539,11 @@ export function MailPanel({
             <div
               ref={setListScrollEl}
               data-testid="mail-panel-scroll"
+              onScroll={(e) => {
+                if (!selectedMail) {
+                  inboxScrollTopRef.current = e.currentTarget.scrollTop;
+                }
+              }}
               className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
             >
               <PullToRefreshIndicator
@@ -1603,8 +1647,7 @@ export function MailPanel({
               </div>
             </div>
           )}
-        </>
-      )}
+      </div>
 
       {/* Compose / Reply Modal */}
       {composeOpen && (

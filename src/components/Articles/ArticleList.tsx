@@ -49,13 +49,12 @@ import { shareArticleNative } from '../../native/pttNative';
 import {
   usePullToRefresh,
   usePullUpToRefresh,
+  useSwipeBack,
+  type SwipeBackHost,
 } from '../../hooks/useMobileGestures';
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
-import {
-  PullToRefreshIndicator,
-  SwipeBackEdgeBadge,
-} from '../Layout/PullToRefreshIndicator';
+import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 
 export const LONG_PRESS_DELAY_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
@@ -100,7 +99,11 @@ interface ArticleListProps {
   hotBoards?: BoardInfo[];
   hasPendingHotUpdate?: boolean;
   isVisible?: boolean;
+  /** True while revealed underneath a sliding ArticleReader during interactive swipe-back. */
+  isPeeking?: boolean;
   canSwipeBackToBoards?: boolean;
+  /** Optional parent-owned swipe-back host so the whole board pane slides over BoardsPanel. */
+  swipeBackHost?: SwipeBackHost;
   scrollToTopSignal?: number;
   onHotModeChange?: (mode: HotArticlesMode) => void;
   onApplyPendingHotUpdate?: () => void;
@@ -1139,7 +1142,9 @@ export function ArticleList({
   hotBoards = [],
   hasPendingHotUpdate = false,
   isVisible = true,
+  isPeeking = false,
   canSwipeBackToBoards,
+  swipeBackHost,
   scrollToTopSignal = 0,
   onHotModeChange,
   onApplyPendingHotUpdate,
@@ -1187,6 +1192,12 @@ export function ArticleList({
   const [pullUpRefreshing, setPullUpRefreshing] = useState(false);
 
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const rootElRef = useRef<HTMLDivElement | null>(null);
+  rootElRef.current = rootEl;
+  const fallbackSwipeBackHost = useMemo<SwipeBackHost>(
+    () => ({ getSurface: () => rootElRef.current }),
+    [],
+  );
   const [feedScrollEl, setFeedScrollEl] = useState<HTMLDivElement | null>(null);
   const feedScrollElRef = useRef<HTMLDivElement | null>(null);
   feedScrollElRef.current = feedScrollEl;
@@ -1440,13 +1451,13 @@ export function ArticleList({
     onOpenBoardsDrawer?.();
   }, [onOpenBoardsDrawer]);
 
-  const boardBackSwipe = useHorizontalSwipe({
+  useSwipeBack({
     target: rootEl,
-    onSwipeRight: handleBoardBackSwipeRight,
-    canSwipeRight: true,
-    canSwipeLeft: false,
-    edgeExclusionPx: 0,
+    onBack: handleBoardBackSwipeRight,
     enabled: boardBackSwipeEnabled,
+    edgeOnly: false,
+    mobileOnly: false,
+    host: swipeBackHost ?? fallbackSwipeBackHost,
   });
 
   const hotTabSlide = useTabSlideAnimation(hotModeIndex, isHotFeed);
@@ -1795,6 +1806,17 @@ export function ArticleList({
     feedScrollEl,
     handleTriggerLoadMore,
   ]);
+
+  // Restore saved scrollTop when briefly revealed under a sliding ArticleReader on mobile
+  useLayoutEffect(() => {
+    if (!isPeeking || isVisible || !feedScrollEl || requiresOver18) return;
+    const saved = scrollPosMapRef.current.get(scrollKey);
+    if (saved !== undefined) {
+      feedScrollEl.scrollTop = saved;
+    } else if (isReversedBoardList) {
+      feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
+    }
+  }, [isPeeking, isVisible, feedScrollEl, requiresOver18, scrollKey, isReversedBoardList]);
 
   // Manage scroll restoration, reversed initial scroll-to-bottom, and prepend scroll preservation
   useLayoutEffect(() => {
@@ -2172,15 +2194,6 @@ export function ArticleList({
       ref={setRootEl}
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)]"
     >
-      <SwipeBackEdgeBadge
-        offsetX={boardBackSwipeEnabled && boardBackSwipe.dragOffset > 0 ? boardBackSwipe.dragOffset : 0}
-        progress={
-          boardBackSwipeEnabled && boardBackSwipe.dragOffset > 0
-            ? Math.min(1, boardBackSwipe.dragOffset / 56)
-            : 0
-        }
-        label="看板"
-      />
       {/* Sticky Top Header */}
       <div className="pt-safe relative border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 px-3 py-2">
@@ -2626,17 +2639,11 @@ export function ArticleList({
           </div>
         )}
 
-        {/* Swipeable + Directional Slide Feed Content (Hot: 我的最愛 ⇄ 全站; Regular Board: Swipe-right back to Boards) */}
+        {/* Swipeable + Directional Slide Feed Content (Hot: 我的最愛 ⇄ 全站) */}
         {!requiresOver18 && (
         <div
-          data-swipe-drag-container={isHotFeed || boardBackSwipeEnabled ? 'true' : undefined}
-          style={
-            isHotFeed
-              ? hotSwipe.swipeStyle
-              : boardBackSwipeEnabled
-                ? boardBackSwipe.swipeStyle
-                : undefined
-          }
+          data-swipe-drag-container={isHotFeed ? 'true' : undefined}
+          style={isHotFeed ? hotSwipe.swipeStyle : undefined}
         >
           <div
             key={hotTabSlide.slideKey}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpToLine,
@@ -335,6 +335,8 @@ interface BoardsPanelProps {
   syncingFavorites?: boolean;
   selectedBoard: string;
   isVisible?: boolean;
+  /** True while revealed underneath a sliding board pane during interactive swipe-back. */
+  isPeeking?: boolean;
   activeTab?: BoardTab;
   onTabChange?: (tab: BoardTab) => void;
   onSelectBoard: (board: string) => void;
@@ -369,6 +371,7 @@ export function BoardsPanel({
   syncingFavorites = false,
   selectedBoard,
   isVisible = true,
+  isPeeking = false,
   activeTab: controlledTab,
   onTabChange,
   onSelectBoard,
@@ -1078,14 +1081,26 @@ export function BoardsPanel({
   const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
 
   const prevTabRef = useRef(tab);
+  const savedScrollTopRef = useRef(0);
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
   useEffect(() => {
     if (prevTabRef.current !== tab) {
       prevTabRef.current = tab;
+      savedScrollTopRef.current = 0;
       if (listScrollEl) {
         listScrollEl.scrollTop = 0;
       }
     }
   }, [tab, listScrollEl]);
+
+  // Restore scrollTop after returning from `display: none` (WebKit resets scrollTop to 0 when hidden).
+  useLayoutEffect(() => {
+    if ((!isVisible && !isPeeking) || !listScrollEl) return;
+    if (savedScrollTopRef.current > 0) {
+      listScrollEl.scrollTop = savedScrollTopRef.current;
+    }
+  }, [isVisible, isPeeking, listScrollEl]);
 
   const siteSearch = useMemo(
     () => (isBoardSearchMode ? searchAllBoards(trimmed, hotBoards, favorites) : null),
@@ -1463,6 +1478,11 @@ export function BoardsPanel({
       {/* List Content */}
       <div
         ref={setListScrollEl}
+        onScroll={(e) => {
+          if (isVisibleRef.current) {
+            savedScrollTopRef.current = e.currentTarget.scrollTop;
+          }
+        }}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 pb-4"
       >
         <PullToRefreshIndicator
