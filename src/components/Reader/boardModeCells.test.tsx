@@ -614,10 +614,11 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     });
 
     expect(container.querySelector('[data-testid="reader-header-jump"]')).toBeNull();
+    expect(container.querySelector('[data-testid="reader-bottom-jump"]')).toBeNull();
     expect(container.querySelector('button[title="捲動至最新推文"]')).toBeNull();
     expect(container.querySelector('.fixed.right-3')).toBeNull();
 
-    // 2. Long article with 15 pushes: shows inline 到底 button AND smart Top Header jump icon
+    // 2. Long article with 15 pushes: shows inline 到底 button AND smart Bottom Dock jump icon (Plan A)
     const longArticle = makeArticle({
       id: 'M.1798338674.A.B36',
       hasAnsiArt: false,
@@ -648,8 +649,9 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
       scroller.dispatchEvent(new Event('scroll'));
     });
 
-    // Stage A: Above push section -> 跳至推文區
-    let jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    // Stage A: Above push section -> 跳至推文區 (bottom dock, not header)
+    expect(container.querySelector('[data-testid="reader-header-jump"]')).toBeNull();
+    let jumpBtn = container.querySelector('[data-testid="reader-bottom-jump"]') as HTMLButtonElement;
     expect(jumpBtn).not.toBeNull();
     expect(jumpBtn.getAttribute('aria-label')).toBe('跳至推文區');
     expect(jumpBtn.getAttribute('title')).toBe('跳至推文區');
@@ -663,7 +665,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
-    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    jumpBtn = container.querySelector('[data-testid="reader-bottom-jump"]') as HTMLButtonElement;
     expect(jumpBtn.getAttribute('aria-label')).toBe('跳至最新推文');
     scrollToSpy.mockClear();
     act(() => {
@@ -679,7 +681,7 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
-    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    jumpBtn = container.querySelector('[data-testid="reader-bottom-jump"]') as HTMLButtonElement;
     expect(jumpBtn.getAttribute('aria-label')).toBe('回到頂部');
     scrollToSpy.mockClear();
     act(() => {
@@ -710,14 +712,14 @@ describe('ArticleReader Board Mode + Live-thread bottom refresh UX', () => {
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
-    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    jumpBtn = container.querySelector('[data-testid="reader-bottom-jump"]') as HTMLButtonElement;
     expect(jumpBtn.getAttribute('aria-label')).toBe('跳至底部');
 
     Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 1680 });
     act(() => {
       scroller.dispatchEvent(new Event('scroll'));
     });
-    jumpBtn = container.querySelector('[data-testid="reader-header-jump"]') as HTMLButtonElement;
+    jumpBtn = container.querySelector('[data-testid="reader-bottom-jump"]') as HTMLButtonElement;
     expect(jumpBtn.getAttribute('aria-label')).toBe('回到頂部');
 
     unmount();

@@ -1330,6 +1330,14 @@ interface QuickPushBarProps {
   onScrollTop: () => void;
   onScrollToPushes: () => void;
   onScrollToLatest: () => void;
+  mobileRefreshLoading?: boolean;
+  mobileMoreOpen?: boolean;
+  mobileJump?: {
+    kind: 'top' | 'pushes' | 'latest';
+    label: string;
+  } | null;
+  onMobileRefresh?: () => void;
+  onMobileToggleMore?: () => void;
   onPushCommitted: (payload: {
     articleKey: string;
     chunks: string[];
@@ -1353,6 +1361,11 @@ const QuickPushBar = React.memo(
       onScrollTop,
       onScrollToPushes,
       onScrollToLatest,
+      mobileRefreshLoading = false,
+      mobileMoreOpen = false,
+      mobileJump = null,
+      onMobileRefresh,
+      onMobileToggleMore,
       onPushCommitted,
     },
     ref,
@@ -1391,6 +1404,11 @@ const QuickPushBar = React.memo(
       pushText.length > 0 ||
       uploadingImage ||
       shorteningUrls;
+    const mobileComposerActive =
+      isComposerFocused || pushText.length > 0 || uploadingImage || shorteningUrls;
+    const hasMobileDockActions = Boolean(onMobileRefresh || onMobileToggleMore || mobileJump);
+    const mobileIdle = !mobileComposerActive && hasMobileDockActions;
+    const showMobileDock = mobileIdle;
 
     const updatePushText = useCallback((next: string) => {
       pushTextRef.current = next;
@@ -2054,7 +2072,13 @@ const QuickPushBar = React.memo(
         )}
 
         <div
-          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${expanded ? 'items-end' : 'items-center'}`}
+          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${
+            expanded && !mobileIdle
+              ? 'items-end'
+              : expanded
+                ? 'items-center sm:items-end'
+                : 'items-center'
+          }`}
         >
           {/* Desktop Quick Jump Utilities */}
           <div className="hidden shrink-0 items-center gap-1 sm:flex">
@@ -2085,15 +2109,16 @@ const QuickPushBar = React.memo(
           </div>
 
           {demoMode ? (
-            <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
+            <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs sm:rounded-xl sm:bg-[var(--bg-app)]">
               <span className="truncate text-[var(--text-secondary)]">
-                網頁試用版僅供純瀏覽；推文與互動請下載 App
+                <span className="sm:hidden">試用版 · 推文請下載</span>
+                <span className="hidden sm:inline">網頁試用版僅供純瀏覽；推文與互動請下載 App</span>
               </span>
               <a
                 href={DEMO_APP_DOWNLOAD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                className="shrink-0 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[0.6875rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 sm:rounded-lg"
               >
                 下載 App
               </a>
@@ -2112,17 +2137,21 @@ const QuickPushBar = React.memo(
               data-testid={isNestMode ? 'nest-comment-form' : 'quick-push-form'}
               data-expanded={expanded ? 'true' : 'false'}
               className={
-                expanded
+                expanded && !mobileIdle
                   ? 'flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5'
-                  : 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5'
+                  : expanded
+                    ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-x-2 sm:gap-y-1.5'
+                    : 'flex min-w-0 flex-1 flex-nowrap items-center gap-1.5'
               }
             >
               {/* Toolbar Left: [推|噓|→] (legacy) + expanded media tools (Upload Image & Shorten URL) */}
               <div
                 className={
-                  expanded
+                  expanded && !mobileIdle
                     ? 'order-2 flex shrink-0 items-center gap-1.5'
-                    : 'order-1 flex shrink-0 items-center gap-1.5'
+                    : expanded
+                      ? 'hidden shrink-0 items-center gap-1.5 sm:order-2 sm:flex'
+                      : 'hidden shrink-0 items-center gap-1.5 sm:order-1 sm:flex'
                 }
               >
                 {!isNestMode && (
@@ -2248,7 +2277,21 @@ const QuickPushBar = React.memo(
               </div>
 
               {/* Stable Full-Width Auto-Expanding Textarea */}
-              <div className={expanded ? 'order-1 w-full' : 'order-2 min-w-0 flex-1'}>
+              <div
+                className={
+                  mobileIdle
+                    ? expanded
+                      ? 'relative order-2 min-w-0 flex-1 sm:order-1 sm:w-full sm:flex-none'
+                      : 'relative order-2 min-w-0 flex-1'
+                    : 'order-1 w-full'
+                }
+              >
+                {mobileIdle && (
+                  <MessageSquare
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--accent-strong)] sm:hidden"
+                  />
+                )}
                 <textarea
                   ref={pushInputRef}
                   data-testid={isNestMode ? 'nest-comment-input' : 'quick-push-input'}
@@ -2313,10 +2356,14 @@ const QuickPushBar = React.memo(
                               : '輸入推文...'
                             : '輸入推文...'
                   }
-                  className={`block w-full resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
-                    expanded
-                      ? 'max-h-28 overflow-y-auto text-[0.9375rem] leading-snug sm:text-sm'
-                      : 'h-9 overflow-hidden text-sm leading-snug sm:text-xs'
+                  className={`block w-full resize-none border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
+                    mobileIdle
+                      ? `h-9 overflow-hidden rounded-full bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm leading-snug placeholder:truncate sm:rounded-xl sm:bg-[var(--bg-app)] sm:px-3 ${
+                          expanded
+                            ? 'sm:h-auto sm:max-h-28 sm:overflow-y-auto sm:text-sm'
+                            : 'sm:text-xs'
+                        }`
+                      : 'max-h-28 overflow-y-auto rounded-xl bg-[var(--bg-app)] px-3 py-2 text-[0.9375rem] leading-snug sm:text-sm'
                   }`}
                 />
               </div>
@@ -2324,9 +2371,11 @@ const QuickPushBar = React.memo(
               {/* Toolbar Right: Crisp Counter + Send */}
               <div
                 className={
-                  expanded
+                  expanded && !mobileIdle
                     ? 'order-3 ml-auto flex shrink-0 items-center gap-2'
-                    : 'order-3 flex shrink-0 items-center gap-1.5'
+                    : expanded
+                      ? 'hidden shrink-0 items-center gap-2 sm:order-3 sm:ml-auto sm:flex'
+                      : 'hidden shrink-0 items-center gap-1.5 sm:order-3 sm:flex'
                 }
               >
                 {isNestMode ? (
@@ -2363,6 +2412,23 @@ const QuickPushBar = React.memo(
                   </span>
                 ) : null}
 
+                {isComposerFocused && !pushing && !pushText && (
+                  <button
+                    type="button"
+                    data-testid="quick-push-collapse-btn"
+                    aria-label="收合推文輸入框"
+                    title="收合"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      pushInputRef.current?.blur();
+                      setIsComposerFocused(false);
+                    }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 sm:hidden"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+
                 <button
                   type="submit"
                   data-testid={isNestMode ? 'nest-comment-submit' : 'quick-push-submit'}
@@ -2381,6 +2447,73 @@ const QuickPushBar = React.memo(
                 </button>
               </div>
             </form>
+          )}
+
+          {/* Mobile Plan A Thumb Action Cluster (Refresh / Smart Jump / More) when composer is idle */}
+          {showMobileDock && (
+            <div
+              data-testid="reader-mobile-bottom-actions"
+              className="flex shrink-0 items-center gap-0.5 sm:hidden"
+            >
+              {onMobileRefresh && (
+                <button
+                  type="button"
+                  data-testid="reader-bottom-refresh"
+                  onClick={onMobileRefresh}
+                  title="重新整理推文"
+                  aria-label="重新整理推文"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${
+                      mobileRefreshLoading ? 'animate-spin text-[var(--accent-strong)]' : ''
+                    }`}
+                  />
+                </button>
+              )}
+              {mobileJump && (
+                <button
+                  type="button"
+                  data-testid="reader-bottom-jump"
+                  onClick={
+                    mobileJump.kind === 'top'
+                      ? onScrollTop
+                      : mobileJump.kind === 'pushes'
+                        ? onScrollToPushes
+                        : onScrollToLatest
+                  }
+                  title={mobileJump.label}
+                  aria-label={mobileJump.label}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {mobileJump.kind === 'top' ? (
+                    <ArrowUp className="h-4 w-4" />
+                  ) : mobileJump.kind === 'pushes' ? (
+                    <ArrowDown className="h-4 w-4" />
+                  ) : (
+                    <ArrowDownToLine className="h-4 w-4" />
+                  )}
+                </button>
+              )}
+              {onMobileToggleMore && (
+                <button
+                  type="button"
+                  data-testid="reader-bottom-more"
+                  onClick={onMobileToggleMore}
+                  title="更多功能"
+                  aria-label="更多功能"
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileMoreOpen}
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
+                    mobileMoreOpen
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <MoreHorizontal className="h-4.5 w-4.5" />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -4317,6 +4450,29 @@ export function ArticleReader({
     syncScrollMetrics,
   ]);
 
+  const hasMergedPushes = mergedPushes.length > 0;
+  const mobileJump = useMemo<{ kind: 'top' | 'pushes' | 'latest'; label: string } | null>(() => {
+    if (!isLongArticle) return null;
+    if (isAtBottom) return { kind: 'top', label: '回到頂部' };
+    if (!inPushZone && hasMergedPushes) return { kind: 'pushes', label: '跳至推文區' };
+    return { kind: 'latest', label: hasMergedPushes ? '跳至最新推文' : '跳至底部' };
+  }, [isLongArticle, isAtBottom, inPushZone, hasMergedPushes]);
+
+  const handleToggleMoreMenu = useCallback(() => {
+    if (showMoreMenu) {
+      closeMoreMenu();
+    } else {
+      setConfirmDeleteArticle(false);
+      setDeleteArticleError(null);
+      setShowMoreMenu(true);
+    }
+  }, [showMoreMenu, closeMoreMenu]);
+
+  const handleMobileRefresh = useCallback(() => {
+    clearPostPushTimers();
+    onRefresh();
+  }, [clearPostPushTimers, onRefresh]);
+
   const handleScrollTop = useCallback(() => {
     cancelActiveScrollAnchor();
     if (liveModeRef.current) {
@@ -4700,37 +4856,6 @@ export function ArticleReader({
 
           {article && (
             <div className="relative flex shrink-0 items-center gap-0.5">
-              {isLongArticle && (() => {
-                const jumpState = isAtBottom
-                  ? {
-                      label: '回到頂部',
-                      onClick: handleScrollTop,
-                      icon: <ArrowUp className="h-4 w-4" />,
-                    }
-                  : !inPushZone && mergedPushes.length > 0
-                    ? {
-                        label: '跳至推文區',
-                        onClick: handleScrollToPushes,
-                        icon: <ArrowDown className="h-4 w-4" />,
-                      }
-                    : {
-                        label: mergedPushes.length > 0 ? '跳至最新推文' : '跳至底部',
-                        onClick: handleScrollToLatestPushes,
-                        icon: <ArrowDownToLine className="h-4 w-4" />,
-                      };
-                return (
-                  <button
-                    type="button"
-                    data-testid="reader-header-jump"
-                    onClick={jumpState.onClick}
-                    title={jumpState.label}
-                    aria-label={jumpState.label}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:hidden"
-                  >
-                    {jumpState.icon}
-                  </button>
-                );
-              })()}
               <button
                 type="button"
                 onClick={() =>
@@ -4765,20 +4890,13 @@ export function ArticleReader({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (showMoreMenu) {
-                    closeMoreMenu();
-                  } else {
-                    setConfirmDeleteArticle(false);
-                    setDeleteArticleError(null);
-                    setShowMoreMenu(true);
-                  }
-                }}
+                data-testid="reader-header-more"
+                onClick={handleToggleMoreMenu}
                 title="更多功能"
                 aria-label="更多功能"
                 aria-haspopup="dialog"
                 aria-expanded={showMoreMenu}
-                className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
+                className={`hidden h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex ${
                   showMoreMenu
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)]'
@@ -5619,6 +5737,11 @@ export function ArticleReader({
             onScrollTop={handleScrollTop}
             onScrollToPushes={handleScrollToPushes}
             onScrollToLatest={handleScrollToLatestPushes}
+            mobileRefreshLoading={loading || bottomRefreshing}
+            mobileMoreOpen={showMoreMenu}
+            mobileJump={mobileJump}
+            onMobileRefresh={handleMobileRefresh}
+            onMobileToggleMore={handleToggleMoreMenu}
             onPushCommitted={handlePushCommitted}
           />
         )}

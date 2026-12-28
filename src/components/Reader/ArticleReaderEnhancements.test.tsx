@@ -1438,4 +1438,71 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
   });
+
+  it('renders Plan A mobile bottom dock (refresh/more/pill), keeps textarea mounted on expand, and collapses back (#52)', () => {
+    const onRefresh = vi.fn();
+    const article = makeArticle([], { hasAnsiArt: false });
+    const view = renderReader({ article, onRefresh, loading: true });
+
+    // Header keeps More button hidden on mobile (sm:flex) and omits reader-header-jump
+    expect(view.container.querySelector('[data-testid="reader-header-jump"]')).toBeNull();
+    const headerMore = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-header-more"]',
+    )!;
+    expect(headerMore).not.toBeNull();
+    expect(headerMore.className.split(/\s+/)).toContain('hidden');
+    expect(headerMore.className.split(/\s+/)).toContain('sm:flex');
+
+    // Bottom dock renders Refresh (spinning while loading) + More on mobile idle
+    expect(view.container.querySelector('[data-testid="reader-mobile-bottom-actions"]')).not.toBeNull();
+    const refreshBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-bottom-refresh"]',
+    )!;
+    expect(refreshBtn.innerHTML).toContain('animate-spin');
+    act(() => {
+      refreshBtn.click();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    const bottomMore = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-bottom-more"]',
+    )!;
+    act(() => {
+      bottomMore.click();
+    });
+    expect(findButtonByText(view.container, '切換看板模式（80 欄）')).toBeDefined();
+    act(() => {
+      bottomMore.click();
+    });
+
+    // Legacy [推|噓|→] stays mounted for state/desktop, hidden on mobile while idle
+    const selector = view.container.querySelector('[data-testid="legacy-push-type-selector"]')!;
+    expect(selector.parentElement?.className.split(/\s+/)).toContain('hidden');
+    expect(selector.parentElement?.className.split(/\s+/)).toContain('sm:flex');
+
+    // Focusing textarea keeps the exact same DOM node mounted (iOS keyboard invariant) & hides 3-icon dock
+    const textareaBefore = view.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="quick-push-input"]',
+    )!;
+    act(() => {
+      textareaBefore.focus();
+      textareaBefore.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    });
+    const textareaAfter = view.container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="quick-push-input"]',
+    )!;
+    expect(textareaAfter).toBe(textareaBefore);
+    expect(view.container.querySelector('[data-testid="reader-mobile-bottom-actions"]')).toBeNull();
+    expect(selector.parentElement?.className.split(/\s+/)).not.toContain('hidden');
+
+    // Clicking mobile collapse button returns to idle pill + 3-icon dock
+    const collapseBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="quick-push-collapse-btn"]',
+    )!;
+    expect(collapseBtn).not.toBeNull();
+    act(() => {
+      collapseBtn.click();
+    });
+    expect(view.container.querySelector('[data-testid="reader-mobile-bottom-actions"]')).not.toBeNull();
+  });
 });
