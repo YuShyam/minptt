@@ -164,7 +164,7 @@ function normalizeLineEndings(text: string): string {
 
 interface DraftPayload {
   category: string;
-  title: string;
+  title?: string;
   body?: string;
   quoteOriginal: boolean;
 }
@@ -202,9 +202,15 @@ export function PostComposerModal({
           : 'offline_ready'
         : 'logged_out'));
   const draftOwner = normalizeDraftOwner(
-    accountState === 'logged_out' ? null : bbs.username || bbs.savedUsername,
+    bbs.isAuthenticated
+      ? bbs.username
+      : accountState === 'logged_out'
+        ? null
+        : bbs.savedUsername,
   );
   const [hydratedDraftKey, setHydratedDraftKey] = useState('');
+  const [hydratedTargetKey, setHydratedTargetKey] = useState('');
+  const [draftHydrationSeq, setDraftHydrationSeq] = useState(0);
   const [category, setCategory] = useState('閒聊');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -252,15 +258,40 @@ export function PostComposerModal({
 
   const skipFlushOnUnmountRef = useRef(false);
   const restoredEditDraftBodyRef = useRef(false);
+  const hydratedDraftKeyRef = useRef('');
+  const hydratedDraftOwnerRef = useRef('');
+  const hydratedTargetKeyRef = useRef('');
+  const migratedDraftKeyRef = useRef<{ from: string; to: string } | null>(null);
+  if (migratedDraftKeyRef.current && migratedDraftKeyRef.current.to === hydratedDraftKey) {
+    migratedDraftKeyRef.current = null;
+  }
+  const bodyReadyRef = useRef(bodyReady);
+  bodyReadyRef.current = bodyReady;
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef(body);
   bodyRef.current = body;
   const mediaFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mediaOpGenRef = useRef(0);
+  const mediaAbortRef = useRef<AbortController | null>(null);
+  const mediaBusyRef = useRef(false);
   const mountedRef = useRef(true);
   const targetRef = useRef<PostComposerTarget | null>(target);
   targetRef.current = target;
+  const flushDraftRef = useRef<() => void>(() => {});
+  const flushDraftToKeyRef = useRef<
+    (key: string, opts?: { preserveUnchangedRestoredBody?: boolean }) => boolean
+  >(() => false);
+  const hasDraftContentRef = useRef(false);
+
+  const abortActiveMediaOp = useCallback(() => {
+    mediaOpGenRef.current += 1;
+    mediaBusyRef.current = false;
+    if (mediaAbortRef.current) {
+      mediaAbortRef.current.abort();
+      mediaAbortRef.current = null;
+    }
+  }, []);
 
   const clearMediaFeedback = useCallback(() => {
     if (mediaFeedbackTimerRef.current !== null) {
@@ -291,12 +322,13 @@ export function PostComposerModal({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abortActiveMediaOp();
       if (mediaFeedbackTimerRef.current !== null) {
         clearTimeout(mediaFeedbackTimerRef.current);
         mediaFeedbackTimerRef.current = null;
       }
     };
-  }, []);
+  }, [abortActiveMediaOp]);
 
   const insertTextAtCursor = useCallback((snippet: string) => {
     const trimmed = snippet.trim();
@@ -335,17 +367,70 @@ export function PostComposerModal({
   const shortenableUrls = useMemo(() => extractShortenableUrls(body), [body]);
   const shortenableCount = shortenableUrls.length;
 
-  // Restore saved draft whenever composer opens for a new target or account owner
+  // Restore saved draft whenever composer opens for a new target or switches signed-in account owner
   useEffect(() => {
     const activeTarget = targetRef.current;
     if (!activeTarget || !targetIdentityKey) {
+      abortActiveMediaOp();
+      hydratedDraftKeyRef.current = '';
+      hydratedDraftOwnerRef.current = '';
+      hydratedTargetKeyRef.current = '';
+      migratedDraftKeyRef.current = null;
       setHydratedDraftKey('');
+      setHydratedTargetKey('');
       return;
     }
     const draftKey = getDraftKey(activeTarget, draftOwner);
+    const prevTargetKey = hydratedTargetKeyRef.current;
+    const prevOwner = hydratedDraftOwnerRef.current;
+    const prevKey = hydratedDraftKeyRef.current;
+
+    if (prevTargetKey === targetIdentityKey && prevOwner) {
+      if (prevOwner === draftOwner) {
+        return;
+      }
+      // Passive disconnect (user -> guest): flush to the original owner's key and stay anchored
+      // so trailing edits within the debounce window are never lost or leaked into guest storage.
+      if (prevOwner !== 'guest' && draftOwner === 'guest') {
+        flushDraftRef.current();
+        return;
+      }
+      // Inline login (guest -> user): migrate any in-memory guest draft into the new user's key
+      // and keep the composer state intact without stranding or resetting the user's typing.
+      if (prevOwner === 'guest' && draftOwner !== 'guest') {
+        const hasPendingRestoredEditBody =
+          activeTarget.kind === 'edit' && !bodyReadyRef.current && restoredEditDraftBodyRef.current;
+        if (hasDraftContentRef.current || hasPendingRestoredEditBody) {
+          const saved = flushDraftToKeyRef.current(draftKey, {
+            preserveUnchangedRestoredBody: hasPendingRestoredEditBody,
+          });
+          if (saved && prevKey && prevKey !== draftKey) {
+            try {
+              window.localStorage.removeItem(prevKey);
+            } catch {
+              // ignore storage errors
+            }
+          }
+          if (prevKey && prevKey !== draftKey) {
+            migratedDraftKeyRef.current = { from: prevKey, to: draftKey };
+          }
+          hydratedDraftKeyRef.current = draftKey;
+          hydratedDraftOwnerRef.current = draftOwner;
+          setHydratedDraftKey(draftKey);
+          return;
+        }
+      }
+      // Switching between two different signed-in accounts: flush previous owner's draft to its
+      // own key before clearing state and re-hydrating the new owner.
+      if (prevOwner !== 'guest' && draftOwner !== 'guest') {
+        flushDraftRef.current();
+        setDraftHydrationSeq((n) => n + 1);
+      }
+    }
+
     skipFlushOnUnmountRef.current = false;
     restoredEditDraftBodyRef.current = false;
-    mediaOpGenRef.current += 1;
+    abortActiveMediaOp();
     setUploadingImage(false);
     setShorteningUrls(false);
     clearMediaFeedback();
@@ -354,7 +439,12 @@ export function PostComposerModal({
     setConfirmCloseDraft(false);
     setBodyLoadError(null);
     setBodyRetryTick(0);
+    migratedDraftKeyRef.current = null;
+    hydratedDraftKeyRef.current = draftKey;
+    hydratedDraftOwnerRef.current = draftOwner;
+    hydratedTargetKeyRef.current = targetIdentityKey;
     setHydratedDraftKey(draftKey);
+    setHydratedTargetKey(targetIdentityKey);
 
     if (activeTarget.kind === 'edit') {
       const hasInlineBody = activeTarget.originalBody !== undefined;
@@ -413,7 +503,7 @@ export function PostComposerModal({
     setTitle(activeTarget.kind === 'reply' ? defaultReplyTitle : '');
     setBody('');
     setQuoteOriginal(false);
-  }, [targetIdentityKey, draftOwner, defaultReplyTitle, clearMediaFeedback]);
+  }, [targetIdentityKey, draftOwner, defaultReplyTitle, clearMediaFeedback, abortActiveMediaOp]);
 
   // Fetch existing article body when edit mode is opened from ArticleList without originalBody
   useEffect(() => {
@@ -451,7 +541,7 @@ export function PostComposerModal({
     return () => {
       controller.abort();
     };
-  }, [isEdit, editOriginalBody, editBoard, editArticleId, draftOwner, bodyRetryTick]);
+  }, [isEdit, editOriginalBody, editBoard, editArticleId, draftHydrationSeq, bodyRetryTick]);
 
   // Reset per-post signature toggle whenever composer opens or global setting changes
   useEffect(() => {
@@ -488,71 +578,92 @@ export function PostComposerModal({
           (target.kind === 'post' && title.trim().length > 0) ||
           (target.kind === 'reply' && title.trim() !== defaultReplyTitle.trim())),
   );
+  hasDraftContentRef.current = hasDraftContent;
 
-  const flushDraftRef = useRef<() => void>(() => {});
+  const resolveEffectiveHydratedKey = useCallback((): string => {
+    const migrated = migratedDraftKeyRef.current;
+    if (migrated && migrated.from === hydratedDraftKey) {
+      return migrated.to;
+    }
+    return hydratedDraftKey;
+  }, [hydratedDraftKey]);
+
+  const flushDraftToKey = useCallback(
+    (key: string, opts?: { preserveUnchangedRestoredBody?: boolean }): boolean => {
+      if (!target || !key || skipFlushOnUnmountRef.current) return false;
+      try {
+        if (target.kind === 'edit' && !bodyReady) {
+          const hasRestoredBody = restoredEditDraftBodyRef.current;
+          if (!titleChanged && !(opts?.preserveUnchangedRestoredBody && hasRestoredBody)) {
+            return false;
+          }
+          let preservedBody: string | undefined;
+          const existingRaw = window.localStorage.getItem(hydratedDraftKey || key);
+          if (existingRaw) {
+            try {
+              const existingDraft = JSON.parse(existingRaw) as Partial<DraftPayload>;
+              if (typeof existingDraft.body === 'string') {
+                preservedBody = existingDraft.body;
+              }
+            } catch {
+              // ignore corrupted draft
+            }
+          }
+          if (preservedBody === undefined && hasRestoredBody) {
+            preservedBody = body;
+          }
+          const payload: DraftPayload = {
+            category: '',
+            ...(titleChanged ? { title } : {}),
+            ...(preservedBody !== undefined ? { body: preservedBody } : {}),
+            quoteOriginal: false,
+          };
+          window.localStorage.setItem(key, JSON.stringify(payload));
+          return true;
+        }
+
+        if (hasDraftContent) {
+          const payload: DraftPayload =
+            target.kind === 'edit'
+              ? {
+                  category: '',
+                  ...(titleChanged ? { title } : {}),
+                  ...(bodyChanged ? { body } : {}),
+                  quoteOriginal: false,
+                }
+              : { category, title, body, quoteOriginal };
+          window.localStorage.setItem(key, JSON.stringify(payload));
+          return true;
+        }
+        window.localStorage.removeItem(key);
+        return false;
+      } catch {
+        // ignore storage quota errors
+        return false;
+      }
+    },
+    [
+      target,
+      hydratedDraftKey,
+      hasDraftContent,
+      titleChanged,
+      bodyChanged,
+      bodyReady,
+      category,
+      title,
+      body,
+      quoteOriginal,
+    ],
+  );
+  flushDraftToKeyRef.current = flushDraftToKey;
+
   const flushDraftSync = useCallback(() => {
     if (!target || skipFlushOnUnmountRef.current) return;
-    const key = getDraftKey(target, draftOwner);
-    if (hydratedDraftKey !== key) return;
-    try {
-      if (target.kind === 'edit' && !bodyReady) {
-        if (!titleChanged) {
-          return;
-        }
-        let preservedBody: string | undefined;
-        const existingRaw = window.localStorage.getItem(key);
-        if (existingRaw) {
-          try {
-            const existingDraft = JSON.parse(existingRaw) as Partial<DraftPayload>;
-            if (typeof existingDraft.body === 'string') {
-              preservedBody = existingDraft.body;
-            }
-          } catch {
-            // ignore corrupted draft
-          }
-        }
-        if (preservedBody === undefined && restoredEditDraftBodyRef.current) {
-          preservedBody = body;
-        }
-        const payload: DraftPayload = {
-          category: '',
-          title,
-          ...(preservedBody !== undefined ? { body: preservedBody } : {}),
-          quoteOriginal: false,
-        };
-        window.localStorage.setItem(key, JSON.stringify(payload));
-        return;
-      }
-
-      if (hasDraftContent) {
-        const payload: DraftPayload =
-          target.kind === 'edit'
-            ? {
-                category: '',
-                title,
-                body,
-                quoteOriginal: false,
-              }
-            : { category, title, body, quoteOriginal };
-        window.localStorage.setItem(key, JSON.stringify(payload));
-      } else {
-        window.localStorage.removeItem(key);
-      }
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [
-    target,
-    draftOwner,
-    hydratedDraftKey,
-    hasDraftContent,
-    titleChanged,
-    bodyReady,
-    category,
-    title,
-    body,
-    quoteOriginal,
-  ]);
+    if (hydratedTargetKey !== targetIdentityKey) return;
+    const key = resolveEffectiveHydratedKey();
+    if (!key) return;
+    flushDraftToKey(key);
+  }, [target, hydratedTargetKey, targetIdentityKey, resolveEffectiveHydratedKey, flushDraftToKey]);
   flushDraftRef.current = flushDraftSync;
 
   // Persist draft automatically while typing
@@ -571,9 +682,10 @@ export function PostComposerModal({
 
   const handleCloseKeepingDraft = useCallback(() => {
     flushDraftSync();
+    abortActiveMediaOp();
     setConfirmCloseDraft(false);
     onClose();
-  }, [flushDraftSync, onClose]);
+  }, [flushDraftSync, abortActiveMediaOp, onClose]);
 
   const sheetSwipe = useSheetSwipeDismiss({
     enabled: Boolean(target) && !submitting && !keyboardOpen,
@@ -631,11 +743,16 @@ export function PostComposerModal({
   const effectiveUser = bbs.effectiveUsername || bbs.username;
   const displayUser = effectiveUser || 'PTT 帳號';
 
+  const mediaBusy = uploadingImage || shorteningUrls;
+
   const handleClearDraft = () => {
     skipFlushOnUnmountRef.current = true;
     restoredEditDraftBodyRef.current = false;
+    abortActiveMediaOp();
+    setUploadingImage(false);
+    setShorteningUrls(false);
     try {
-      window.localStorage.removeItem(getDraftKey(target, draftOwner));
+      window.localStorage.removeItem(resolveEffectiveHydratedKey() || getDraftKey(target, draftOwner));
     } catch {
       // ignore
     }
@@ -653,7 +770,7 @@ export function PostComposerModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || mediaBusy || mediaBusyRef.current) return;
     if (demoMode || needsLogin) {
       onOpenLogin();
       return;
@@ -672,7 +789,17 @@ export function PostComposerModal({
         });
         skipFlushOnUnmountRef.current = true;
         try {
-          window.localStorage.removeItem(getDraftKey(target, draftOwner));
+          const activeKey = resolveEffectiveHydratedKey() || getDraftKey(target, draftOwner);
+          if (!bodyReady && restoredEditDraftBodyRef.current) {
+            const preservedPayload: DraftPayload = {
+              category: '',
+              body,
+              quoteOriginal: false,
+            };
+            window.localStorage.setItem(activeKey, JSON.stringify(preservedPayload));
+          } else {
+            window.localStorage.removeItem(activeKey);
+          }
         } catch {
           // ignore
         }
@@ -690,6 +817,21 @@ export function PostComposerModal({
         if (isEditPartialError(err) && err.bodyUpdated) {
           setLoadedOriginalBody(normalizedBody);
           restoredEditDraftBodyRef.current = false;
+          try {
+            const activeKey = resolveEffectiveHydratedKey() || getDraftKey(target, draftOwner);
+            if (!err.titleUpdated && titleChanged) {
+              const titleOnlyDraft: DraftPayload = {
+                category: '',
+                title,
+                quoteOriginal: false,
+              };
+              window.localStorage.setItem(activeKey, JSON.stringify(titleOnlyDraft));
+            } else {
+              window.localStorage.removeItem(activeKey);
+            }
+          } catch {
+            // ignore
+          }
           onEdited?.({
             board: target.board,
             articleId: target.articleId,
@@ -743,7 +885,7 @@ export function PostComposerModal({
       }
       skipFlushOnUnmountRef.current = true;
       try {
-        window.localStorage.removeItem(getDraftKey(target, draftOwner));
+        window.localStorage.removeItem(resolveEffectiveHydratedKey() || getDraftKey(target, draftOwner));
       } catch {
         // ignore
       }
@@ -778,29 +920,39 @@ export function PostComposerModal({
   };
 
   const submitDisabled = isEdit
-    ? demoMode || submitting || !cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)
-    : demoMode || submitting || (!isReply && !title.trim()) || !body.trim() || titleTooLong;
+    ? demoMode || submitting || mediaBusy || !cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)
+    : demoMode || submitting || mediaBusy || (!isReply && !title.trim()) || !body.trim() || titleTooLong;
 
   const mediaToolsDisabled =
     submitting || demoMode || (isEdit && !bodyReady) || uploadingImage || shorteningUrls;
 
   const handleUploadImage = async (file: File) => {
-    if (mediaToolsDisabled) return;
+    if (mediaToolsDisabled || mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
+    mediaAbortRef.current?.abort();
+    const controller = new AbortController();
+    mediaAbortRef.current = controller;
     const opGen = mediaOpGenRef.current;
     setUploadingImage(true);
     clearMediaFeedback();
     try {
-      const result = await uploadImageFile(file);
-      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      const result = await uploadImageFile(file, { signal: controller.signal });
+      if (mediaOpGenRef.current !== opGen || controller.signal.aborted || !mountedRef.current) return;
       insertTextAtCursor(result.url);
       showMediaFeedback('success', '已上傳圖片並插入連結', 3000);
     } catch (err) {
-      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      if (mediaOpGenRef.current !== opGen || controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error && err.message ? err.message : '圖片上傳失敗，請稍後再試';
       showMediaFeedback('error', msg);
     } finally {
-      if (mediaOpGenRef.current === opGen && mountedRef.current) {
-        setUploadingImage(false);
+      if (mediaAbortRef.current === controller) {
+        mediaAbortRef.current = null;
+      }
+      if (mediaOpGenRef.current === opGen) {
+        mediaBusyRef.current = false;
+        if (mountedRef.current) {
+          setUploadingImage(false);
+        }
       }
     }
   };
@@ -821,7 +973,7 @@ export function PostComposerModal({
   };
 
   const handleBodyPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (mediaToolsDisabled) {
+    if (mediaToolsDisabled || mediaBusyRef.current) {
       return;
     }
     const items = e.clipboardData?.items;
@@ -853,18 +1005,22 @@ export function PostComposerModal({
   };
 
   const handleShortenUrls = async () => {
-    if (mediaToolsDisabled) return;
+    if (mediaToolsDisabled || mediaBusyRef.current) return;
     if (shortenableCount === 0) {
       showMediaFeedback('info', '目前沒有需要縮短的長網址', 3000);
       return;
     }
+    mediaBusyRef.current = true;
+    mediaAbortRef.current?.abort();
+    const controller = new AbortController();
+    mediaAbortRef.current = controller;
     const opGen = mediaOpGenRef.current;
     const sourceText = bodyRef.current;
     setShorteningUrls(true);
     clearMediaFeedback();
     try {
-      const result = await shortenUrlsInText(sourceText);
-      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      const result = await shortenUrlsInText(sourceText, undefined, { signal: controller.signal });
+      if (mediaOpGenRef.current !== opGen || controller.signal.aborted || !mountedRef.current) return;
       if (result.shortenedCount > 0) {
         const liveBody = bodyRef.current;
         if (liveBody === sourceText) {
@@ -913,12 +1069,18 @@ export function PostComposerModal({
         showMediaFeedback('info', '目前沒有需要縮短的長網址', 3000);
       }
     } catch (err) {
-      if (mediaOpGenRef.current !== opGen || !mountedRef.current) return;
+      if (mediaOpGenRef.current !== opGen || controller.signal.aborted || !mountedRef.current) return;
       const msg = err instanceof Error && err.message ? err.message : '縮網址失敗，請稍後再試';
       showMediaFeedback('error', msg);
     } finally {
-      if (mediaOpGenRef.current === opGen && mountedRef.current) {
-        setShorteningUrls(false);
+      if (mediaAbortRef.current === controller) {
+        mediaAbortRef.current = null;
+      }
+      if (mediaOpGenRef.current === opGen) {
+        mediaBusyRef.current = false;
+        if (mountedRef.current) {
+          setShorteningUrls(false);
+        }
       }
     }
   };

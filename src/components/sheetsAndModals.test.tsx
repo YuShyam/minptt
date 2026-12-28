@@ -3846,4 +3846,243 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     view.unmount();
   });
+
+  it('PostComposerModal migrates guest draft on inline login (guest -> user) and flushes trailing edits to original owner on passive disconnect (user -> guest) (APP-4)', async () => {
+    const postTarget: PostComposerTarget = { kind: 'post', board: 'Test' };
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+
+    const guestView = renderWithStore(
+      <PostComposerModal
+        target={postTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    const titleEl = guestView.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const bodyEl = guestView.container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(titleEl, '訪客草稿標題');
+      setNativeInputValue(bodyEl, '訪客草稿內文');
+      vi.advanceTimersByTime(350);
+    });
+    expect(window.localStorage.getItem('minptt_draft_guest_post_test')).toContain('訪客草稿內文');
+
+    // Inline login as alice keeps form state intact, moves draft to alice, and removes guest key
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'Alice',
+      savedUsername: 'Alice',
+      effectiveUsername: 'Alice',
+      isAuthenticated: true,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+    };
+    guestView.rerender(
+      <PostComposerModal
+        target={postTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    expect(titleEl.value).toBe('訪客草稿標題');
+    expect(bodyEl.value).toBe('訪客草稿內文');
+    expect(window.localStorage.getItem('minptt_draft_alice_post_test')).toContain('訪客草稿內文');
+    expect(window.localStorage.getItem('minptt_draft_guest_post_test')).toBeNull();
+
+    // Type more within trailing 300ms debounce window, then passively disconnect (alice -> guest) & unmount
+    act(() => {
+      setNativeInputValue(bodyEl, '訪客草稿內文＋斷線前最後一字');
+    });
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+      isAuthenticated: false,
+      accountState: 'logged_out',
+      hasSavedCredentials: false,
+    };
+    guestView.rerender(
+      <PostComposerModal
+        target={postTarget}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    guestView.unmount();
+
+    expect(window.localStorage.getItem('minptt_draft_alice_post_test')).toContain(
+      '訪客草稿內文＋斷線前最後一字',
+    );
+    expect(window.localStorage.getItem('minptt_draft_guest_post_test')).toBeNull();
+  });
+
+  it('PostComposerModal keeps restored edit body draft on successful title-only submit while !bodyReady (UI-3)', async () => {
+    const draftKey = 'minptt_draft_myuser_edit_test_#1Kcjcttm';
+    const onClose = vi.fn();
+    mocks.editArticle.mockResolvedValueOnce(undefined);
+    mocks.fetchArticleDetail.mockRejectedValueOnce(new Error('網路逾時'));
+
+    window.localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        category: '',
+        title: '[測試] 原始標題',
+        body: '尚未送出的珍貴內文草稿',
+        quoteOriginal: false,
+      }),
+    );
+
+    const view = renderWithStore(
+      <PostComposerModal
+        target={{
+          kind: 'edit',
+          board: 'Test',
+          aid: '#1Kcjcttm',
+          articleId: 'M.1419434423.A.DF0',
+          originalTitle: '[測試] 原始標題',
+        }}
+        onClose={onClose}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const titleInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(titleInput, '[測試] 只改標題');
+    });
+    await act(async () => {
+      view.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.editArticle).toHaveBeenCalledWith({
+      board: 'Test',
+      aid: '#1Kcjcttm',
+      title: '[測試] 只改標題',
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const remaining = JSON.parse(window.localStorage.getItem(draftKey) || 'null') as {
+      title?: string;
+      body?: string;
+    } | null;
+    expect(remaining).not.toBeNull();
+    expect(remaining?.body).toBe('尚未送出的珍貴內文草稿');
+    expect(remaining?.title).toBeUndefined();
+    view.unmount();
+
+    // Still intact after unmount (not wiped)
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe(
+      '尚未送出的珍貴內文草稿',
+    );
+  });
+
+  it('PostComposerModal omits unchanged body in edit drafts and immediately strips committed body after EditPartialError (UI-4)', async () => {
+    const draftKey = 'minptt_draft_myuser_edit_test_#1Kcjcttm';
+    const view = renderWithStore(
+      <PostComposerModal
+        target={{
+          kind: 'edit',
+          board: 'Test',
+          aid: '#1Kcjcttm',
+          articleId: 'M.1419434423.A.DF0',
+          originalTitle: '[測試] 標題 v1',
+          originalBody: 'Body v1',
+        }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    const titleInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    act(() => {
+      setNativeInputValue(titleInput, '[測試] 標題 v2');
+      vi.advanceTimersByTime(350);
+    });
+    const titleOnlyDraft = JSON.parse(window.localStorage.getItem(draftKey) || '{}') as {
+      title?: string;
+      body?: string;
+    };
+    expect(titleOnlyDraft.title).toBe('[測試] 標題 v2');
+    expect('body' in titleOnlyDraft).toBe(false);
+    view.unmount();
+
+    // Reopening with newer Body v2 from PTT must keep Body v2 (never reverting to Body v1)
+    mocks.fetchArticleDetail.mockResolvedValueOnce(
+      makeDetail({ lines: [{ segments: [{ type: 'text', text: 'Body v2' }] }] }),
+    );
+    const reopened = renderWithStore(
+      <PostComposerModal
+        target={{
+          kind: 'edit',
+          board: 'Test',
+          aid: '#1Kcjcttm',
+          articleId: 'M.1419434423.A.DF0',
+          originalTitle: '[測試] 標題 v1',
+        }}
+        onClose={() => {}}
+        onOpenLogin={() => {}}
+        onPublished={() => {}}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((reopened.container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe(
+      '[測試] 標題 v2',
+    );
+    expect((reopened.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe(
+      'Body v2',
+    );
+
+    // EditPartialError with bodyUpdated: true, titleUpdated: false immediately strips body from draft
+    mocks.editArticle.mockRejectedValueOnce(
+      new EditPartialError('內文已更新，標題失敗', { bodyUpdated: true, titleUpdated: false }),
+    );
+    const bodyTa = reopened.container.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      setNativeInputValue(bodyTa, 'Body v3');
+      vi.advanceTimersByTime(350);
+    });
+    expect(JSON.parse(window.localStorage.getItem(draftKey) || '{}').body).toBe('Body v3');
+
+    await act(async () => {
+      reopened.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Checked immediately without advancing the 300ms debounce timer
+    const afterPartial = JSON.parse(window.localStorage.getItem(draftKey) || '{}') as {
+      title?: string;
+      body?: string;
+    };
+    expect(afterPartial.title).toBe('[測試] 標題 v2');
+    expect('body' in afterPartial).toBe(false);
+    reopened.unmount();
+  });
 });

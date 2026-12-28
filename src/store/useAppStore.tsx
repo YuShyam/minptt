@@ -161,6 +161,8 @@ export interface FavoriteSyncDelegate {
   addFavoriteBoard?: (board: string) => Promise<void>;
   removeFavoriteBoard?: (board: string) => Promise<void>;
   moveBoard?: (board: string, toIndex: number) => Promise<string[] | void>;
+  /** Returns the latest session-cached favorite tree (preserving spliced folder order after moves). */
+  getCachedFavoriteTree?: () => FavoriteTreeNode[] | null;
   onError?: (message: string, board: string, action: 'add' | 'remove' | 'move') => void;
 }
 
@@ -373,22 +375,46 @@ function getTopLevelBoardIndex(tree: readonly FavoriteTreeNode[], lower: string)
   return -1;
 }
 
+function sameTopLevelBoardOrder(
+  tree: readonly FavoriteTreeNode[],
+  expectedBoards: readonly string[],
+): boolean {
+  let idx = 0;
+  for (const node of tree) {
+    if (node.kind !== 'board') continue;
+    if (idx >= expectedBoards.length) return false;
+    if (node.board.toLowerCase() !== expectedBoards[idx].toLowerCase()) return false;
+    idx++;
+  }
+  return idx === expectedBoards.length;
+}
+
 function moveTopLevelBoardByIndex(
   tree: FavoriteTreeNode[],
   fromTopIndex: number,
   toTopIndex: number,
 ): FavoriteTreeNode[] {
-  const topBoards = tree.filter((node): node is FavoriteBoardItem => node.kind === 'board');
-  if (topBoards.length <= 1 || fromTopIndex < 0 || fromTopIndex >= topBoards.length) {
+  const topBoardTreeIndices: number[] = [];
+  for (let i = 0; i < tree.length; i++) {
+    if (tree[i].kind === 'board') {
+      topBoardTreeIndices.push(i);
+    }
+  }
+  if (
+    topBoardTreeIndices.length <= 1 ||
+    fromTopIndex < 0 ||
+    fromTopIndex >= topBoardTreeIndices.length
+  ) {
     return tree;
   }
-  const clampedTo = Math.max(0, Math.min(topBoards.length - 1, toTopIndex));
+  const clampedTo = Math.max(0, Math.min(topBoardTreeIndices.length - 1, toTopIndex));
   if (fromTopIndex === clampedTo) return tree;
-  const reordered = [...topBoards];
-  const [moved] = reordered.splice(fromTopIndex, 1);
-  reordered.splice(clampedTo, 0, moved);
-  let cursor = 0;
-  return tree.map((node) => (node.kind === 'board' ? reordered[cursor++] : node));
+  const treeFromIdx = topBoardTreeIndices[fromTopIndex];
+  const treeToIdx = topBoardTreeIndices[clampedTo];
+  const next = [...tree];
+  const [moved] = next.splice(treeFromIdx, 1);
+  next.splice(treeToIdx, 0, moved);
+  return next;
 }
 
 function moveTopLevelBoardInTree(
@@ -490,6 +516,17 @@ function applyPendingToggleOps(
     }
   }
   return merged;
+}
+
+function markPendingMovesAfterToggle(
+  pendingMoves: readonly PendingMoveOp[],
+  ownerLower: string,
+): void {
+  for (const moveOp of pendingMoves) {
+    if (moveOp.owner === ownerLower) {
+      moveOp.hadToggleAfter = true;
+    }
+  }
 }
 
 function applyBoardMove(list: readonly string[], board: string, toIndex: number): string[] {
@@ -1301,11 +1338,7 @@ export function AppStoreProvider({
       const seq = (favoriteOpSeqRef.current.get(lower) ?? 0) + 1;
       favoriteOpSeqRef.current.set(lower, seq);
       favoriteMutationVersionRef.current += 1;
-      for (const moveOp of pendingMoveOpsRef.current) {
-        if (moveOp.owner === ownerLower) {
-          moveOp.hadToggleAfter = true;
-        }
-      }
+      markPendingMovesAfterToggle(pendingMoveOpsRef.current, ownerLower);
 
       const opEpoch = moveQueueEpochRef.current;
       const remoteFn =
@@ -1420,6 +1453,7 @@ export function AppStoreProvider({
             }
             if (rolledBack) {
               favoriteMutationVersionRef.current += 1;
+              markPendingMovesAfterToggle(pendingMoveOpsRef.current, ownerLower);
             }
           }
 
@@ -1601,14 +1635,28 @@ export function AppStoreProvider({
 
             if (Array.isArray(canonical)) {
               const deduped = dedupeCaseInsensitive(canonical);
-              const nextTree =
-                cur.pttFavoriteTree !== null
-                  ? applyPendingToggleOpsToTree(
-                      syncTreeTopLevelOrderFromBoards(cur.pttFavoriteTree, deduped),
-                      op.owner,
-                      pendingFavoriteOpsRef.current,
-                    )
-                  : null;
+              let nextTree: FavoriteTreeNode[] | null = null;
+              if (cur.pttFavoriteTree !== null) {
+                const rawCachedTree = delegate?.getCachedFavoriteTree?.() ?? null;
+                const cachedTree = rawCachedTree ? sanitizeFavoriteTree(rawCachedTree) : null;
+                const expectedAfterOp =
+                  !op.hadToggleAfter && op.prevTree !== null
+                    ? moveTopLevelBoardInTree(op.prevTree, op.board, op.bbsToIndex)
+                    : null;
+                const baseTree =
+                  cachedTree && sameTopLevelBoardOrder(cachedTree, deduped)
+                    ? cachedTree
+                    : expectedAfterOp && sameTopLevelBoardOrder(expectedAfterOp, deduped)
+                      ? expectedAfterOp
+                      : sameTopLevelBoardOrder(cur.pttFavoriteTree, deduped)
+                        ? cur.pttFavoriteTree
+                        : syncTreeTopLevelOrderFromBoards(cur.pttFavoriteTree, deduped)!;
+                nextTree = applyPendingToggleOpsToTree(
+                  baseTree,
+                  op.owner,
+                  pendingFavoriteOpsRef.current,
+                );
+              }
               const merged =
                 nextTree !== null
                   ? dedupeCaseInsensitive(flattenFavoriteBoards(nextTree))

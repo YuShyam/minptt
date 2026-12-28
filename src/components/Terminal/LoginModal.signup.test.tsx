@@ -73,6 +73,7 @@ vi.mock('../../native/pttNative', async () => {
   };
 });
 
+import { pttBbsSession } from '../../bbs/session';
 import { LoginModal } from './LoginModal';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -205,6 +206,65 @@ describe('LoginModal PTT signup guide', () => {
     });
     expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
     expect(view.container.textContent).toContain('(U)ser → (R)egister');
+
+    view.unmount();
+  });
+
+  it('prevents double-submitting login across the async IPC gap before bbs.status turns connecting (UI-8)', async () => {
+    let resolveLogin!: () => void;
+    let rejectLogin!: (err: Error) => void;
+    const loginMock = vi.mocked(pttBbsSession.login);
+    loginMock.mockReset();
+    loginMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolveLogin = resolve;
+          rejectLogin = reject;
+        }),
+    );
+
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    const view = renderModal(<LoginModal open onClose={vi.fn()} />);
+    const form = view.container.querySelector('form') as HTMLFormElement;
+    const inputs = form.querySelectorAll('input');
+    const userInput = inputs[0] as HTMLInputElement;
+    const passInput = inputs[1] as HTMLInputElement;
+    const submitBtn = form.querySelector('button[type="submit"]') as HTMLButtonElement;
+
+    act(() => {
+      setInputValue(userInput, 'alice');
+      setInputValue(passInput, 'secret123');
+    });
+    expect(submitBtn.disabled).toBe(false);
+
+    // Fire two synchronous submits in the same task while bbs.status stays 'disconnected'
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(loginMock).toHaveBeenCalledTimes(1);
+    expect(submitBtn.disabled).toBe(true);
+    expect(submitBtn.textContent).toContain('連線登入中...');
+
+    // Another submit on a later turn while still pending is also ignored
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(loginMock).toHaveBeenCalledTimes(1);
+
+    // Once login rejects, submit button re-enables and displays the error
+    await act(async () => {
+      rejectLogin(new Error('密碼錯誤'));
+      await Promise.resolve();
+    });
+    expect(submitBtn.disabled).toBe(false);
+    expect(view.container.textContent).toContain('密碼錯誤');
+    void resolveLogin;
 
     view.unmount();
   });

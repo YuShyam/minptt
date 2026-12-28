@@ -37,6 +37,7 @@ import {
   fetchMissingFavoriteHotBoards,
   getStaleHotArticles,
   getStaleHotBoards,
+  invalidateArticleCache,
   pollArticlePushesOnce,
   syncCachedArticleDetail,
   type PollArticlePushesResult,
@@ -124,9 +125,13 @@ export interface OptimisticPublishedArticle {
   summary: ArticleSummary;
   body?: string;
   createdAt: number;
+  priorRealTombstoneCount?: number;
+  deletedAuthor?: string;
 }
 
 const OPTIMISTIC_ARTICLE_TTL_MS = 120_000;
+export const RECENTLY_DELETED_STORAGE_KEY = 'minptt_recently_deleted_v1';
+const RECENTLY_DELETED_MAX_ENTRIES = 50;
 export const RECENTLY_DELETED_TTL_MS = 15 * 60_000;
 export const RECENTLY_EDITED_TTL_MS = 900_000;
 export const RECENTLY_PUSHED_TTL_MS = 15 * 60_000;
@@ -267,6 +272,137 @@ export function stripOptimisticTailPushes(
   };
 }
 
+export function isMeaningfulArticleTitle(title: string | null | undefined): title is string {
+  const trimmed = title?.trim();
+  return Boolean(trimmed && trimmed !== '(無標題)');
+}
+
+export function resolveAnchoredAccountUsername(snap: {
+  isAuthenticated: boolean;
+  accountState?: 'connected' | 'reconnecting' | 'offline_ready' | 'logged_out';
+  hasSavedCredentials?: boolean;
+  username: string | null;
+  savedUsername?: string | null;
+}): string | null {
+  if (snap.isAuthenticated) return snap.username || null;
+  const state = snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out');
+  return state === 'logged_out' ? null : snap.savedUsername || null;
+}
+
+function normalizeRecentlyDeletedKey(rawKey: string): string | null {
+  const sep = rawKey.indexOf(':');
+  if (sep <= 0 || sep >= rawKey.length - 1) return null;
+  const board = rawKey.slice(0, sep).trim().toLowerCase();
+  const id = rawKey.slice(sep + 1).trim().toUpperCase();
+  return board && id ? `${board}:${id}` : null;
+}
+
+export function buildDeletedTombstoneTitle(author: string): string {
+  const trimmed = author.trim();
+  const authorTag = trimmed && trimmed !== '-' ? trimmed : '';
+  return authorTag ? `(本文已被刪除) [${authorTag}]` : '(本文已被刪除)';
+}
+
+export function loadRecentlyDeletedMap(
+  now = Date.now(),
+  ttlMs = RECENTLY_DELETED_TTL_MS,
+): Map<string, RecentlyDeletedEntry> {
+  const result = new Map<string, RecentlyDeletedEntry>();
+  if (typeof window === 'undefined') return result;
+  try {
+    const raw = window.localStorage.getItem(RECENTLY_DELETED_STORAGE_KEY);
+    if (!raw) return result;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
+    const valid = new Map<string, RecentlyDeletedEntry>();
+    for (const [rawKey, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = normalizeRecentlyDeletedKey(rawKey);
+      if (!key || !value || typeof value !== 'object') continue;
+      const entry = value as Partial<RecentlyDeletedEntry>;
+      if (
+        typeof entry.deletedAt !== 'number' ||
+        !Number.isFinite(entry.deletedAt) ||
+        entry.deletedAt < 0 ||
+        now - entry.deletedAt > ttlMs
+      ) {
+        continue;
+      }
+      const author = typeof entry.author === 'string' ? entry.author : '';
+      const existing = valid.get(key);
+      if (!existing || entry.deletedAt >= existing.deletedAt) {
+        valid.set(key, { deletedAt: entry.deletedAt, author });
+      }
+    }
+    const trimmed = Array.from(valid.entries())
+      .sort((a, b) => a[1].deletedAt - b[1].deletedAt)
+      .slice(-RECENTLY_DELETED_MAX_ENTRIES);
+    for (const [key, entry] of trimmed) {
+      result.set(key, entry);
+    }
+  } catch {
+    // ignore storage / malformed JSON errors
+  }
+  return result;
+}
+
+export function persistRecentlyDeletedMap(
+  map: ReadonlyMap<string, RecentlyDeletedEntry>,
+  now = Date.now(),
+  ttlMs = RECENTLY_DELETED_TTL_MS,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const valid = new Map<string, RecentlyDeletedEntry>();
+    for (const [rawKey, entry] of map.entries()) {
+      const key = normalizeRecentlyDeletedKey(rawKey);
+      if (
+        !key ||
+        !entry ||
+        typeof entry.deletedAt !== 'number' ||
+        !Number.isFinite(entry.deletedAt) ||
+        entry.deletedAt < 0 ||
+        now - entry.deletedAt > ttlMs
+      ) {
+        continue;
+      }
+      const author = typeof entry.author === 'string' ? entry.author : '';
+      const existing = valid.get(key);
+      if (!existing || entry.deletedAt >= existing.deletedAt) {
+        valid.set(key, { deletedAt: entry.deletedAt, author });
+      }
+    }
+    if (valid.size === 0) {
+      window.localStorage.removeItem(RECENTLY_DELETED_STORAGE_KEY);
+      return;
+    }
+    const trimmed = Array.from(valid.entries())
+      .sort((a, b) => a[1].deletedAt - b[1].deletedAt)
+      .slice(-RECENTLY_DELETED_MAX_ENTRIES);
+    window.localStorage.setItem(
+      RECENTLY_DELETED_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(trimmed)),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function deleteFromArticleMap<T>(map: Map<string, T>, boardLower: string, articleId: string): void {
+  const rawKey = `${boardLower}:${articleId}`;
+  const upperKey = `${boardLower}:${articleId.toUpperCase()}`;
+  map.delete(rawKey);
+  if (upperKey !== rawKey) {
+    map.delete(upperKey);
+  }
+  const prefix = `${boardLower}:`;
+  const idUpper = articleId.toUpperCase();
+  for (const key of map.keys()) {
+    if (key.startsWith(prefix) && key.slice(prefix.length).toUpperCase() === idUpper) {
+      map.delete(key);
+    }
+  }
+}
+
 export function applyRecentlyDeletedSummaries(
   list: ArticleSummary[],
   deletedMap: ReadonlyMap<string, RecentlyDeletedEntry>,
@@ -275,12 +411,19 @@ export function applyRecentlyDeletedSummaries(
   if (deletedMap.size === 0 || list.length === 0) return list;
   const now = options.now ?? Date.now();
   const ttlMs = options.ttlMs ?? RECENTLY_DELETED_TTL_MS;
+  const lookup = (a: ArticleSummary): RecentlyDeletedEntry | undefined => {
+    const boardLower = a.board.toLowerCase();
+    return (
+      deletedMap.get(`${boardLower}:${a.id}`) ??
+      deletedMap.get(`${boardLower}:${a.id.toUpperCase()}`)
+    );
+  };
 
   if (options.isHotFeed) {
     let changed = false;
     const filtered: ArticleSummary[] = [];
     for (const a of list) {
-      const entry = deletedMap.get(`${a.board.toLowerCase()}:${a.id}`);
+      const entry = lookup(a);
       if (entry && now - entry.deletedAt <= ttlMs) {
         changed = true;
         continue;
@@ -292,7 +435,7 @@ export function applyRecentlyDeletedSummaries(
 
   let changed = false;
   const next = list.map((a) => {
-    const entry = deletedMap.get(`${a.board.toLowerCase()}:${a.id}`);
+    const entry = lookup(a);
     if (!entry || now - entry.deletedAt > ttlMs) {
       return a;
     }
@@ -308,7 +451,7 @@ export function applyRecentlyDeletedSummaries(
         : itemAuthor && itemAuthor !== '-'
           ? itemAuthor
           : '';
-    const tombstoneTitle = authorTag ? `(本文已被刪除) [${authorTag}]` : '(本文已被刪除)';
+    const tombstoneTitle = buildDeletedTombstoneTitle(authorTag);
     return {
       ...a,
       aid: null,
@@ -395,10 +538,99 @@ function normalizeArticleTitleForMatch(title: string): string {
   return title.replace(/\s+/g, '').trim().toLowerCase();
 }
 
+function matchesDeletedTombstoneTitle(
+  rowTitle: string,
+  tombstoneTitle: string,
+  deletedAuthor?: string,
+): boolean {
+  const normRow = normalizeArticleTitleForMatch(rowTitle);
+  if (!normRow) return false;
+  if (normRow === normalizeArticleTitleForMatch(tombstoneTitle)) return true;
+  const authorTag = deletedAuthor?.trim();
+  if (authorTag && authorTag !== '-' && normRow.includes(`[${authorTag.toLowerCase()}]`)) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Reconciles optimistically prepended published posts with refreshed board articles from www.ptt.cc:
+ * Converts a matching pending optimistic post into a deleted tombstone entry (recording how many
+ * matching real tombstones already existed on that board) instead of dropping it, so stale board
+ * refreshes before www.ptt.cc lists the post do not wipe the `(本文已被刪除)` placeholder.
+ */
+export function markOptimisticArticleDeleted(
+  optimistic: readonly OptimisticPublishedArticle[],
+  currentArticles: readonly ArticleSummary[],
+  board: string,
+  articleId: string,
+  author: string,
+  nowMs = Date.now(),
+): OptimisticPublishedArticle[] {
+  if (optimistic.length === 0) return [];
+  const boardLower = board.toLowerCase();
+  const articleIdUpper = articleId.toUpperCase();
+  const hasMatch = optimistic.some(
+    (entry) =>
+      entry.summary.board.toLowerCase() === boardLower &&
+      entry.summary.id.toUpperCase() === articleIdUpper,
+  );
+  if (!hasMatch) return [...optimistic];
+
+  const tombstoneTitle = buildDeletedTombstoneTitle(author);
+  const optIdsOnBoard = new Set<string>();
+  for (const entry of optimistic) {
+    if (entry.summary.board.toLowerCase() === boardLower) {
+      optIdsOnBoard.add(entry.summary.id.toUpperCase());
+    }
+  }
+  let priorRealTombstoneCount = 0;
+  for (const row of currentArticles) {
+    if (
+      row.board.toLowerCase() === boardLower &&
+      row.isDeleted &&
+      !optIdsOnBoard.has(row.id.toUpperCase()) &&
+      matchesDeletedTombstoneTitle(row.title, tombstoneTitle, author)
+    ) {
+      priorRealTombstoneCount++;
+    }
+  }
+
+  return optimistic.map((entry) => {
+    if (
+      entry.summary.board.toLowerCase() !== boardLower ||
+      entry.summary.id.toUpperCase() !== articleIdUpper
+    ) {
+      return entry;
+    }
+    return {
+      summary: {
+        ...entry.summary,
+        aid: null,
+        title: tombstoneTitle,
+        cleanTitle: tombstoneTitle,
+        category: null,
+        isReply: false,
+        author: '-',
+        pushRaw: '',
+        pushScore: 0,
+        isDeleted: true,
+        url: '',
+      },
+      createdAt: nowMs,
+      priorRealTombstoneCount,
+      deletedAuthor: author.trim(),
+    };
+  });
+}
+
+/**
+ * Reconciles optimistically prepended published posts (and converted deleted tombstones) with
+ * refreshed board articles from www.ptt.cc:
  * - Retains pending optimistic rows for the target board until www.ptt.cc returns the real article
- * - Deduplicates immediately once matched by exact articleId, #AID, or author + normalized title
+ * - Retains deleted optimistic tombstones until www.ptt.cc returns the matching articleId (already
+ *   masked by `applyRecentlyDeletedSummaries`) or a new matching `isDeleted` row beyond
+ *   `priorRealTombstoneCount` (or until `OPTIMISTIC_ARTICLE_TTL_MS` expires)
+ * - Deduplicates live optimistic rows once matched by exact articleId, #AID, or author + normalized title
  * - Preserves pending optimistic rows belonging to other boards untouched
  */
 export function reconcileOptimisticArticles(
@@ -419,7 +651,30 @@ export function reconcileOptimisticArticles(
   const remainingOptimistic: OptimisticPublishedArticle[] = [];
   const prependForBoard: ArticleSummary[] = [];
 
-  for (const entry of optimistic) {
+  // Match deleted optimistic tombstones against exact real.id first so an already-masked stale row
+  // cannot consume the count-based tombstone slot belonging to a different deleted optimistic post.
+  const deletedIdMatchedIndices = new Set<number>();
+  for (let eIdx = 0; eIdx < optimistic.length; eIdx++) {
+    const entry = optimistic[eIdx];
+    if (nowMs - entry.createdAt > OPTIMISTIC_ARTICLE_TTL_MS) continue;
+    if (entry.summary.board.toLowerCase() !== boardLower) continue;
+    if (!entry.summary.isDeleted) continue;
+    if (!isValidArticleId(entry.summary.id)) continue;
+    const optIdUpper = entry.summary.id.toUpperCase();
+    const matchIdx = realArticles.findIndex(
+      (real, i) =>
+        !usedRealIndices.has(i) &&
+        real.board.toLowerCase() === boardLower &&
+        real.id.toUpperCase() === optIdUpper,
+    );
+    if (matchIdx >= 0) {
+      usedRealIndices.add(matchIdx);
+      deletedIdMatchedIndices.add(eIdx);
+    }
+  }
+
+  for (let eIdx = 0; eIdx < optimistic.length; eIdx++) {
+    const entry = optimistic[eIdx];
     if (nowMs - entry.createdAt > OPTIMISTIC_ARTICLE_TTL_MS) {
       continue;
     }
@@ -429,7 +684,33 @@ export function reconcileOptimisticArticles(
     }
 
     const opt = entry.summary;
+    if (opt.isDeleted) {
+      if (deletedIdMatchedIndices.has(eIdx)) {
+        continue;
+      }
+      const matchingRealTombstoneIndices: number[] = [];
+      for (let i = 0; i < realArticles.length; i++) {
+        if (usedRealIndices.has(i)) continue;
+        const real = realArticles[i];
+        if (
+          real.board.toLowerCase() === boardLower &&
+          real.isDeleted &&
+          matchesDeletedTombstoneTitle(real.title, opt.title, entry.deletedAuthor)
+        ) {
+          matchingRealTombstoneIndices.push(i);
+        }
+      }
+      if (matchingRealTombstoneIndices.length > (entry.priorRealTombstoneCount ?? 0)) {
+        usedRealIndices.add(matchingRealTombstoneIndices[0]);
+      } else {
+        remainingOptimistic.push(entry);
+        prependForBoard.push(opt);
+      }
+      continue;
+    }
+
     const optHasRealId = isValidArticleId(opt.id);
+    const optIdUpper = opt.id.toUpperCase();
     const optAuthorLower = opt.author.trim().toLowerCase();
     const optTitleNorm = normalizeArticleTitleForMatch(opt.title);
 
@@ -439,7 +720,7 @@ export function reconcileOptimisticArticles(
       const real = realArticles[i];
       if (real.board.toLowerCase() !== boardLower) continue;
 
-      if (optHasRealId && real.id === opt.id) {
+      if (optHasRealId && real.id.toUpperCase() === optIdUpper) {
         matchedIdx = i;
         break;
       }
@@ -471,9 +752,11 @@ export function reconcileOptimisticArticles(
     return { mergedArticles: realArticles, remainingOptimistic };
   }
 
-  const prependIds = new Set(prependForBoard.map((a) => `${a.board.toLowerCase()}:${a.id}`));
+  const prependIds = new Set(
+    prependForBoard.map((a) => `${a.board.toLowerCase()}:${a.id.toUpperCase()}`),
+  );
   const dedupedReal = realArticles.filter(
-    (a) => !prependIds.has(`${a.board.toLowerCase()}:${a.id}`),
+    (a) => !prependIds.has(`${a.board.toLowerCase()}:${a.id.toUpperCase()}`),
   );
 
   return {
@@ -853,10 +1136,16 @@ function MinPttAppShell() {
           ? 'reconnecting'
           : 'offline_ready'
         : 'logged_out'));
+  const anchoredAccountUser = resolveAnchoredAccountUsername({
+    isAuthenticated: bbs.isAuthenticated,
+    accountState: bbsAccountState,
+    username: bbs.username,
+    savedUsername: bbs.savedUsername,
+  });
   const activeAccountKey =
     bbsAccountState === 'logged_out'
       ? 'logged_out'
-      : (bbs.username || bbs.savedUsername || '').trim().toLowerCase() || 'guest';
+      : (anchoredAccountUser || '').trim().toLowerCase() || 'guest';
   const [globalToast, setGlobalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [listScrollTopTick, setListScrollTopTick] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
@@ -923,10 +1212,14 @@ function MinPttAppShell() {
   const globalToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const editReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const deleteReloadTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const publishArticleRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const optimisticArticlesRef = useRef<OptimisticPublishedArticle[]>([]);
   const recentlyPublishedDetailsRef = useRef<Map<string, OptimisticPublishedArticle>>(new Map());
-  const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(new Map());
+  const [initialRecentlyDeleted] = useState<Map<string, RecentlyDeletedEntry>>(() =>
+    loadRecentlyDeletedMap(),
+  );
+  const recentlyDeletedRef = useRef<Map<string, RecentlyDeletedEntry>>(initialRecentlyDeleted);
   const recentlyEditedRef = useRef<Map<string, RecentlyEditedArticleEntry>>(new Map());
   const recentlyPushedRef = useRef<Map<string, RecentlyPushedRecord>>(new Map());
   const bbsAutoTailSyncAtRef = useRef<Map<string, number>>(new Map());
@@ -973,14 +1266,27 @@ function MinPttAppShell() {
     editReloadTimersRef.current = [];
   }, []);
 
+  const clearDeleteReloadTimers = useCallback(() => {
+    for (const timer of deleteReloadTimersRef.current) {
+      clearTimeout(timer);
+    }
+    deleteReloadTimersRef.current = [];
+  }, []);
+
   useEffect(() => {
     return () => {
       if (globalToastTimerRef.current) clearTimeout(globalToastTimerRef.current);
       clearPublishReloadTimers();
       clearPublishArticleRetryTimer();
       clearEditReloadTimers();
+      clearDeleteReloadTimers();
     };
-  }, [clearPublishReloadTimers, clearPublishArticleRetryTimer, clearEditReloadTimers]);
+  }, [
+    clearPublishReloadTimers,
+    clearPublishArticleRetryTimer,
+    clearEditReloadTimers,
+    clearDeleteReloadTimers,
+  ]);
 
   const showGlobalToast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     setGlobalToast({ kind, text: msg });
@@ -1042,8 +1348,7 @@ function MinPttAppShell() {
     (board: string, id: string, hint: ArticleMetaHint) => {
       const key = `${board.toLowerCase()}:${id}`;
       const existing = articleMetaMapRef.current.get(key);
-      const cleanHintTitle =
-        hint.title?.trim() && hint.title.trim() !== '(無標題)' ? hint.title.trim() : undefined;
+      const cleanHintTitle = isMeaningfulArticleTitle(hint.title) ? hint.title!.trim() : undefined;
       const merged: ArticleMetaHint = {
         title: cleanHintTitle || existing?.title,
         author: hint.author?.trim() || existing?.author,
@@ -1093,8 +1398,7 @@ function MinPttAppShell() {
 
       const pickTitle = (...vals: Array<string | null | undefined>): string => {
         for (const v of vals) {
-          const trimmed = v?.trim();
-          if (trimmed && trimmed !== '(無標題)') return trimmed;
+          if (isMeaningfulArticleTitle(v)) return v!.trim();
         }
         return '';
       };
@@ -1257,10 +1561,15 @@ function MinPttAppShell() {
       const map = recentlyDeletedRef.current;
       if (map.size > 0) {
         const now = Date.now();
+        let pruned = false;
         for (const [k, entry] of map.entries()) {
           if (now - entry.deletedAt > RECENTLY_DELETED_TTL_MS) {
             map.delete(k);
+            pruned = true;
           }
+        }
+        if (pruned) {
+          persistRecentlyDeletedMap(map, now);
         }
       }
       const edited = applyRecentlyEditedSummaries(items, recentlyEditedRef.current);
@@ -1974,7 +2283,7 @@ function MinPttAppShell() {
                 searchRes.articles.find((a) => a.id === merged.id) ??
                 searchRes.pinnedArticles.find((a) => a.id === merged.id);
               const recoveredTitle = match?.title?.trim();
-              if (!match || !recoveredTitle) return;
+              if (!match || !isMeaningfulArticleTitle(recoveredTitle)) return;
               rememberArticleMeta(merged.board, merged.id, {
                 title: recoveredTitle,
                 author: match.author,
@@ -1988,6 +2297,9 @@ function MinPttAppShell() {
                 author: merged.author || match.author,
                 date: merged.date || match.date,
               });
+              if (!isMeaningfulArticleTitle(patched.title) || patched.title === merged.title) {
+                return;
+              }
               setArticleDetail((cur) => {
                 if (
                   !cur ||
@@ -2126,7 +2438,7 @@ function MinPttAppShell() {
         (a) => a.board.toLowerCase() === boardLower && a.id === articleDetail.id,
       );
     const recoveredTitle = match?.title?.trim();
-    if (!match || !recoveredTitle) return;
+    if (!match || !isMeaningfulArticleTitle(recoveredTitle)) return;
     rememberArticleMeta(articleDetail.board, articleDetail.id, {
       title: recoveredTitle,
       author: match.author,
@@ -2140,6 +2452,9 @@ function MinPttAppShell() {
       author: articleDetail.author || match.author,
       date: articleDetail.date || match.date,
     });
+    if (!isMeaningfulArticleTitle(patched.title) || patched.title === articleDetail.title) {
+      return;
+    }
     setArticleDetail(patched);
     recordArticleVisit({
       id: patched.id,
@@ -2244,21 +2559,24 @@ function MinPttAppShell() {
   const handleArticleDeleted = useCallback(
     (board: string, articleId: string) => {
       const boardLower = board.toLowerCase();
-      const deleteKey = `${boardLower}:${articleId}`;
+      const articleIdUpper = articleId.toUpperCase();
+      const rawKey = `${boardLower}:${articleId}`;
+      const deleteKey = `${boardLower}:${articleIdUpper}`;
       const matchingSummary =
         articlesRef.current.find(
-          (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+          (a) => a.board.toLowerCase() === boardLower && a.id.toUpperCase() === articleIdUpper,
         ) ??
         pinnedArticlesRef.current.find(
-          (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+          (a) => a.board.toLowerCase() === boardLower && a.id.toUpperCase() === articleIdUpper,
         );
       const matchingDetail =
         articleDetailRef.current &&
         articleDetailRef.current.board.toLowerCase() === boardLower &&
-        articleDetailRef.current.id === articleId
+        articleDetailRef.current.id.toUpperCase() === articleIdUpper
           ? articleDetailRef.current
           : null;
-      const rememberedMeta = articleMetaMapRef.current.get(deleteKey);
+      const rememberedMeta =
+        articleMetaMapRef.current.get(rawKey) ?? articleMetaMapRef.current.get(deleteKey);
       const pickAuthor = (...vals: Array<string | null | undefined>): string => {
         for (const v of vals) {
           const trimmed = v?.trim();
@@ -2273,14 +2591,23 @@ function MinPttAppShell() {
         bbs.username,
       );
 
+      const nowMs = Date.now();
       recentlyDeletedRef.current.set(deleteKey, {
-        deletedAt: Date.now(),
+        deletedAt: nowMs,
         author,
       });
-      recentlyEditedRef.current.delete(deleteKey);
-      optimisticArticlesRef.current = optimisticArticlesRef.current.filter(
-        (entry) =>
-          !(entry.summary.board.toLowerCase() === boardLower && entry.summary.id === articleId),
+      persistRecentlyDeletedMap(recentlyDeletedRef.current, nowMs);
+      deleteFromArticleMap(recentlyEditedRef.current, boardLower, articleId);
+      deleteFromArticleMap(recentlyPublishedDetailsRef.current, boardLower, articleId);
+      deleteFromArticleMap(recentlyPushedRef.current, boardLower, articleId);
+      invalidateArticleCache?.(board, articleId);
+      optimisticArticlesRef.current = markOptimisticArticleDeleted(
+        optimisticArticlesRef.current,
+        articlesRef.current,
+        board,
+        articleId,
+        author,
+        nowMs,
       );
       const isViewingHotFeed = selectedBoardRef.current === HOT_ARTICLES_BOARD;
       setArticles((prev) =>
@@ -2310,7 +2637,7 @@ function MinPttAppShell() {
       if (
         curSelected &&
         curSelected.board.toLowerCase() === boardLower &&
-        curSelected.id === articleId
+        curSelected.id.toUpperCase() === articleIdUpper
       ) {
         clearArticleSelection();
         if (mobileViewRef.current === 'reader' || !isDesktopViewportRef.current) {
@@ -2318,9 +2645,24 @@ function MinPttAppShell() {
         }
       }
 
+      if (selectedBoardRef.current.toLowerCase() === boardLower) {
+        clearDeleteReloadTimers();
+        const timer = setTimeout(() => {
+          deleteReloadTimersRef.current = deleteReloadTimersRef.current.filter((t) => t !== timer);
+          if (selectedBoardRef.current.toLowerCase() === boardLower) {
+            void loadBoard(board, {
+              query: activeQueryRef.current,
+              refresh: true,
+              silent: true,
+            });
+          }
+        }, 1_500);
+        deleteReloadTimersRef.current.push(timer);
+      }
+
       showGlobalToast('已刪除文章', 'ok');
     },
-    [bbs.username, clearArticleSelection, showGlobalToast],
+    [bbs.username, clearArticleSelection, clearDeleteReloadTimers, loadBoard, showGlobalToast],
   );
 
   const handleArticlePublished = useCallback(
@@ -2401,6 +2743,7 @@ function MinPttAppShell() {
         const timer = setTimeout(() => {
           const stillPending = optimisticArticlesRef.current.some(
             (entry) =>
+              !entry.summary.isDeleted &&
               entry.summary.board.toLowerCase() === optBoardLower &&
               entry.summary.id === optId,
           );
@@ -2622,13 +2965,7 @@ function MinPttAppShell() {
   // Wire two-way optimistic PTT favorites sync (add/remove/move) into the app store
   useEffect(() => {
     setFavoriteSyncDelegate({
-      getSignedInUser: () => {
-        const snap = pttBbsSession.getSnapshot();
-        const state = snap.isAuthenticated
-          ? 'connected'
-          : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
-        return state !== 'logged_out' ? snap.effectiveUsername || snap.username || null : null;
-      },
+      getSignedInUser: () => resolveAnchoredAccountUsername(pttBbsSession.getSnapshot()),
       getAuthenticatedUser: () => {
         const snap = pttBbsSession.getSnapshot();
         return snap.isAuthenticated && snap.username ? snap.username : null;
@@ -2655,6 +2992,7 @@ function MinPttAppShell() {
       },
       moveBoard: (board: string, toIndex: number) =>
         pttBbsSession.moveFavoriteBoard(board, toIndex),
+      getCachedFavoriteTree: () => pttBbsSession.getCachedFavoriteTree(),
       onError: (message: string) => {
         showGlobalToast(message, 'err');
       },
@@ -2817,18 +3155,42 @@ function MinPttAppShell() {
     refreshFavorites,
   ]);
 
-  // Reset transient cross-account UI state on account switch or logout (skip initial mount)
+  // Reset transient cross-account UI state on account switch or logout (skip initial mount).
+  // Keep composerTarget open across guest/logged_out <-> user transitions (inline login & passive
+  // disconnects), closing it only when switching between two different signed-in accounts.
   const prevAccountKeyRef = useRef<string | null>(null);
+  const composerOwnerKeyRef = useRef<string | null>(null);
+  const isComposerOpen = composerTarget !== null;
   useEffect(() => {
+    const isSignedInKey = (key: string) => key !== 'logged_out' && key !== 'guest';
+    if (!isComposerOpen) {
+      composerOwnerKeyRef.current = null;
+    }
     const prevKey = prevAccountKeyRef.current;
     prevAccountKeyRef.current = activeAccountKey;
-    if (prevKey === null) return;
-    if (prevKey !== activeAccountKey || bbsAccountState === 'logged_out') {
+    if (prevKey === null) {
+      if (isComposerOpen && isSignedInKey(activeAccountKey)) {
+        composerOwnerKeyRef.current = activeAccountKey;
+      }
+      return;
+    }
+    const switchedSignedInAccount =
+      isSignedInKey(activeAccountKey) &&
+      ((isSignedInKey(prevKey) && prevKey !== activeAccountKey) ||
+        (composerOwnerKeyRef.current !== null && composerOwnerKeyRef.current !== activeAccountKey));
+    if (prevKey !== activeAccountKey) {
       setMailPrefill(null);
       setUnreadMailCount(0);
-      setComposerTarget(null);
     }
-  }, [activeAccountKey, bbsAccountState]);
+    if (switchedSignedInAccount) {
+      composerOwnerKeyRef.current = null;
+      setComposerTarget(null);
+      return;
+    }
+    if (isComposerOpen && isSignedInKey(activeAccountKey)) {
+      composerOwnerKeyRef.current = activeAccountKey;
+    }
+  }, [activeAccountKey, isComposerOpen]);
 
   // Keep unread mail count synced with session cache even when MailPanel is unmounted (zero network calls)
   useEffect(() => {

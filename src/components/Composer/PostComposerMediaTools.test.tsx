@@ -19,13 +19,17 @@ const mocks = vi.hoisted(() => ({
     isBusy: false,
     lastError: null as string | null,
   },
-  uploadImageFile: vi.fn<(file: File) => Promise<{ url: string; provider: string }>>(),
+  uploadImageFile: vi.fn<
+    (file: File, options?: { signal?: AbortSignal }) => Promise<{ url: string; provider: string }>
+  >(),
   shortenUrlsInText: vi.fn<
     (
       text: string,
       minLength?: number,
+      options?: { signal?: AbortSignal },
     ) => Promise<{ text: string; shortenedCount: number; failedCount: number }>
   >(),
+  postArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -52,16 +56,17 @@ vi.mock('../../bbs/session', () => ({
   isEditPartialError: () => false,
   pttBbsSession: {
     getSnapshot: () => mocks.bbsSnapshot,
-    postArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
+    postArticle: (...args: unknown[]) => mocks.postArticle(...(args as [])),
     replyArticle: vi.fn(async () => ({ aid: '#1Kcjcttm', articleId: 'M.1419434423.A.DF0' })),
     editArticle: vi.fn(async () => {}),
   },
 }));
 
 vi.mock('../../api/mediaTools', () => ({
-  uploadImageFile: (file: File) => mocks.uploadImageFile(file),
-  shortenUrlsInText: (text: string, minLength?: number) =>
-    mocks.shortenUrlsInText(text, minLength),
+  uploadImageFile: (file: File, options?: { signal?: AbortSignal }) =>
+    mocks.uploadImageFile(file, options),
+  shortenUrlsInText: (text: string, minLength?: number, options?: { signal?: AbortSignal }) =>
+    mocks.shortenUrlsInText(text, minLength, options),
 }));
 
 import { AppStoreProvider } from '../../store/useAppStore';
@@ -99,7 +104,13 @@ function setNativeTextareaValue(el: HTMLTextAreaElement, value: string) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function renderComposer() {
+function setNativeInputValue(el: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  setter.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function renderComposer(onClose: () => void = vi.fn()) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -108,7 +119,7 @@ function renderComposer() {
       <AppStoreProvider>
         <PostComposerModal
           target={{ kind: 'post', board: 'Gossiping' }}
-          onClose={vi.fn()}
+          onClose={onClose}
           onOpenLogin={vi.fn()}
           onPublished={vi.fn()}
         />
@@ -117,6 +128,7 @@ function renderComposer() {
   });
   return {
     container,
+    onClose,
     unmount() {
       act(() => root.unmount());
       container.remove();
@@ -170,7 +182,7 @@ describe('PostComposerModal media tools (Image Upload & URL Shortener)', () => {
     });
 
     expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
-    expect(mocks.uploadImageFile).toHaveBeenCalledWith(file);
+    expect(mocks.uploadImageFile).toHaveBeenCalledWith(file, { signal: expect.any(AbortSignal) });
     expect(textarea.value).toBe('hello https://iili.io/HbSRqSD1.jpg world');
 
     const feedback = container.querySelector('[data-testid="composer-media-feedback"]');
@@ -224,7 +236,9 @@ describe('PostComposerModal media tools (Image Upload & URL Shortener)', () => {
     });
 
     expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
-    expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`參考連結 ${longUrl}`, undefined);
+    expect(mocks.shortenUrlsInText).toHaveBeenCalledWith(`參考連結 ${longUrl}`, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(textarea.value).toBe(`參考連結 ${shortUrl}`);
     expect(
       container.querySelector('[data-testid="composer-media-feedback"]')?.textContent,
@@ -270,7 +284,9 @@ describe('PostComposerModal media tools (Image Upload & URL Shortener)', () => {
 
     expect(pasteEvent.defaultPrevented).toBe(true);
     expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
-    expect(mocks.uploadImageFile).toHaveBeenCalledWith(pastedFile);
+    expect(mocks.uploadImageFile).toHaveBeenCalledWith(pastedFile, {
+      signal: expect.any(AbortSignal),
+    });
     expect(textarea.value).toBe('截圖如下\nhttps://iili.io/49q6tu5c.png');
     expect(
       container.querySelector('[data-testid="composer-media-feedback"]')?.textContent,
@@ -480,5 +496,97 @@ describe('PostComposerModal media tools (Image Upload & URL Shortener)', () => {
     expect(feedback?.textContent).not.toContain('已縮短');
 
     unmount();
+  });
+
+  it('aborts in-flight image upload and URL shorten on close/unmount, disables submit while busy, and guards concurrent calls with mediaBusyRef (UI-6)', async () => {
+    let uploadSignal: AbortSignal | undefined;
+    let resolveUpload!: (res: { url: string; provider: string }) => void;
+    let rejectUpload!: (err: Error) => void;
+    mocks.uploadImageFile.mockImplementation((_file, options) => {
+      uploadSignal = options?.signal;
+      return new Promise((resolve, reject) => {
+        resolveUpload = resolve;
+        rejectUpload = reject;
+      });
+    });
+
+    const onClose = vi.fn();
+    const { container, unmount } = renderComposer(onClose);
+    const titleInput = container.querySelector('input[type="text"]') as HTMLInputElement;
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    const fileInput = container.querySelector(
+      '[data-testid="composer-image-input"]',
+    ) as HTMLInputElement;
+    const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const form = container.querySelector('form') as HTMLFormElement;
+
+    act(() => {
+      setNativeInputValue(titleInput, '測試標題');
+      setNativeTextareaValue(textarea, '測試內文');
+    });
+    expect(submitBtn.disabled).toBe(false);
+
+    const file = new File([new Uint8Array([1, 2, 3])], 'a.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    // Dispatch two synchronous change events in the same task -> mediaBusyRef permits only 1 call
+    act(() => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(mocks.uploadImageFile).toHaveBeenCalledTimes(1);
+    expect(uploadSignal?.aborted).toBe(false);
+    expect(submitBtn.disabled).toBe(true);
+
+    // Submitting form while upload is in flight is blocked
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(mocks.postArticle).not.toHaveBeenCalled();
+
+    // Closing the modal aborts the active upload signal and ignores late rejection
+    const closeBtn = container.querySelector(
+      'button[aria-label="關閉撰文視窗"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      closeBtn.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(uploadSignal?.aborted).toBe(true);
+    await act(async () => {
+      rejectUpload(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="composer-media-feedback"]')).toBeNull();
+    void resolveUpload;
+    unmount();
+
+    // Verify shortenUrlsInText also aborts on unmount, disables submit, and blocks same-task duplicate calls
+    let shortenSignal: AbortSignal | undefined;
+    mocks.shortenUrlsInText.mockImplementation((_text, _min, options) => {
+      shortenSignal = options?.signal;
+      return new Promise(() => {});
+    });
+    const view2 = renderComposer();
+    const title2 = view2.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const ta2 = view2.container.querySelector('textarea') as HTMLTextAreaElement;
+    const submit2 = view2.container.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const shortenBtn2 = view2.container.querySelector(
+      '[data-testid="composer-shorten-url-btn"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      setNativeInputValue(title2, '標題');
+      setNativeTextareaValue(ta2, 'https://example.com/very/long/article/path?ref=abort-test-12345');
+    });
+    expect(submit2.disabled).toBe(false);
+    act(() => {
+      shortenBtn2.click();
+      shortenBtn2.click();
+    });
+    expect(mocks.shortenUrlsInText).toHaveBeenCalledTimes(1);
+    expect(submit2.disabled).toBe(true);
+    expect(shortenSignal?.aborted).toBe(false);
+    view2.unmount();
+    expect(shortenSignal?.aborted).toBe(true);
   });
 });

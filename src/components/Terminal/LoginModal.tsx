@@ -48,6 +48,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const [remember, setRemember] = useState(true);
   const [twoFaCode, setTwoFaCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
   const [submittingKick, setSubmittingKick] = useState<'kick' | 'keep' | null>(null);
   const [submitting2fa, setSubmitting2fa] = useState(false);
   const [reconnectingManual, setReconnectingManual] = useState(false);
@@ -55,6 +56,8 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const [removingUser, setRemovingUser] = useState<string | null>(null);
   const [showSignupGuide, setShowSignupGuide] = useState(false);
   const openedAsUserRef = useRef<string | null>(null);
+  const loginSubmittingRef = useRef(false);
+  const loginAttemptSeqRef = useRef(0);
 
   const accountState = bbs.isAuthenticated
     ? 'connected'
@@ -77,6 +80,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
       const isAdd = initialMode === 'add_account';
       setAddAccountMode(isAdd);
       setLocalError(null);
+      loginAttemptSeqRef.current += 1;
+      loginSubmittingRef.current = false;
+      setLoginSubmitting(false);
       setSubmittingKick(null);
       setSubmitting2fa(false);
       setReconnectingManual(false);
@@ -109,6 +115,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     (bbs.status === 'connecting' ||
       bbs.status === 'logging_in' ||
       bbs.isBusy ||
+      loginSubmitting ||
       submittingKick !== null ||
       submitting2fa ||
       reconnectingManual ||
@@ -226,12 +233,25 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loginSubmittingRef.current || isBusy) return;
+    const attemptSeq = ++loginAttemptSeqRef.current;
+    loginSubmittingRef.current = true;
+    setLoginSubmitting(true);
     setLocalError(null);
     try {
       await pttBbsSession.login(username, password, { remember });
-      setPassword('');
+      if (loginAttemptSeqRef.current === attemptSeq) {
+        setPassword('');
+      }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '登入失敗');
+      if (loginAttemptSeqRef.current === attemptSeq) {
+        setLocalError(err instanceof Error ? err.message : '登入失敗');
+      }
+    } finally {
+      if (loginAttemptSeqRef.current === attemptSeq) {
+        loginSubmittingRef.current = false;
+        setLoginSubmitting(false);
+      }
     }
   };
 
@@ -912,7 +932,11 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 {isBusy && (
                   <div className="flex items-center gap-2 text-xs text-[var(--accent-strong)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>{bbs.statusMessage}</span>
+                    <span>
+                      {loginSubmitting && bbs.status !== 'connecting'
+                        ? '正在連線登入...'
+                        : bbs.statusMessage}
+                    </span>
                   </div>
                 )}
 

@@ -110,7 +110,8 @@ export function MailPanel({
   const currentOwner =
     accountState === 'logged_out'
       ? null
-      : (bbs.username || bbs.savedUsername || '').trim().toLowerCase() || null;
+      : ((bbs.isAuthenticated ? bbs.username : bbs.savedUsername) || '').trim().toLowerCase() ||
+        null;
 
   // Hydrate immediately from session cache so tab switch is 0ms with zero flash!
   const [mails, setMails] = useState<MailSummary[]>(() =>
@@ -281,6 +282,9 @@ export function MailPanel({
   // connected -> offline_ready disconnect while parked on the Mail tab.
   // Clear mail & transient state strictly on explicit logged_out or account owner change
   // (NEVER during same-user reconnecting/offline_ready transitions).
+  const awaitingInteractiveAuth =
+    bbs.status === 'needs_2fa' || bbs.status === 'needs_kick_confirm';
+
   useEffect(() => {
     const prevOwner = prevOwnerRef.current;
     prevOwnerRef.current = currentOwner;
@@ -310,12 +314,12 @@ export function MailPanel({
         mailsCountRef.current > 0 || pttBbsSession.getCachedMailList().mails.length > 0;
       if (!didInitialEmptyConnectRef.current) {
         didInitialEmptyConnectRef.current = true;
-        if (!bbs.lastError && !hasMails) {
+        if (!bbs.lastError && !hasMails && !awaitingInteractiveAuth) {
           void pttBbsSession.reconnectNow();
         }
       }
     }
-  }, [accountState, currentOwner, bbs.lastError, loadInbox, resetAllMailState]);
+  }, [accountState, currentOwner, bbs.lastError, awaitingInteractiveAuth, loadInbox, resetAllMailState]);
 
   // Open pre-filled compose sheet when triggered from Reader's Push User Bottom Sheet
   useEffect(() => {

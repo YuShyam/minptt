@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
       | 'logging_in'
       | 'logged_in'
       | 'busy'
-      | 'error',
+      | 'error'
+      | 'needs_2fa'
+      | 'needs_kick_confirm',
     statusMessage: '已登入',
     username: 'cmturtle' as string | null,
     savedUsername: 'cmturtle' as string | null,
@@ -1040,6 +1042,77 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     expect(mocks.markCachedMailRead).toHaveBeenCalledWith(7);
     expect(view.container.textContent).toContain('秒開快取內文');
     expect(onUnread).toHaveBeenLastCalledWith(0);
+
+    view.unmount();
+  });
+
+  it('does not auto-reconnect when offline_ready is awaiting 2FA or duplicate-login confirmation, and keeps owner anchored during unauthenticated switch (APP-1)', async () => {
+    for (const promptStatus of ['needs_2fa', 'needs_kick_confirm'] as const) {
+      mocks.reconnectNow.mockClear();
+      mocks.cachedMails = [];
+      mocks.bbsSnapshot = {
+        ...mocks.bbsSnapshot,
+        status: promptStatus,
+        username: 'bob',
+        savedUsername: 'alice',
+        effectiveUsername: 'bob',
+        isAuthenticated: false,
+        isReconnecting: false,
+        accountState: 'offline_ready',
+        hasSavedCredentials: true,
+        savedAccounts: ['alice', 'bob'],
+        lastError: null,
+      };
+      const mounted = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mocks.reconnectNow).not.toHaveBeenCalled();
+      mounted.unmount();
+    }
+
+    // While alice is viewing her inbox, initiating switchAccount('bob') that hits needs_2fa
+    // keeps alice's inbox intact and never calls reconnectNow()
+    mocks.reconnectNow.mockClear();
+    mocks.fetchMailList.mockResolvedValueOnce([makeMail(1, 'alice 信件', false)]);
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'logged_in',
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      isAuthenticated: true,
+      isReconnecting: false,
+      accountState: 'connected',
+      hasSavedCredentials: true,
+      savedAccounts: ['alice', 'bob'],
+      lastError: null,
+    };
+    const view = renderMailPanel(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).toContain('alice 信件');
+
+    mocks.cachedMails = [];
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'needs_2fa',
+      username: 'bob',
+      savedUsername: 'alice',
+      effectiveUsername: 'bob',
+      isAuthenticated: false,
+      isReconnecting: false,
+      accountState: 'offline_ready',
+      lastError: null,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.reconnectNow).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain('alice 信件');
 
     view.unmount();
   });

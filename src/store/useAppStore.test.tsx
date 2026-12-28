@@ -2624,15 +2624,15 @@ describe('useAppStore', () => {
         ]);
         expect(mounted.store.favoriteTree?.filter((n) => n.kind === 'folder')).toHaveLength(2);
 
-        // 3. Reordering top-level boards (moveFavoriteToTop) preserves all folders in place
+        // 3. Reordering top-level boards (moveFavoriteToTop) splices the board node (matching pttbbs M & drag preview) while preserving all folders intact
         act(() => {
           mounted.store.moveFavoriteToTop('NBA');
         });
         expect(mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board))).toEqual([
           'NBA',
+          'Gossiping',
           '投資理財',
           '科技開發',
-          'Gossiping',
         ]);
         const techFolder = mounted.store.favoriteTree?.find(
           (n) => n.kind === 'folder' && n.title === '科技開發',
@@ -3338,6 +3338,137 @@ describe('useAppStore', () => {
         ).toEqual(['常用', 'Gossiping', 'NBA', 'Stock']);
         expect(mounted.store.favoriteTree?.[0]).toEqual(dupTree[0]);
         expect(moveBoard).toHaveBeenLastCalledWith('Stock', 2);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it('marks queued moves hadToggleAfter on toggleFavorite rollback so failed add + failed move never resurrects the board (APP-3)', async () => {
+      vi.useFakeTimers();
+      let rejectAdd!: (err: Error) => void;
+      let rejectMove!: (err: Error) => void;
+      const addFavoriteBoard = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectAdd = reject;
+          }),
+      );
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((_resolve, reject) => {
+            rejectMove = reject;
+          }),
+      );
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        addFavoriteBoard,
+        moveBoard,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', ['Gossiping', 'C_Chat']);
+        });
+        act(() => {
+          mounted.store.toggleFavorite('Stock');
+          mounted.store.reorderFavorite(2, 0);
+        });
+        expect(mounted.store.favorites).toEqual(['Stock', 'Gossiping', 'C_Chat']);
+
+        // Add rejects -> rolls back Stock and marks queued move hadToggleAfter = true
+        await act(async () => {
+          rejectAdd(new Error('add failed'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat']);
+
+        // Queued move('Stock', 0) then rejects -> MUST NOT restore prevOrder containing Stock!
+        await act(async () => {
+          rejectMove(new Error('board not found'));
+          await Promise.resolve();
+        });
+        expect(mounted.store.favorites).toEqual(['Gossiping', 'C_Chat']);
+        act(() => {
+          vi.advanceTimersByTime(400);
+        });
+        const persisted = JSON.parse(window.localStorage.getItem('minptt_state_v1') || '{}') as {
+          pttFavorites?: string[];
+        };
+        expect(persisted.pttFavorites).toEqual(['Gossiping', 'C_Chat']);
+      } finally {
+        mounted.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it('splices top-level board across a folder ([A, F, B] -> [F, B, A]) without snapping back after canonical moveBoard return (UI-9)', async () => {
+      const folder: FavoriteTreeNode = {
+        kind: 'folder',
+        title: '我的目錄',
+        items: [{ kind: 'board', board: 'Stock' }],
+      };
+      const initialTree: FavoriteTreeNode[] = [
+        { kind: 'board', board: 'Alpha' },
+        folder,
+        { kind: 'board', board: 'Beta' },
+      ];
+      let cachedTree: FavoriteTreeNode[] | null = initialTree;
+      let resolveMove!: (boards: string[]) => void;
+      const moveBoard = vi.fn(
+        () =>
+          new Promise<string[]>((resolve) => {
+            resolveMove = resolve;
+          }),
+      );
+      const mounted = mountStore({
+        getSignedInUser: () => 'alice',
+        isConnected: () => true,
+        moveBoard,
+        getCachedFavoriteTree: () => cachedTree,
+      });
+
+      try {
+        act(() => {
+          mounted.store.syncPttFavorites('alice', [], initialTree);
+        });
+
+        // Drag Alpha (top 0) past folder to Beta (top 1) -> [我的目錄, Beta, Alpha]
+        act(() => {
+          mounted.store.reorderFavorite(0, 1);
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['我的目錄', 'Beta', 'Alpha']);
+
+        // Even when moveBoard resolves with top-level-only ['Beta', 'Alpha'] and spliced cached tree, folder stays at index 0
+        cachedTree = [folder, { kind: 'board', board: 'Beta' }, { kind: 'board', board: 'Alpha' }];
+        await act(async () => {
+          resolveMove(['Beta', 'Alpha']);
+          await Promise.resolve();
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['我的目錄', 'Beta', 'Alpha']);
+
+        // Also works without getCachedFavoriteTree (null) when dragging backward across a folder
+        cachedTree = null;
+        act(() => {
+          mounted.store.syncPttFavorites('alice', [], initialTree);
+        });
+        act(() => {
+          mounted.store.reorderFavorite(1, 0);
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['Beta', 'Alpha', '我的目錄']);
+        await act(async () => {
+          resolveMove(['Beta', 'Alpha']);
+          await Promise.resolve();
+        });
+        expect(
+          mounted.store.favoriteTree?.map((n) => (n.kind === 'folder' ? n.title : n.board)),
+        ).toEqual(['Beta', 'Alpha', '我的目錄']);
       } finally {
         mounted.unmount();
       }

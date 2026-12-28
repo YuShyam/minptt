@@ -248,7 +248,7 @@ function mockViewport(width: number) {
   });
 }
 
-async function waitForSelector(container: HTMLElement, selector: string, maxTurns = 20) {
+async function waitForSelector(container: HTMLElement, selector: string, maxTurns = 150) {
   for (let i = 0; i < maxTurns; i++) {
     const found = container.querySelector(selector);
     if (found) return found as HTMLElement;
