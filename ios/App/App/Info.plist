@@ -6,6 +6,11 @@
 	<string>$(CAPACITOR_DEBUG)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hant</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleDisplayName</key>
         <string>MinPtt</string>
 	<key>CFBundleExecutable</key>
@@ -28,6 +33,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>允許 MinPtt 存取您的照片圖庫，以便選擇圖片插入文章或推文。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

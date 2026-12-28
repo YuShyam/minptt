@@ -8,6 +8,8 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileText,
+  HelpCircle,
   Loader2,
   LogIn,
   LogOut,
@@ -70,6 +72,11 @@ import {
   resolveDeviceSignatureLine,
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
+import {
+  PRIVACY_POLICY_URL,
+  SUPPORT_URL,
+  TERMS_OF_USE_URL,
+} from '../../lib/legalLinks';
 
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.6';
 
@@ -108,11 +115,14 @@ export function SettingsPanel({
     settings,
     blockedAuthors,
     blockedKeywords,
+    hiddenArticleKeys,
+    hiddenPushKeys,
     updateSettings,
     addBlockedAuthor,
     removeBlockedAuthor,
     addBlockedKeyword,
     removeBlockedKeyword,
+    clearHiddenContent,
     clearReadHistory,
   } = useAppStore();
 
@@ -127,8 +137,10 @@ export function SettingsPanel({
   });
   const [savedWs, setSavedWs] = useState(false);
   const [clearedHistory, setClearedHistory] = useState(false);
+  const [restoredHidden, setRestoredHidden] = useState(false);
   const savedWsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearedHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoredHiddenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const analyticsDisabledByBuild = isAnalyticsDisabledByBuild();
   const [analyticsEnabled, setAnalyticsEnabled] = useState(
     () => !analyticsDisabledByBuild && !isAnalyticsOptedOut(),
@@ -145,6 +157,7 @@ export function SettingsPanel({
     return () => {
       if (savedWsTimerRef.current) clearTimeout(savedWsTimerRef.current);
       if (clearedHistoryTimerRef.current) clearTimeout(clearedHistoryTimerRef.current);
+      if (restoredHiddenTimerRef.current) clearTimeout(restoredHiddenTimerRef.current);
     };
   }, []);
 
@@ -218,6 +231,17 @@ export function SettingsPanel({
     clearedHistoryTimerRef.current = setTimeout(() => {
       setClearedHistory(false);
       clearedHistoryTimerRef.current = null;
+    }, 2000);
+  };
+
+  const hiddenContentCount = hiddenArticleKeys.length + hiddenPushKeys.length;
+  const handleRestoreHiddenContent = () => {
+    clearHiddenContent();
+    setRestoredHidden(true);
+    if (restoredHiddenTimerRef.current) clearTimeout(restoredHiddenTimerRef.current);
+    restoredHiddenTimerRef.current = setTimeout(() => {
+      setRestoredHidden(false);
+      restoredHiddenTimerRef.current = null;
     }, 2000);
   };
 
@@ -1590,6 +1614,41 @@ export function SettingsPanel({
               )}
             </button>
           </div>
+
+          {(hiddenContentCount > 0 || restoredHidden) && (
+            <div
+              data-testid="settings-restore-hidden-row"
+              className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[0.8125rem] font-semibold">已檢舉隱藏的文章與推文</div>
+                <div className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  {hiddenContentCount > 0
+                    ? `目前已在本機隱藏 ${hiddenContentCount} 筆內容（不影響黑名單）`
+                    : '已還原全部隱藏的文章與推文'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={hiddenContentCount === 0}
+                onClick={handleRestoreHiddenContent}
+                className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition active:scale-95 disabled:opacity-60 ${
+                  restoredHidden
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-[var(--bg-app)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {restoredHidden ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    已還原
+                  </>
+                ) : (
+                  '還原全部'
+                )}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Privacy & Anonymous Usage Statistics */}
@@ -1657,7 +1716,7 @@ export function SettingsPanel({
                 <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3.5 py-3 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                   <p>
                     <span className="font-semibold text-[var(--text-secondary)]">僅收集：</span>
-                    App 版本號、作業系統平台（iOS / Android / Web）、隨機本機安裝識別碼、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼。
+                    App 版本號、作業系統平台、隨機本機安裝識別碼、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼。
                   </p>
                   <p>
                     <span className="font-semibold text-[var(--text-secondary)]">絕不收集：</span>
@@ -1670,6 +1729,46 @@ export function SettingsPanel({
                 </div>
               )}
             </div>
+          </div>
+
+          <div
+            data-testid="settings-legal-links"
+            className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+          >
+            {[
+              {
+                label: '隱私權政策',
+                url: PRIVACY_POLICY_URL,
+                icon: ShieldCheck,
+                testId: 'settings-privacy-policy-link',
+              },
+              {
+                label: '使用條款與社群規範',
+                url: TERMS_OF_USE_URL,
+                icon: FileText,
+                testId: 'settings-terms-link',
+              },
+              {
+                label: '支援與問題回報',
+                url: SUPPORT_URL,
+                icon: HelpCircle,
+                testId: 'settings-support-link',
+              },
+            ].map((item) => (
+              <button
+                key={item.testId}
+                type="button"
+                data-testid={item.testId}
+                onClick={() => void openExternalUrl(item.url)}
+                className="flex min-h-[2.75rem] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[0.8125rem] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-hover)] hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <item.icon className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                  <span>{item.label}</span>
+                </span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              </button>
+            ))}
           </div>
         </section>
 

@@ -48,9 +48,10 @@
       }
       header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 16px;
+        gap: 12px 16px;
         padding-bottom: 20px;
         margin-bottom: 28px;
         border-bottom: 1px solid var(--border);
@@ -69,11 +70,15 @@
         height: 28px;
         border-radius: 7px;
       }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 14px;
+      }
       nav a {
         color: var(--muted);
         text-decoration: none;
         font-size: 0.9rem;
-        margin-left: 14px;
       }
       nav a:hover {
         color: var(--accent);
@@ -146,13 +151,15 @@
         <nav>
           <a href="#zh-tw">繁體中文</a>
           <a href="#en">English</a>
+          <a href="./terms.html">使用條款</a>
+          <a href="./support.html">支援</a>
           <a href="./">返回首頁</a>
         </nav>
       </header>
 
       <main>
         <h1>MinPtt 隱私權政策 / Privacy Policy</h1>
-        <p class="updated">最後更新日期 / Last Updated: 2026-12-27</p>
+        <p class="updated">最後更新日期 / Last Updated: 2026-12-28</p>
 
         <section id="zh-tw" class="card" lang="zh-Hant">
           <h2>1. 總覽與核心原則</h2>
@@ -160,7 +167,7 @@
             <strong>MinPtt</strong>（應用程式 ID：<code>dev.cmwang.minptt</code>）是一款由個人開發者維護、以
             MIT 授權開源且<strong>完全無廣告</strong>的批踢踢實業坊（PTT）第三方閱讀與互動應用程式。所有原始碼皆公開於
             <a href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub</a>。
-            MinPtt 不設立商業帳號系統，也不販售或向第三方廣告商分享任何使用者資料。
+            MinPtt 不設立自有商業帳號系統，也不販售或向第三方廣告商分享任何使用者資料。
           </p>
 
           <h2>2. PTT 帳號憑證與本機資料</h2>
@@ -171,47 +178,60 @@
               <code>wss://ws.ptt.cc/bbs</code>，不經由開發者中繼伺服器。
             </li>
             <li>
-              <strong>本機硬體加密儲存</strong>：若您選擇登入並記住 PTT 帳號，憑證僅加密儲存於您裝置的系統安全金鑰庫（Android 使用
-              <code>AndroidKeyStore</code> AES-256-GCM 並停用系統雲端備份 <code>allowBackup="false"</code>；iOS 使用
-              <code>Apple Keychain</code>），絕不寫入開發者伺服器或第三方雲端。
+              <strong>本機硬體加密儲存</strong>：若您選擇登入並記住 PTT 帳號，憑證僅加密儲存於您裝置的系統安全金鑰庫（iOS 使用
+              <code>Apple Keychain</code> 並限制僅限本裝置 <code>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</code>；Android 使用
+              <code>AndroidKeyStore</code> AES-256-GCM 並停用雲端備份 <code>allowBackup="false"</code>），絕不寫入開發者伺服器或第三方雲端。
             </li>
             <li>
-              <strong>本機偏好與個人資料管理</strong>：閱讀設定、最愛看板快取、書籤、瀏覽紀錄與黑名單（封鎖作者／關鍵字）皆僅儲存在您的裝置本機。您可隨時於 App「設定」中刪除個別或全部已存帳號、清除紀錄，或直接解除安裝 App 即可完整移除所有本機資料。
+              <strong>本機偏好與個人資料管理</strong>：閱讀設定、最愛看板快取、書籤、瀏覽紀錄、已隱藏內容與黑名單（封鎖作者／關鍵字）皆僅儲存在您的裝置本機。您可隨時於 App「設定」中刪除個別或全部已存帳號、清除紀錄、還原隱藏項目，或直接解除安裝 App 即可完整移除所有本機資料。
             </li>
           </ul>
 
-          <h2>3. 外部網址預覽與外部媒體</h2>
+          <h2>3. 外部網址預覽、圖片上傳與縮網址工具</h2>
           <ul>
             <li>
-              當您開啟文章內的圖片預載或網址預覽卡片（Open Graph）時，App 會直接向該網址或圖片伺服器發送不含 Cookie 的精簡請求（僅讀取 HTML
-              <code>&lt;head&gt;</code> 摘要與縮圖），且圖片請求皆套用 <code>no-referrer</code>。您可隨時於設定中關閉「自動載入圖片」。
+              <strong>外部圖片與連結預覽</strong>：當您開啟文章內的圖片預載或網址預覽卡片（Open Graph）時，App 會直接向該網址或圖片伺服器發送不含 Cookie 的精簡請求（僅讀取 HTML
+              <code>&lt;head&gt;</code> 摘要與縮圖），且圖片請求皆套用 <code>no-referrer</code>。您可隨時於設定中關閉「自動展開文章與推文圖片」。
             </li>
-            <li>點擊外部連結時會透過系統瀏覽器（Chrome Custom Tabs / SFSafariViewController）開啟。</li>
+            <li>
+              <strong>選用圖片上傳（僅於主動操作時）</strong>：當您在發文或推文編輯器主動點擊「插入圖片」時，App 會先於您的裝置本機移除 EXIF 拍攝時間、機型與 GPS 位置等中繼資料，再上傳至公開第三方圖床（<code>freeimage.host</code>，失敗時備援 <code>catbox.moe</code>）以取得圖片連結。
+            </li>
+            <li>
+              <strong>選用縮網址（僅於主動操作時）</strong>：當您於編輯器主動點擊「縮網址」時，僅將您選擇縮短的公開網址傳送至第三方縮網址服務（<code>is.gd</code>，失敗時備援 <code>tinyurl.com</code>）。
+            </li>
+            <li>點擊外部連結時會透過系統內建瀏覽器（iOS <code>SFSafariViewController</code> / Android <code>Chrome Custom Tabs</code>）開啟。</li>
           </ul>
 
-          <h2>4. 匿名、無 Cookie 的基本使用統計</h2>
+          <h2>4. 匿名、無 Cookie 的基本使用與穩定度統計</h2>
           <ul>
             <li>
-              MinPtt <strong>不含任何廣告 SDK 或跨站追蹤 Cookie</strong>。
+              MinPtt <strong>不含任何廣告 SDK、跨 App 追蹤或追蹤 Cookie</strong>，亦不會存取 IDFA 或硬體識別碼。
             </li>
             <li>
-              為了瞭解版本分佈與及早察覺 PTT 站台協議異動，App 預設會傳送極簡、無 Cookie 的匿名彙總統計（Umami），僅包含
-              App 版本號、作業系統平台（Android / iOS / Web）與基本畫面活躍訊號，<strong>絕不收集</strong>您的
-              PTT 帳號、密碼、看板名稱、文章內容、推文、站內信或任何可識別個人身分的資訊（零 PII）。
+              為了瞭解版本分佈與及早察覺 PTT 站台協議異動，App 預設會傳送極簡、無 Cookie 的匿名彙總統計（Umami），僅包含：App 版本號、作業系統平台、儲存在本機的隨機安裝識別碼（無法關聯至個人身分）、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼（屬非關聯身分之產品互動與診斷資料）。
             </li>
             <li>
-              您可隨時在 App 內的<strong>「設定 → 匿名使用統計」</strong>一鍵關閉，關閉後即不再傳送任何統計訊號。
+              統計訊號<strong>絕不收集</strong>您的 PTT 帳號、密碼、看板名稱、文章標題或編號、推文內容、站內信或任何可識別個人身分的資訊（零 PII）。
+            </li>
+            <li>
+              您可隨時在 App 內的<strong>「設定 → 匿名使用統計」</strong>一鍵關閉，關閉後即刻停止傳送任何統計訊號。
             </li>
           </ul>
 
-          <h2>5. 裝置權限</h2>
-          <p>
-            MinPtt Android 版本僅請求網路存取權限（<code>android.permission.INTERNET</code>），不要求相機、麥克風、位置、聯絡人或外部檔案儲存權限。
-          </p>
+          <h2>5. 裝置權限說明</h2>
+          <ul>
+            <li>
+              <strong>iOS 版本</strong>：預設不要求任何敏感權限。僅當您在發文或推文編輯器中主動點擊「插入圖片」並選擇拍照或挑選相片時，系統才會依需要請求相機（<code>NSCameraUsageDescription</code>）或照片圖庫（<code>NSPhotoLibraryUsageDescription</code>）存取權限。MinPtt 不請求麥克風、位置、聯絡人、藍牙或跨 App 追蹤權限。
+            </li>
+            <li>
+              <strong>Android 版本</strong>：僅宣告網路存取權限（<code>android.permission.INTERNET</code>），圖片挑選使用系統內建檔案選擇器，不要求額外敏感權限。
+            </li>
+          </ul>
 
           <h2>6. 使用者生成內容（UGC）與年齡分級說明</h2>
           <p>
-            MinPtt 為批踢踢實業坊（PTT）之第三方客戶端，所有看板文章與推文內容皆由 PTT 社群使用者產生。App 預設關閉 18 歲以上看板（需使用者手動確認），並內建「封鎖特定作者」與「關鍵字過濾」工具協助使用者自訂閱讀環境。
+            MinPtt 為批踢踢實業坊（PTT）之第三方客戶端，所有看板文章與推文內容皆由 PTT 社群使用者產生。App 預設關閉 18 歲以上看板（需使用者手動確認），並內建「封鎖特定作者」、「關鍵字過濾」以及「檢舉並立即隱藏文章／推文」工具。詳見
+            <a href="./terms.html">使用條款與社群規範</a> 與 <a href="./support.html">支援與回報說明</a>。
           </p>
 
           <h2>7. 聯絡方式</h2>
@@ -225,7 +245,7 @@
         <section id="en" class="card" lang="en">
           <h2>1. Overview</h2>
           <p>
-            <strong>MinPtt</strong> (Package ID: <code>dev.cmwang.minptt</code>) is a free,
+            <strong>MinPtt</strong> (Bundle / Package ID: <code>dev.cmwang.minptt</code>) is a free,
             ad-free, MIT-licensed open-source third-party client for PTT (批踢踢實業坊). All source
             code is publicly auditable on
             <a href="https://github.com/chiehmin/minptt" target="_blank" rel="noopener">GitHub</a>.
@@ -244,60 +264,91 @@
             </li>
             <li>
               <strong>Hardware-Backed Local Encryption</strong>: Optional saved PTT credentials are
-              stored exclusively on your device using <code>AndroidKeyStore</code> (AES-256-GCM,
-              with <code>android:allowBackup="false"</code>) on Android and
-              <code>Apple Keychain</code> on iOS. Credentials are never uploaded to any developer
-              server.
+              stored exclusively on your device using <code>Apple Keychain</code>
+              (<code>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</code>) on iOS and
+              <code>AndroidKeyStore</code> (AES-256-GCM, with <code>android:allowBackup="false"</code>)
+              on Android. Credentials are never uploaded to any developer server.
             </li>
             <li>
               <strong>Local Preferences &amp; Data Deletion</strong>: App settings, cached
-              favorites, bookmarks, reading history, and author/keyword blocklists remain strictly
-              on your device. You can remove saved accounts or clear local data anytime in Settings,
-              or uninstall the app to delete all stored data.
+              favorites, bookmarks, reading history, hidden items, and author/keyword blocklists
+              remain strictly on your device. You can remove saved accounts, clear history, or
+              restore hidden items anytime in Settings, or uninstall the app to delete all stored
+              data.
             </li>
           </ul>
 
-          <h2>3. Link Previews &amp; External Media</h2>
+          <h2>3. Link Previews, Image Upload &amp; URL Shortener</h2>
           <ul>
             <li>
-              When auto-loading images and link preview cards (Open Graph) is enabled, the app sends
-              cookieless requests directly to the linked host to read HTML metadata and images (with
-              <code>no-referrer</code>). You can disable this anytime in Settings.
+              <strong>Link Previews &amp; External Media</strong>: When auto-loading images and link
+              preview cards (Open Graph) is enabled, the app sends cookieless requests directly to
+              the linked host to read HTML metadata and images (with <code>no-referrer</code>). You
+              can disable this anytime in Settings.
             </li>
             <li>
-              External links open in the system browser (Chrome Custom Tabs on Android /
-              SFSafariViewController on iOS).
+              <strong>Optional Image Upload (User-Initiated Only)</strong>: When you explicitly tap
+              “Insert Image” while composing a post or comment, MinPtt strips EXIF metadata
+              (including GPS coordinates and camera info) on-device first before uploading the image
+              to a public image host (<code>freeimage.host</code>, with fallback to
+              <code>catbox.moe</code>) to generate a shareable image URL.
+            </li>
+            <li>
+              <strong>Optional URL Shortener (User-Initiated Only)</strong>: When you explicitly tap
+              “Shorten URL” in the composer, only the selected public URL is sent to
+              <code>is.gd</code> (with fallback to <code>tinyurl.com</code>).
+            </li>
+            <li>
+              External links open in the system browser (<code>SFSafariViewController</code> on iOS /
+              <code>Chrome Custom Tabs</code> on Android).
             </li>
           </ul>
 
-          <h2>4. Cookieless Anonymous Usage Analytics</h2>
+          <h2>4. Cookieless Anonymous Usage &amp; Reliability Analytics</h2>
           <ul>
             <li>
-              MinPtt contains <strong>no advertising SDKs and no tracking cookies</strong>.
+              MinPtt contains <strong>no advertising SDKs, no cross-app tracking, and no tracking
+              cookies</strong>, and never accesses IDFA or hardware identifiers.
             </li>
             <li>
               To monitor app version distribution and detect PTT protocol changes, MinPtt sends
               minimal, cookieless aggregate analytics (Umami) containing only app version, OS
-              platform (Android / iOS / Web), and basic activity heartbeats. It
-              <strong>never collects</strong> your PTT username, password, boards visited, articles
-              read, comments, mail, or any personally identifiable information (PII).
+              platform, a random per-install UUID stored locally (not linked to user identity),
+              daily/monthly active counts, and coarse success/error codes for BBS actions (classified
+              as non-linked Product Interaction and Diagnostic Data for analytics and reliability).
+            </li>
+            <li>
+              Analytics <strong>never collect</strong> your PTT username, password, boards visited,
+              article IDs or titles, comments, mail, or any personally identifiable information (zero
+              PII).
             </li>
             <li>
               You can opt out anytime with one tap under <strong>Settings → Anonymous Usage Analytics</strong>.
             </li>
           </ul>
 
-          <h2>5. Permissions</h2>
-          <p>
-            On Android, MinPtt requests only <code>android.permission.INTERNET</code>. It does not
-            request camera, microphone, location, contacts, or storage permissions.
-          </p>
+          <h2>5. Device Permissions</h2>
+          <ul>
+            <li>
+              <strong>iOS</strong>: No sensitive permissions are requested at launch. Camera
+              (<code>NSCameraUsageDescription</code>) and Photo Library
+              (<code>NSPhotoLibraryUsageDescription</code>) access are requested by iOS only if you
+              explicitly choose to take or select a photo to insert into a post or comment. MinPtt
+              never requests location, microphone, contacts, Bluetooth, or tracking permissions.
+            </li>
+            <li>
+              <strong>Android</strong>: Requests only <code>android.permission.INTERNET</code>; image
+              selection uses the system file picker without extra storage or camera permissions.
+            </li>
+          </ul>
 
           <h2>6. User-Generated Content (UGC)</h2>
           <p>
             MinPtt displays community content hosted on PTT. Mature (18+) boards are disabled by
-            default until explicitly confirmed by the user, and built-in author blocking and keyword
-            filtering controls are provided inside the app.
+            default until explicitly confirmed by the user. Built-in author blocking, keyword
+            filtering, and one-tap content reporting/hiding controls are available inside the app.
+            See our <a href="./terms.html">Terms of Use &amp; Community Guidelines</a> and
+            <a href="./support.html">Support Page</a> for details.
           </p>
 
           <h2>7. Contact</h2>
@@ -311,7 +362,10 @@
 
       <footer>
         <span>MinPtt · MIT License · dev.cmwang.minptt</span>
-        <span><a href="./">cmwang.dev/minptt</a></span>
+        <span>
+          <a href="./terms.html">Terms</a> · <a href="./support.html">Support</a> ·
+          <a href="./">cmwang.dev/minptt</a>
+        </span>
       </footer>
     </div>
   </body>

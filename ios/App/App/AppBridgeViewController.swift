@@ -122,6 +122,9 @@ class AppBridgeViewController: CAPBridgeViewController {
         // Inject iOS Dynamic Type root scale & native keyboard marker at document start (zero FOUC)
         installDynamicTypeUserScript()
         applyDynamicTypeToWebView()
+        #if DEBUG
+        installSimulatorBootstrapUserScriptIfNeeded()
+        #endif
 
         // Behave like a native iOS app: never pinch-zoom, auto-zoom, or shift the outer WKWebView scroll view
         if let scrollView = webView?.scrollView {
@@ -143,6 +146,123 @@ class AppBridgeViewController: CAPBridgeViewController {
 
         registerKeyboardObservers()
     }
+
+    #if DEBUG
+    /// Debug-only helper allowing `scripts/capture-appstore-screenshots.mjs` to launch
+    /// specific routes/themes in iOS Simulator without altering Release builds.
+    private func installSimulatorBootstrapUserScriptIfNeeded() {
+        let env = ProcessInfo.processInfo.environment
+        let simHash = env["MINPTT_SIM_HASH"] ?? ""
+        let simTheme = env["MINPTT_SIM_THEME"] ?? ""
+        let simAction = env["MINPTT_SIM_ACTION"] ?? ""
+        let simFavorites = env["MINPTT_SIM_FAVORITES"] ?? ""
+        guard !simHash.isEmpty || !simTheme.isEmpty || !simAction.isEmpty || !simFavorites.isEmpty else {
+            return
+        }
+        guard let ucc = webView?.configuration.userContentController else { return }
+
+        let payload: [String: Any] = [
+            "hash": simHash,
+            "theme": simTheme,
+            "action": simAction,
+            "favorites": simFavorites
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let jsonText = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+
+        let source = """
+        (function() {
+          var cfg = \(jsonText);
+          try {
+            var key = 'minptt_state_v1';
+            var raw = window.localStorage.getItem(key);
+            var parsed = raw ? JSON.parse(raw) : {};
+            if (!parsed || typeof parsed !== 'object') parsed = {};
+            if (!parsed.settings || typeof parsed.settings !== 'object') parsed.settings = {};
+            if (cfg.theme) {
+              parsed.settings.theme = cfg.theme;
+            }
+            parsed.settings.over18Confirmed = false;
+            parsed.settings.autoLoadImages = true;
+            if (Array.isArray(cfg.favorites) && cfg.favorites.length > 0) {
+              parsed.favorites = cfg.favorites;
+            }
+            window.localStorage.setItem(key, JSON.stringify(parsed));
+            if (cfg.theme && document.documentElement) {
+              document.documentElement.setAttribute('data-theme', cfg.theme);
+            }
+          } catch (e) {}
+
+          if (cfg.hash) {
+            try {
+              window.location.hash = cfg.hash;
+            } catch (e) {}
+          }
+
+          if (cfg.action) {
+            var runAction = function() {
+              var tries = 0;
+              var timer = window.setInterval(function() {
+                tries += 1;
+                if (tries > 80) {
+                  window.clearInterval(timer);
+                  return;
+                }
+                if (cfg.action === 'tab:boards' || cfg.action === 'tab:settings' || cfg.action === 'tab:hot') {
+                  var labelMap = { 'tab:boards': '看板', 'tab:settings': '設定', 'tab:hot': '熱門' };
+                  var wanted = labelMap[cfg.action];
+                  var navBtns = document.querySelectorAll('nav button, [role="tablist"] button, button');
+                  for (var i = 0; i < navBtns.length; i++) {
+                    var txt = (navBtns[i].textContent || '').trim();
+                    if (txt === wanted) {
+                      navBtns[i].click();
+                      window.clearInterval(timer);
+                      return;
+                    }
+                  }
+                } else if (cfg.action === 'boardMode:on') {
+                  var btn = document.querySelector('[data-testid="reader-board-mode-toggle"], button[aria-label*="看板模式"], button[title*="看板模式"]');
+                  if (btn) {
+                    var pressed = btn.getAttribute('aria-pressed') === 'true' || (btn.textContent || '').indexOf('閱讀') >= 0;
+                    if (!pressed) {
+                      btn.click();
+                    }
+                    window.clearInterval(timer);
+                    return;
+                  }
+                } else if (cfg.action === 'scrollPushes') {
+                  var articleEl = document.querySelector('article');
+                  if (articleEl && articleEl.parentElement && articleEl.parentElement.scrollHeight > 900) {
+                    articleEl.parentElement.scrollTop = Math.min(480, Math.round(articleEl.parentElement.scrollHeight * 0.42));
+                    window.clearInterval(timer);
+                    return;
+                  }
+                }
+              }, 250);
+            };
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', runAction, { once: true });
+            } else {
+              runAction();
+            }
+          }
+        })();
+        """
+
+        ucc.addUserScript(
+            WKUserScript(
+                source: source,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
+    }
+    #endif
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)

@@ -136,6 +136,8 @@ interface PersistedState {
   lastReadFloors: Record<string, number>;
   blockedAuthors: string[];
   blockedKeywords: string[];
+  hiddenArticleKeys: string[];
+  hiddenPushKeys: string[];
   settings: AppSettings;
 }
 
@@ -619,6 +621,8 @@ const DEFAULT_STATE: PersistedState = {
   lastReadFloors: {},
   blockedAuthors: [],
   blockedKeywords: [],
+  hiddenArticleKeys: [],
+  hiddenPushKeys: [],
   settings: {
     theme: 'dark',
     fontSize: 'md',
@@ -660,6 +664,27 @@ function dedupeCaseInsensitive(items: unknown): string[] {
 
 function makeArticleKey(board: string, id: string): string {
   return `${board.toLowerCase()}:${id}`;
+}
+
+function makePushKey(board: string, id: string, floor: number): string {
+  return `${board.toLowerCase()}:${id}:${floor}`;
+}
+
+const MAX_HIDDEN_CONTENT_KEYS = 500;
+
+function sanitizeHiddenKeys(items: unknown): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= MAX_HIDDEN_CONTENT_KEYS) break;
+  }
+  return out;
 }
 
 const VALID_THEMES = new Set<AppTheme>(['dark', 'oled', 'light']);
@@ -875,6 +900,8 @@ function loadState(): PersistedState {
       lastReadFloors: cappedFloors,
       blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors),
       blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords),
+      hiddenArticleKeys: sanitizeHiddenKeys(parsed.hiddenArticleKeys),
+      hiddenPushKeys: sanitizeHiddenKeys(parsed.hiddenPushKeys),
       settings: {
         theme: VALID_THEMES.has(rawSettings.theme as AppTheme)
           ? (rawSettings.theme as AppTheme)
@@ -958,6 +985,13 @@ interface AppStoreValue extends PersistedState {
   isBlockedAuthor: (author: string) => boolean;
   addBlockedKeyword: (kw: string) => void;
   removeBlockedKeyword: (kw: string) => void;
+  hideArticle: (board: string, id: string) => void;
+  unhideArticle: (board: string, id: string) => void;
+  isHiddenArticle: (board: string, id: string) => boolean;
+  hidePush: (board: string, id: string, floor: number) => void;
+  unhidePush: (board: string, id: string, floor: number) => void;
+  isHiddenPush: (board: string, id: string, floor: number) => boolean;
+  clearHiddenContent: () => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   clearReadHistory: () => void;
 }
@@ -2174,6 +2208,78 @@ export function AppStoreProvider({
     }));
   }, []);
 
+  const hideArticle = useCallback((board: string, id: string) => {
+    const cleanBoard = board.trim();
+    const cleanId = id.trim();
+    if (!cleanBoard || !cleanId) return;
+    const key = makeArticleKey(cleanBoard, cleanId);
+    setState((prev) => {
+      if (prev.hiddenArticleKeys.includes(key)) return prev;
+      return {
+        ...prev,
+        hiddenArticleKeys: [key, ...prev.hiddenArticleKeys].slice(0, MAX_HIDDEN_CONTENT_KEYS),
+      };
+    });
+  }, []);
+
+  const unhideArticle = useCallback((board: string, id: string) => {
+    const key = makeArticleKey(board.trim(), id.trim());
+    setState((prev) => ({
+      ...prev,
+      hiddenArticleKeys: prev.hiddenArticleKeys.filter((k) => k !== key),
+    }));
+  }, []);
+
+  const isHiddenArticle = useCallback(
+    (board: string, id: string) => {
+      const cleanBoard = board.trim();
+      const cleanId = id.trim();
+      if (!cleanBoard || !cleanId) return false;
+      return state.hiddenArticleKeys.includes(makeArticleKey(cleanBoard, cleanId));
+    },
+    [state.hiddenArticleKeys],
+  );
+
+  const hidePush = useCallback((board: string, id: string, floor: number) => {
+    const cleanBoard = board.trim();
+    const cleanId = id.trim();
+    if (!cleanBoard || !cleanId || !Number.isFinite(floor) || floor <= 0) return;
+    const key = makePushKey(cleanBoard, cleanId, Math.trunc(floor));
+    setState((prev) => {
+      if (prev.hiddenPushKeys.includes(key)) return prev;
+      return {
+        ...prev,
+        hiddenPushKeys: [key, ...prev.hiddenPushKeys].slice(0, MAX_HIDDEN_CONTENT_KEYS),
+      };
+    });
+  }, []);
+
+  const unhidePush = useCallback((board: string, id: string, floor: number) => {
+    const key = makePushKey(board.trim(), id.trim(), Math.trunc(floor));
+    setState((prev) => ({
+      ...prev,
+      hiddenPushKeys: prev.hiddenPushKeys.filter((k) => k !== key),
+    }));
+  }, []);
+
+  const isHiddenPush = useCallback(
+    (board: string, id: string, floor: number) => {
+      const cleanBoard = board.trim();
+      const cleanId = id.trim();
+      if (!cleanBoard || !cleanId || !Number.isFinite(floor) || floor <= 0) return false;
+      return state.hiddenPushKeys.includes(makePushKey(cleanBoard, cleanId, Math.trunc(floor)));
+    },
+    [state.hiddenPushKeys],
+  );
+
+  const clearHiddenContent = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      hiddenArticleKeys: [],
+      hiddenPushKeys: [],
+    }));
+  }, []);
+
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setState((prev) => {
       const next: AppSettings = { ...prev.settings, ...patch };
@@ -2266,6 +2372,13 @@ export function AppStoreProvider({
       isBlockedAuthor,
       addBlockedKeyword,
       removeBlockedKeyword,
+      hideArticle,
+      unhideArticle,
+      isHiddenArticle,
+      hidePush,
+      unhidePush,
+      isHiddenPush,
+      clearHiddenContent,
       updateSettings,
       clearReadHistory,
     }),
@@ -2294,6 +2407,13 @@ export function AppStoreProvider({
       isBlockedAuthor,
       addBlockedKeyword,
       removeBlockedKeyword,
+      hideArticle,
+      unhideArticle,
+      isHiddenArticle,
+      hidePush,
+      unhidePush,
+      isHiddenPush,
+      clearHiddenContent,
       updateSettings,
       clearReadHistory,
     ],

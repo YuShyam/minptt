@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CornerDownRight,
   EyeOff,
+  Flag,
   Flame,
   Layers,
   Loader2,
@@ -55,6 +56,8 @@ import {
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
+import { ReportContentModal } from '../Moderation/ReportContentModal';
+import type { ReportContentTarget } from '../../lib/legalLinks';
 
 export const LONG_PRESS_DELAY_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
@@ -764,6 +767,7 @@ interface ArticleActionSheetProps {
   }) => void;
   onAddBlockedAuthor: (author: string) => void;
   onRemoveBlockedAuthor: (author: string) => void;
+  onReportArticle: (article: ArticleSummary) => void;
   onSearch: (query: string, board?: string) => void;
   onEditArticle?: (article: ArticleSummary) => void;
   onArticleDeleted?: (board: string, articleId: string) => void;
@@ -780,6 +784,7 @@ function ArticleActionSheet({
   onToggleBookmark,
   onAddBlockedAuthor,
   onRemoveBlockedAuthor,
+  onReportArticle,
   onSearch,
   onEditArticle,
   onArticleDeleted,
@@ -1044,6 +1049,22 @@ function ArticleActionSheet({
             </button>
           )}
 
+          {!isSelfAuthor && !art.isDeleted && (
+            <button
+              type="button"
+              data-testid="article-action-report"
+              disabled={deletingArticle}
+              onClick={() => {
+                safeClose();
+                onReportArticle(art);
+              }}
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45"
+            >
+              <Flag className="h-4 w-4 shrink-0" />
+              檢舉／隱藏此文章
+            </button>
+          )}
+
           {canManageOwnArticle && (
             <div className="mt-1.5 space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
               {!confirmDelete && (
@@ -1171,9 +1192,11 @@ export function ArticleList({
     isRead,
     blockedAuthors,
     blockedKeywords,
+    hiddenArticleKeys,
     addBlockedAuthor,
     removeBlockedAuthor,
     isBlockedAuthor,
+    hideArticle,
     settings,
     updateSettings,
   } = useAppStore();
@@ -1187,6 +1210,7 @@ export function ArticleList({
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
   const [actionSheetArticle, setActionSheetArticle] = useState<ArticleSummary | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
   const [localToast, setLocalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [pullUpRefreshing, setPullUpRefreshing] = useState(false);
@@ -1611,12 +1635,17 @@ export function ArticleList({
   const { visibleArticles, hiddenCount } = useMemo(() => {
     let hidden = 0;
     const blockedAuthorSet = new Set(blockedAuthors.map((a) => a.toLowerCase()));
+    const hiddenArticleKeySet = new Set(hiddenArticleKeys);
     const lowerKeywords = blockedKeywords.map((k) => k.toLowerCase());
     const hotFilterLower = localHotFilter.trim().toLowerCase();
     const source = isHotFeed ? timeFilteredArticles : articles;
 
     const list = source.filter((a) => {
       if (isHotFeed && effectiveHotMode === 'favorites' && !favoriteBoardSet.has(a.board.toLowerCase())) {
+        return false;
+      }
+      if (hiddenArticleKeySet.has(`${a.board.toLowerCase()}:${a.id}`)) {
+        hidden++;
         return false;
       }
       if (blockedAuthorSet.has(a.author.toLowerCase())) {
@@ -1655,6 +1684,7 @@ export function ArticleList({
     timeFilteredArticles,
     blockedAuthors,
     blockedKeywords,
+    hiddenArticleKeys,
     selectedCategory,
     isHotFeed,
     effectiveHotMode,
@@ -3039,6 +3069,22 @@ export function ArticleList({
           onToggleBookmark={toggleBookmark}
           onAddBlockedAuthor={addBlockedAuthor}
           onRemoveBlockedAuthor={removeBlockedAuthor}
+          onReportArticle={(art) => {
+            const shareUrl =
+              art.url ||
+              (isValidArticleId(art.id)
+                ? `https://www.ptt.cc/bbs/${encodeURIComponent(art.board)}/${encodeURIComponent(art.id)}.html`
+                : undefined);
+            setReportTarget({
+              kind: 'article',
+              board: art.board,
+              articleId: art.id,
+              aid: art.aid?.trim() || articleIdToAid(art.id) || undefined,
+              title: art.title,
+              authorId: art.author && art.author !== '-' ? art.author.trim() : undefined,
+              url: shareUrl,
+            });
+          }}
           onSearch={onSearch}
           onEditArticle={onEditArticle}
           onArticleDeleted={onArticleDeleted}
@@ -3046,6 +3092,25 @@ export function ArticleList({
           onClose={closeActionSheet}
         />
       )}
+      {/* Report / Hide Objectionable Content Modal (App Store Guideline 1.2) */}
+      <ReportContentModal
+        target={reportTarget}
+        canBlockAuthor={Boolean(reportTarget?.authorId)}
+        authorAlreadyBlocked={Boolean(
+          reportTarget?.authorId && isBlockedAuthor(reportTarget.authorId),
+        )}
+        onConfirm={({ alsoBlockAuthor }) => {
+          if (!reportTarget) return;
+          hideArticle(reportTarget.board, reportTarget.articleId);
+          if (alsoBlockAuthor && reportTarget.authorId) {
+            addBlockedAuthor(reportTarget.authorId);
+            notify('ok', `已隱藏文章並封鎖作者 ${reportTarget.authorId}`);
+          } else {
+            notify('ok', '已隱藏此篇文章');
+          }
+        }}
+        onClose={() => setReportTarget(null)}
+      />
     </div>
   );
 }

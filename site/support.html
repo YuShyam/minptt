@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>支援與問題回報 Support — MinPtt</title>
+    <meta
+      name="description"
+      content="MinPtt 官方支援頁面、常見問題排除、不當內容檢舉與開發者聯絡方式（繁體中文 / English）。"
+    />
+    <link rel="canonical" href="https://cmwang.dev/minptt/support.html" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="theme-color" content="#0b0f17" />
+    <style>
+      :root {
+        --bg: #0b0f17;
+        --surface: #111827;
+        --border: rgba(148, 163, 184, 0.2);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #34d399;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f8fafc;
+          --surface: #ffffff;
+          --border: rgba(15, 23, 42, 0.12);
+          --text: #0f172a;
+          --muted: #475569;
+          --accent: #059669;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC",
+          sans-serif;
+        line-height: 1.7;
+      }
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 32px 20px 64px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 16px;
+        padding-bottom: 20px;
+        margin-bottom: 28px;
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1.125rem;
+      }
+      .brand img {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 14px;
+      }
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 0.9rem;
+      }
+      nav a:hover {
+        color: var(--accent);
+      }
+      h1 {
+        font-size: 1.75rem;
+        margin: 0 0 8px;
+      }
+      .updated {
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin: 0 0 28px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 24px;
+        margin-bottom: 24px;
+      }
+      h2 {
+        font-size: 1.2rem;
+        margin: 24px 0 10px;
+        color: var(--accent);
+      }
+      h2:first-child {
+        margin-top: 0;
+      }
+      h3 {
+        font-size: 1rem;
+        margin: 18px 0 6px;
+        color: var(--text);
+      }
+      p,
+      li {
+        color: var(--text);
+        font-size: 0.96rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: rgba(148, 163, 184, 0.14);
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      a {
+        color: var(--accent);
+      }
+      footer {
+        margin-top: 32px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 0.88rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="./">
+          <img src="./favicon.svg" alt="MinPtt" />
+          <span>MinPtt</span>
+        </a>
+        <nav>
+          <a href="#zh-tw">繁體中文</a>
+          <a href="#en">English</a>
+          <a href="./privacy.html">隱私權政策</a>
+          <a href="./terms.html">使用條款</a>
+          <a href="./">返回首頁</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>MinPtt 支援與問題回報 / Support</h1>
+        <p class="updated">最後更新日期 / Last Updated: 2026-12-28</p>
+
+        <section id="zh-tw" class="card" lang="zh-Hant">
+          <h2>1. 聯絡開發者與不當內容回報</h2>
+          <ul>
+            <li>
+              <strong>支援與檢舉信箱</strong>：<a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a>（不當內容或濫用檢舉將於 <strong>24 小時內</strong> 審核與回覆）
+            </li>
+            <li>
+              <strong>錯誤回報與功能建議</strong>：<a href="https://github.com/chiehmin/minptt/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            </li>
+            <li>
+              <strong>使用說明 Wiki</strong>：<a href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">MinPtt Wiki</a>
+            </li>
+          </ul>
+
+          <h2>2. 常見問題（FAQ）</h2>
+
+          <h3>沒有 PTT 帳號也可以使用 MinPtt 嗎？</h3>
+          <p>
+            可以。所有公開看板、熱門文章、站內搜尋與推文閱讀都無需登入即可直接瀏覽。若需推文、發文、寄收站內信或同步 PTT「我的最愛」，再登入現有 PTT 帳號即可。
+          </p>
+
+          <h3>如何註冊新的 PTT 帳號？</h3>
+          <p>
+            MinPtt 不代理註冊或託管帳號。請以瀏覽器前往 PTT 官方網頁版
+            <a href="https://term.ptt.cc/" target="_blank" rel="noopener">term.ptt.cc</a>，於帳號欄輸入
+            <code>new</code> 依畫面完成註冊與手機簡訊認證後，即可回到 MinPtt 登入使用。
+          </p>
+
+          <h3>如何檢舉不當文章／推文，或封鎖特定使用者？</h3>
+          <p>
+            在文章右上角／底部的更多選單（<code>⋯</code>）、文章列表長按選單，或點擊任何推文 ID 開啟的操作選單中，皆可直接點選「檢舉／隱藏」或「封鎖作者」。內容會立即從您的畫面隱藏，並可一鍵寄送回報給開發者。
+          </p>
+
+          <h3>如何管理或刪除本機儲存的帳號憑證與瀏覽紀錄？</h3>
+          <p>
+            前往 App 內「設定 → PTT 帳號」即可隨時登出或移除單一已存帳號；前往「設定 → 資料管理」可一鍵清除已讀與瀏覽紀錄或還原已隱藏內容。解除安裝 App 亦會完整刪除所有本機資料。
+          </p>
+
+          <h3>如何開啟或關閉 18 歲以上看板？</h3>
+          <p>
+            MinPtt 預設關閉分級看板。您可在「設定 → 閱讀與流量偏好 → 已年滿 18 歲（自動通過分級看板）」隨時切換。
+          </p>
+        </section>
+
+        <section id="en" class="card" lang="en">
+          <h2>1. Contact &amp; Content Moderation Support</h2>
+          <ul>
+            <li>
+              <strong>Email Support &amp; Abuse Reports</strong>:
+              <a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a>
+              (objectionable content and abuse reports are reviewed within <strong>24 hours</strong>)
+            </li>
+            <li>
+              <strong>Bug Reports &amp; Feature Requests</strong>:
+              <a href="https://github.com/chiehmin/minptt/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            </li>
+            <li>
+              <strong>Documentation</strong>:
+              <a href="https://github.com/chiehmin/minptt/wiki" target="_blank" rel="noopener">MinPtt Wiki</a>
+            </li>
+          </ul>
+
+          <h2>2. Frequently Asked Questions</h2>
+
+          <h3>Can I browse PTT without logging in?</h3>
+          <p>
+            Yes. Public boards, hot feeds, search, and article reading work immediately without an
+            account. Logging in with an existing PTT account is only needed for commenting, posting,
+            mailbox access, and syncing PTT Favorites.
+          </p>
+
+          <h3>How do I report offensive content or block a user?</h3>
+          <p>
+            Tap the article More menu (<code>⋯</code>), long-press any item in the article list, or
+            tap any commenter ID to select <strong>Report / Hide</strong> or
+            <strong>Block Author</strong>. The content or user is hidden immediately on your device,
+            and you can email a pre-filled report to the developer for review within 24 hours.
+          </p>
+
+          <h3>How do I remove saved credentials or local history?</h3>
+          <p>
+            Open <strong>Settings → PTT Account</strong> to log out or remove saved credentials from
+            Apple Keychain / Android Keystore at any time. Use
+            <strong>Settings → Data Management</strong> to clear reading history or restore hidden
+            items. Uninstalling the app removes all on-device data completely.
+          </p>
+
+          <h3>How do I manage mature (18+) boards?</h3>
+          <p>
+            Mature boards are disabled by default. You can toggle access anytime under
+            <strong>Settings → Reading &amp; Data → Confirm 18+ Boards</strong>.
+          </p>
+        </section>
+      </main>
+
+      <footer>
+        <span>MinPtt · MIT License · dev.cmwang.minptt</span>
+        <span>
+          <a href="./privacy.html">Privacy</a> · <a href="./terms.html">Terms</a> ·
+          <a href="./">cmwang.dev/minptt</a>
+        </span>
+      </footer>
+    </div>
+  </body>
+</html>

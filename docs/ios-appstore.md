@@ -1,0 +1,186 @@
+# MinPtt iOS App Store 上架與送審實戰手冊
+
+本文件記錄 MinPtt（`dev.cmwang.minptt`，首版為 **iPhone Only**）提交至 Apple App Store 所需的開發者帳號設定、建置與上傳流程、App Store Connect 問卷對照表、商店文案、審核員備忘錄（Review Notes）及截圖擷取步驟。
+
+---
+
+## 1. 專案內已備妥的合規前置作業
+
+- **iPhone Only 目標**：`ios/App/App.xcodeproj/project.pbxproj` 已設為 `TARGETED_DEVICE_FAMILY = 1`（無須額外準備 iPad 截圖；未來若要開放 iPad 版再改回 `"1,2"`）。
+- **App Store 建置通道（停用自更新）**：`npm run build:mobile:appstore` 帶入 `VITE_DISTRIBUTION_CHANNEL=appstore`，完全切換為 `noopUpdateProvider`（零 GitHub API 請求），並隱藏更新橫幅與設定頁「檢查更新」區塊（符合 Guideline 2.5.2）。
+- **Privacy Manifest**：`ios/App/App/PrivacyInfo.xcprivacy` 已註冊於 Xcode target Resources，宣告 `NSPrivacyTracking = false` 與非關聯身分之產品互動／診斷資料。
+- **Info.plist 權限與語系**：
+  - `ITSAppUsesNonExemptEncryption = false`
+  - `NSCameraUsageDescription` + `NSPhotoLibraryUsageDescription`
+  - `CFBundleLocalizations = ["zh-Hant", "en"]`
+- **UGC 安全機制（Guideline 1.2）**：
+  - 預設關閉 18+ 看板（`over18Confirmed = false`）
+  - 文章 `⋯` 更多選單、文章列表長按選單、推文操作選單均提供 **「檢舉／隱藏」**（即時隱藏並附預填 Email 回報）與 **「封鎖作者」**
+  - 設定頁內建「黑名單與關鍵字過濾」、「還原已隱藏內容」以及可點擊之 **隱私權政策 / 使用條款 / 支援頁面**
+  - 登入視窗附有《使用條款與社群規範》與《隱私權政策》同意聲明
+- **對外合規網頁（GitHub Pages `https://cmwang.dev/minptt/`）**：
+  - 隱私權政策：`https://cmwang.dev/minptt/privacy.html`
+  - 使用條款（EULA）：`https://cmwang.dev/minptt/terms.html`
+  - 支援頁面（Support URL）：`https://cmwang.dev/minptt/support.html`
+
+---
+
+## 2. Apple Developer 與 App Store Connect 一次性設定
+
+1. **加入 Apple Developer Program（USD $99/年）**並記下 **Team ID**（Membership Details 頁面 10 碼英數）。
+2. **註冊 Explicit App ID**：
+   - 前往 [Certificates, Identifiers & Profiles → Identifiers](https://developer.apple.com/account/resources/identifiers/list)
+   - 新增 App ID：`dev.cmwang.minptt`（無須勾選額外 Capabilities；標準 Keychain 由系統自動授權）。
+3. **建立 App Store Connect 專案**：
+   - 前往 [App Store Connect → Apps → `+`](https://appstoreconnect.apple.com/apps)
+   - Platform：iOS
+   - Name：`MinPtt`（若名稱被佔用可用 `MinPtt - 純淨開源 PTT`）
+   - Primary Language：Traditional Chinese (`zh-Hant`)
+   - Bundle ID：`dev.cmwang.minptt`
+   - SKU：`dev.cmwang.minptt`
+4. **建立 App Store Connect API Key（用於 CI 自動簽章與 TestFlight 上傳）**：
+   - 前往 App Store Connect → Users and Access → Integrations → App Store Connect API → Generate API Key（角色選 **App Manager**）。
+   - 下載 `AuthKey_<KEY_ID>.p8`（僅能下載一次），並設定以下 **GitHub Repository Secrets**：
+     - `APPLE_TEAM_ID`：10 碼 Apple Team ID
+     - `ASC_API_KEY_ID`：API Key ID
+     - `ASC_ISSUER_ID`：Issuer ID（UUID）
+     - `ASC_API_KEY_BASE64`：`base64 -i AuthKey_<KEY_ID>.p8 | tr -d '\n'`
+
+---
+
+## 3. 建置與上傳至 TestFlight / App Store Connect
+
+### 方式 A：GitHub Actions 一鍵雲端建置與上傳（推薦）
+
+1. 前往 GitHub → Actions → **Mobile App (Android APK & iOS Build)** → **Run workflow**
+2. 勾選 **`appstore_release = true`**
+3. 若要直接送進 TestFlight，一併勾選 **`appstore_upload = true`**
+4. Workflow 會於 `macos-26`（Xcode 26 / iOS 26 SDK）執行 `npm run build:mobile:appstore`，自動雲端簽章打包 `minptt-<ver>-<build>-appstore.ipa` 並上傳。
+
+### 方式 B：本機 Xcode 26 Archive 上傳
+
+```bash
+npm run build:mobile:appstore
+node scripts/sync-version.mjs --ios-only "$(node -p "require('./package.json').version")" --build-number 100
+npm run cap:sync:ios
+open ios/App/App.xcodeproj
+```
+
+在 Xcode 中：
+1. 選擇 **App target → Signing & Capabilities**，勾選 **Automatically manage signing** 並選取你的 Team。
+2. Destination 選 **Any iOS Device (arm64)**，點選 **Product → Archive**。
+3. 在 Organizer 可點右鍵 **Generate Privacy Report** 再次確認 Privacy Manifest，接著點 **Distribute App → App Store Connect → Upload**。
+
+> **備註（純「未收集資料」選項）**：若未來希望在 App Store 顯示「未收集資料（Data Not Collected）」徽章，只需在 App Store 建置時額外加入 `VITE_DISABLE_ANALYTICS=true` 並將 `ios/App/App/PrivacyInfo.xcprivacy` 的 `NSPrivacyCollectedDataTypes` 改為 `<array/>` 即可。
+
+---
+
+## 4. App Store Connect 問卷逐題填寫對照
+
+### 4.1 App Privacy（隱私權營養標示）
+
+| 項目 | 建議勾選 | 說明（與 `PrivacyInfo.xcprivacy` 一致） |
+| :--- | :--- | :--- |
+| Privacy Policy URL | `https://cmwang.dev/minptt/privacy.html` | 雙語隱私權政策 |
+| Do you or your third-party partners collect data from this app? | **Yes** | 預設啟用的無 Cookie 匿名統計（Umami，可於設定一鍵關閉） |
+| **Usage Data → Product Interaction** | 勾選 | Purpose: **Analytics**；Linked to User: **No**；Used for Tracking: **No** |
+| **Diagnostics → Other Diagnostic Data** | 勾選 | Purpose: **App Functionality**, **Analytics**；Linked to User: **No**；Used for Tracking: **No** |
+| 其他所有資料類別（聯絡資訊、定位、帳號憑證、使用者內容等） | **不勾選** | PTT 帳密僅存本機 Apple Keychain 並直連 PTT 官方伺服器，絕不經由開發者伺服器 |
+
+### 4.2 Export Compliance（出口合規）
+
+- `Info.plist` 已設定 `ITSAppUsesNonExemptEncryption = false`，上傳後會自動豁免標準 HTTPS/TLS 加密審查。
+
+### 4.3 Age Rating（2026 新制 5 級制）
+
+因 PTT 為公開社群論壇且含成人議題／18+ 看板（App 內預設關閉，需使用者手動確認），問卷請依實況誠實填答：
+- Unrestricted Web Access：**No**（外部連結以 `SFSafariViewController` 開啟，App 本體為 PTT 客戶端，但若審核員認定連結可導向任意網站，可依建議填寫）
+- User-Generated Content / Mature or Suggestive Themes / Profanity or Crude Humor：勾選 **Frequent/Intense** 或 **Infrequent/Mild**（通常會對應 **16+** 或 **18+**，直接接受高分級可大幅降低內容審核退件率）。
+
+---
+
+## 5. 商店上架文案範本（可直接複製貼上）
+
+### 繁體中文（`zh-Hant`）
+
+- **Name**：`MinPtt`（備案：`MinPtt - 純淨開源 PTT`）
+- **Subtitle**（30 字內）：`零廣告、開源直連的現代 PTT 閱讀器`
+- **Promotional Text**（170 字內）：
+  `免費、零廣告、完全開源的批踢踢實業坊（PTT）iPhone 閱讀器。免登入即可瀏覽熱門文章與看板，支援 80 欄 ANSI 看板模式、即時推文與流暢單手手勢。`
+- **Keywords**（100 字元內，逗號分隔）：
+  `PTT,批踢踢,批踢踢實業坊,BBS,看板,熱門文章,NBA,股板,八卦,開源,無廣告,閱讀器`
+- **Support URL**：`https://cmwang.dev/minptt/support.html`
+- **Marketing URL**：`https://cmwang.dev/minptt/`
+- **Description**：
+  ```text
+  MinPtt 是一款免費、完全無廣告且 MIT 授權開源的批踢踢實業坊（PTT）第三方 iPhone 客戶端，專為流暢閱讀與直覺單手操作設計。
+
+  【核心特色】
+  • 零伺服器直連與硬體加密：瀏覽直接連線 PTT 官方網站，推文、發文、站內信與我的最愛同步隨需直連 PTT BBS；帳密僅加密存於本機 Apple Keychain，絕不經過開發者伺服器。
+  • 免登入即可閱讀：打開 App 立即瀏覽全站熱門文章、熱門看板、站內搜尋與推文討論。
+  • 自動偵測 80 欄 ANSI 看板模式：看 NBA Boxscore、棒球文字轉播與 ANSI 表格自動原色零折行顯示。
+  • 即時推文與順暢手勢：支援即時拉取新推文、長文多段自動分段推文、回覆／修文／刪文、站內信箱與左右滑動切換分頁。
+  • 舒適護眼與無障礙排版：內建深邃暗黑、純黑 OLED、清爽淺色三種主題，支援 iOS 動態字體縮放、現代／PTT 原色推文配色與三段列表密度。
+  • 完善的內容管理：預設關閉 18 歲以上分級看板，提供一鍵封鎖作者、標題關鍵字過濾，以及單篇文章／推文檢舉與即時隱藏功能。
+
+  【免責聲明】
+  MinPtt 為獨立第三方開源應用程式，與國立臺灣大學及批踢踢實業坊官方無關。所有程式碼公開於 GitHub（chiehmin/minptt）。
+  ```
+
+### English (`en-US`)
+
+- **Name**：`MinPtt`
+- **Subtitle**：`Ad-Free Open-Source PTT Client`
+- **Promotional Text**：
+  `Free, ad-free, open-source PTT (批踢踢實業坊) reader for iPhone. Browse hot posts without signing in, with 80-col ANSI Board Mode, live comments, and smooth gestures.`
+- **Keywords**：
+  `PTT,BBS,Taiwan,forum,reader,open source,ad free,ANSI,NBA,news,community`
+- **Description**：
+  ```text
+  MinPtt is a free, ad-free, MIT-licensed open-source third-party client for PTT (批踢踢實業坊), designed for clean reading and effortless one-handed navigation on iPhone.
+
+  Key Features:
+  • Direct Connection & Keychain Security: Connects directly to official PTT servers with no developer relay. Optional saved credentials stay encrypted on-device in Apple Keychain.
+  • Browse Without Login: Read hot articles, browse boards, and search posts immediately without signing in.
+  • 80-Column ANSI Board Mode: Automatically detects ANSI art and boxscore tables for crisp, zero-wrap rendering.
+  • Live Comments & Full Interaction: Real-time comment updates, auto-split long replies, posting, editing, deleting, mailbox, and two-way PTT Favorites sync.
+  • Customizable Reading Experience: Dark, OLED Black, and High-Contrast Light themes, Dynamic Type support, and classic/modern comment color styles.
+  • Safety & Content Controls: Mature (18+) boards are off by default, with built-in author blocking, keyword filtering, and instant content reporting/hiding.
+  ```
+
+---
+
+## 6. App Review Notes（審核員備忘錄範本）
+
+將以下內容貼入 App Store Connect 的 **App Review Information → Notes**（並建議於 **Sign-in required** 欄位填入一組已通過手機認證、**關閉兩步驟驗證（2FA）** 的測試用 PTT 帳號，讓審核員能於 `Test` 板驗證推文與信箱功能）：
+
+```text
+Thank you for reviewing MinPtt!
+
+1. About the App:
+MinPtt is a free, ad-free, MIT-licensed open-source third-party client for PTT (批踢踢實業坊, https://www.ptt.cc), Taiwan's largest public BBS forum. MinPtt operates zero developer relay servers—it connects directly to PTT's official HTTPS and WebSocket endpoints.
+
+2. No Login Required for Browsing (Guideline 5.1.1(ii)):
+Reviewers can browse Hot Articles, Boards, Search, and read all public posts and comments immediately without logging in. Logging in with an existing PTT account is optional and only required for interactive BBS actions (commenting, posting, mailbox, and syncing PTT Favorites). If you wish to test authenticated features, you may sign in with the provided demo PTT account and post/comment safely in the public "Test" board.
+
+3. Account Creation / Sign in with Apple / Account Deletion (Guidelines 4.8 & 5.1.1(v)):
+MinPtt does NOT create, register, or manage its own user accounts, and does NOT offer any third-party social login services. Users sign in solely with their existing PTT BBS credentials. Saved credentials are stored locally in Apple Keychain only and can be deleted at any time in Settings -> PTT 帳號 (PTT Account).
+
+4. User-Generated Content Safeguards (Guideline 1.2):
+- Mature (18+) boards are disabled by default behind an age confirmation gate.
+- Report / Hide Content: Tap the More menu ("⋯") in any article (or long-press an article in any list, or tap any comment author ID) -> select "檢舉／隱藏此文章" (Report / Hide Article) or "檢舉／隱藏此推文" (Report / Hide Comment). Submitted items are hidden immediately on-device, with an option to simultaneously block the author and send a pre-filled report email to the developer (reviewed within 24 hours).
+- Block Users & Keyword Filters: Available directly inside the article "⋯" menu, article list long-press menu, comment author menu, and Settings -> 黑名單與關鍵字過濾.
+- Terms of Use (EULA) & Privacy Policy: Accessible in Settings -> 隱私與使用統計 and on the Login screen, as well as https://cmwang.dev/minptt/terms.html and https://cmwang.dev/minptt/privacy.html.
+```
+
+---
+
+## 7. 自動擷取 App Store 截圖（iPhone 6.9" `1320×2868`）
+
+使用本機 Xcode 26 iOS Simulator 一鍵自動編譯 App Store 版並擷取所有無透明通道、9:41 乾淨狀態列截圖：
+
+```bash
+npm run screenshots:ios
+```
+
+截圖會輸出至 `docs/screenshots/appstore/iphone-6.9/`（`1320×2868` PNG，可直接拖曳上傳至 App Store Connect 的 **iPhone 6.9" Display** 欄位）。

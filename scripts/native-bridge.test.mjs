@@ -393,6 +393,37 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     const infoPlist = readFileSync(join(root, 'ios/App/App/Info.plist'), 'utf8');
     expect(infoPlist).toContain('<key>NSCameraUsageDescription</key>');
     expect(infoPlist).toContain('允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。');
+    expect(infoPlist).toContain('<key>NSPhotoLibraryUsageDescription</key>');
+    expect(infoPlist).toContain('<key>ITSAppUsesNonExemptEncryption</key>');
+    expect(infoPlist).toContain('<false/>');
+    expect(infoPlist).toContain('<key>CFBundleLocalizations</key>');
+    expect(infoPlist).toContain('<string>zh-Hant</string>');
+
+    // iOS App Store PrivacyInfo.xcprivacy, ExportOptions & Xcode project contracts
+    const privacyManifestPath = join(root, 'ios/App/App/PrivacyInfo.xcprivacy');
+    expect(existsSync(privacyManifestPath)).toBe(true);
+    const privacyManifest = readFileSync(privacyManifestPath, 'utf8');
+    expect(privacyManifest).toContain('<key>NSPrivacyTracking</key>');
+    expect(privacyManifest).toContain('<false/>');
+    expect(privacyManifest).toContain('<key>NSPrivacyCollectedDataTypes</key>');
+    expect(privacyManifest).toContain('<key>NSPrivacyAccessedAPITypes</key>');
+
+    const pbxproj = readFileSync(join(root, 'ios/App/App.xcodeproj/project.pbxproj'), 'utf8');
+    expect(pbxproj).toContain('PrivacyInfo.xcprivacy in Resources');
+    expect(pbxproj).toContain('TARGETED_DEVICE_FAMILY = 1;');
+    expect(pbxproj).not.toContain('CODE_SIGN_IDENTITY = "iPhone Developer";');
+    expect(pbxproj).toContain('"zh-Hant"');
+
+    const exportOptionsPath = join(root, 'ios/App/ExportOptions.AppStore.plist');
+    expect(existsSync(exportOptionsPath)).toBe(true);
+    const exportOptions = readFileSync(exportOptionsPath, 'utf8');
+    expect(exportOptions).toContain('<string>app-store-connect</string>');
+    expect(exportOptions).toContain('<key>uploadSymbols</key>');
+
+    // Bilingual App Store legal & support web pages
+    for (const rel of ['site/privacy.html', 'site/terms.html', 'site/support.html', 'docs/ios-appstore.md']) {
+      expect(existsSync(join(root, rel)), `missing ${rel}`).toBe(true);
+    }
 
     // Demo snapshot partial-failure guard & verification contract (NAT-2)
     const demoGen = readFileSync(join(root, 'scripts/generate-demo-snapshot.mjs'), 'utf8');

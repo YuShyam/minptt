@@ -21,7 +21,8 @@ import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
-import { isNativeApp, openExternalUrl } from '../../native/pttNative';
+import { getNativePlatform, isNativeApp, openExternalUrl } from '../../native/pttNative';
+import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL } from '../../lib/legalLinks';
 import {
   DEMO_APP_DOWNLOAD_URL,
   DEMO_READONLY_NOTICE,
@@ -836,7 +837,9 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
                     {isNativeApp()
-                      ? '直連 PTT 官方伺服器，密碼僅以系統 Keychain / Keystore 加密存於本機。'
+                      ? getNativePlatform() === 'ios'
+                        ? '直連 PTT 官方伺服器，密碼僅以系統 Apple Keychain 加密存於本機。'
+                        : '直連 PTT 官方伺服器，密碼僅以系統 Android Keystore 加密存於本機。'
                       : '密碼僅用於即時登入 PTT，不會儲存在伺服器或瀏覽器明文中。'}
                   </span>
                 </div>
@@ -947,6 +950,29 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 >
                   {isBusy ? '連線登入中...' : '登入 PTT'}
                 </button>
+
+                <p
+                  data-testid="login-terms-notice"
+                  className="text-center text-[0.6875rem] leading-relaxed text-[var(--text-muted)]"
+                >
+                  登入並參與推文或發文即表示同意{' '}
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(TERMS_OF_USE_URL)}
+                    className="font-medium text-[var(--text-secondary)] underline underline-offset-2 transition hover:text-[var(--accent-strong)]"
+                  >
+                    使用條款與社群規範
+                  </button>{' '}
+                  與{' '}
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(PRIVACY_POLICY_URL)}
+                    className="font-medium text-[var(--text-secondary)] underline underline-offset-2 transition hover:text-[var(--accent-strong)]"
+                  >
+                    隱私權政策
+                  </button>
+                  ，嚴禁發表違法、騷擾或違反 PTT 站規之不當內容。
+                </p>
               </form>
 
               <div

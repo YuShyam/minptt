@@ -18,6 +18,8 @@ import {
   Check,
   Copy,
   ExternalLink,
+  EyeOff,
+  Flag,
   Highlighter,
   Image as ImageIcon,
   ImagePlus,
@@ -89,6 +91,8 @@ import {
   safeHttpUrl,
   YouTubeCard,
 } from './MediaWidgets';
+import { ReportContentModal } from '../Moderation/ReportContentModal';
+import type { ReportContentTarget } from '../../lib/legalLinks';
 import { renderBoardModeText } from './boardModeCells';
 import {
   PUSH_LONG_PRESS_GHOST_CLICK_MS,
@@ -2862,6 +2866,7 @@ export function ArticleReader({
   const { arm: armGhostClickGuard } = useGhostClickGuard();
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
   const [showRatingDetails, setShowRatingDetails] = useState(false);
   const [ratingDetailsLoading, setRatingDetailsLoading] = useState(false);
   const [ratingDetailsError, setRatingDetailsError] = useState<string | null>(null);
@@ -3334,6 +3339,11 @@ export function ArticleReader({
     addBlockedAuthor,
     removeBlockedAuthor,
     isBlockedAuthor,
+    hiddenPushKeys,
+    isHiddenArticle,
+    hideArticle,
+    unhideArticle,
+    hidePush,
     getLastReadFloor,
     setLastReadFloor,
   } = useAppStore();
@@ -3682,7 +3692,8 @@ export function ArticleReader({
       !pushUserSheet &&
       !showMoreMenu &&
       !showAuthorMenu &&
-      !showRatingDetails,
+      !showRatingDetails &&
+      !reportTarget,
   });
 
   const pullUp = usePullUpToRefresh({
@@ -3696,7 +3707,8 @@ export function ArticleReader({
       !pushUserSheet &&
       !showMoreMenu &&
       !showAuthorMenu &&
-      !showRatingDetails,
+      !showRatingDetails &&
+      !reportTarget,
   });
 
   useSwipeBack({
@@ -4037,11 +4049,18 @@ export function ArticleReader({
     [blockedAuthors],
   );
 
+  const hiddenPushKeySet = useMemo(() => new Set(hiddenPushKeys), [hiddenPushKeys]);
+  const isCurrentArticleHidden = Boolean(article && isHiddenArticle(article.board, article.id));
+
   const { filteredPushes, hiddenBlockedPushCount } = useMemo(() => {
     if (!article) return { filteredPushes: [], hiddenBlockedPushCount: 0 };
+    const boardLower = article.board.toLowerCase();
     let hidden = 0;
     const list = mergedPushes.filter((p) => {
-      if (blockedSet.has(p.userId.toLowerCase())) {
+      if (
+        blockedSet.has(p.userId.toLowerCase()) ||
+        hiddenPushKeySet.has(`${boardLower}:${article.id}:${p.floor}`)
+      ) {
         hidden++;
         return false;
       }
@@ -4051,7 +4070,7 @@ export function ArticleReader({
       return matchesPushTabFilter(p, pushFilter);
     });
     return { filteredPushes: list, hiddenBlockedPushCount: hidden };
-  }, [article, mergedPushes, blockedSet, filterUserId, pushFilter]);
+  }, [article, mergedPushes, blockedSet, hiddenPushKeySet, filterUserId, pushFilter]);
 
   const highlightedPushIndices = useMemo(() => {
     if (!article || !highlightUserId) return [] as number[];
@@ -5280,7 +5299,44 @@ export function ArticleReader({
             </div>
           )}
 
-          {!requiresOver18 && article && (
+          {!requiresOver18 && article && isCurrentArticleHidden && (
+            <div
+              data-testid="reader-hidden-article-notice"
+              className="flex h-full items-center justify-center p-6"
+            >
+              <div className="max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-xl">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                  <EyeOff className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">
+                  已隱藏此篇文章
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  您已將此文章標記為隱藏內容。隨時可點擊下方恢復顯示，或前往「設定 → 資料管理」管理已隱藏項目。
+                </p>
+                <div className="mt-5 flex flex-col gap-2">
+                  {showBackButton && onBack && (
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
+                    >
+                      返回文章列表
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => unhideArticle(article.board, article.id)}
+                    className="w-full rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    暫時恢復顯示此文章
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!requiresOver18 && article && !isCurrentArticleHidden && (
             <article
               ref={setArticleContentEl}
               style={{
@@ -6246,6 +6302,63 @@ export function ArticleReader({
                   複製代碼 ({article.aid})
                 </button>
               )}
+              {!canManageCurrentArticle && (
+                <div className="mt-1 space-y-1 border-t border-[var(--border-subtle)] pt-1 sm:space-y-0.5">
+                  {article.authorId &&
+                    !(
+                      signedInUserLower &&
+                      article.authorId.toLowerCase() === signedInUserLower
+                    ) && (
+                      <button
+                        type="button"
+                        data-testid="reader-more-block-author"
+                        disabled={deletingArticle}
+                        onClick={() => {
+                          const authorId = article.authorId;
+                          closeMoreMenu();
+                          if (isBlockedAuthor(authorId)) {
+                            removeBlockedAuthor(authorId);
+                          } else {
+                            addBlockedAuthor(authorId);
+                            const authorLower = authorId.toLowerCase();
+                            if (filterUserId?.toLowerCase() === authorLower) setFilterUserId(null);
+                            if (highlightUserId?.toLowerCase() === authorLower) {
+                              setHighlightUserId(null);
+                              setHighlightCursor(0);
+                            }
+                          }
+                        }}
+                        className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                      >
+                        <Ban className="h-4 w-4 shrink-0" />
+                        {isBlockedAuthor(article.authorId)
+                          ? `將 ${article.authorId} 移出黑名單`
+                          : `封鎖作者 (${article.authorId})`}
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    data-testid="reader-more-report"
+                    disabled={deletingArticle}
+                    onClick={() => {
+                      closeMoreMenu();
+                      setReportTarget({
+                        kind: 'article',
+                        board: article.board,
+                        articleId: article.id,
+                        aid: article.aid || undefined,
+                        title: article.title,
+                        authorId: article.authorId || undefined,
+                        url: article.url,
+                      });
+                    }}
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10 disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                  >
+                    <Flag className="h-4 w-4 shrink-0" />
+                    檢舉／隱藏此文章
+                  </button>
+                </div>
+              )}
               {canManageCurrentArticle && article.aid && (
                 <div className="mt-1 space-y-1 border-t border-[var(--border-subtle)] pt-1 sm:space-y-0.5">
                   {!confirmDeleteArticle && (
@@ -6623,30 +6736,59 @@ export function ArticleReader({
                 signedInUserLower &&
                 pushUserSheet.userId.toLowerCase() === signedInUserLower
               ) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const uid = pushUserSheet.userId;
-                    if (isBlockedAuthor(uid)) {
-                      removeBlockedAuthor(uid);
-                    } else {
-                      addBlockedAuthor(uid);
-                      const uidLower = uid.toLowerCase();
-                      if (filterUserId?.toLowerCase() === uidLower) setFilterUserId(null);
-                      if (highlightUserId?.toLowerCase() === uidLower) {
-                        setHighlightUserId(null);
-                        setHighlightCursor(0);
+                <>
+                  {pushUserSheet.pushFloor !== undefined && pushUserSheet.pushFloor > 0 && (
+                    <button
+                      type="button"
+                      data-testid="push-sheet-report"
+                      onClick={() => {
+                        const targetFloor = pushUserSheet.pushFloor!;
+                        const targetUser = pushUserSheet.userId;
+                        const targetSnippet = pushUserSheet.pushContent;
+                        closePushUserSheet();
+                        setReportTarget({
+                          kind: 'push',
+                          board: article.board,
+                          articleId: article.id,
+                          aid: article.aid || undefined,
+                          title: article.title,
+                          authorId: targetUser,
+                          floor: targetFloor,
+                          snippet: targetSnippet,
+                          url: article.url,
+                        });
+                      }}
+                      className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                    >
+                      <Flag className="h-4 w-4 shrink-0" />
+                      檢舉／隱藏此推文
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = pushUserSheet.userId;
+                      if (isBlockedAuthor(uid)) {
+                        removeBlockedAuthor(uid);
+                      } else {
+                        addBlockedAuthor(uid);
+                        const uidLower = uid.toLowerCase();
+                        if (filterUserId?.toLowerCase() === uidLower) setFilterUserId(null);
+                        if (highlightUserId?.toLowerCase() === uidLower) {
+                          setHighlightUserId(null);
+                          setHighlightCursor(0);
+                        }
                       }
-                    }
-                    closePushUserSheet();
-                  }}
-                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
-                >
-                  <Ban className="h-4 w-4 shrink-0" />
-                  {isBlockedAuthor(pushUserSheet.userId)
-                    ? `將 ${pushUserSheet.userId} 移出黑名單`
-                    : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
-                </button>
+                      closePushUserSheet();
+                    }}
+                    className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
+                  >
+                    <Ban className="h-4 w-4 shrink-0" />
+                    {isBlockedAuthor(pushUserSheet.userId)
+                      ? `將 ${pushUserSheet.userId} 移出黑名單`
+                      : `封鎖 ${pushUserSheet.userId}（隱藏其文章與推文）`}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -6821,6 +6963,39 @@ export function ArticleReader({
           onClose={() => setLightboxIdx(null)}
         />
       )}
+
+      {/* Report / Hide Objectionable Content Modal (App Store Guideline 1.2) */}
+      <ReportContentModal
+        target={reportTarget}
+        canBlockAuthor={Boolean(
+          reportTarget?.authorId &&
+            !(
+              signedInUserLower &&
+              reportTarget.authorId.toLowerCase() === signedInUserLower
+            ),
+        )}
+        authorAlreadyBlocked={Boolean(
+          reportTarget?.authorId && isBlockedAuthor(reportTarget.authorId),
+        )}
+        onConfirm={({ alsoBlockAuthor }) => {
+          if (!reportTarget) return;
+          if (reportTarget.kind === 'push' && reportTarget.floor) {
+            hidePush(reportTarget.board, reportTarget.articleId, reportTarget.floor);
+          } else {
+            hideArticle(reportTarget.board, reportTarget.articleId);
+          }
+          if (alsoBlockAuthor && reportTarget.authorId) {
+            addBlockedAuthor(reportTarget.authorId);
+            const authorLower = reportTarget.authorId.toLowerCase();
+            if (filterUserId?.toLowerCase() === authorLower) setFilterUserId(null);
+            if (highlightUserId?.toLowerCase() === authorLower) {
+              setHighlightUserId(null);
+              setHighlightCursor(0);
+            }
+          }
+        }}
+        onClose={() => setReportTarget(null)}
+      />
 
       {/* Manual-copy fallback dialog for non-HTTPS / clipboard-restricted browsers */}
       {copyFallbackText !== null && (

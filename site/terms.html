@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>使用條款與社群規範 Terms of Use (EULA) — MinPtt</title>
+    <meta
+      name="description"
+      content="MinPtt 使用條款、終端使用者授權協議（EULA）與不當內容零容忍社群規範（繁體中文 / English）。"
+    />
+    <link rel="canonical" href="https://cmwang.dev/minptt/terms.html" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="theme-color" content="#0b0f17" />
+    <style>
+      :root {
+        --bg: #0b0f17;
+        --surface: #111827;
+        --border: rgba(148, 163, 184, 0.2);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #34d399;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f8fafc;
+          --surface: #ffffff;
+          --border: rgba(15, 23, 42, 0.12);
+          --text: #0f172a;
+          --muted: #475569;
+          --accent: #059669;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Noto Sans TC",
+          sans-serif;
+        line-height: 1.7;
+      }
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 32px 20px 64px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 16px;
+        padding-bottom: 20px;
+        margin-bottom: 28px;
+        border-bottom: 1px solid var(--border);
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1.125rem;
+      }
+      .brand img {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 14px;
+      }
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 0.9rem;
+      }
+      nav a:hover {
+        color: var(--accent);
+      }
+      h1 {
+        font-size: 1.75rem;
+        margin: 0 0 8px;
+      }
+      .updated {
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin: 0 0 28px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 24px;
+        margin-bottom: 24px;
+      }
+      h2 {
+        font-size: 1.2rem;
+        margin: 24px 0 10px;
+        color: var(--accent);
+      }
+      h2:first-child {
+        margin-top: 0;
+      }
+      p,
+      li {
+        color: var(--text);
+        font-size: 0.96rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: rgba(148, 163, 184, 0.14);
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      a {
+        color: var(--accent);
+      }
+      footer {
+        margin-top: 32px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 0.88rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="./">
+          <img src="./favicon.svg" alt="MinPtt" />
+          <span>MinPtt</span>
+        </a>
+        <nav>
+          <a href="#zh-tw">繁體中文</a>
+          <a href="#en">English</a>
+          <a href="./privacy.html">隱私權政策</a>
+          <a href="./support.html">支援</a>
+          <a href="./">返回首頁</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>MinPtt 使用條款與社群規範 / Terms of Use (EULA)</h1>
+        <p class="updated">最後更新日期 / Last Updated: 2026-12-28</p>
+
+        <section id="zh-tw" class="card" lang="zh-Hant">
+          <h2>1. 獨立第三方開源客戶端聲明</h2>
+          <p>
+            <strong>MinPtt</strong>（應用程式 ID：<code>dev.cmwang.minptt</code>）是由個人開發者以 MIT
+            授權維護的獨立第三方批踢踢實業坊（PTT）客戶端應用程式，與國立臺灣大學或批踢踢實業坊官方無隸屬或背書關係。當您下載、安裝或使用
+            MinPtt（包含透過 App 瀏覽、推文、發文或寄送站內信），即表示您同意遵守本條款以及
+            <a href="./privacy.html">MinPtt 隱私權政策</a>。
+          </p>
+
+          <h2>2. 不當內容與惡意行為零容忍政策</h2>
+          <p>
+            我們對任何形式的不當內容與惡意使用行為採取<strong>零容忍政策（Zero-Tolerance Policy）</strong>。使用
+            MinPtt 發表文章、推文、回文或寄送站內信時，您同意絕不張貼、散播或參與以下行為：
+          </p>
+          <ul>
+            <li>騷擾、霸凌、人身攻擊、威脅恐嚇、仇恨言論或針對特定族群之歧視內容。</li>
+            <li>非法內容、詐騙資訊、侵犯他人智慧財產權或未經授權揭露他人隱私／個人資料（肉搜）。</li>
+            <li>暴力血腥、自殘煽動、兒童性剝削，或於非分級看板張貼未經標示之露骨成人內容。</li>
+            <li>惡意洗版、垃圾商業廣告、自動化機器人攻擊或任何違反 PTT 站規與各看板板規之行為。</li>
+          </ul>
+          <p>
+            違反上述規範之帳號將可能依 PTT 站規／板規受到刪文、退文、水桶或停權處分；如情節涉及 App 濫用或重大違規，開發者亦得採取必要之技術限制或通報作業。
+          </p>
+
+          <h2>3. 內容過濾、封鎖與 24 小時檢舉處理機制</h2>
+          <ul>
+            <li>
+              <strong>即時隱藏與封鎖</strong>：在文章更多選單（<code>⋯</code>）、文章列表長按選單及推文操作選單中，皆提供「檢舉／隱藏」與「封鎖作者」功能；觸發後會立即從您的畫面移除該內容或該作者的所有文章與推文。您亦可於「設定 → 黑名單與關鍵字過濾」自訂隱藏關鍵字。
+            </li>
+            <li>
+              <strong>檢舉通報與 24 小時回應</strong>：所有透過 App 內「檢舉／隱藏」功能或直接寄送至
+              <a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a>
+              的不當內容檢舉，開發者承諾於 <strong>24 小時內</strong> 審核、回應，並協助向 PTT 相關板主或站方通報違規內容與惡意使用者。
+            </li>
+          </ul>
+
+          <h2>4. 年齡分級與 18 歲以上看板</h2>
+          <p>
+            MinPtt 預設關閉所有 PTT 18 歲以上分級看板。您必須自行確認已符合所在地法令與 PTT 規定之法定年齡，方可手動開啟分級看板內容。
+          </p>
+
+          <h2>5. 授權條款與免責聲明</h2>
+          <p>
+            MinPtt 依據 <a href="https://github.com/chiehmin/minptt/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a> 免費開源提供，按「現狀（AS IS）」交付，不提供任何明示或默示之擔保。所有看板文章、推文與外部連結內容均由 PTT 社群使用者或第三方網站提供，其法律責任由原發表者自負。
+          </p>
+        </section>
+
+        <section id="en" class="card" lang="en">
+          <h2>1. Independent Open-Source Client Notice</h2>
+          <p>
+            <strong>MinPtt</strong> (Bundle / Package ID: <code>dev.cmwang.minptt</code>) is an
+            independent, open-source third-party client for PTT (批踢踢實業坊) released under the
+            MIT License. MinPtt is not affiliated with or endorsed by National Taiwan University or
+            PTT BBS. By installing or using MinPtt, you agree to these Terms of Use (EULA) and the
+            <a href="./privacy.html">MinPtt Privacy Policy</a>.
+          </p>
+
+          <h2>2. Zero-Tolerance Policy for Objectionable Content &amp; Abusive Users</h2>
+          <p>
+            MinPtt enforces a strict <strong>zero-tolerance policy</strong> toward objectionable
+            content and abusive behavior. When posting, commenting, replying, or sending mail
+            through MinPtt, you agree NOT to create, share, or promote:
+          </p>
+          <ul>
+            <li>Harassment, bullying, personal attacks, threats, hate speech, or discriminatory abuse.</li>
+            <li>Illegal content, scams, copyright infringement, or non-consensual sharing of personal data (doxxing).</li>
+            <li>Graphic violence, self-harm promotion, child exploitation, or unflagged explicit adult material outside designated mature boards.</li>
+            <li>Spam, commercial flooding, automated abuse, or any conduct violating PTT Station Rules or individual board rules.</li>
+          </ul>
+          <p>
+            Violators are subject to content removal, board bans, or account suspension under PTT
+            station and board moderation rules, and severe abuse may be reported to relevant
+            moderators and authorities.
+          </p>
+
+          <h2>3. Content Filtering, Blocking &amp; 24-Hour Report Handling</h2>
+          <ul>
+            <li>
+              <strong>Instant Hide &amp; Block Controls</strong>: Every article menu (<code>⋯</code>),
+              article list action sheet, and comment action menu provides one-tap
+              <strong>Report / Hide</strong> and <strong>Block Author</strong> actions that
+              immediately hide the offending post, comment, or user from your view. Additional
+              keyword filters are available under <strong>Settings → Blocklist &amp; Keyword Filters</strong>.
+            </li>
+            <li>
+              <strong>24-Hour Moderation Response</strong>: Reports submitted via the in-app report
+              flow or sent directly to
+              <a href="mailto:chiehmin18@gmail.com">chiehmin18@gmail.com</a> are reviewed by the
+              developer within <strong>24 hours</strong>, including coordinating escalation with PTT
+              board moderators when needed.
+            </li>
+          </ul>
+
+          <h2>4. Age Restrictions &amp; Mature (18+) Boards</h2>
+          <p>
+            Mature (18+) PTT boards are disabled by default in MinPtt. You are responsible for
+            verifying that you meet the legal age requirement before opting in to view mature
+            boards.
+          </p>
+
+          <h2>5. License &amp; Disclaimer</h2>
+          <p>
+            MinPtt is provided free of charge under the
+            <a href="https://github.com/chiehmin/minptt/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+            on an “AS IS” basis without warranties of any kind. All community posts, comments, and
+            external links are generated by PTT users or third-party websites, who remain solely
+            responsible for their content.
+          </p>
+        </section>
+      </main>
+
+      <footer>
+        <span>MinPtt · MIT License · dev.cmwang.minptt</span>
+        <span>
+          <a href="./privacy.html">Privacy</a> · <a href="./support.html">Support</a> ·
+          <a href="./">cmwang.dev/minptt</a>
+        </span>
+      </footer>
+    </div>
+  </body>
+</html>
