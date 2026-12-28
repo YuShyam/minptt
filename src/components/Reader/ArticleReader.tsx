@@ -75,6 +75,12 @@ import {
 import { copyTextNative, openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
 import {
+  getPushContentColorClass,
+  getPushTagColorClass,
+  getPushUserIdColorClass,
+  PUSH_OP_BADGE_CLASS,
+} from '../../lib/pushColorClasses';
+import {
   AutoImage,
   ImageLightbox,
   LinkPreviewCard,
@@ -901,7 +907,6 @@ const PushRow = React.memo(function PushRow({
 
   const isTombstone = Boolean(p.isDeleted || p.isRemoved);
   const isNestComment = p.mode === 'nest' || commentMode === 'nest';
-  const isClassicPush = pushColorStyle === 'classic';
 
   const buildUserSheetTarget = useCallback((): PushUserSheetTarget => {
     const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+/);
@@ -930,29 +935,13 @@ const PushRow = React.memo(function PushRow({
     onLongPressTouchEnd,
   });
 
-  const tagColor = isTombstone
-    ? 'text-[var(--text-muted)] bg-[var(--bg-elevated)] opacity-60'
-    : isClassicPush
-      ? p.tag === '推'
-        ? 'text-[var(--ansi-hl)] bg-[var(--bg-elevated)]'
-        : 'text-[var(--ansi-f1-hl)] bg-[var(--bg-elevated)]'
-      : p.tag === '推'
-        ? 'text-emerald-400 bg-emerald-500/12'
-        : p.tag === '噓'
-          ? 'text-rose-400 bg-rose-500/12'
-          : 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
-
-  const userIdColorClass = isTombstone
-    ? 'text-[var(--text-muted)]'
-    : isClassicPush
-      ? 'text-[var(--ansi-f3-hl)] hover:underline'
-      : p.isOp
-        ? 'text-[var(--accent-strong)] hover:underline'
-        : 'text-[var(--text-push-author)] hover:text-[var(--accent-strong)] hover:underline';
-
-  const pushContentColorClass = isClassicPush
-    ? 'text-[var(--ansi-f3)]'
-    : 'text-[var(--text-primary)]';
+  const tagColor = getPushTagColorClass(p.tag, pushColorStyle, isTombstone);
+  const userIdColorClass = getPushUserIdColorClass(pushColorStyle, {
+    isOp: p.isOp,
+    isTombstone,
+    interactive: true,
+  });
+  const pushContentColorClass = getPushContentColorClass(pushColorStyle);
 
   const handleOpenEdit = () => {
     setConfirmingDelete(false);
@@ -1059,7 +1048,7 @@ const PushRow = React.memo(function PushRow({
               {p.userId}
             </button>
               {p.isOp && (
-                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]">
+                <span className={PUSH_OP_BADGE_CLASS}>
                   原PO
                 </span>
               )}

@@ -41,6 +41,12 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 import {
+  getPushContentColorClass,
+  getPushTagColorClass,
+  getPushUserIdColorClass,
+  PUSH_OP_BADGE_CLASS,
+} from '../../lib/pushColorClasses';
+import {
   DEMO_APP_DOWNLOAD_URL,
   DEMO_READONLY_NOTICE,
   DEMO_SITE_URL,
@@ -60,7 +66,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.2';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.3';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
@@ -726,6 +732,36 @@ export function SettingsPanel({
                 );
               })}
             </div>
+            <div
+              data-testid="settings-push-color-preview"
+              data-push-color-style={settings.pushColorStyle}
+              className="mt-2.5 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-snug"
+            >
+              {(
+                [
+                  { tag: '推', user: 'minptt', isOp: false, text: '好文推一個，版面很清爽！' },
+                  { tag: '噓', user: 'critic', isOp: false, text: '先觀望一下再說' },
+                  { tag: '→', user: 'author', isOp: true, text: '感謝大家回饋' },
+                ] as const
+              ).map((row) => (
+                <div key={`${row.tag}-${row.user}`} className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${getPushTagColorClass(row.tag, settings.pushColorStyle)}`}
+                  >
+                    {row.tag}
+                  </span>
+                  <span
+                    className={`shrink-0 font-semibold ${getPushUserIdColorClass(settings.pushColorStyle, { isOp: row.isOp })}`}
+                  >
+                    {row.user}
+                  </span>
+                  {row.isOp && <span className={PUSH_OP_BADGE_CLASS}>原PO</span>}
+                  <span className={`min-w-0 truncate ${getPushContentColorClass(settings.pushColorStyle)}`}>
+                    {row.text}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
           {/* Read Article Title Contrast */}
           <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
@@ -936,7 +972,7 @@ export function SettingsPanel({
           {/* Live Typography & Push Color Preview */}
           <div
             data-testid="settings-font-preview"
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3.5 py-3"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3"
           >
             <div className="mb-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
               即時預覽
@@ -958,30 +994,26 @@ export function SettingsPanel({
             <div className="border-t border-[var(--border-subtle)] pt-2">
               <p
                 data-testid="settings-preview-article-body"
-                className="text-[length:calc(0.9375rem*var(--article-font-scale,1))] leading-relaxed text-[var(--text-primary)]"
+                className="text-[length:calc(0.96875rem*var(--article-font-scale,1))] leading-[1.72] text-[var(--text-primary)]"
               >
                 文章內文會隨滑桿即時縮放，保留系統無障礙設定。
               </p>
               <div
                 data-testid="settings-preview-push-line"
                 data-push-color-style={settings.pushColorStyle}
-                className="mt-1.5 flex flex-wrap items-baseline gap-1 text-[length:calc(0.875rem*var(--article-font-scale,1))] leading-snug"
+                className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[length:calc(0.875rem*var(--article-font-scale,1))] leading-snug"
               >
-                {settings.pushColorStyle === 'classic' ? (
-                  <>
-                    <span className="font-bold text-[var(--ansi-hl)]">推</span>
-                    <span className="font-semibold text-[var(--ansi-f3-hl)]">minptt</span>
-                    <span className="text-[var(--ansi-f3)]">: 推文配色也會同步預覽</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="inline-flex items-center justify-center rounded bg-emerald-500/12 px-1 py-0.5 text-[0.75em] font-bold leading-none text-emerald-400">
-                      推
-                    </span>
-                    <span className="font-semibold text-[var(--text-primary)]">minptt</span>
-                    <span className="text-[var(--text-secondary)]">: 推文配色也會同步預覽</span>
-                  </>
-                )}
+                <span
+                  className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${getPushTagColorClass('推', settings.pushColorStyle)}`}
+                >
+                  推
+                </span>
+                <span className={`font-semibold ${getPushUserIdColorClass(settings.pushColorStyle)}`}>
+                  minptt
+                </span>
+                <span className={getPushContentColorClass(settings.pushColorStyle)}>
+                  推文配色也會同步預覽
+                </span>
               </div>
             </div>
           </div>

@@ -1,0 +1,55 @@
+import type { PushColorStyle } from '../store/useAppStore';
+
+export const PUSH_OP_BADGE_CLASS =
+  'shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]';
+
+/**
+ * Shared push tag (`推` / `噓` / `→`) color classes used by both `PushRow` in `ArticleReader`
+ * and the live previews in `SettingsPanel` so preview and reader styling never drift apart.
+ */
+export function getPushTagColorClass(
+  tag: string,
+  style: PushColorStyle,
+  isTombstone = false,
+): string {
+  if (isTombstone) {
+    return 'text-[var(--text-muted)] bg-[var(--bg-elevated)] opacity-60';
+  }
+  if (style === 'classic') {
+    return tag === '推'
+      ? 'text-[var(--ansi-hl)] bg-[var(--bg-elevated)]'
+      : 'text-[var(--ansi-f1-hl)] bg-[var(--bg-elevated)]';
+  }
+  if (tag === '推') return 'text-emerald-400 bg-emerald-500/12';
+  if (tag === '噓') return 'text-rose-400 bg-rose-500/12';
+  return 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
+}
+
+/**
+ * Shared push author ID color classes used by both `PushRow` and `SettingsPanel` previews.
+ */
+export function getPushUserIdColorClass(
+  style: PushColorStyle,
+  opts: { isOp?: boolean; isTombstone?: boolean; interactive?: boolean } = {},
+): string {
+  const { isOp = false, isTombstone = false, interactive = false } = opts;
+  if (isTombstone) return 'text-[var(--text-muted)]';
+  if (style === 'classic') {
+    return interactive ? 'text-[var(--ansi-f3-hl)] hover:underline' : 'text-[var(--ansi-f3-hl)]';
+  }
+  if (isOp) {
+    return interactive
+      ? 'text-[var(--accent-strong)] hover:underline'
+      : 'text-[var(--accent-strong)]';
+  }
+  return interactive
+    ? 'text-[var(--text-push-author)] hover:text-[var(--accent-strong)] hover:underline'
+    : 'text-[var(--text-push-author)]';
+}
+
+/**
+ * Shared push body text color class used by both `PushRow` and `SettingsPanel` previews.
+ */
+export function getPushContentColorClass(style: PushColorStyle): string {
+  return style === 'classic' ? 'text-[var(--ansi-f3)]' : 'text-[var(--text-primary)]';
+}

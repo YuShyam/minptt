@@ -895,18 +895,38 @@ describe('Hot Articles Grouped-by-Board View', () => {
     });
     expect(document.documentElement.style.getPropertyValue('--list-font-scale')).toBe('1');
 
-    // 3. Push color style reflects in live preview
+    // 3. Push color style reflects in both the dedicated card preview and font live preview
+    const cardPreviewPush = view.container.querySelector<HTMLElement>(
+      '[data-testid="settings-push-color-preview"]',
+    )!;
     const previewPush = view.container.querySelector<HTMLElement>(
       '[data-testid="settings-preview-push-line"]',
     )!;
+    expect(cardPreviewPush).not.toBeNull();
+    expect(cardPreviewPush.getAttribute('data-push-color-style')).toBe('modern');
+    expect(cardPreviewPush.innerHTML).toContain('text-emerald-400');
+    expect(cardPreviewPush.innerHTML).toContain('text-rose-400');
+    expect(cardPreviewPush.innerHTML).toContain('text-[var(--text-push-author)]');
+    expect(cardPreviewPush.innerHTML).toContain('text-[var(--accent-strong)]');
+    expect(cardPreviewPush.innerHTML).toContain('text-[var(--text-primary)]');
+    expect(cardPreviewPush.innerHTML).not.toMatch(/text-\[\d+px\]/);
+
     expect(previewPush.getAttribute('data-push-color-style')).toBe('modern');
     expect(previewPush.innerHTML).toContain('text-emerald-400');
+    expect(previewPush.innerHTML).toContain('text-[var(--text-push-author)]');
+    expect(previewPush.innerHTML).toContain('text-[var(--text-primary)]');
+    expect(previewPush.innerHTML).not.toContain('text-[var(--text-secondary)]');
 
     act(() => {
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="settings-push-color-style-classic"]')!
         .click();
     });
+    expect(cardPreviewPush.getAttribute('data-push-color-style')).toBe('classic');
+    expect(cardPreviewPush.innerHTML).toContain('--ansi-hl');
+    expect(cardPreviewPush.innerHTML).toContain('--ansi-f1-hl');
+    expect(cardPreviewPush.innerHTML).toContain('--ansi-f3-hl');
+    expect(cardPreviewPush.innerHTML).toContain('--ansi-f3');
     expect(previewPush.getAttribute('data-push-color-style')).toBe('classic');
     expect(previewPush.innerHTML).toContain('--ansi-hl');
     expect(previewPush.innerHTML).toContain('--ansi-f3-hl');
