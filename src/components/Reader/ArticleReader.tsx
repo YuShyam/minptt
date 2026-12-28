@@ -18,6 +18,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Highlighter,
   Image as ImageIcon,
   ImagePlus,
   Layers,
@@ -82,6 +83,14 @@ import {
   YouTubeCard,
 } from './MediaWidgets';
 import { renderBoardModeText } from './boardModeCells';
+import {
+  PUSH_LONG_PRESS_GHOST_CLICK_MS,
+  usePushRowLongPress,
+} from './usePushRowLongPress';
+import {
+  clearWindowSelection,
+  useGhostClickGuard,
+} from '../../hooks/useGhostClickGuard';
 import {
   isScrolledNearBottom,
   PTR_THRESHOLD,
@@ -410,37 +419,59 @@ function ansiClassToCss(colorClass?: string): string {
     .join(' ');
 }
 
-function getFontSizeClass(scale: 'sm' | 'md' | 'lg' | 'xl'): string {
-  switch (scale) {
-    case 'sm':
-      return 'text-[0.875rem] leading-relaxed';
-    case 'lg':
-      return 'text-[1.0625rem] leading-[1.78]';
-    case 'xl':
-      return 'text-[1.1875rem] leading-[1.82]';
-    default:
-      return 'text-[0.96875rem] leading-[1.72]';
-  }
+type PushColorStyle = 'modern' | 'classic';
+type PushSheetOpenSource = 'click' | 'touch' | 'contextmenu';
+
+const ARTICLE_BODY_FONT_CLASS =
+  'text-[length:calc(0.96875rem*var(--article-font-scale,1))] leading-[1.72]';
+const PUSH_TEXT_FONT_CLASS =
+  'text-[length:calc(0.875rem*var(--article-font-scale,1))]';
+
+function matchesPushUser(p: PushItem, targetUserId: string, authorId: string): boolean {
+  if (p.userId === targetUserId) return true;
+  return (
+    Boolean(authorId) &&
+    targetUserId.toLowerCase() === authorId.toLowerCase() &&
+    Boolean(p.inlineReplies?.length)
+  );
+}
+
+function matchesPushTabFilter(p: PushItem, pushFilter: PushFilter): boolean {
+  if (pushFilter === 'op') return p.isOp || Boolean(p.inlineReplies?.length);
+  if (pushFilter === 'push') return p.tag === '推';
+  if (pushFilter === 'boo') return p.tag === '噓';
+  if (pushFilter === 'media') return p.media.length > 0;
+  return true;
 }
 
 interface PushUserSheetTarget {
   userId: string;
   isOp: boolean;
   ip?: string;
+  pushTag?: string;
+  pushContent?: string;
+  pushFloor?: number;
+  pushIndex?: number;
+  pushKey?: string;
 }
 
 interface PushRowProps {
   push: PushItem;
+  pushIndex: number;
+  pushKey: string;
   commentMode?: 'legacy' | 'nest';
   sameAsPrev: boolean;
   isFirstNew: boolean;
   newCount: number;
   isNew: boolean;
   isHighlighted: boolean;
+  isUserHighlighted: boolean;
+  isUserHighlightActive: boolean;
+  pushColorStyle: PushColorStyle;
   canManageOwnComment: boolean;
-  fontSize: 'sm' | 'md' | 'lg' | 'xl';
   autoLoadImages: boolean;
-  onSelectUser: (target: PushUserSheetTarget) => void;
+  onSelectUser: (target: PushUserSheetTarget, source?: PushSheetOpenSource) => void;
+  onLongPressTouchEnd: () => void;
   onOpenLightbox: (url: string) => void;
   onJumpToFloor: (floor: number) => void;
   onQuoteFloor: (floor: number) => void;
@@ -654,7 +685,6 @@ interface ArticleBodyProps {
   hasAnsiArt?: boolean;
   boardMode: boolean;
   boardModeZoomed: boolean;
-  fontSize: 'sm' | 'md' | 'lg' | 'xl';
   autoLoadImages: boolean;
   onToggleBoardMode: () => void;
   onToggleBoardZoom: () => void;
@@ -669,7 +699,6 @@ const ArticleBody = React.memo(function ArticleBody({
   hasAnsiArt,
   boardMode,
   boardModeZoomed,
-  fontSize,
   autoLoadImages,
   onToggleBoardMode,
   onToggleBoardZoom,
@@ -775,9 +804,8 @@ const ArticleBody = React.memo(function ArticleBody({
       )}
 
       <div
-        className={`mt-5 break-words whitespace-pre-wrap ${getFontSizeClass(
-          fontSize,
-        )} text-[var(--text-primary)]`}
+        data-testid="article-body"
+        className={`mt-5 break-words whitespace-pre-wrap ${ARTICLE_BODY_FONT_CLASS} text-[var(--text-primary)]`}
       >
         {lines.map((line, idx) => {
           if (line.segments.length === 0) {
@@ -849,16 +877,21 @@ const ArticleBody = React.memo(function ArticleBody({
 
 const PushRow = React.memo(function PushRow({
   push: p,
+  pushIndex,
+  pushKey,
   commentMode,
   sameAsPrev,
   isFirstNew,
   newCount,
   isNew,
   isHighlighted,
+  isUserHighlighted,
+  isUserHighlightActive,
+  pushColorStyle,
   canManageOwnComment,
-  fontSize,
   autoLoadImages,
   onSelectUser,
+  onLongPressTouchEnd,
   onOpenLightbox,
   onJumpToFloor,
   onQuoteFloor,
@@ -889,22 +922,55 @@ const PushRow = React.memo(function PushRow({
 
   const isTombstone = Boolean(p.isDeleted || p.isRemoved);
   const isNestComment = p.mode === 'nest' || commentMode === 'nest';
-  const pushTextSizeClass =
-    fontSize === 'xl'
-      ? 'text-[1rem]'
-      : fontSize === 'lg'
-        ? 'text-[0.9375rem]'
-        : fontSize === 'sm'
-          ? 'text-[0.8125rem]'
-          : 'text-[0.875rem]';
+  const isClassicPush = pushColorStyle === 'classic';
+
+  const buildUserSheetTarget = useCallback((): PushUserSheetTarget => {
+    const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+/);
+    return {
+      userId: p.userId,
+      isOp: p.isOp,
+      ip: ipMatch ? ipMatch[1] : undefined,
+      pushTag: p.tag,
+      pushContent: isTombstone ? undefined : extractCommentPlainText(p),
+      pushFloor: p.floor,
+      pushIndex,
+      pushKey,
+    };
+  }, [isTombstone, p, pushIndex, pushKey]);
+
+  const handleOpenSheetFromRow = useCallback(
+    (source: 'touch' | 'contextmenu') => {
+      onSelectUser(buildUserSheetTarget(), source);
+    },
+    [buildUserSheetTarget, onSelectUser],
+  );
+
+  const longPressHandlers = usePushRowLongPress({
+    disabled: editing,
+    onOpen: handleOpenSheetFromRow,
+    onLongPressTouchEnd,
+  });
 
   const tagColor = isTombstone
     ? 'text-[var(--text-muted)] bg-[var(--bg-elevated)] opacity-60'
-    : p.tag === '推'
-      ? 'text-emerald-400 bg-emerald-500/12'
-      : p.tag === '噓'
-        ? 'text-rose-400 bg-rose-500/12'
-        : 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
+    : isClassicPush
+      ? p.tag === '推'
+        ? 'text-[var(--ansi-hl)] bg-[var(--bg-elevated)]'
+        : 'text-[var(--ansi-f1-hl)] bg-[var(--bg-elevated)]'
+      : p.tag === '推'
+        ? 'text-emerald-400 bg-emerald-500/12'
+        : p.tag === '噓'
+          ? 'text-rose-400 bg-rose-500/12'
+          : 'text-[var(--text-secondary)] bg-[var(--bg-elevated)]';
+
+  const userIdColorClass =
+    isClassicPush && !isTombstone
+      ? 'text-[var(--ansi-f3-hl)] hover:underline'
+      : 'text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline';
+
+  const pushContentColorClass = isClassicPush
+    ? 'text-[var(--ansi-f3)]'
+    : 'text-[var(--text-primary)]';
 
   const handleOpenEdit = () => {
     setConfirmingDelete(false);
@@ -952,7 +1018,7 @@ const PushRow = React.memo(function PushRow({
       {isFirstNew && newCount > 0 && (
         <div
           id="minptt-new-pushes-divider"
-          className="flex items-center gap-2 bg-emerald-500/10 px-3.5 py-1.5 text-[0.6875rem] font-semibold text-emerald-400"
+          className="flex items-center gap-2 bg-emerald-500/10 px-3 py-1.5 text-[0.6875rem] font-semibold text-emerald-400 sm:px-3.5"
         >
           <span className="h-px flex-1 bg-emerald-500/30" />
           <span>以下為 {newCount} 則新推文</span>
@@ -961,49 +1027,55 @@ const PushRow = React.memo(function PushRow({
       )}
       <div
         id={`minptt-floor-${p.floor}`}
+        data-floor={p.floor}
+        data-highlighted={isUserHighlighted ? 'true' : undefined}
+        data-highlight-active={isUserHighlightActive ? 'true' : undefined}
+        {...longPressHandlers}
         style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
-        className={`px-3.5 py-2.5 transition ${
+        className={`no-touch-callout pointer-fine:select-text! px-3 py-2.5 transition sm:px-3.5 ${
           isHighlighted
-            ? 'ring-1 ring-[var(--accent)] bg-[var(--accent)]/10 transition'
-            : isNew
-              ? 'bg-emerald-500/[0.07]'
-              : p.isOp
-                ? 'bg-emerald-500/[0.04]'
-                : ''
+            ? isUserHighlighted
+              ? 'border-l-2 border-l-[var(--accent)] pl-[0.625rem] sm:pl-[0.75rem] ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10 transition'
+              : 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10 transition'
+            : isUserHighlightActive
+              ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent)]/20 pl-[0.625rem] sm:pl-[0.75rem] ring-1 ring-inset ring-[var(--accent)]/45'
+              : isUserHighlighted
+                ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent)]/12 pl-[0.625rem] sm:pl-[0.75rem]'
+                : isNew
+                  ? 'bg-emerald-500/[0.07]'
+                  : p.isOp
+                    ? 'bg-emerald-500/[0.04]'
+                    : ''
         } ${sameAsPrev && !isFirstNew ? 'border-t-0 pt-1.5' : ''}`}
       >
-        <div className="flex items-start gap-2">
-          <span
-            className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[0.6875rem] font-bold ${tagColor}`}
-          >
-            {isNestComment && p.tag === '→' ? (
-              <MessageSquare className="h-3 w-3" />
-            ) : (
-              p.tag
-            )}
-          </span>
-
-          <div
-            className={`min-w-0 flex-1 ${
-              sameAsPrev && !isFirstNew ? 'border-l-2 border-[var(--border-strong)] pl-2.5' : ''
-            }`}
-          >
-            <div className="flex items-center gap-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+/);
-                  onSelectUser({
-                    userId: p.userId,
-                    isOp: p.isOp,
-                    ip: ipMatch ? ipMatch[1] : undefined,
-                  });
-                }}
-                title="點擊開啟此 ID 的快捷選單"
-                className="no-touch-callout min-w-0 truncate select-none font-semibold text-[var(--text-primary)] hover:text-[var(--accent-strong)] hover:underline"
-              >
-                {p.userId}
-              </button>
+        <div
+          className={`min-w-0 ${
+            sameAsPrev && !isFirstNew
+              ? isUserHighlighted
+                ? 'border-l-2 border-l-[var(--accent)]/45 pl-2.5'
+                : 'border-l-2 border-l-[var(--border-strong)] pl-2.5'
+              : ''
+          }`}
+        >
+          <div className="flex items-center gap-1.5 text-xs">
+            <span
+              data-testid={`push-tag-${p.floor}`}
+              className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${tagColor}`}
+            >
+              {isNestComment && p.tag === '→' ? (
+                <MessageSquare className="h-2.5 w-2.5" />
+              ) : (
+                p.tag
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectUser(buildUserSheetTarget(), 'click')}
+              title="點擊開啟此 ID 的快捷選單"
+              className={`no-touch-callout min-w-0 truncate select-none font-semibold ${userIdColorClass}`}
+            >
+              {p.userId}
+            </button>
               {p.isOp && (
                 <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]">
                   原PO
@@ -1128,7 +1200,7 @@ const PushRow = React.memo(function PushRow({
               </div>
             ) : (
               <div
-                className={`mt-1 break-words text-[var(--text-primary)] ${pushTextSizeClass}`}
+                className={`mt-1 break-words ${pushContentColorClass} ${PUSH_TEXT_FONT_CLASS}`}
               >
                 {p.commentLines && p.commentLines.length > 0 ? (
                   <div
@@ -1226,19 +1298,18 @@ const PushRow = React.memo(function PushRow({
                 )}
               </div>
             )}
-          </div>
         </div>
 
         {p.inlineReplies && p.inlineReplies.length > 0 && (
           <div
             data-testid={`inline-reply-${p.floor}`}
-            className="ml-2 mt-2 rounded-r-lg border-l-2 border-[var(--accent)]/60 bg-[var(--accent)]/5 px-3 py-2"
+            className="mt-2 rounded-r-lg border-l-2 border-[var(--accent)]/60 bg-[var(--accent)]/5 px-3 py-2 sm:ml-2"
           >
             <div className="mb-1 text-xs font-semibold text-[var(--accent-strong)]">
               原 PO 回覆
             </div>
             <div
-              className={`space-y-0.5 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)] ${pushTextSizeClass}`}
+              className={`space-y-0.5 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)] ${PUSH_TEXT_FONT_CLASS}`}
             >
               {p.inlineReplies.map((line, lineIdx) => {
                 if (line.segments.length === 0) {
@@ -1274,6 +1345,7 @@ interface QuickPushBarProps {
   articleKey: string;
   authorId: string;
   commentMode?: 'legacy' | 'nest';
+  pushColorStyle?: PushColorStyle;
   isVisible?: boolean;
   onOpenLogin: () => void;
   onScrollTop: () => void;
@@ -1296,6 +1368,7 @@ const QuickPushBar = React.memo(
       articleKey,
       authorId,
       commentMode,
+      pushColorStyle = 'modern',
       isVisible = true,
       onOpenLogin,
       onScrollTop,
@@ -2022,12 +2095,50 @@ const QuickPushBar = React.memo(
                     data-testid="legacy-push-type-selector"
                     className="flex shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 text-xs font-bold"
                   >
-                    {(
-                      [
-                        { id: 'push', label: '推', activeCls: 'bg-emerald-500 text-[var(--accent-fg)]' },
-                        { id: 'boo', label: '噓', activeCls: 'bg-rose-500 text-white' },
-                        { id: 'arrow', label: '→', activeCls: 'bg-slate-500 text-white' },
-                      ] as const
+                    {(pushColorStyle === 'classic'
+                      ? ([
+                          {
+                            id: 'push',
+                            label: '推',
+                            activeCls:
+                              'segment-active bg-[var(--bg-segment-active)] text-[var(--ansi-hl)] ring-1 ring-inset ring-[var(--border-strong)] shadow-xs',
+                            inactiveCls: 'text-[var(--ansi-hl)] opacity-75 hover:opacity-100',
+                          },
+                          {
+                            id: 'boo',
+                            label: '噓',
+                            activeCls:
+                              'segment-active bg-[var(--bg-segment-active)] text-[var(--ansi-f1-hl)] ring-1 ring-inset ring-[var(--border-strong)] shadow-xs',
+                            inactiveCls: 'text-[var(--ansi-f1-hl)] opacity-75 hover:opacity-100',
+                          },
+                          {
+                            id: 'arrow',
+                            label: '→',
+                            activeCls:
+                              'segment-active bg-[var(--bg-segment-active)] text-[var(--ansi-f1-hl)] ring-1 ring-inset ring-[var(--border-strong)] shadow-xs',
+                            inactiveCls: 'text-[var(--ansi-f1-hl)] opacity-75 hover:opacity-100',
+                          },
+                        ] as const)
+                      : ([
+                          {
+                            id: 'push',
+                            label: '推',
+                            activeCls: 'bg-emerald-500 text-[var(--accent-fg)]',
+                            inactiveCls: 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                          },
+                          {
+                            id: 'boo',
+                            label: '噓',
+                            activeCls: 'bg-rose-500 text-white',
+                            inactiveCls: 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                          },
+                          {
+                            id: 'arrow',
+                            label: '→',
+                            activeCls: 'bg-slate-500 text-white',
+                            inactiveCls: 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                          },
+                        ] as const)
                     ).map((opt) => (
                       <button
                         key={opt.id}
@@ -2035,9 +2146,7 @@ const QuickPushBar = React.memo(
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => setPushType(opt.id)}
                         className={`min-h-[2rem] min-w-[2rem] rounded-lg px-2 py-1 transition ${
-                          pushType === opt.id
-                            ? opt.activeCls
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          pushType === opt.id ? opt.activeCls : opt.inactiveCls
                         }`}
                       >
                         {opt.label}
@@ -2299,7 +2408,12 @@ export function ArticleReader({
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
+  const [highlightUserId, setHighlightUserId] = useState<string | null>(null);
+  const [highlightCursor, setHighlightCursor] = useState(0);
   const [pushUserSheet, setPushUserSheet] = useState<PushUserSheetTarget | null>(null);
+  const pushUserSheetRef = useRef(pushUserSheet);
+  pushUserSheetRef.current = pushUserSheet;
+  const { arm: armGhostClickGuard } = useGhostClickGuard();
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showRatingDetails, setShowRatingDetails] = useState(false);
@@ -2371,6 +2485,7 @@ export function ArticleReader({
   const copiedAidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sharedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightFloorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightScrollRafRef = useRef<number | null>(null);
   const ratingFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomRefreshFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2633,6 +2748,10 @@ export function ArticleReader({
       clearTimeout(highlightFloorTimerRef.current);
       highlightFloorTimerRef.current = null;
     }
+    if (highlightScrollRafRef.current !== null) {
+      cancelAnimationFrame(highlightScrollRafRef.current);
+      highlightScrollRafRef.current = null;
+    }
     if (ratingFeedbackTimerRef.current) {
       clearTimeout(ratingFeedbackTimerRef.current);
       ratingFeedbackTimerRef.current = null;
@@ -2772,6 +2891,7 @@ export function ArticleReader({
     getLastReadFloor,
     setLastReadFloor,
   } = useAppStore();
+  const pushColorStyle: PushColorStyle = settings.pushColorStyle ?? 'modern';
 
   const handlePtrRefresh = useCallback(() => {
     clearPostPushTimers();
@@ -3062,6 +3182,12 @@ export function ArticleReader({
     setPushUserSheet(null);
   }, []);
 
+  useEffect(() => {
+    if (pushUserSheet !== null) {
+      clearWindowSelection();
+    }
+  }, [pushUserSheet]);
+
   const closeAuthorMenu = useCallback(() => {
     setShowAuthorMenu(false);
   }, []);
@@ -3139,8 +3265,15 @@ export function ArticleReader({
     edgeOnly: false,
   });
 
-  // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter),
+  // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter > user highlight),
   // strictly gated on `isVisible` so a CSS-hidden reader never swallows Back presses.
+  useBackHandler(
+    isVisible && highlightUserId !== null && filterUserId === null && !pushUserSheet,
+    () => {
+      setHighlightUserId(null);
+      setHighlightCursor(0);
+    },
+  );
   useBackHandler(isVisible && filterUserId !== null, () => {
     setFilterUserId(null);
   });
@@ -3208,6 +3341,8 @@ export function ArticleReader({
       setOptimisticPushes([]);
       setPushFilter('all');
       setFilterUserId(null);
+      setHighlightUserId(null);
+      setHighlightCursor(0);
       setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
@@ -3260,6 +3395,8 @@ export function ArticleReader({
       setOptimisticPushes([]);
       setPushFilter('all');
       setFilterUserId(null);
+      setHighlightUserId(null);
+      setHighlightCursor(0);
       setPushUserSheet(null);
       setShowAuthorMenu(false);
       setShowMoreMenu(false);
@@ -3452,22 +3589,43 @@ export function ArticleReader({
         hidden++;
         return false;
       }
-      if (filterUserId) {
-        const matchesUser = p.userId === filterUserId;
-        const matchesOpInlineReply =
-          Boolean(article.authorId) &&
-          filterUserId.toLowerCase() === article.authorId.toLowerCase() &&
-          Boolean(p.inlineReplies?.length);
-        if (!matchesUser && !matchesOpInlineReply) return false;
+      if (filterUserId && !matchesPushUser(p, filterUserId, article.authorId)) {
+        return false;
       }
-      if (pushFilter === 'op') return p.isOp || Boolean(p.inlineReplies?.length);
-      if (pushFilter === 'push') return p.tag === '推';
-      if (pushFilter === 'boo') return p.tag === '噓';
-      if (pushFilter === 'media') return p.media.length > 0;
-      return true;
+      return matchesPushTabFilter(p, pushFilter);
     });
     return { filteredPushes: list, hiddenBlockedPushCount: hidden };
   }, [article, mergedPushes, blockedSet, filterUserId, pushFilter]);
+
+  const highlightedPushIndices = useMemo(() => {
+    if (!article || !highlightUserId) return [] as number[];
+    const indices: number[] = [];
+    for (let i = 0; i < filteredPushes.length; i++) {
+      if (matchesPushUser(filteredPushes[i], highlightUserId, article.authorId)) {
+        indices.push(i);
+      }
+    }
+    return indices;
+  }, [article, filteredPushes, highlightUserId]);
+
+  const highlightedPushIndexSet = useMemo(
+    () => new Set(highlightedPushIndices),
+    [highlightedPushIndices],
+  );
+
+  const highlightCount = highlightedPushIndices.length;
+  const safeHighlightCursor =
+    highlightCount > 0 ? Math.min(highlightCursor, highlightCount - 1) : 0;
+  const activeHighlightedPushIndex =
+    highlightCount > 0 ? highlightedPushIndices[safeHighlightCursor] : -1;
+
+  useEffect(() => {
+    if (highlightCount === 0) {
+      setHighlightCursor(0);
+    } else {
+      setHighlightCursor((cur) => (cur >= highlightCount ? highlightCount - 1 : cur));
+    }
+  }, [highlightCount]);
 
   const pushUserStats = useMemo(() => {
     if (!article || !pushUserSheet) return null;
@@ -3559,8 +3717,160 @@ export function ArticleReader({
     setBoardModeZoomed((v) => !v);
   }, []);
 
-  const handleSelectPushUser = useCallback((target: PushUserSheetTarget) => {
-    setPushUserSheet(target);
+  const handleSelectPushUser = useCallback(
+    (target: PushUserSheetTarget, source: PushSheetOpenSource = 'click') => {
+      if (source === 'touch') {
+        clearWindowSelection();
+        armGhostClickGuard(2_000);
+      }
+      const cur = pushUserSheetRef.current;
+      if (
+        source === 'touch' &&
+        cur &&
+        cur.userId === target.userId &&
+        cur.pushKey !== undefined &&
+        cur.pushKey === target.pushKey
+      ) {
+        return;
+      }
+      setPushUserSheet(target);
+    },
+    [armGhostClickGuard],
+  );
+
+  const handlePushLongPressTouchEnd = useCallback(() => {
+    clearWindowSelection();
+    armGhostClickGuard(PUSH_LONG_PRESS_GHOST_CLICK_MS);
+  }, [armGhostClickGuard]);
+
+  const scrollToHighlightPush = useCallback(
+    (floor: number, needsExpansion: boolean) => {
+      cancelActiveScrollAnchor();
+      const elementId = `minptt-floor-${floor}`;
+      const expectedKey = articleKeyRef.current;
+      const findEl = (): HTMLElement | null =>
+        articleContentElRef.current?.querySelector<HTMLElement>(`[id="${elementId}"]`) ??
+        document.getElementById(elementId);
+
+      if (highlightScrollRafRef.current !== null) {
+        cancelAnimationFrame(highlightScrollRafRef.current);
+        highlightScrollRafRef.current = null;
+      }
+
+      if (!needsExpansion) {
+        const el = findEl();
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+
+      highlightScrollRafRef.current = requestAnimationFrame(() => {
+        highlightScrollRafRef.current = null;
+        if (!mountedRef.current || trackedArticleKeyRef.current !== expectedKey) return;
+        const el = findEl();
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        highlightScrollRafRef.current = requestAnimationFrame(() => {
+          highlightScrollRafRef.current = null;
+          if (!mountedRef.current || trackedArticleKeyRef.current !== expectedKey) return;
+          findEl()?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      });
+    },
+    [cancelActiveScrollAnchor],
+  );
+
+  const handleToggleHighlightUser = useCallback(
+    (target: PushUserSheetTarget) => {
+      const curArticle = articleRef.current;
+      if (!curArticle) return;
+      if (highlightUserId === target.userId) {
+        setHighlightUserId(null);
+        setHighlightCursor(0);
+        return;
+      }
+      const wasFiltered = filterUserIdRef.current !== null;
+      setFilterUserId(null);
+      setHighlightUserId(target.userId);
+      // Resolve anchor index against the post-clear list so highlightCursor matches
+      // the tapped push even when switching directly out of filterUserId mode.
+      const nextMatches: Array<{ filteredIdx: number; floor: number }> = [];
+      let filteredIdx = 0;
+      for (const p of mergedPushesRef.current) {
+        if (blockedSet.has(p.userId.toLowerCase())) continue;
+        if (!matchesPushTabFilter(p, pushFilter)) continue;
+        if (matchesPushUser(p, target.userId, curArticle.authorId)) {
+          nextMatches.push({ filteredIdx, floor: p.floor });
+        }
+        filteredIdx++;
+      }
+      let anchor = 0;
+      if (typeof target.pushFloor === 'number') {
+        const floorMatchIdx = nextMatches.findIndex((m) => m.floor === target.pushFloor);
+        if (floorMatchIdx >= 0) anchor = floorMatchIdx;
+      } else if (typeof target.pushIndex === 'number' && !wasFiltered) {
+        const idxMatch = nextMatches.findIndex((m) => m.filteredIdx === target.pushIndex);
+        if (idxMatch >= 0) anchor = idxMatch;
+      }
+      setHighlightCursor(anchor);
+      const anchored = nextMatches[anchor];
+      if (anchored) {
+        const needsExpansion = anchored.filteredIdx + 1 > visiblePushLimitRef.current;
+        if (needsExpansion) {
+          setVisiblePushLimit((cur) => Math.max(cur, anchored.filteredIdx + 20));
+        }
+        if (wasFiltered || needsExpansion) {
+          scrollToHighlightPush(anchored.floor, true);
+        }
+      }
+    },
+    [blockedSet, highlightUserId, pushFilter, scrollToHighlightPush],
+  );
+
+  const handleStepHighlight = useCallback(
+    (delta: -1 | 1) => {
+      const count = highlightedPushIndices.length;
+      if (count <= 1) return;
+      const nextCursor = (safeHighlightCursor + delta + count) % count;
+      setHighlightCursor(nextCursor);
+      const targetFilteredIdx = highlightedPushIndices[nextCursor];
+      const targetPush = filteredPushes[targetFilteredIdx];
+      if (!targetPush) return;
+      if (liveModeRef.current) {
+        liveFollowPinnedRef.current = false;
+        programmaticLiveScrollUntilRef.current = 0;
+        clearScrollToBottomTimers();
+      }
+      const needsExpansion = targetFilteredIdx + 1 > visiblePushLimitRef.current;
+      if (needsExpansion) {
+        setVisiblePushLimit((cur) => Math.max(cur, targetFilteredIdx + 20));
+      }
+      scrollToHighlightPush(targetPush.floor, needsExpansion);
+    },
+    [
+      clearScrollToBottomTimers,
+      filteredPushes,
+      highlightedPushIndices,
+      safeHighlightCursor,
+      scrollToHighlightPush,
+    ],
+  );
+
+  const handleCopyPush = useCallback(async (target: PushUserSheetTarget) => {
+    if (target.pushContent === undefined) return;
+    const formatted = `${target.pushTag ? `${target.pushTag} ` : ''}${target.userId}: ${target.pushContent}`;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(formatted);
+      onNotifyRef.current?.('ok', '已複製推文');
+    } catch {
+      onNotifyRef.current?.('err', '複製推文失敗');
+    }
   }, []);
 
   const handleQuoteFloor = useCallback((floor: number) => {
@@ -4611,7 +4921,6 @@ export function ArticleReader({
                 hasAnsiArt={article.hasAnsiArt}
                 boardMode={boardMode}
                 boardModeZoomed={boardModeZoomed}
-                fontSize={settings.fontSize}
                 autoLoadImages={settings.autoLoadImages}
                 onToggleBoardMode={handleToggleBoardMode}
                 onToggleBoardZoom={handleToggleBoardZoom}
@@ -4761,7 +5070,7 @@ export function ArticleReader({
                   <div
                     role="tablist"
                     aria-label="篩選推文"
-                    className="no-scrollbar mt-2.5 flex items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-segment-track)] p-1"
+                    className="no-scrollbar -mx-4 mt-2.5 flex items-center gap-0.5 overflow-x-auto rounded-none border-x-0 border-y border-[var(--border-subtle)] bg-[var(--bg-segment-track)] px-3 py-1 sm:mx-0 sm:rounded-xl sm:border sm:p-1"
                   >
                     {(
                       [
@@ -4863,8 +5172,87 @@ export function ArticleReader({
                   </div>
                 )}
 
+                {highlightUserId && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="push-highlight-bar"
+                    className="sticky top-0 z-20 -mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-none border-x-0 border-y border-[var(--accent)]/40 bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-sm backdrop-blur-md sm:top-2 sm:mx-0 sm:rounded-xl sm:border sm:shadow-md"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Highlighter
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate font-semibold text-[var(--text-primary)]">
+                        {highlightUserId}
+                      </span>
+                      <span
+                        data-testid="push-highlight-count"
+                        className="font-mono-num shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)]"
+                      >
+                        {highlightCount > 0 ? `${safeHighlightCursor + 1} / ${highlightCount}` : '0 則'}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        data-testid="push-highlight-only-btn"
+                        onClick={() => {
+                          const uid = highlightUserId;
+                          setHighlightUserId(null);
+                          setHighlightCursor(0);
+                          setFilterUserId(uid);
+                        }}
+                        title="切換為只看此 ID 推文"
+                        className="inline-flex h-8 items-center rounded-lg px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                      >
+                        只看
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="push-highlight-prev"
+                        disabled={highlightCount <= 1}
+                        onClick={() => handleStepHighlight(-1)}
+                        aria-label="上一則凸顯推文"
+                        title="上一則凸顯推文"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="push-highlight-next"
+                        disabled={highlightCount <= 1}
+                        onClick={() => handleStepHighlight(1)}
+                        aria-label="下一則凸顯推文"
+                        title="下一則凸顯推文"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95 disabled:opacity-35"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="push-highlight-clear"
+                        onClick={() => {
+                          setHighlightUserId(null);
+                          setHighlightCursor(0);
+                        }}
+                        aria-label="清除凸顯"
+                        title="清除凸顯"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Memoized, Incrementally Rendered Push Items */}
-                <div className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                <div
+                  data-testid="push-list-container"
+                  className="-mx-4 mt-3 divide-y divide-[var(--border-subtle)] rounded-none border-x-0 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:mx-0 sm:overflow-hidden sm:rounded-2xl sm:border"
+                >
                   {filteredPushes.length === 0 ? (
                     <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                       {mergedPushes.length === 0
@@ -4894,20 +5282,26 @@ export function ArticleReader({
                             !p.isRemoved,
                         );
 
+                        const rowKey = `${articleKey}-${p.floor}`;
                         return (
                           <PushRow
-                            key={`${articleKey}-${p.floor}`}
+                            key={rowKey}
                             push={p}
+                            pushIndex={idx}
+                            pushKey={rowKey}
                             commentMode={article.commentMode}
                             sameAsPrev={sameAsPrev}
                             isFirstNew={isFirstNew}
                             newCount={newPushCount}
                             isNew={isNew}
                             isHighlighted={highlightedFloor === p.floor}
+                            isUserHighlighted={highlightedPushIndexSet.has(idx)}
+                            isUserHighlightActive={idx === activeHighlightedPushIndex}
+                            pushColorStyle={pushColorStyle}
                             canManageOwnComment={canManageOwnComment}
-                            fontSize={settings.fontSize}
                             autoLoadImages={settings.autoLoadImages}
                             onSelectUser={handleSelectPushUser}
+                            onLongPressTouchEnd={handlePushLongPressTouchEnd}
                             onOpenLightbox={openLightboxByUrl}
                             onJumpToFloor={handleJumpToFloor}
                             onQuoteFloor={handleQuoteFloor}
@@ -4944,7 +5338,7 @@ export function ArticleReader({
                           ? 'pulling'
                           : 'idle'
                   }
-                  className={`no-touch-callout mt-3 flex select-none items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs transition-colors duration-150 ${
+                  className={`no-touch-callout -mx-4 mt-3 flex select-none items-center justify-between gap-2 rounded-none border-x-0 border-y px-3 py-2 text-xs transition-colors duration-150 sm:mx-0 sm:rounded-xl sm:border sm:px-3.5 ${
                     isPullUpReady
                       ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-400'
                       : isPullUpPulling
@@ -5124,6 +5518,7 @@ export function ArticleReader({
             articleKey={articleKey}
             authorId={article.authorId}
             commentMode={article.commentMode}
+            pushColorStyle={pushColorStyle}
             isVisible={
               isVisible &&
               lightboxIdx === null &&
@@ -5445,6 +5840,8 @@ export function ArticleReader({
                 onClick={() => {
                   closeAuthorMenu();
                   setFilterUserId(article.authorId);
+                  setHighlightUserId(null);
+                  setHighlightCursor(0);
                   handleScrollToPushes();
                 }}
                 className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
@@ -5477,6 +5874,12 @@ export function ArticleReader({
                       removeBlockedAuthor(article.authorId);
                     } else {
                       addBlockedAuthor(article.authorId);
+                      const authorLower = article.authorId.toLowerCase();
+                      if (filterUserId?.toLowerCase() === authorLower) setFilterUserId(null);
+                      if (highlightUserId?.toLowerCase() === authorLower) {
+                        setHighlightUserId(null);
+                        setHighlightCursor(0);
+                      }
                     }
                   }}
                   className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-rose-400 transition active:bg-rose-500/15 hover:bg-rose-500/10"
@@ -5536,6 +5939,11 @@ export function ArticleReader({
                   )}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
+                  {pushUserSheet.pushFloor !== undefined && pushUserSheet.pushFloor > 0 && (
+                    <span className="font-mono-num font-semibold text-[var(--text-secondary)]">
+                      {pushUserSheet.pushFloor}F
+                    </span>
+                  )}
                   {pushUserStats && (
                     <span>
                       本篇 {pushUserStats.total} 則（推 {pushUserStats.push} · 噓 {pushUserStats.boo} · → {pushUserStats.arrow}）
@@ -5563,8 +5971,27 @@ export function ArticleReader({
               <button
                 type="button"
                 onClick={() => {
+                  const target = pushUserSheet;
+                  handleToggleHighlightUser(target);
+                  closePushUserSheet();
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <Highlighter className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                {highlightUserId === pushUserSheet.userId
+                  ? '取消凸顯此 ID 推文'
+                  : '凸顯此 ID 推文（保留上下文）'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   const next = filterUserId === pushUserSheet.userId ? null : pushUserSheet.userId;
                   setFilterUserId(next);
+                  if (next) {
+                    setHighlightUserId(null);
+                    setHighlightCursor(0);
+                  }
                   closePushUserSheet();
                   if (next) {
                     handleScrollToPushes();
@@ -5577,6 +6004,36 @@ export function ArticleReader({
                   ? '取消篩選，顯示本篇全部推文'
                   : '只看此 ID 在本篇的所有推文'}
               </button>
+
+              {pushUserSheet.pushContent !== undefined && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = pushUserSheet;
+                    closePushUserSheet();
+                    void handleCopyPush(target);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                  複製這則推文
+                </button>
+              )}
+
+              {pushUserSheet.pushFloor !== undefined && pushUserSheet.pushFloor > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const floor = pushUserSheet.pushFloor!;
+                    closePushUserSheet();
+                    handleQuoteFloor(floor);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Reply className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  引用 &gt;&gt;{pushUserSheet.pushFloor} 回覆
+                </button>
+              )}
 
               <button
                 type="button"
@@ -5618,7 +6075,12 @@ export function ArticleReader({
                       removeBlockedAuthor(uid);
                     } else {
                       addBlockedAuthor(uid);
-                      if (filterUserId === uid) setFilterUserId(null);
+                      const uidLower = uid.toLowerCase();
+                      if (filterUserId?.toLowerCase() === uidLower) setFilterUserId(null);
+                      if (highlightUserId?.toLowerCase() === uidLower) {
+                        setHighlightUserId(null);
+                        setHighlightCursor(0);
+                      }
                     }
                     closePushUserSheet();
                   }}
