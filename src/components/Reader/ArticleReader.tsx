@@ -1148,10 +1148,6 @@ const PushRow = React.memo(function PushRow({
         data-highlighted={isUserHighlighted ? 'true' : undefined}
         data-highlight-active={isUserHighlightActive ? 'true' : undefined}
         {...longPressHandlers}
-        style={{
-          contentVisibility: 'auto',
-          containIntrinsicSize: mergedWithPrev && !startsSubGroup ? '28px' : '68px',
-        }}
         className={`no-touch-callout pointer-fine:select-text! px-3 py-2.5 transition sm:px-3.5 ${
           isHighlighted
             ? isUserHighlighted
@@ -1518,7 +1514,6 @@ const PushRow = React.memo(function PushRow({
           data-testid={`inline-reply-${p.floor}`}
           data-highlighted={isOpInsertHighlighted ? 'true' : undefined}
           data-highlight-active={isOpInsertHighlightActive ? 'true' : undefined}
-          style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
           className={`border-b-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] py-3 pr-3 pl-[0.5625rem] sm:pr-3.5 sm:pl-[0.6875rem] ${
             isOpInsertHighlightActive
               ? 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/45'
@@ -4612,10 +4607,10 @@ export function ArticleReader({
       }, USER_INTERACT_COOLDOWN_MS);
     };
 
-    const handleLivePressInterrupt = () => {
+    const handlePressInterrupt = () => {
+      clearScrollToBottomTimers();
       if (liveModeRef.current) {
         programmaticLiveScrollUntilRef.current = 0;
-        clearScrollToBottomTimers();
         const distanceFromBottom =
           scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
         if (distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {
@@ -4631,7 +4626,7 @@ export function ArticleReader({
       }
       touchActiveRef.current = true;
       userInteractingRef.current = true;
-      handleLivePressInterrupt();
+      handlePressInterrupt();
     };
 
     const onTouchMove = () => {
@@ -4656,7 +4651,7 @@ export function ArticleReader({
       }
       pointerActiveRef.current = true;
       userInteractingRef.current = true;
-      handleLivePressInterrupt();
+      handlePressInterrupt();
     };
 
     const onPointerEnd = (e: PointerEvent) => {
@@ -4681,21 +4676,24 @@ export function ArticleReader({
     const onWheel = (e: WheelEvent) => {
       userInteractingRef.current = true;
       scheduleCooldown();
+      clearScrollToBottomTimers();
       if (liveModeRef.current) {
         const distanceFromBottom =
           scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
         if (e.deltaY < 0 || distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {
           liveFollowPinnedRef.current = false;
           programmaticLiveScrollUntilRef.current = 0;
-          clearScrollToBottomTimers();
         }
       }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!liveModeRef.current) return;
       const isUpwardKey =
         e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || e.key === 'k';
+      if (isUpwardKey) {
+        clearScrollToBottomTimers();
+      }
+      if (!liveModeRef.current) return;
       const distanceFromBottom =
         scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight);
       if (isUpwardKey || distanceFromBottom > LIVE_UNPIN_DISTANCE_PX) {

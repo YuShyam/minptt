@@ -1545,5 +1545,77 @@ describe('ArticleReader jump-to-new-pushes scroll anchoring & push hardening', (
       });
       expect(scrollEl.scrollTop).toBe(1450);
     });
+
+    it('omits content-visibility on push rows and OP inline replies so jumping to bottom and scrolling up causes zero scrollHeight drift, and cancels pending scroll-to-bottom on touch in non-Live mode (#54)', () => {
+      const article = makeArticle(20);
+      article.pushes[0] = { ...article.pushes[0], userId: 'same', tag: '推', ipDatetime: '12/28 19:00' };
+      article.pushes[1] = {
+        ...article.pushes[1],
+        userId: 'same',
+        tag: '→',
+        ipDatetime: '12/28 19:00',
+        inlineReplies: [{ segments: [{ type: 'text', text: '作者補充內容' }] }],
+      };
+
+      const view = renderNode(
+        <AppStoreProvider>
+          <ArticleReader
+            article={article}
+            loading={false}
+            error={null}
+            onRefresh={() => {}}
+            onSearchInBoard={() => {}}
+            onOpenLogin={() => {}}
+          />
+        </AppStoreProvider>,
+      );
+
+      const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
+      const row2 = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
+      const inlineReply = view.container.querySelector<HTMLElement>('[data-testid="inline-reply-2"]')!;
+      expect(row1.style.contentVisibility).toBe('');
+      expect(row1.style.containIntrinsicSize).toBe('');
+      expect(row2.style.contentVisibility).toBe('');
+      expect(row2.style.containIntrinsicSize).toBe('');
+      expect(inlineReply.style.contentVisibility).toBe('');
+      expect(inlineReply.style.containIntrinsicSize).toBe('');
+
+      const articleEl = view.container.querySelector('article') as HTMLElement;
+      const scrollEl = articleEl.parentElement as HTMLDivElement;
+      const scrollToSpy = vi.fn();
+      scrollEl.scrollTo = scrollToSpy;
+      Object.defineProperty(scrollEl, 'scrollHeight', { configurable: true, get: () => 4000 });
+      Object.defineProperty(scrollEl, 'clientHeight', { configurable: true, get: () => 600 });
+
+      const bottomBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('到底'),
+      )!;
+      expect(bottomBtn).toBeTruthy();
+
+      // 1. Tapping 「到底」 followed immediately by touchstart cancels pending jump-to-bottom even outside Live mode
+      act(() => {
+        bottomBtn.click();
+        scrollEl.dispatchEvent(createTouchEvent('touchstart', 300));
+        vi.advanceTimersByTime(120);
+      });
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      // 2. Same when pressing PageUp/ArrowUp during the pending jump window
+      act(() => {
+        bottomBtn.click();
+        scrollEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+        vi.advanceTimersByTime(120);
+      });
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      // 3. Normal uninterrupted tap on 「到底」 (touchstart -> touchend -> click) still scrolls to bottom
+      act(() => {
+        bottomBtn.dispatchEvent(createTouchEvent('touchstart', 300));
+        bottomBtn.dispatchEvent(createTouchEvent('touchend', 300));
+        bottomBtn.click();
+        vi.advanceTimersByTime(120);
+      });
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 4000, behavior: 'smooth' });
+    });
   });
 });
