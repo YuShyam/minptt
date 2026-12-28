@@ -715,4 +715,45 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('never mixes @utility pt-safe/pb-safe/pl-safe/pr-safe with unprefixed colliding padding utilities on the same element', () => {
+    // In Tailwind v4, custom @utility pt-safe/pb-safe/pl-safe/pr-safe emit AFTER built-in py-*/px-*/p-*
+    // shorthands, silently clobbering padding-top/bottom/left/right to 0px when combined on one element.
+    const rules = [
+      { safe: 'pt-safe', conflict: /^(?:p|py|pt)-/ },
+      { safe: 'pb-safe', conflict: /^(?:p|py|pb)-/ },
+      { safe: 'pl-safe', conflict: /^(?:p|px|pl)-/ },
+      { safe: 'pr-safe', conflict: /^(?:p|px|pr)-/ },
+    ];
+    const violations = [];
+    const scanDir = (dir) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          scanDir(full);
+        } else if (entry.endsWith('.tsx') && !entry.endsWith('.test.tsx')) {
+          const src = readFileSync(full, 'utf8');
+          const rel = full.slice(root.length + 1);
+          const attrRe = /className\s*=\s*(?:"([^"]+)"|'([^']+)'|\{`([^`]+)`\})/g;
+          let m;
+          while ((m = attrRe.exec(src)) !== null) {
+            const raw = m[1] ?? m[2] ?? m[3] ?? '';
+            const tokens = raw.replace(/\$\{[\s\S]*?\}/g, ' ').split(/\s+/).filter(Boolean);
+            const unprefixed = tokens.filter((t) => !t.includes(':'));
+            for (const { safe, conflict } of rules) {
+              if (!unprefixed.includes(safe)) continue;
+              const hit = unprefixed.find((t) => t !== safe && conflict.test(t));
+              if (hit) {
+                const line = src.slice(0, m.index).split('\n').length;
+                violations.push(`${rel}:${line} combines "${safe}" with "${hit}"`);
+              }
+            }
+          }
+        }
+      }
+    };
+    scanDir(join(root, 'src'));
+    expect(violations).toEqual([]);
+  });
 });

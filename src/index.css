@@ -335,7 +335,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Safe area & keyboard inset utilities for iOS/Android standalone PWA (@utility ensures Tailwind responsive overrides like sm:pb-4 / md:pb-0 always win cleanly) */
+/* Safe area & keyboard inset utilities for iOS/Android standalone PWA (@utility emits after py, px, and p shorthands in Tailwind v4 — never combine with unprefixed colliding padding on the same element; put py/px on an inner wrapper or use calc(env(...) + ...)) */
 @utility pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }

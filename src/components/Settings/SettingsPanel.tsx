@@ -306,8 +306,8 @@ export function SettingsPanel({
       data-testid="settings-panel-root"
       className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]"
     >
-      <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-md sm:px-5">
-        <div className="mx-auto flex w-full max-w-2xl items-center justify-between">
+      <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 backdrop-blur-md sm:px-5">
+        <div className="mx-auto flex w-full max-w-2xl items-center justify-between py-3">
           <div>
             <h2 className="text-base font-bold">個人化設定</h2>
             <p className="text-[0.6875rem] text-[var(--text-muted)]">所有設定皆儲存於你的裝置本機</p>

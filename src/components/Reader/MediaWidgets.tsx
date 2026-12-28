@@ -1028,7 +1028,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
           opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
           transition: isDragging ? 'none' : 'opacity 160ms ease-out',
         }}
-        className="pt-safe relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-2.5"
+        className="relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 px-4 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5"
       >
         <div className="flex min-w-0 items-center pr-2 text-xs">
           <span className="font-mono-num shrink-0 font-bold text-emerald-400">

@@ -1359,7 +1359,7 @@ export function BoardsPanel({
   return (
     <div className="@container flex h-full min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
       {/* Desktop / Tablet Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
-      <div className="pt-safe hidden shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5 md:flex">
+      <div className="hidden shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5 md:flex">
         <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
           看板
         </span>

@@ -4322,9 +4322,10 @@ function MinPttAppShell() {
             aria-label="主導覽列"
             data-testid="desktop-nav-rail"
             style={{ width: 'calc(4.5rem + env(safe-area-inset-left, 0px))' }}
-            className="pt-safe pb-safe pl-safe flex w-[4.5rem] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3"
+            className="pt-safe pb-safe pl-safe flex w-[4.5rem] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]"
           >
-            <div className="flex w-full flex-col items-center gap-1.5 px-1.5">
+            <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-between py-3">
+              <div className="flex w-full flex-col items-center gap-1.5 px-1.5">
               <button
                 type="button"
                 onClick={handleBrandClick}
@@ -4416,6 +4417,7 @@ function MinPttAppShell() {
                           : '登入'}
                 </span>
               </button>
+            </div>
             </div>
           </nav>
         )}

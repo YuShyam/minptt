@@ -1362,8 +1362,8 @@ export function MailPanel({
         >
           <div className="flex min-h-0 flex-1 h-full flex-col bg-[var(--bg-app)]">
             {/* Mail Reader Header */}
-            <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 backdrop-blur-md">
-              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
+            <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 backdrop-blur-md">
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 py-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
@@ -1515,8 +1515,8 @@ export function MailPanel({
             : 'flex min-h-0 flex-1 flex-col'
         }
       >
-          <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2.5 backdrop-blur-md">
-            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
+          <div className="pt-safe shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 backdrop-blur-md">
+            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 py-2.5">
             {selectionMode ? (
               <>
                 <div className="flex min-w-0 items-center gap-2">

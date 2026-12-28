@@ -5642,7 +5642,7 @@ export function ArticleReader({
     <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
       <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
         {/* Sticky Top Reader Bar */}
-        <div className="pt-safe relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 backdrop-blur-md sm:px-3 sm:py-2">
+        <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 pt-[calc(env(safe-area-inset-top,0px)+0.375rem)] pb-1.5 backdrop-blur-md sm:px-3 sm:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:pb-2">
           {/* Zero-shift hairline indeterminate progress bar during initial load & in-place refresh */}
           {!requiresOver18 && loading && <LoadingProgressBar label="載入文章中" />}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
