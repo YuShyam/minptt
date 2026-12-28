@@ -11,7 +11,7 @@
 ### 1.1 新版 18 禁偵測與文章列表解析
 - **雙重 18+ 偵測**：近年 `www.ptt.cc` 對 `Gossiping`、`C_Chat`、`Sex` 等看板除了傳統 `over18-notice` 頁面，也會在 `<head>` 注入前端 `<script>` 檢查 `over18=1` Cookie 並導向 `/ask/over18`。解析器同時偵測兩種模式，確認後帶入 `Cookie: over18=1`。
 - **置底公告分離**：走訪 `.r-list-container` 子節點並以 `.r-list-sep` 切分一般文章與置底公告，一般文章倒序排列使最新文置頂，置底公告預設折疊。
-- **結構化媒體萃取**：先掃描正文再掃描推文，確保相冊燈箱呈現「正文圖片 → 推文圖片」順序；支援單圖 Imgur 自動轉換（`imgur.com/<id>` → `i.imgur.com/<id>.jpg`）與 YouTube 辨識，圖片渲染一律加上 `referrerPolicy="no-referrer"` 避免破圖。
+- **結構化媒體萃取與圖床相容強化**：先掃描正文再掃描推文，確保相冊燈箱呈現「正文圖片 → 推文圖片」順序；自動將明文 `http://` 圖片升級為 `https://`，並支援 `imgur.com`（單圖轉換與 `.gifv` 等延伸格式）、`meee.com.tw`、`duk.tw`、轉址圖片預覽與 YouTube 辨識，圖片渲染一律加上 `referrerPolicy="no-referrer"` 避免破圖。
 
 ### 1.2 自動偵測 80 欄原色 ANSI 看板模式與 `2ch` SVG 製表框線
 - 解析器完整保留 PTT HTML 中的 ANSI 色彩類別（前景色 `f0..f7`、背景色 `b0..b7` 與高亮 `hl`）及巢狀繼承合併，並具備 `metaline` 遭去除時的 fallback 標題與時間復原機制。
@@ -23,7 +23,7 @@
 - **即時 `bbs.js` 長輪詢 Live 追文**：閱讀器底部整合單一即時狀態卡，支援**底部上拉即時更新推文**與真正的 **Live 即時推播追文**模式——沿用 `www.ptt.cc` 官方 `bbs.js` 長輪詢協議，以 `If-Modified-Since` 搭配 `If-None-Match`（Cloudflare 剝除 `ETag` 時自動補 `'0'`）維持 `/v1/longpoll` 連線，新推文抵達後立即增量解析並銜接下一組 `pollUrl`（背景化或切出閱讀器時自動暫停與釋放）；使用者送出推文後，UI 亦立即樂觀顯示並於實推抵達後自動去重合併。
 
 ### 1.4 熱門文章聚合與全站看板搜尋
-- **熱門文章聚合（`shared/hotRank.ts`）**：支援全站熱門與最愛熱門，以時間衰減搭配跨板多樣性演算法排序，並提供 `6h / 24h / 3天` 零延遲篩選、SWR 冷啟動秒開快取與 `48 KB` `maxBytes` 省流量縮圖預載（`src/lib/hotThumbnailHydrator.ts`）。
+- **熱門文章聚合（`shared/hotRank.ts`）**：支援全站熱門與最愛熱門（自動涵蓋我的最愛目錄內看板），提供混搭與依看板分區檢視（分區預設依文章熱度排序，並可於「設定 → 閱讀與流量偏好」切換為最愛順序或看板人氣）；以時間衰減搭配跨板多樣性演算法排序，並提供 `6h / 24h / 3天` 零延遲篩選、SWR 冷啟動秒開快取與 `48 KB` `maxBytes` 省流量縮圖預載（`src/lib/hotThumbnailHydrator.ts`）。
 - **全站看板搜尋（`src/data/pttBoardDirectory.ts`）**：內建 280+ 精選全站看板索引，結合最愛、即時熱門與 `www.ptt.cc` 即時存在性驗證，於任何看板分頁皆可直接搜尋並一鍵加入最愛。
 
 ---
@@ -83,5 +83,5 @@ bits 11..0  (12 bits) : 16 進位亂數後綴 (0x000..0xFFF)
   - `editArticleBody`（`E`）與整合流程 `editArticle`：採用**推文安全編輯策略**，完整保留文章檔頭、`※ 發信站:` 標記與其下所有推文（由 PTT 自動附加 `※ 編輯:` 紀錄），並在 `CONFIG_NEST` 原 PO 曾留言出現 `編輯: [1] 文章內文 [2] 我的留言` 分流提示時自動選擇 `[1]`；修改後即時同步更新閱讀器與列表顯示。
   - `listMyComments` / `editMyComment` / `deleteMyComment`（`E → [2] 我的留言`）：在 `CONFIG_NEST` 看板支援於閱讀器內直接編輯或刪除本人留言。
 - **刪除本人文章（`d`）**：於列表長按選單或閱讀器內提供二段確認刪除，並檢查 PTT 退回提示（非本人文章、權限限制等）。
-- **我的最愛多頁同步、雙向增刪與拖曳排序（`M`）**：完整翻頁讀取多頁 PTT 我的最愛，支援雙向星號新增／移除看板（`addFavoriteBoard` / `removeFavoriteBoard`），並可透過拖曳重新排列最愛順序後由 `moveFavoriteBoard`（BBS `M` 指令）雙向寫回 PTT。
+- **我的最愛多頁同步、自訂目錄資料夾與拖曳排序（`M`）**：完整翻頁讀取多頁 PTT 我的最愛，並遞迴解析與同步自訂目錄資料夾（`MyFavFolder`／`目錄`）為可折疊樹狀列表（目錄內看板一併納入「熱門文章 → 我的最愛」）；支援雙向星號新增／移除看板（`addFavoriteBoard` / `removeFavoriteBoard`），並可透過拖曳重新排列最愛順序後由 `moveFavoriteBoard`（BBS `M` 指令）雙向寫回 PTT。
 - **站內信箱（`mailParser.ts`）**：支援信箱列表快取、分頁載入舊信、信件內文多頁合併解析、回信、撰寫新信與刪信。
