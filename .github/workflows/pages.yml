@@ -59,12 +59,23 @@ jobs:
       - name: Build Stable Web Demo (from latest v* release tag, fallback to main)
         run: |
           LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          # Web-only hotfix floor for v0.4.7 (DemoBanner alignment + Tailwind v4 safe-area padding)
+          # without cutting v0.4.8; automatically superseded once the next v* tag descends from it.
+          STABLE_DEMO_HOTFIX_SHA="673f9306b1f61f8cd15102a50665a61fcfc7960d"
+          STABLE_REF="${LATEST_TAG}"
+          if [ -n "${LATEST_TAG}" ] && [ -n "${STABLE_DEMO_HOTFIX_SHA}" ] \
+             && git cat-file -e "${STABLE_DEMO_HOTFIX_SHA}^{commit}" 2>/dev/null \
+             && git merge-base --is-ancestor "${LATEST_TAG}" "${STABLE_DEMO_HOTFIX_SHA}" \
+             && [ "$(git rev-parse "${LATEST_TAG}^{commit}")" != "${STABLE_DEMO_HOTFIX_SHA}" ]; then
+            echo "Building stable /minptt/demo/ from post-${LATEST_TAG} web hotfix ${STABLE_DEMO_HOTFIX_SHA}..."
+            STABLE_REF="${STABLE_DEMO_HOTFIX_SHA}"
+          fi
           BUILT_STABLE=0
-          if [ -n "${LATEST_TAG}" ]; then
-            echo "Building stable /minptt/demo/ from release tag ${LATEST_TAG}..."
+          if [ -n "${STABLE_REF}" ]; then
+            echo "Building stable /minptt/demo/ from ref ${STABLE_REF}..."
             STABLE_DIR="${RUNNER_TEMP}/stable-demo-worktree"
             rm -rf "${STABLE_DIR}"
-            if git worktree add --detach "${STABLE_DIR}" "${LATEST_TAG}"; then
+            if git worktree add --detach "${STABLE_DIR}" "${STABLE_REF}"; then
               if (cd "${STABLE_DIR}" \
                   && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['build:demo'] ? 0 : 1)" \
                   && npm ci \
