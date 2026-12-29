@@ -4,6 +4,7 @@ on:
   workflow_run:
     workflows: ["Mobile App (Android APK & iOS Build)"]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       upload:
@@ -14,9 +15,21 @@ on:
 permissions:
   contents: read
 
-# Supersede any older queued/running nightly upload so rapid pushes only ship the latest passing main commit.
+# Only qualifying main-branch runs share `testflight-nightly` so skipped workflow_run
+# events (e.g. manual dispatches, failed builds, or non-main refs) get an isolated
+# per-run group and never cancel an in-progress nightly upload.
 concurrency:
-  group: testflight-nightly
+  group: >-
+    ${{
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_run' &&
+        vars.AUTO_TESTFLIGHT_NIGHTLY == 'true' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+      && 'testflight-nightly' || format('testflight-nightly-noop-{0}', github.run_id)
+    }}
   cancel-in-progress: true
 
 jobs:

@@ -659,7 +659,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       join(root, '.github/workflows/testflight-nightly.yml'),
       'utf8',
     );
+    expect(tfWorkflow).toContain('branches: [main]');
     expect(tfWorkflow).toContain('cancel-in-progress: true');
+    expect(tfWorkflow).toContain('testflight-nightly-noop-{0}');
     expect(tfWorkflow).toContain("vars.AUTO_TESTFLIGHT_NIGHTLY == 'true'");
     expect(tfWorkflow).toContain('github.event.workflow_run.head_repository.full_name == github.repository');
     expect(tfWorkflow).toContain('npm run build:mobile:appstore');
@@ -670,7 +672,9 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       join(root, '.github/workflows/playstore-nightly.yml'),
       'utf8',
     );
+    expect(playWorkflow).toContain('branches: [main]');
     expect(playWorkflow).toContain('cancel-in-progress: true');
+    expect(playWorkflow).toContain('playstore-nightly-noop-{0}');
     expect(playWorkflow).toContain("vars.AUTO_PLAYSTORE_NIGHTLY == 'true'");
     expect(playWorkflow).toContain('github.event.workflow_run.head_repository.full_name == github.repository');
     expect(playWorkflow).toContain('scripts/upload-play-internal.mjs');
