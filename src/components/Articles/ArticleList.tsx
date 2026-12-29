@@ -475,8 +475,8 @@ const ArticleRow = React.memo(function ArticleRow({
       }}
       className={`group no-touch-callout flex w-full select-none items-start text-left transition ${
         isUltra
-          ? 'gap-2 px-2.5 py-1'
-          : `gap-2.5 px-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
+          ? 'gap-1.5 px-2.5 py-1'
+          : `gap-2 px-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
       } ${
         art.isDeleted
           ? 'cursor-default opacity-45'
@@ -486,10 +486,16 @@ const ArticleRow = React.memo(function ArticleRow({
       }`}
     >
       {/* Push Count Pill */}
-      <div className={`mt-0.5 flex shrink-0 justify-center ${isUltra ? 'w-8' : 'w-10'}`}>
+      <div
+        className={`mt-0.5 flex shrink-0 justify-center ${
+          isUltra
+            ? 'w-[calc(1.4375rem*var(--list-font-scale,1))]'
+            : 'w-[calc(1.625rem*var(--list-font-scale,1))]'
+        }`}
+      >
         <span
-          className={`font-mono-num inline-flex items-center justify-center rounded-md leading-tight ${
-            isUltra ? 'min-w-[1.75rem] px-0.5 py-0' : 'min-w-[34px] px-1 py-0.5'
+          className={`font-mono-num inline-flex min-w-full items-center justify-center whitespace-nowrap rounded-md px-0.5 leading-tight ${
+            isUltra ? 'py-0' : 'py-0.5'
           } ${fontScale.pushBadge} ${getPushBadgeStyle(art.pushRaw, art.pushScore)}`}
         >
           {art.pushRaw || '·'}
@@ -2965,8 +2971,8 @@ export function ArticleList({
               className="minptt-skeleton-fade divide-y divide-[var(--border-subtle)] select-none"
             >
               {LIST_SKELETON_ROWS.map(([titleWidth, metaWidth], i) => (
-                <div key={i} className="flex items-center gap-3 px-3.5 py-3">
-                  <div className="minptt-skeleton h-6 w-10 shrink-0 rounded-md" />
+                <div key={i} className="flex items-center gap-2 px-3 py-3">
+                  <div className="minptt-skeleton h-5 w-[calc(1.625rem*var(--list-font-scale,1))] shrink-0 rounded-md" />
                   <div className="flex-1 space-y-2">
                     <div
                       style={{ width: titleWidth }}
