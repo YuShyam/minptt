@@ -407,7 +407,7 @@ export function TrackedThreadsView({
 
   const handleForceRefresh = useCallback(async () => {
     if (demoReadOnly) {
-      onNotify?.('ok', '試用版已停用自動檢查更新');
+      onNotify?.('ok', '試用版已停用自動檢查新推文');
       return;
     }
     if (threads.length === 0) return;
@@ -534,7 +534,7 @@ export function TrackedThreadsView({
               </div>
               {(checking || checkedLabel) && (
                 <span className="text-[0.6875rem] text-[var(--text-muted)]">
-                  {checking ? '檢查更新中…' : checkedLabel}
+                  {checking ? '檢查新推文中…' : checkedLabel}
                 </span>
               )}
             </div>

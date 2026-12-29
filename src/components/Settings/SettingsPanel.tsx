@@ -1381,7 +1381,7 @@ export function SettingsPanel({
             推文追蹤
           </h3>
           <p className="-mt-1 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-            追蹤清單僅存於裝置本機，於開啟追蹤頁或返回 App 時透過公開網頁檢查更新，不經由伺服器也不會自動登入 BBS。
+            追蹤清單僅存於裝置本機，於開啟追蹤頁或返回 App 時透過公開網頁檢查新推文，不經由伺服器也不會自動登入 BBS。
           </p>
 
           <div
