@@ -64,6 +64,7 @@ export function shouldCommitInteractiveSwipeBack(
   surfaceWidth: number,
   recentVelocityPxPerMs: number,
   durationMs: number,
+  allowDurationFallback = true,
 ): boolean {
   if (totalDx <= 0) return false;
   if (recentVelocityPxPerMs < SWIPE_BACK_CANCEL_VELOCITY) return false;
@@ -75,7 +76,12 @@ export function shouldCommitInteractiveSwipeBack(
   if (totalDx >= SWIPE_BACK_FAST_DISTANCE && recentVelocityPxPerMs >= SWIPE_BACK_FAST_VELOCITY) {
     return true;
   }
-  if (recentVelocityPxPerMs === 0 && totalDx >= SWIPE_BACK_DISTANCE && durationMs > 0) {
+  if (
+    allowDurationFallback &&
+    recentVelocityPxPerMs === 0 &&
+    totalDx >= SWIPE_BACK_FAST_DISTANCE &&
+    durationMs > 0
+  ) {
     return totalDx / durationMs >= SWIPE_BACK_FAST_VELOCITY;
   }
   return false;
@@ -205,7 +211,11 @@ export function usePullToRefresh(options: {
         setIsDragging(true);
       }
 
-      if (dy <= 0) {
+      if (el.scrollTop > 1 || dy <= 0) {
+        if (el.scrollTop > 1) {
+          reset();
+          return;
+        }
         currentPull = 0;
         setPullDistance(0);
         return;
@@ -355,7 +365,11 @@ export function usePullUpToRefresh(options: {
         setIsDragging(true);
       }
 
-      if (dy >= 0) {
+      if (!nearBottom() || dy >= 0) {
+        if (!nearBottom()) {
+          reset();
+          return;
+        }
         currentPull = 0;
         setPullDistance(0);
         return;
@@ -842,6 +856,8 @@ export function useSwipeBack(options: {
       const releaseTime = Date.now();
       const durationMs = Math.max(1, releaseTime - startTime);
       const recentVelocity = computeRecentVelocity(samples, releaseTime);
+      const allowDurationFallback =
+        samples.length < 2 || samples[samples.length - 1].t === samples[0].t;
       resetTracking();
 
       if (!wasLocked) return;
@@ -854,6 +870,7 @@ export function useSwipeBack(options: {
           finalWidth,
           recentVelocity,
           durationMs,
+          allowDurationFallback,
         );
         if (shouldCommit) {
           commitInteractive(h, finalOffset, finalWidth, recentVelocity);

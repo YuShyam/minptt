@@ -295,10 +295,15 @@ export function useSheetSwipeDismiss(
     const armClickGuard = () => {
       disarmClickGuard();
       let timer: ReturnType<typeof setTimeout> | null = null;
+      const onCaptureMouseDown = () => {
+        if (Date.now() - lastTouchTime >= 600) {
+          cleanup();
+        }
+      };
       const cleanup = () => {
         sheetEl.removeEventListener('click', onCaptureClick, true);
         sheetEl.removeEventListener('touchstart', cleanup, true);
-        sheetEl.removeEventListener('mousedown', cleanup, true);
+        sheetEl.removeEventListener('mousedown', onCaptureMouseDown, true);
         if (timer !== null) {
           clearTimeout(timer);
           timer = null;
@@ -314,7 +319,7 @@ export function useSheetSwipeDismiss(
       };
       sheetEl.addEventListener('click', onCaptureClick, true);
       sheetEl.addEventListener('touchstart', cleanup, true);
-      sheetEl.addEventListener('mousedown', cleanup, true);
+      sheetEl.addEventListener('mousedown', onCaptureMouseDown, true);
       timer = setTimeout(cleanup, 120);
       clickGuardCleanup = cleanup;
     };
@@ -375,6 +380,7 @@ export function useSheetSwipeDismiss(
       if (shouldClose) {
         const allowed = canDismissRef.current ? canDismissRef.current() : true;
         if (!allowed) {
+          armClickGuard();
           setIsDragging(false);
           setDragY(0);
           if (finalDy > 0) startSnapBack();

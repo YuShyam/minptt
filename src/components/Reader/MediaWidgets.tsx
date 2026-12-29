@@ -204,12 +204,66 @@ export function AutoImage({
   onOpenLightbox,
   compact = false,
 }: AutoImageProps) {
-  const [expanded, setExpanded] = useState(autoLoad);
-  const [candidateIdx, setCandidateIdx] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const cacheKey = makeImageCacheKey(url, originalUrl);
+  const stateKey = `${cacheKey}\0${autoLoad ? '1' : '0'}`;
+  const [imgState, setImgState] = useState(() => ({
+    key: stateKey,
+    expanded: autoLoad,
+    candidateIdx: 0,
+    failed: false,
+    loaded: false,
+  }));
+  const activeState =
+    imgState.key === stateKey
+      ? imgState
+      : { key: stateKey, expanded: autoLoad, candidateIdx: 0, failed: false, loaded: false };
+  const { expanded, candidateIdx, failed, loaded } = activeState;
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const setExpanded = useCallback(
+    (next: boolean) =>
+      setImgState((prev) => {
+        const base =
+          prev.key === stateKey
+            ? prev
+            : { key: stateKey, expanded: autoLoad, candidateIdx: 0, failed: false, loaded: false };
+        return base.expanded === next ? prev : { ...base, expanded: next };
+      }),
+    [stateKey, autoLoad],
+  );
+  const setLoaded = useCallback(
+    (next: boolean) =>
+      setImgState((prev) => {
+        const base =
+          prev.key === stateKey
+            ? prev
+            : { key: stateKey, expanded: autoLoad, candidateIdx: 0, failed: false, loaded: false };
+        return base.loaded === next ? prev : { ...base, loaded: next };
+      }),
+    [stateKey, autoLoad],
+  );
+  const setFailed = useCallback(
+    (next: boolean) =>
+      setImgState((prev) => {
+        const base =
+          prev.key === stateKey
+            ? prev
+            : { key: stateKey, expanded: autoLoad, candidateIdx: 0, failed: false, loaded: false };
+        return base.failed === next ? prev : { ...base, failed: next };
+      }),
+    [stateKey, autoLoad],
+  );
+  const setCandidateIdx = useCallback(
+    (updater: number | ((prev: number) => number)) =>
+      setImgState((prev) => {
+        const base =
+          prev.key === stateKey
+            ? prev
+            : { key: stateKey, expanded: autoLoad, candidateIdx: 0, failed: false, loaded: false };
+        const next = typeof updater === 'function' ? updater(base.candidateIdx) : updater;
+        return base.candidateIdx === next ? prev : { ...base, candidateIdx: next };
+      }),
+    [stateKey, autoLoad],
+  );
   const { wrapperRef, compensateHeightChange } = useAboveViewportScrollAnchor(cacheKey);
   const setWrapperEl = useCallback(
     (node: HTMLElement | null) => {
@@ -228,17 +282,11 @@ export function AutoImage({
     (activeImgUrl ? imageAspectCache.get(activeImgUrl) : undefined) ??
     imageAspectCache.get(cacheKey);
 
-  useEffect(() => {
-    setExpanded(autoLoad);
-    setCandidateIdx(0);
-    setFailed(false);
-    setLoaded(false);
-  }, [autoLoad, url, originalUrl]);
-
   useLayoutEffect(() => {
     if (
       expanded &&
       !failed &&
+      !loaded &&
       activeImgUrl &&
       imgRef.current?.complete &&
       imgRef.current.naturalWidth > 0
@@ -246,7 +294,7 @@ export function AutoImage({
       recordResolvedImage(cacheKey, activeImgUrl, imgRef.current);
       setLoaded(true);
     }
-  }, [expanded, failed, activeImgUrl, cacheKey]);
+  }, [expanded, failed, loaded, activeImgUrl, cacheKey, setLoaded]);
 
   useLayoutEffect(() => {
     compensateHeightChange();
@@ -299,6 +347,7 @@ export function AutoImage({
     <div ref={setWrapperEl} className={`my-2 w-full ${compact ? 'sm:max-w-md' : 'max-w-full'}`}>
       <button
         type="button"
+        aria-label="檢視圖片"
         onClick={() => onOpenLightbox(activeImgUrl)}
         style={
           !loaded && cachedAspect
@@ -634,7 +683,7 @@ export function LinkPreviewCard({
       </div>
       {showImage && activeImgUrl && (
         <div
-          className={`${
+          className={`relative ${
             compact ? 'w-20 min-h-[5rem]' : 'w-24 min-h-[5.5rem] sm:w-28'
           } shrink-0 overflow-hidden border-l border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]`}
         >
@@ -656,7 +705,7 @@ export function LinkPreviewCard({
                 idx: activeImgIdx + 1,
               })
             }
-            className="h-full w-full object-cover"
+            className="absolute inset-0 h-full w-full object-cover"
           />
         </div>
       )}
@@ -670,11 +719,8 @@ function LightboxThumbImage({ url, originalUrl }: { url: string; originalUrl: st
     () => orderCandidatesWithCache(cacheKey, getImageFallbackCandidates(url, originalUrl)),
     [cacheKey, url, originalUrl],
   );
-  const [idx, setIdx] = useState(0);
-
-  useEffect(() => {
-    setIdx(0);
-  }, [url, originalUrl]);
+  const [idxState, setIdxState] = useState(() => ({ key: cacheKey, idx: 0 }));
+  const idx = idxState.key === cacheKey ? idxState.idx : 0;
 
   const activeUrl = idx < candidates.length ? candidates[idx] : undefined;
   if (!activeUrl) {
@@ -696,7 +742,7 @@ function LightboxThumbImage({ url, originalUrl }: { url: string; originalUrl: st
         if (resolvedImageUrlCache.get(cacheKey) === activeUrl) {
           resolvedImageUrlCache.delete(cacheKey);
         }
-        setIdx((prev) => prev + 1);
+        setIdxState((prev) => ({ key: cacheKey, idx: (prev.key === cacheKey ? prev.idx : 0) + 1 }));
       }}
       className="h-full w-full object-cover"
     />
@@ -723,9 +769,12 @@ export function ImageLightbox({
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomScale, setZoomScale] = useState(LIGHTBOX_MIN_SCALE);
   const [zoomWidth, setZoomWidth] = useState<number | null>(null);
-  const [candidateIdx, setCandidateIdx] = useState(0);
-  const [imgFailed, setImgFailed] = useState(false);
-  const [imgLoaded, setImgLoaded] = useState(false);
+  const [slideLoadState, setSlideLoadState] = useState({
+    key: '',
+    candidateIdx: 0,
+    imgFailed: false,
+    imgLoaded: false,
+  });
   const [isPanning, setIsPanning] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -746,8 +795,9 @@ export function ImageLightbox({
   zoomScaleRef.current = zoomScale;
   const zoomedRef = useRef(zoomed);
   zoomedRef.current = zoomed;
-  const imgFailedRef = useRef(imgFailed);
-  imgFailedRef.current = imgFailed;
+  const mediaLengthRef = useRef(media.length);
+  mediaLengthRef.current = media.length;
+  const imgFailedRef = useRef(false);
   const baseWidthRef = useRef<number | null>(null);
   const pendingFocalScrollRef = useRef<{
     ratioX: number;
@@ -782,6 +832,48 @@ export function ImageLightbox({
   const safeIndex = media.length > 0 ? Math.max(0, Math.min(index, media.length - 1)) : 0;
   const current = media[safeIndex];
   const currentCacheKey = current ? makeImageCacheKey(current.url, current.originalUrl) : '';
+  const slideKey = `${safeIndex}\0${current?.url ?? ''}\0${current?.originalUrl ?? ''}`;
+  const activeSlideState =
+    slideLoadState.key === slideKey
+      ? slideLoadState
+      : { key: slideKey, candidateIdx: 0, imgFailed: false, imgLoaded: false };
+  const { candidateIdx, imgFailed, imgLoaded } = activeSlideState;
+  const setImgLoaded = useCallback(
+    (next: boolean) =>
+      setSlideLoadState((prev) => {
+        const base =
+          prev.key === slideKey
+            ? prev
+            : { key: slideKey, candidateIdx: 0, imgFailed: false, imgLoaded: false };
+        return prev.key === slideKey && base.imgLoaded === next ? prev : { ...base, imgLoaded: next };
+      }),
+    [slideKey],
+  );
+  const setImgFailed = useCallback(
+    (next: boolean) =>
+      setSlideLoadState((prev) => {
+        const base =
+          prev.key === slideKey
+            ? prev
+            : { key: slideKey, candidateIdx: 0, imgFailed: false, imgLoaded: false };
+        return prev.key === slideKey && base.imgFailed === next ? prev : { ...base, imgFailed: next };
+      }),
+    [slideKey],
+  );
+  const setCandidateIdx = useCallback(
+    (updater: number | ((prev: number) => number)) =>
+      setSlideLoadState((prev) => {
+        const base =
+          prev.key === slideKey
+            ? prev
+            : { key: slideKey, candidateIdx: 0, imgFailed: false, imgLoaded: false };
+        const next = typeof updater === 'function' ? updater(base.candidateIdx) : updater;
+        return prev.key === slideKey && base.candidateIdx === next
+          ? prev
+          : { ...base, candidateIdx: next };
+      }),
+    [slideKey],
+  );
   const currentCandidates = useMemo(
     () =>
       current
@@ -792,6 +884,21 @@ export function ImageLightbox({
         : [],
     [current, currentCacheKey],
   );
+  const activeCurrentUrlForLoad =
+    !imgFailed && candidateIdx < currentCandidates.length
+      ? currentCandidates[candidateIdx]
+      : undefined;
+  imgFailedRef.current = imgFailed || !activeCurrentUrlForLoad;
+
+  const computeFittedBaseWidth = useCallback((img: HTMLImageElement): number | null => {
+    const stage = stageElRef.current;
+    if (!stage || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null;
+    const maxW = Math.max(0, stage.clientWidth - 32);
+    const maxH = Math.round((typeof window !== 'undefined' ? window.innerHeight : 800) * 0.82);
+    if (maxW <= 0 || maxH <= 0) return null;
+    const fitted = Math.min(img.naturalWidth, maxW, (maxH * img.naturalWidth) / img.naturalHeight);
+    return fitted > 0 ? fitted : null;
+  }, []);
 
   useEffect(() => {
     if (media.length === 0) {
@@ -814,21 +921,22 @@ export function ImageLightbox({
     setIsPanning(false);
   }, []);
 
+  const prevSlideKeyRef = useRef(slideKey);
   useEffect(() => {
-    setCandidateIdx(0);
-    setImgFailed(false);
-    setImgLoaded(false);
-    baseWidthRef.current = null;
+    if (prevSlideKeyRef.current !== slideKey) {
+      prevSlideKeyRef.current = slideKey;
+      resetZoom();
+      if (!isDismissingRef.current) {
+        setIsDragging(false);
+        setIsSnappingBack(false);
+        setDragOffset({ x: 0, y: 0 });
+      }
+    }
     const activeThumb = thumbRefs.current[safeIndex];
     if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
       activeThumb.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }
-  }, [safeIndex, current?.url, current?.originalUrl]);
-
-  const activeCurrentUrlForLoad =
-    !imgFailed && candidateIdx < currentCandidates.length
-      ? currentCandidates[candidateIdx]
-      : undefined;
+  }, [slideKey, safeIndex, resetZoom]);
 
   useLayoutEffect(() => {
     if (!activeCurrentUrlForLoad) return;
@@ -837,11 +945,18 @@ export function ImageLightbox({
       if (currentCacheKey) {
         recordResolvedImage(currentCacheKey, activeCurrentUrlForLoad, img);
       }
-      setImgLoaded(true);
-    } else {
-      setImgLoaded(false);
+      if (zoomedRef.current && !baseWidthRef.current) {
+        const fitted = computeFittedBaseWidth(img);
+        if (fitted) {
+          baseWidthRef.current = fitted;
+          setZoomWidth(Math.round(fitted * zoomScaleRef.current));
+        }
+      }
+      if (!imgLoaded) {
+        setImgLoaded(true);
+      }
     }
-  }, [activeCurrentUrlForLoad, currentCacheKey]);
+  }, [activeCurrentUrlForLoad, currentCacheKey, imgLoaded, setImgLoaded, computeFittedBaseWidth]);
 
   useLayoutEffect(() => {
     const focal = pendingFocalScrollRef.current;
@@ -916,16 +1031,18 @@ export function ImageLightbox({
   );
 
   const goPrev = useCallback(() => {
-    if (isDismissingRef.current || media.length === 0) return;
+    const len = mediaLengthRef.current;
+    if (isDismissingRef.current || len === 0) return;
     resetZoom();
-    setIndex((i) => (i - 1 + media.length) % media.length);
-  }, [media.length, resetZoom]);
+    setIndex((i) => (i - 1 + len) % len);
+  }, [resetZoom]);
 
   const goNext = useCallback(() => {
-    if (isDismissingRef.current || media.length === 0) return;
+    const len = mediaLengthRef.current;
+    if (isDismissingRef.current || len === 0) return;
     resetZoom();
-    setIndex((i) => (i + 1) % media.length);
-  }, [media.length, resetZoom]);
+    setIndex((i) => (i + 1) % len);
+  }, [resetZoom]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1054,7 +1171,7 @@ export function ImageLightbox({
         return;
       }
 
-      if (!cancelled && finalAxis === 'x' && media.length > 1) {
+      if (!cancelled && finalAxis === 'x' && mediaLengthRef.current > 1) {
         const fastLeft = finalDx <= -28 && velX <= -0.4;
         const fastRight = finalDx >= 28 && velX >= 0.4;
         setIsDragging(false);
@@ -1085,7 +1202,7 @@ export function ImageLightbox({
       if (axis === 'none') {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
         if (Math.abs(dx) > Math.abs(dy)) {
-          if (media.length <= 1) {
+          if (mediaLengthRef.current <= 1) {
             resetSession();
             return;
           }
@@ -1118,7 +1235,14 @@ export function ImageLightbox({
     };
 
     const beginPinch = (t0: Touch, t1: Touch) => {
-      if (imgFailedRef.current || isDismissingRef.current) return;
+      if (isDismissingRef.current) return;
+      if (imgFailedRef.current) {
+        pendingTap = null;
+        lastTap = null;
+        if (mode === 'touch' && axis !== 'none') finishGesture(true);
+        else resetSession();
+        return;
+      }
       if (mode === 'touch' && axis !== 'none') {
         setIsDragging(false);
         setDragOffset({ x: 0, y: 0 });
@@ -1132,16 +1256,22 @@ export function ImageLightbox({
       pendingTap = null;
       lastTap = null;
       const dist = getTouchDistance(t0, t1);
-      if (dist <= 0) return;
+      if (dist <= 0) {
+        resetSession();
+        return;
+      }
       mode = 'pinch';
       axis = 'none';
       pinchStartDist = dist;
       pinchStartScale = zoomScaleRef.current;
       const img = imgRef.current;
       if (img && (!baseWidthRef.current || !zoomedRef.current)) {
-        const w = img.getBoundingClientRect().width;
-        if (w > 0) {
-          baseWidthRef.current = zoomedRef.current ? w / zoomScaleRef.current : w;
+        if (!zoomedRef.current) {
+          const w = img.getBoundingClientRect().width;
+          if (w > 0) baseWidthRef.current = w;
+        } else {
+          const fitted = computeFittedBaseWidth(img);
+          if (fitted) baseWidthRef.current = fitted;
         }
       }
       const stageRect = stageEl.getBoundingClientRect();
@@ -1224,9 +1354,12 @@ export function ImageLightbox({
         tapDragStartScale = zoomScaleRef.current;
         const img = imgRef.current;
         if (img && (!baseWidthRef.current || !zoomedRef.current)) {
-          const w = img.getBoundingClientRect().width;
-          if (w > 0) {
-            baseWidthRef.current = zoomedRef.current ? w / zoomScaleRef.current : w;
+          if (!zoomedRef.current) {
+            const w = img.getBoundingClientRect().width;
+            if (w > 0) baseWidthRef.current = w;
+          } else {
+            const fitted = computeFittedBaseWidth(img);
+            if (fitted) baseWidthRef.current = fitted;
           }
         }
         const stageRect = stageEl.getBoundingClientRect();
@@ -1301,12 +1434,12 @@ export function ImageLightbox({
           endTapDragZoom(true);
           return;
         }
+        if (e.cancelable) e.preventDefault();
         const dy = e.touches[0].clientY - tapDragStartY;
         if (!tapDragMoved && Math.abs(dy) >= TAP_DRAG_ZOOM_SLOP_PX) {
           tapDragMoved = true;
         }
         if (!tapDragMoved) return;
-        if (e.cancelable) e.preventDefault();
         // Standard one-handed gesture (Maps / Photos / Telegram): drag down = zoom in, drag up = zoom out
         const effectiveDy = dy > 0 ? dy - TAP_DRAG_ZOOM_SLOP_PX : dy + TAP_DRAG_ZOOM_SLOP_PX;
         const nextScale = Math.max(
@@ -1362,7 +1495,7 @@ export function ImageLightbox({
       }
       const hadSwipe = mode === 'touch' && axis !== 'none';
       if (mode === 'touch') {
-        finishGesture(false);
+        finishGesture(e.touches.length > 0);
       }
       if (e.touches.length === 0) {
         if (!hadSwipe && pendingTap && now - pendingTap.time <= DOUBLE_TAP_MAX_DELAY_MS) {
@@ -1491,8 +1624,16 @@ export function ImageLightbox({
       clearTimers();
       setIsPanning(false);
       resetSession();
+      if (!isDismissingRef.current) {
+        setIsDragging(false);
+        setIsSnappingBack(false);
+        setDragOffset({ x: 0, y: 0 });
+        if (zoomScaleRef.current > 1.01 && zoomScaleRef.current < 1.05) {
+          resetZoom();
+        }
+      }
     };
-  }, [stageEl, media.length, goNext, goPrev, resetZoom, toggleZoom, clearDismissTimer, closeImmediately]);
+  }, [stageEl, goNext, goPrev, resetZoom, toggleZoom, clearDismissTimer, closeImmediately, computeFittedBaseWidth]);
 
   if (!current) return null;
 
@@ -1537,7 +1678,7 @@ export function ImageLightbox({
           opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
           transition: isDragging ? 'none' : 'opacity 160ms ease-out',
         }}
-        className="relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 px-4 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5"
+        className="relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 pl-[calc(env(safe-area-inset-left,0px)+1rem)] pr-[calc(env(safe-area-inset-right,0px)+1rem)] pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5"
       >
         <div className="flex min-w-0 items-center pr-2 text-xs">
           <span className="font-mono-num shrink-0 font-bold text-emerald-400">
@@ -1631,7 +1772,7 @@ export function ImageLightbox({
               pointerEvents: isDismissing ? 'none' : undefined,
               transition: isDragging ? 'none' : 'opacity 160ms ease-out',
             }}
-            className="absolute left-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className="absolute left-[calc(env(safe-area-inset-left,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
@@ -1687,6 +1828,13 @@ export function ImageLightbox({
                 onLoad={(e) => {
                   if (currentCacheKey && activeCurrentUrl) {
                     recordResolvedImage(currentCacheKey, activeCurrentUrl, e.currentTarget);
+                  }
+                  if (zoomedRef.current && !baseWidthRef.current) {
+                    const fitted = computeFittedBaseWidth(e.currentTarget);
+                    if (fitted) {
+                      baseWidthRef.current = fitted;
+                      setZoomWidth(Math.round(fitted * zoomScaleRef.current));
+                    }
                   }
                   setImgLoaded(true);
                 }}
@@ -1749,7 +1897,7 @@ export function ImageLightbox({
               pointerEvents: isDismissing ? 'none' : undefined,
               transition: isDragging ? 'none' : 'opacity 160ms ease-out',
             }}
-            className="absolute right-3 top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className="absolute right-[calc(env(safe-area-inset-right,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
           >
             <ChevronRight className="h-6 w-6" />
           </button>
@@ -1767,7 +1915,7 @@ export function ImageLightbox({
           }}
           className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
         >
-          <div className="mx-auto flex w-max items-center gap-2 px-4 py-2.5">
+          <div className="mx-auto flex w-max items-center gap-2 pl-[calc(env(safe-area-inset-left,0px)+1rem)] pr-[calc(env(safe-area-inset-right,0px)+1rem)] py-2.5">
             {media.map((m, idx) => (
                 <button
                   key={m.id}

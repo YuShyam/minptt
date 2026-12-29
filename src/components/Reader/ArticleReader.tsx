@@ -99,6 +99,7 @@ import {
   getReaderMobileDockClusterClass,
   getReaderWidthClass,
   PUSH_OP_BADGE_CLASS,
+  PUSH_TEXT_FONT_CLASS,
 } from '../../lib/pushColorClasses';
 import {
   AutoImage,
@@ -545,8 +546,6 @@ type PushSheetOpenSource = 'click' | 'touch' | 'contextmenu';
 
 const ARTICLE_BODY_FONT_CLASS =
   'text-[length:calc(0.96875rem*var(--article-font-scale,1))] leading-[1.72]';
-const PUSH_TEXT_FONT_CLASS =
-  'text-[length:calc(0.875rem*var(--article-font-scale,1))]';
 
 function matchesPushUser(p: PushItem, targetUserId: string, authorId: string): boolean {
   if (p.userId === targetUserId) return true;
@@ -593,9 +592,69 @@ interface PushMergeMeta {
   groupVoteCount: number;
 }
 
+const settledPushDraftListeners = new Map<string, Set<(submittedText: string) => void>>();
+
+function subscribeSettledPushDraft(
+  articleKey: string,
+  listener: (submittedText: string) => void,
+): () => void {
+  let set = settledPushDraftListeners.get(articleKey);
+  if (!set) {
+    set = new Set();
+    settledPushDraftListeners.set(articleKey, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      settledPushDraftListeners.delete(articleKey);
+    }
+  };
+}
+
+function notifySettledPushDraft(articleKey: string, submittedText: string): void {
+  const set = settledPushDraftListeners.get(articleKey);
+  if (!set) return;
+  for (const listener of Array.from(set)) {
+    listener(submittedText);
+  }
+}
+
+const PUSH_BARE_TIME_RE = /^(?:\d{1,2}\/\d{1,2}(?:\/\d{4})?\s+)?\d{1,2}:\d{2}$/;
+const PUSH_PREFIX_MD_TIME_RE = /^(.+?)\s+(\d{1,2}\/\d{1,2}(?:\/\d{4})?\s+\d{1,2}:\d{2})$/;
+const PUSH_PREFIX_HM_TIME_RE = /^(.+?)\s+(\d{1,2}:\d{2})$/;
+const ARTICLE_ID_EPOCH_RE = /^[MG]\.(\d{9,11})\./;
+
+function splitPushIpAndTime(ipDatetime: string): { ip: string | null; time: string } {
+  const trimmed = ipDatetime.trim();
+  if (!trimmed) return { ip: null, time: '' };
+  if (PUSH_BARE_TIME_RE.test(trimmed)) {
+    return { ip: null, time: trimmed };
+  }
+  const mdMatch = PUSH_PREFIX_MD_TIME_RE.exec(trimmed);
+  if (mdMatch && mdMatch[1].trim()) {
+    return { ip: mdMatch[1].trim(), time: mdMatch[2].trim() };
+  }
+  const hmMatch = PUSH_PREFIX_HM_TIME_RE.exec(trimmed);
+  if (hmMatch && hmMatch[1].trim()) {
+    return { ip: hmMatch[1].trim(), time: hmMatch[2].trim() };
+  }
+  return { ip: null, time: trimmed };
+}
+
+function resolveArticleBaseYear(articleId?: string): number {
+  const m = articleId ? ARTICLE_ID_EPOCH_RE.exec(articleId) : null;
+  if (m) {
+    const sec = Number(m[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      return new Date(sec * 1000 + 8 * 3_600_000).getUTCFullYear();
+    }
+  }
+  return new Date(Date.now() + 8 * 3_600_000).getUTCFullYear();
+}
+
 function extractPushTime(ipDatetime: string): string {
-  const ipMatch = ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(.+)$/);
-  return (ipMatch ? ipMatch[2] : ipDatetime).trim();
+  return splitPushIpAndTime(ipDatetime).time;
 }
 
 /**
@@ -603,19 +662,28 @@ function extractPushTime(ipDatetime: string): string {
  * (`MM/DD HH:MM` or `HH:MM`), handling midnight and year-end rollover.
  * Returns `null` if either timestamp cannot be parsed.
  */
-function getPushTimeGapMinutes(prevTime: string, currTime: string): number | null {
+function getPushTimeGapMinutes(
+  prevTime: string,
+  currTime: string,
+  baseYear?: number,
+): number | null {
   if (!prevTime || !currTime) return null;
   if (prevTime === currTime) return 0;
 
   const pm = PUSH_MD_HM_RE.exec(prevTime);
   const cm = PUSH_MD_HM_RE.exec(currTime);
   if (pm && cm) {
-    // Use leap year 2024 so 02/29 parses cleanly without rolling into March.
-    const prevMs = Date.UTC(2024, Number(pm[1]) - 1, Number(pm[2]), Number(pm[3]), Number(pm[4]));
-    let currMs = Date.UTC(2024, Number(cm[1]) - 1, Number(cm[2]), Number(cm[3]), Number(cm[4]));
+    const pMonth = Number(pm[1]);
+    const pDay = Number(pm[2]);
+    const cMonth = Number(cm[1]);
+    const cDay = Number(cm[2]);
+    const needsLeap = (pMonth === 2 && pDay === 29) || (cMonth === 2 && cDay === 29);
+    const year = needsLeap ? 2024 : (baseYear ?? 2024);
+    const prevMs = Date.UTC(year, pMonth - 1, pDay, Number(pm[3]), Number(pm[4]));
+    let currMs = Date.UTC(year, cMonth - 1, cDay, Number(cm[3]), Number(cm[4]));
     let diffMin = Math.round((currMs - prevMs) / 60_000);
     if (diffMin < -180 * MINUTES_PER_DAY) {
-      currMs = Date.UTC(2025, Number(cm[1]) - 1, Number(cm[2]), Number(cm[3]), Number(cm[4]));
+      currMs = Date.UTC(year + 1, cMonth - 1, cDay, Number(cm[3]), Number(cm[4]));
       diffMin = Math.round((currMs - prevMs) / 60_000);
     }
     return diffMin;
@@ -644,6 +712,7 @@ function canMergePushWithPrev(
   currIsFirstNew: boolean,
   commentMode?: 'legacy' | 'nest',
   groupPolarity?: PushPolarity,
+  baseYear?: number,
 ): boolean {
   if (!prev || currIsFirstNew) return false;
   if (prev.userId !== curr.userId) return false;
@@ -666,6 +735,7 @@ function canMergePushWithPrev(
   const gapMin = getPushTimeGapMinutes(
     extractPushTime(prev.ipDatetime),
     extractPushTime(curr.ipDatetime),
+    baseYear,
   );
   if (gapMin !== null && (gapMin < 0 || gapMin > MAX_PUSH_MERGE_GAP_MINUTES)) {
     return false;
@@ -679,6 +749,7 @@ function computePushMergeLayout(
   commentMode: 'legacy' | 'nest' | undefined,
   canShowNewDivider: boolean,
   baselineFloor: number,
+  baseYear?: number,
 ): PushMergeMeta[] {
   const result: PushMergeMeta[] = new Array(pushes.length);
   if (!enabled || pushes.length === 0) {
@@ -701,13 +772,28 @@ function computePushMergeLayout(
   let groupPolarity: PushPolarity = null;
   let groupStartIdx = 0;
   let groupVoteCount = 0;
+  let runningYear = baseYear;
 
   for (let i = 0; i < pushes.length; i++) {
     const p = pushes[i];
     const prev = i > 0 ? pushes[i - 1] : null;
+    if (prev && runningYear !== undefined) {
+      const pm = PUSH_MD_HM_RE.exec(extractPushTime(prev.ipDatetime));
+      const cm = PUSH_MD_HM_RE.exec(extractPushTime(p.ipDatetime));
+      if (pm && cm && Number(cm[1]) < Number(pm[1]) - 6) {
+        runningYear += 1;
+      }
+    }
     const isFirstNew =
       canShowNewDivider && p.floor > baselineFloor && (!prev || prev.floor <= baselineFloor);
-    const mergedWithPrev = canMergePushWithPrev(prev, p, isFirstNew, commentMode, groupPolarity);
+    const mergedWithPrev = canMergePushWithPrev(
+      prev,
+      p,
+      isFirstNew,
+      commentMode,
+      groupPolarity,
+      runningYear,
+    );
 
     if (mergedWithPrev) {
       result[i - 1].mergedWithNext = true;
@@ -784,9 +870,10 @@ interface PushRowProps {
   onSelectUser: (target: PushUserSheetTarget, source?: PushSheetOpenSource) => void;
   onLongPressTouchEnd: () => void;
   onOpenLightbox: (url: string) => void;
-  onJumpToFloor: (floor: number, fromFloor?: number) => void;
+  onJumpToFloor: (floor: number, fromFloor?: number, inInlineReply?: boolean) => void;
   onQuoteFloor: (floor: number) => void;
   floorPreviewTarget?: PushItem | null;
+  floorPreviewInInlineReply?: boolean;
   onJumpFromFloorPreview?: (targetFloor: number, fromFloor: number) => void;
   onCloseFloorPreview?: () => void;
   onEditComment?: (floor: number, newText: string) => Promise<void>;
@@ -1191,6 +1278,7 @@ const PushRow = React.memo(function PushRow({
   onJumpToFloor,
   onQuoteFloor,
   floorPreviewTarget = null,
+  floorPreviewInInlineReply = false,
   onJumpFromFloorPreview,
   onCloseFloorPreview,
   onEditComment,
@@ -1198,7 +1286,13 @@ const PushRow = React.memo(function PushRow({
 }: PushRowProps) {
   const handleFloorRefClick = useCallback(
     (targetFloor: number) => {
-      onJumpToFloor(targetFloor, p.floor);
+      onJumpToFloor(targetFloor, p.floor, false);
+    },
+    [onJumpToFloor, p.floor],
+  );
+  const handleInlineReplyFloorRefClick = useCallback(
+    (targetFloor: number) => {
+      onJumpToFloor(targetFloor, p.floor, true);
     },
     [onJumpToFloor, p.floor],
   );
@@ -1236,11 +1330,11 @@ const PushRow = React.memo(function PushRow({
   const isNestComment = p.mode === 'nest' || commentMode === 'nest';
 
   const buildUserSheetTarget = useCallback((): PushUserSheetTarget => {
-    const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+/);
+    const { ip } = splitPushIpAndTime(p.ipDatetime);
     return {
       userId: p.userId,
       isOp: p.isOp,
-      ip: ipMatch ? ipMatch[1] : undefined,
+      ip: ip ?? undefined,
       pushTag: p.tag,
       pushContent: isTombstone ? undefined : extractCommentPlainText(p),
       pushFloor: p.floor,
@@ -1426,9 +1520,7 @@ const PushRow = React.memo(function PushRow({
                 </span>
               )}
               {(() => {
-                const ipMatch = p.ipDatetime.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(.+)$/);
-                const ipOnly = ipMatch ? ipMatch[1] : null;
-                const timeOnly = ipMatch ? ipMatch[2] : p.ipDatetime;
+                const { ip: ipOnly, time: timeOnly } = splitPushIpAndTime(p.ipDatetime);
                 return (
                   <span
                     title={p.ipDatetime}
@@ -1677,13 +1769,14 @@ const PushRow = React.memo(function PushRow({
             )}
             </>
           )}
-          {floorPreviewTarget && (() => {
+          {floorPreviewTarget && !floorPreviewInInlineReply && (() => {
             const previewDeleted = Boolean(floorPreviewTarget.isDeleted);
             const previewRemoved = Boolean(floorPreviewTarget.isRemoved);
             const previewTombstone = previewDeleted || previewRemoved;
             return (
               <div
                 data-testid="floor-ref-preview"
+                data-no-long-press="true"
                 onClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => e.stopPropagation()}
                 className={`mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${
@@ -1793,12 +1886,84 @@ const PushRow = React.memo(function PushRow({
                     autoLoadImages,
                     onOpenLightbox,
                     true,
-                    handleFloorRefClick,
+                    handleInlineReplyFloorRefClick,
                   )}
                 </div>
               );
             })}
           </div>
+          {floorPreviewTarget && floorPreviewInInlineReply && (() => {
+            const previewDeleted = Boolean(floorPreviewTarget.isDeleted);
+            const previewRemoved = Boolean(floorPreviewTarget.isRemoved);
+            const previewTombstone = previewDeleted || previewRemoved;
+            return (
+              <div
+                data-testid="floor-ref-preview"
+                data-no-long-press="true"
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.stopPropagation()}
+                className="mt-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${getPushTagColorClass(
+                      floorPreviewTarget.tag,
+                      pushColorStyle,
+                      previewTombstone,
+                    )}`}
+                  >
+                    {floorPreviewTarget.mode === 'nest' && floorPreviewTarget.tag === '→' ? (
+                      <MessageSquare className="h-2.5 w-2.5" />
+                    ) : (
+                      floorPreviewTarget.tag
+                    )}
+                  </span>
+                  <span
+                    className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(
+                      pushColorStyle,
+                      {
+                        isOp: floorPreviewTarget.isOp,
+                        isTombstone: previewTombstone,
+                      },
+                    )}`}
+                  >
+                    {floorPreviewTarget.userId}
+                  </span>
+                  <span className="font-mono-num ml-auto shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+                    {floorPreviewTarget.floor}F
+                  </span>
+                  {onJumpFromFloorPreview && (
+                    <button
+                      type="button"
+                      data-testid="floor-preview-jump"
+                      onClick={() => onJumpFromFloorPreview(floorPreviewTarget.floor, p.floor)}
+                      className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+                    >
+                      跳至此樓
+                    </button>
+                  )}
+                  {onCloseFloorPreview && (
+                    <button
+                      type="button"
+                      aria-label="關閉樓層預覽"
+                      data-testid="floor-preview-close"
+                      onClick={onCloseFloorPreview}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 line-clamp-3 break-words text-[0.75rem] leading-relaxed text-[var(--text-secondary)]">
+                  {previewDeleted
+                    ? '此留言已由作者刪除'
+                    : previewRemoved
+                      ? `此留言已被板主移除${floorPreviewTarget.removalReason ? `（${floorPreviewTarget.removalReason}）` : ''}`
+                      : extractCommentPlainText(floorPreviewTarget) || '（無文字內容）'}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       )}
     </React.Fragment>
@@ -1937,10 +2102,19 @@ const QuickPushBar = React.memo(
     }, []);
 
     const prevTextareaValueRef = useRef<string | null>(null);
+    const prevTextareaWidthRef = useRef<number>(0);
     const syncTextareaHeight = useCallback((el: HTMLTextAreaElement | null) => {
       if (!el) return;
-      if (prevTextareaValueRef.current === el.value && el.style.height) return;
+      const width = el.clientWidth;
+      if (
+        prevTextareaValueRef.current === el.value &&
+        prevTextareaWidthRef.current === width &&
+        el.style.height
+      ) {
+        return;
+      }
       prevTextareaValueRef.current = el.value;
+      prevTextareaWidthRef.current = width;
       if (!el.value) {
         if (el.style.height) el.style.height = '';
         return;
@@ -1995,6 +2169,7 @@ const QuickPushBar = React.memo(
       ref,
       () => ({
         insertFloorQuote(floor: number) {
+          if (pushingRef.current) return;
           const token = `>>${floor} `;
           const prev = pushTextRef.current;
           const next = !prev ? token : `${prev}${!/\s$/.test(prev) ? ' ' : ''}${token}`;
@@ -2120,6 +2295,17 @@ const QuickPushBar = React.memo(
     }, [articleKey, clearFeedbackTimer, flushPendingOrDraft, updatePushText]);
 
     useEffect(() => {
+      return subscribeSettledPushDraft(articleKey, (submittedText) => {
+        if (!mountedRef.current || activeArticleKeyRef.current !== articleKey) return;
+        if (!pushingRef.current && pushTextRef.current.trim() === submittedText) {
+          updatePushText('');
+          lastSelectionRef.current = null;
+          pendingCaretRef.current = null;
+        }
+      });
+    }, [articleKey, updatePushText]);
+
+    useEffect(() => {
       if (!isVisible) {
         setIsComposerFocused(false);
         pushInputRef.current?.blur();
@@ -2129,9 +2315,9 @@ const QuickPushBar = React.memo(
     useLayoutEffect(() => {
       const el = pushInputRef.current;
       if (!el) return;
-      if (expanded) {
+      if (expanded && isVisible) {
         syncTextareaHeight(el);
-      } else {
+      } else if (!expanded) {
         el.style.height = '';
       }
       if (pendingCaretRef.current !== null) {
@@ -2144,7 +2330,7 @@ const QuickPushBar = React.memo(
         }
         el.scrollTop = el.scrollHeight;
       }
-    }, [pushText, expanded, isNestMode, syncTextareaHeight]);
+    }, [pushText, expanded, isVisible, readerWidthClass, isNestMode, syncTextareaHeight]);
 
     const accountState = bbs.isAuthenticated
       ? 'connected'
@@ -2261,6 +2447,7 @@ const QuickPushBar = React.memo(
           const result = await uploadImageFile(file, { signal: controller.signal });
           if (
             !mountedRef.current ||
+            pushingRef.current ||
             controller.signal.aborted ||
             activeArticleKeyRef.current !== targetArticleKey
           ) {
@@ -2346,6 +2533,7 @@ const QuickPushBar = React.memo(
         const result = await shortenUrlsInText(sourceText, 28, { signal: controller.signal });
         if (
           !mountedRef.current ||
+          pushingRef.current ||
           controller.signal.aborted ||
           activeArticleKeyRef.current !== targetArticleKey
         ) {
@@ -2420,7 +2608,7 @@ const QuickPushBar = React.memo(
     }, []);
 
     const submitComment = async () => {
-      if (pushingRef.current || pushing) return;
+      if (pushingRef.current || pushing || uploadingImage || shorteningUrls) return;
       if (isDemoMode() || !isSignedIn) {
         onOpenLogin();
         return;
@@ -2599,6 +2787,7 @@ const QuickPushBar = React.memo(
           });
         }
         submitCtx.committedCount = finalChunks.length;
+        notifySettledPushDraft(submitArticleKey, content);
 
         if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
         updatePushText('');
@@ -3042,6 +3231,7 @@ const QuickPushBar = React.memo(
                   ref={pushInputRef}
                   data-testid={isNestMode ? 'nest-comment-input' : 'quick-push-input'}
                   rows={1}
+                  readOnly={pushing}
                   value={pushText}
                   onChange={(e) => {
                     updatePushText(e.target.value);
@@ -3057,7 +3247,13 @@ const QuickPushBar = React.memo(
                     if (isNestMode) {
                       if (e.metaKey || e.ctrlKey) {
                         e.preventDefault();
-                        if (!pushing && !isNestOverLimit && (!isSignedIn || pushTextRef.current.trim())) {
+                        if (
+                          !pushing &&
+                          !uploadingImage &&
+                          !shorteningUrls &&
+                          !isNestOverLimit &&
+                          (!isSignedIn || pushTextRef.current.trim())
+                        ) {
                           void submitComment();
                         }
                       }
@@ -3065,7 +3261,12 @@ const QuickPushBar = React.memo(
                     }
                     if (e.metaKey || e.ctrlKey) {
                       e.preventDefault();
-                      if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                      if (
+                        !pushing &&
+                        !uploadingImage &&
+                        !shorteningUrls &&
+                        (!isSignedIn || pushTextRef.current.trim())
+                      ) {
                         void submitComment();
                       }
                       return;
@@ -3076,7 +3277,12 @@ const QuickPushBar = React.memo(
                       window.matchMedia('(pointer: coarse)').matches;
                     if (!e.shiftKey && !isTouchPrimary) {
                       e.preventDefault();
-                      if (!pushing && (!isSignedIn || pushTextRef.current.trim())) {
+                      if (
+                        !pushing &&
+                        !uploadingImage &&
+                        !shorteningUrls &&
+                        (!isSignedIn || pushTextRef.current.trim())
+                      ) {
                         void submitComment();
                       }
                     }
@@ -3223,7 +3429,13 @@ const QuickPushBar = React.memo(
                   type="submit"
                   data-testid={isNestMode ? 'nest-comment-submit' : 'quick-push-submit'}
                   aria-label={isNestMode ? '送出留言' : '送出推文'}
-                  disabled={pushing || isNestOverLimit || (isSignedIn && !pushText.trim())}
+                  disabled={
+                    pushing ||
+                    uploadingImage ||
+                    shorteningUrls ||
+                    isNestOverLimit ||
+                    (isSignedIn && !pushText.trim())
+                  }
                   className="flex h-8 shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-45"
                 >
                   {pushing ? (
@@ -3412,7 +3624,11 @@ export function ArticleReader({
     text: string;
   } | null>(null);
   const [highlightedFloor, setHighlightedFloor] = useState<number | null>(null);
-  const [floorPreview, setFloorPreview] = useState<{ fromFloor: number; targetFloor: number } | null>(null);
+  const [floorPreview, setFloorPreview] = useState<{
+    fromFloor: number;
+    targetFloor: number;
+    inInlineReply?: boolean;
+  } | null>(null);
   const [floorJumpStack, setFloorJumpStack] = useState<number[]>([]);
   const floorJumpStackRef = useRef<number[]>([]);
   floorJumpStackRef.current = floorJumpStack;
@@ -4263,6 +4479,8 @@ export function ArticleReader({
     onClose: closeRatingDetails,
   });
 
+  const isCurrentArticleHidden = Boolean(article && isHiddenArticle(article.board, article.id));
+
   const ptr = usePullToRefresh({
     target: scrollEl,
     onRefresh: handlePtrRefresh,
@@ -4270,12 +4488,14 @@ export function ArticleReader({
     enabled:
       isVisible &&
       Boolean(article) &&
+      !isCurrentArticleHidden &&
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
       !showAuthorMenu &&
       !showRatingDetails &&
-      !reportTarget,
+      !reportTarget &&
+      copyFallbackText === null,
   });
 
   const pullUp = usePullUpToRefresh({
@@ -4285,12 +4505,14 @@ export function ArticleReader({
     enabled:
       isVisible &&
       Boolean(article) &&
+      !isCurrentArticleHidden &&
       lightboxIdx === null &&
       !pushUserSheet &&
       !showMoreMenu &&
       !showAuthorMenu &&
       !showRatingDetails &&
-      !reportTarget,
+      !reportTarget &&
+      copyFallbackText === null,
   });
 
   useSwipeBack({
@@ -4304,13 +4526,18 @@ export function ArticleReader({
       !pushUserSheet &&
       !showMoreMenu &&
       !showAuthorMenu &&
-      !showRatingDetails,
+      !showRatingDetails &&
+      !reportTarget &&
+      copyFallbackText === null,
     edgeOnly: false,
     host: swipeBackHost ?? fallbackSwipeBackHost,
   });
 
   // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter > user highlight),
   // strictly gated on `isVisible` so a CSS-hidden reader never swallows Back presses.
+  useBackHandler(isVisible && floorPreview !== null, () => {
+    setFloorPreview(null);
+  });
   useBackHandler(
     isVisible && highlightUserId !== null && filterUserId === null && !pushUserSheet,
     () => {
@@ -4348,7 +4575,16 @@ export function ArticleReader({
   });
 
   useEffect(() => {
-    if (!pushUserSheet && !showMoreMenu && !showAuthorMenu && !showRatingDetails && copyFallbackText === null) return;
+    if (
+      !pushUserSheet &&
+      !showMoreMenu &&
+      !showAuthorMenu &&
+      !showRatingDetails &&
+      copyFallbackText === null &&
+      floorPreview === null
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (copyFallbackText !== null) {
@@ -4365,11 +4601,13 @@ export function ArticleReader({
         setDeleteArticleError(null);
       } else if (showAuthorMenu) {
         setShowAuthorMenu(false);
+      } else if (floorPreview !== null) {
+        setFloorPreview(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pushUserSheet, showMoreMenu, showAuthorMenu, showRatingDetails, deletingArticle, copyFallbackText]);
+  }, [pushUserSheet, showMoreMenu, showAuthorMenu, showRatingDetails, deletingArticle, copyFallbackText, floorPreview]);
 
   // Track article transitions & record baseline floor for "new pushes" highlight
   useEffect(() => {
@@ -4407,6 +4645,8 @@ export function ArticleReader({
       setRatingFeedback(null);
       setHighlightedFloor(null);
       setFloorPreview(null);
+      setReportTarget(null);
+      setCopyFallbackText(null);
       floorJumpStackRef.current = [];
       setFloorJumpStack([]);
       setConfirmDeleteArticle(false);
@@ -4467,6 +4707,8 @@ export function ArticleReader({
       setRatingFeedback(null);
       setHighlightedFloor(null);
       setFloorPreview(null);
+      setReportTarget(null);
+      setCopyFallbackText(null);
       floorJumpStackRef.current = [];
       setFloorJumpStack([]);
       setConfirmDeleteArticle(false);
@@ -4496,7 +4738,11 @@ export function ArticleReader({
       scrollEl?.scrollTo({ top: 0 });
     }
     if (article.pushes.length > 0) {
-      setLastReadFloor(article.board, article.id, article.pushes.length);
+      let maxFloor = article.pushes.length;
+      for (const p of article.pushes) {
+        if (p.floor > maxFloor) maxFloor = p.floor;
+      }
+      setLastReadFloor(article.board, article.id, maxFloor);
     }
   }, [
     article,
@@ -4530,7 +4776,7 @@ export function ArticleReader({
   // Sync real-time Live mode state to parent long-polling loop when supported;
   // fall back to 15s interval only when rendered standalone without `onLiveModeChange`.
   useEffect(() => {
-    const active = Boolean(liveMode && article && isVisible && !isDemoMode());
+    const active = Boolean(liveMode && article && !isCurrentArticleHidden && isVisible && !isDemoMode());
     if (hasExternalLivePoller) {
       onLiveModeChangeRef.current?.(active);
       return () => {
@@ -4649,7 +4895,6 @@ export function ArticleReader({
   const hiddenPushKeySet = useMemo(() => new Set(hiddenPushKeys), [hiddenPushKeys]);
   const hiddenPushKeySetRef = useRef(hiddenPushKeySet);
   hiddenPushKeySetRef.current = hiddenPushKeySet;
-  const isCurrentArticleHidden = Boolean(article && isHiddenArticle(article.board, article.id));
 
   const { filteredPushes, hiddenBlockedPushCount } = useMemo(() => {
     if (!article) return { filteredPushes: [], hiddenBlockedPushCount: 0 };
@@ -4718,25 +4963,83 @@ export function ArticleReader({
     return { total, push, boo, arrow };
   }, [article, mergedPushes, pushUserSheet]);
 
-  const mediaPushCount = useMemo(
-    () => mergedPushes.filter((p) => p.media.length > 0).length,
-    [mergedPushes],
-  );
+  const articleBaseYear = useMemo(() => resolveArticleBaseYear(article?.id), [article?.id]);
 
-  const opPushCount = useMemo(
-    () => mergedPushes.filter((p) => p.isOp || Boolean(p.inlineReplies?.length)).length,
-    [mergedPushes],
-  );
+  const { mediaPushCount, opPushCount } = useMemo(() => {
+    const boardLower = article?.board.toLowerCase() ?? '';
+    const artId = article?.id ?? '';
+    let mediaCount = 0;
+    let opCount = 0;
+    for (const p of mergedPushes) {
+      if (blockedSet.has(p.userId.toLowerCase())) continue;
+      if (artId && hiddenPushKeySet.has(`${boardLower}:${artId}:${p.floor}`)) continue;
+      if (p.media.length > 0) mediaCount++;
+      if (p.isOp || Boolean(p.inlineReplies?.length)) opCount++;
+    }
+    return { mediaPushCount: mediaCount, opPushCount: opCount };
+  }, [article?.board, article?.id, mergedPushes, blockedSet, hiddenPushKeySet]);
 
-  const renderedPushes = useMemo(
-    () => filteredPushes.slice(0, visiblePushLimit),
-    [filteredPushes, visiblePushLimit],
-  );
+  const newPushCount = useMemo(() => {
+    if (!article || baselineFloor <= 0) return 0;
+    let count = 0;
+    for (const p of mergedPushes) {
+      if (p.floor > baselineFloor) count++;
+    }
+    return count;
+  }, [article, baselineFloor, mergedPushes]);
+
+  const canShowNewPushDivider = newPushCount > 0 && pushFilter === 'all' && !filterUserId;
+
+  const renderedPushes = useMemo(() => {
+    if (visiblePushLimit >= filteredPushes.length) return filteredPushes;
+    if (!mergeConsecutivePushes || article?.commentMode === 'nest' || visiblePushLimit <= 0) {
+      return filteredPushes.slice(0, visiblePushLimit);
+    }
+    let end = visiblePushLimit;
+    let groupStart = end - 1;
+    while (groupStart > 0) {
+      const prev = filteredPushes[groupStart - 1];
+      const curr = filteredPushes[groupStart];
+      const currIsFirstNew =
+        canShowNewPushDivider && curr.floor > baselineFloor && prev.floor <= baselineFloor;
+      if (!canMergePushWithPrev(prev, curr, currIsFirstNew, article?.commentMode, undefined, articleBaseYear)) {
+        break;
+      }
+      groupStart--;
+    }
+    let groupPolarity: PushPolarity = null;
+    for (let i = groupStart; i < end; i++) {
+      const tag = filteredPushes[i].tag;
+      if (tag === '推' || tag === '噓') groupPolarity = tag;
+    }
+    while (end < filteredPushes.length) {
+      const prev = filteredPushes[end - 1];
+      const curr = filteredPushes[end];
+      const currIsFirstNew =
+        canShowNewPushDivider && curr.floor > baselineFloor && prev.floor <= baselineFloor;
+      if (
+        !canMergePushWithPrev(prev, curr, currIsFirstNew, article?.commentMode, groupPolarity, articleBaseYear)
+      ) {
+        break;
+      }
+      if (curr.tag === '推' || curr.tag === '噓') groupPolarity = curr.tag;
+      end++;
+    }
+    return filteredPushes.slice(0, end);
+  }, [
+    filteredPushes,
+    visiblePushLimit,
+    mergeConsecutivePushes,
+    article?.commentMode,
+    canShowNewPushDivider,
+    baselineFloor,
+    articleBaseYear,
+  ]);
 
   // Auto-expand more pushes smoothly as user scrolls near bottom of long threads
   useEffect(() => {
     const sentinel = pushMoreSentinelRef.current;
-    if (!sentinel || !scrollEl || visiblePushLimit >= filteredPushes.length) return;
+    if (!sentinel || !scrollEl || renderedPushes.length >= filteredPushes.length) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -4747,14 +5050,8 @@ export function ArticleReader({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [scrollEl, visiblePushLimit, filteredPushes.length]);
+  }, [scrollEl, renderedPushes.length, filteredPushes.length]);
 
-  const newPushCount =
-    article && baselineFloor > 0 && mergedPushes.length > baselineFloor
-      ? mergedPushes.length - baselineFloor
-      : 0;
-
-  const canShowNewPushDivider = newPushCount > 0 && pushFilter === 'all' && !filterUserId;
   const pushMergeLayout = useMemo(
     () =>
       computePushMergeLayout(
@@ -4763,6 +5060,7 @@ export function ArticleReader({
         article?.commentMode,
         canShowNewPushDivider,
         baselineFloor,
+        articleBaseYear,
       ),
     [
       renderedPushes,
@@ -4770,6 +5068,7 @@ export function ArticleReader({
       article?.commentMode,
       canShowNewPushDivider,
       baselineFloor,
+      articleBaseYear,
     ],
   );
 
@@ -4790,7 +5089,7 @@ export function ArticleReader({
 
   const openLightboxByUrl = useCallback((url: string) => {
     const curArticle = articleRef.current;
-    if (!curArticle) return;
+    if (!curArticle || curArticle.media.length === 0) return;
     const idx = curArticle.media.findIndex(
       (m) =>
         m.url === url ||
@@ -4892,8 +5191,10 @@ export function ArticleReader({
       // the tapped push even when switching directly out of filterUserId mode.
       const nextMatches: Array<{ filteredIdx: number; floor: number }> = [];
       let filteredIdx = 0;
+      const boardLower = curArticle.board.toLowerCase();
       for (const p of mergedPushesRef.current) {
         if (blockedSet.has(p.userId.toLowerCase())) continue;
+        if (hiddenPushKeySetRef.current.has(`${boardLower}:${curArticle.id}:${p.floor}`)) continue;
         if (!matchesPushTabFilter(p, pushFilter)) continue;
         if (matchesPushUser(p, target.userId, curArticle.authorId)) {
           nextMatches.push({ filteredIdx, floor: p.floor });
@@ -5034,9 +5335,20 @@ export function ArticleReader({
     return found;
   }, [floorPreview, mergedPushes, blockedSet, hiddenPushKeySet, articleKey]);
 
+  useEffect(() => {
+    if (!floorPreview) return;
+    if (
+      !floorPreviewTargetPush ||
+      !filteredPushes.some((p) => p.floor === floorPreview.fromFloor)
+    ) {
+      setFloorPreview(null);
+    }
+  }, [floorPreview, floorPreviewTargetPush, filteredPushes]);
+
   const handleJumpToFloor = useCallback(
     (floor: number, options?: { fromFloor?: number }) => {
       if (!articleRef.current) return;
+      setFloorPreview(null);
       const key = articleKeyRef.current;
       const pushes = mergedPushesRef.current;
       const targetIndex = pushes.findIndex((p) => p.floor === floor);
@@ -5098,7 +5410,7 @@ export function ArticleReader({
   );
 
   const handlePreviewFloorRef = useCallback(
-    (targetFloor: number, fromFloor?: number) => {
+    (targetFloor: number, fromFloor?: number, inInlineReply = false) => {
       if (fromFloor === undefined || fromFloor === targetFloor) {
         handleJumpToFloor(targetFloor);
         return;
@@ -5118,9 +5430,12 @@ export function ArticleReader({
         return;
       }
       setFloorPreview((prev) =>
-        prev && prev.fromFloor === fromFloor && prev.targetFloor === targetFloor
+        prev &&
+        prev.fromFloor === fromFloor &&
+        prev.targetFloor === targetFloor &&
+        Boolean(prev.inInlineReply) === inInlineReply
           ? null
-          : { fromFloor, targetFloor },
+          : { fromFloor, targetFloor, inInlineReply },
       );
     },
     [handleJumpToFloor, notifyReader],
@@ -5170,10 +5485,13 @@ export function ArticleReader({
     if (!curArticle || !curArticle.aid) {
       throw new Error('此文章無法換算文章代碼，暫不支援編輯留言');
     }
+    const reqKey = `${curArticle.board.toLowerCase()}:${curArticle.id}`;
     await pttBbsSession.editMyComment(curArticle.board, curArticle.aid, floor, newText);
     invalidateArticleCache?.(curArticle.board, curArticle.id);
     onNotifyRef.current?.('ok', '留言已更新');
-    onRefreshRef.current();
+    if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+      onRefreshRef.current();
+    }
   }, []);
 
   const handleDeleteComment = useCallback(async (floor: number) => {
@@ -5181,10 +5499,13 @@ export function ArticleReader({
     if (!curArticle || !curArticle.aid) {
       throw new Error('此文章無法換算文章代碼，暫不支援刪除留言');
     }
+    const reqKey = `${curArticle.board.toLowerCase()}:${curArticle.id}`;
     await pttBbsSession.deleteMyComment(curArticle.board, curArticle.aid, floor);
     invalidateArticleCache?.(curArticle.board, curArticle.id);
     onNotifyRef.current?.('ok', '留言已刪除');
-    onRefreshRef.current();
+    if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+      onRefreshRef.current();
+    }
   }, []);
 
   const handleCopyAid = async () => {
@@ -5304,7 +5625,13 @@ export function ArticleReader({
     if (!scroller) return;
     const pushEl = pushSectionRef.current;
     if (pushEl) {
-      const threshold = pushEl.offsetTop - scroller.clientHeight * 0.45;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const pushRect = pushEl.getBoundingClientRect();
+      const pushTop =
+        scrollerRect.height > 0 || pushRect.top !== 0 || scrollerRect.top !== 0
+          ? pushRect.top - scrollerRect.top + scroller.scrollTop
+          : pushEl.offsetTop;
+      const threshold = pushTop - scroller.clientHeight * 0.45;
       const nextInPush = scroller.scrollTop >= Math.max(120, threshold);
       setInPushZone((prev) => (prev === nextInPush ? prev : nextInPush));
     }
@@ -5929,20 +6256,29 @@ export function ArticleReader({
 
   const handleConfirmDeleteArticle = async () => {
     if (!article || !article.aid || deletingArticle) return;
+    const reqKey = articleKey;
+    const targetBoard = article.board;
+    const targetId = article.id;
     setDeletingArticle(true);
     setDeleteArticleError(null);
     try {
-      await pttBbsSession.deleteArticle(article.board, article.aid);
-      setShowMoreMenu(false);
-      setConfirmDeleteArticle(false);
-      setDeleteArticleError(null);
-      onArticleDeleted?.(article.board, article.id);
+      await pttBbsSession.deleteArticle(targetBoard, article.aid);
+      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+        setShowMoreMenu(false);
+        setConfirmDeleteArticle(false);
+        setDeleteArticleError(null);
+      }
+      onArticleDeleted?.(targetBoard, targetId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '刪除文章失敗，請稍後重試';
-      setDeleteArticleError(msg);
+      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+        setDeleteArticleError(msg);
+      }
       onNotify?.('err', msg);
     } finally {
-      setDeletingArticle(false);
+      if (mountedRef.current && trackedArticleKeyRef.current === reqKey) {
+        setDeletingArticle(false);
+      }
     }
   };
 
@@ -6849,7 +7185,10 @@ export function ArticleReader({
                       {renderedPushes.map((p, idx) => {
                         const prev = idx > 0 ? renderedPushes[idx - 1] : null;
                         const sameAsPrev = Boolean(
-                          prev && prev.userId === p.userId && !(prev.inlineReplies?.length),
+                          !mergeConsecutivePushes &&
+                            prev &&
+                            prev.userId === p.userId &&
+                            !(prev.inlineReplies?.length),
                         );
                         const isNew = newPushCount > 0 && p.floor > baselineFloor;
                         const isFirstNew =
@@ -6914,6 +7253,9 @@ export function ArticleReader({
                             floorPreviewTarget={
                               floorPreview?.fromFloor === p.floor ? floorPreviewTargetPush : null
                             }
+                            floorPreviewInInlineReply={Boolean(
+                              floorPreview?.fromFloor === p.floor && floorPreview?.inInlineReply,
+                            )}
                             onJumpFromFloorPreview={handleJumpFromFloorPreview}
                             onCloseFloorPreview={handleCloseFloorPreview}
                             onEditComment={handleEditComment}
@@ -6922,14 +7264,14 @@ export function ArticleReader({
                         );
                       })}
 
-                      {visiblePushLimit < filteredPushes.length && (
+                      {renderedPushes.length < filteredPushes.length && (
                         <div ref={pushMoreSentinelRef} className="p-3 text-center">
                           <button
                             type="button"
                             onClick={() => setVisiblePushLimit((n) => n + PUSH_BATCH_STEP)}
                             className="rounded-xl bg-[var(--bg-elevated)] px-4 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           >
-                            載入更多推文（剩餘 {filteredPushes.length - visiblePushLimit} 則）
+                            載入更多推文（剩餘 {filteredPushes.length - renderedPushes.length} 則）
                           </button>
                         </div>
                       )}
@@ -7105,9 +7447,10 @@ export function ArticleReader({
         {/* Floating Pills above QuickPushBar (Floor Return + Live-Mode New Pushes) */}
         {!requiresOver18 &&
           article &&
+          !isCurrentArticleHidden &&
           (floorJumpStack.length > 0 || (liveMode && livePausedNewCount > 0)) && (
             <div className="pointer-events-none relative z-20 flex justify-center">
-              <div className="pointer-events-none absolute bottom-2.5 flex max-w-[calc(100%-1.5rem)] items-center gap-2">
+              <div className="pointer-events-none absolute bottom-2.5 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-2">
                 {floorJumpStack.length > 0 && (
                   <div
                     data-testid="floor-return-pill"
@@ -7155,7 +7498,7 @@ export function ArticleReader({
           )}
 
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
-        {!requiresOver18 && article && (
+        {!requiresOver18 && article && !isCurrentArticleHidden && (
           <QuickPushBar
             ref={quickPushRef}
             key={articleKey}
@@ -7174,7 +7517,9 @@ export function ArticleReader({
               !pushUserSheet &&
               !showMoreMenu &&
               !showAuthorMenu &&
-              !showRatingDetails
+              !showRatingDetails &&
+              !reportTarget &&
+              copyFallbackText === null
             }
             onOpenLogin={onOpenLogin}
             onScrollTop={handleScrollTop}
@@ -7197,7 +7542,7 @@ export function ArticleReader({
           role="dialog"
           aria-modal="true"
           aria-label="文章更多功能"
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-start sm:justify-end sm:pt-14 sm:pr-3"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-start sm:justify-end sm:pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] sm:pr-[calc(env(safe-area-inset-right,0px)+0.75rem)] sm:pl-[max(0.75rem,env(safe-area-inset-left,0px))] sm:pb-[max(0.75rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))]"
           onClick={closeMoreMenu}
         >
           <div
@@ -8085,7 +8430,7 @@ export function ArticleReader({
 
       {/* Report / Hide Objectionable Content Modal (App Store Guideline 1.2) */}
       <ReportContentModal
-        target={reportTarget}
+        target={isVisible ? reportTarget : null}
         canBlockAuthor={Boolean(
           reportTarget?.authorId &&
             !(
@@ -8121,7 +8466,7 @@ export function ArticleReader({
         <div
           role={readerToast.kind === 'err' ? 'alert' : 'status'}
           data-testid="reader-toast"
-          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in pointer-events-none fixed bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+5rem)] left-1/2 z-[60] max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
             readerToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
               : 'border-emerald-500/35 text-emerald-300'
@@ -8137,11 +8482,11 @@ export function ArticleReader({
           role="dialog"
           aria-modal="true"
           aria-label="手動複製文字"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe pb-sheet-safe z-50 flex items-end justify-center bg-black/60 sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
           onClick={() => setCopyFallbackText(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-2xl"
+            className="mx-4 w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-2xl sm:mx-0"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-[0.9375rem] font-semibold text-[var(--text-primary)]">
