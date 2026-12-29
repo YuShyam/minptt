@@ -1191,7 +1191,10 @@ export function SettingsPanel({
             閱讀與流量偏好
           </h3>
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+          <div
+            data-testid="settings-reader-width-row"
+            className="hidden flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 md:flex"
+          >
             <div className="min-w-0 flex-1">
               <div className="text-[0.8125rem] font-semibold leading-snug">閱讀寬度</div>
               <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
