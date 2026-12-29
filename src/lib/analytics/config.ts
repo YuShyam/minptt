@@ -20,7 +20,7 @@ export const ANALYTICS_LAST_DAY_KEY = 'minptt_analytics_last_day';
 export const ANALYTICS_LAST_MONTH_KEY = 'minptt_analytics_last_month';
 export const ANALYTICS_PROXY_STICKY_KEY = 'minptt_analytics_proxy_until';
 
-const DEFAULT_FALLBACK_VERSION = '0.4.9';
+const DEFAULT_FALLBACK_VERSION = '0.4.10';
 
 let buildDisabledOverride: boolean | null = null;
 
