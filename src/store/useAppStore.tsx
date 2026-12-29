@@ -803,12 +803,16 @@ const VALID_STARTUP_PAGES = new Set<StartupPage>(['hot', 'favorites', 'hot_board
 function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
   if (!Array.isArray(raw)) return [];
   const out: BookmarkedArticle[] = [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
     const id = typeof rec.id === 'string' ? rec.id.trim() : '';
     const board = typeof rec.board === 'string' ? rec.board.trim() : '';
     if (!id || !board) continue;
+    const dedupeKey = `${board.toLowerCase()}:${id}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     out.push({
       id,
       board,
@@ -825,12 +829,16 @@ function sanitizeBookmarks(raw: unknown): BookmarkedArticle[] {
 function sanitizeHistory(raw: unknown): ReadingHistoryEntry[] {
   if (!Array.isArray(raw)) return [];
   const out: ReadingHistoryEntry[] = [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
     const id = typeof rec.id === 'string' ? rec.id.trim() : '';
     const board = typeof rec.board === 'string' ? rec.board.trim() : '';
     if (!id || !board) continue;
+    const dedupeKey = `${board.toLowerCase()}:${id}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     out.push({
       id,
       board,
@@ -892,7 +900,7 @@ function loadState(): PersistedState {
 
     // Normalize legacy mixed-case readIds keys to lowercase board keys
     const normalizedReadIds: Record<string, number> = {};
-    if (parsed.readIds && typeof parsed.readIds === 'object') {
+    if (parsed.readIds && typeof parsed.readIds === 'object' && !Array.isArray(parsed.readIds)) {
       for (const [k, v] of Object.entries(parsed.readIds)) {
         if (typeof v !== 'number' || !Number.isFinite(v)) continue;
         const sep = k.indexOf(':');
@@ -905,7 +913,11 @@ function loadState(): PersistedState {
       readEntries.length > 600 ? Object.fromEntries(readEntries.slice(-400)) : normalizedReadIds;
 
     const normalizedFloors: Record<string, number> = {};
-    if (parsed.lastReadFloors && typeof parsed.lastReadFloors === 'object') {
+    if (
+      parsed.lastReadFloors &&
+      typeof parsed.lastReadFloors === 'object' &&
+      !Array.isArray(parsed.lastReadFloors)
+    ) {
       for (const [k, v] of Object.entries(parsed.lastReadFloors)) {
         if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
         const sep = k.indexOf(':');
@@ -1551,6 +1563,12 @@ export function AppStoreProvider({
       const isCurrentlyFav =
         pending && pending.owner === ownerLower ? pending.action === 'add' : baseIdx >= 0;
       const action: 'add' | 'remove' = isCurrentlyFav ? 'remove' : 'add';
+      if (separatorOpInFlightRef.current) {
+        const msg = '正在同步分隔線變更，請稍候再調整最愛';
+        markSyncError(action, msg);
+        delegate?.onError?.(msg, cleanBoard, action);
+        return;
+      }
       const existingIdx = baseIdx >= 0 ? baseIdx : 0;
       const targetBoard = baseIdx >= 0 ? curBase[baseIdx] : cleanBoard;
       const existingTopTreeIdx = cur.pttFavoriteTree

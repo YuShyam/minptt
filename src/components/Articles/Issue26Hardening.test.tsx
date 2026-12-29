@@ -566,7 +566,7 @@ describe('Issue #26 hardening (ArticleList, ErrorBoundary, UpdateBanner)', () =>
       />,
     );
     const wrapper = bannerView.container.firstElementChild as HTMLElement;
-    expect(wrapper.className).toContain('md:left-[5.25rem]');
+    expect(wrapper.className).toContain('md:left-[calc(5.25rem+env(safe-area-inset-left,0px))]');
     expect(wrapper.className).toContain('md:right-auto');
     expect(bannerView.container.textContent).toContain('GitHub Releases 已發布最新版本');
     bannerView.unmount();

@@ -10,8 +10,12 @@ export interface UpdateBannerProps {
   onOpenDownload?: (target?: 'download' | 'release') => void | Promise<void>;
   /** Hide on mobile viewports (< md) while reading or viewing Settings */
   yieldOnMobile?: boolean;
-  /** Primary navigation rail placement so the banner avoids overlapping trailing iPhone Duo rails */
+  /** Primary navigation rail placement so the banner avoids overlapping trailing/left rails */
   navPlacement?: NavPlacement;
+  /** True when the side rail occupies the system iPhone Duo Shared Vertical Bar (--ios-vbar-inset) */
+  isNativeVerticalBar?: boolean;
+  /** True when the non-native side rail renders in slim 3.5rem width instead of 4.5rem */
+  isSlimSideRail?: boolean;
 }
 
 function getFirstSummaryLine(text: string): string {
@@ -30,6 +34,8 @@ export function UpdateBanner({
   onOpenDownload,
   yieldOnMobile = false,
   navPlacement = 'bottom',
+  isNativeVerticalBar = false,
+  isSlimSideRail = false,
 }: UpdateBannerProps) {
   if (!enabled || !update || dismissed) return null;
 
@@ -50,8 +56,18 @@ export function UpdateBanner({
 
   const positionClass =
     navPlacement === 'trailing'
-      ? 'left-3 right-[calc(4.25rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] justify-start md:left-4 md:right-auto md:bottom-4 md:w-[21rem] lg:w-[23rem]'
-      : 'inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] justify-center md:inset-x-auto md:bottom-4 md:left-[5.25rem] md:right-auto md:w-[21rem] lg:w-[23rem]';
+      ? isNativeVerticalBar
+        ? 'left-[calc(0.75rem+env(safe-area-inset-left,0px))] right-[calc(0.75rem+max(3.5rem,var(--ios-vbar-inset,0px)))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(1rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+        : isSlimSideRail
+          ? 'left-[calc(0.75rem+env(safe-area-inset-left,0px))] right-[calc(4.25rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(1rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+          : 'left-[calc(0.75rem+env(safe-area-inset-left,0px))] right-[calc(5.25rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(1rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+      : navPlacement === 'left'
+        ? isNativeVerticalBar
+          ? 'left-[calc(0.75rem+max(3.5rem,var(--ios-vbar-inset,0px)))] right-[calc(0.75rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(1rem+max(4.5rem,var(--ios-vbar-inset,0px)))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+          : isSlimSideRail
+            ? 'left-[calc(4.25rem+env(safe-area-inset-left,0px))] right-[calc(0.75rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(4.5rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+            : 'left-[calc(5.25rem+env(safe-area-inset-left,0px))] right-[calc(0.75rem+env(safe-area-inset-right,0px))] bottom-[calc(0.75rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-start md:left-[calc(5.5rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]'
+        : 'left-[calc(0.75rem+env(safe-area-inset-left,0px))] right-[calc(0.75rem+env(safe-area-inset-right,0px))] bottom-[calc(4.25rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] justify-center md:left-[calc(5.25rem+env(safe-area-inset-left,0px))] md:right-auto md:bottom-[calc(1rem+var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px))] md:w-[21rem] lg:w-[23rem]';
 
   return (
     <div

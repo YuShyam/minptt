@@ -107,7 +107,7 @@ export function ReportContentModal({
       aria-modal="true"
       aria-label={isPush ? '檢舉或隱藏推文' : '檢舉或隱藏文章'}
       data-testid="report-content-modal"
-      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       onClick={onClose}
     >
       <div

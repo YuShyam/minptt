@@ -986,7 +986,7 @@ function ArticleActionSheet({
       role="dialog"
       aria-modal="true"
       aria-label="文章快捷選單"
-      className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
+      className="no-touch-callout fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex select-none items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       onClick={safeClose}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -1633,7 +1633,9 @@ export function ArticleList({
       isHotFeed &&
       Boolean(onHotModeChange) &&
       !requiresOver18 &&
-      actionSheetArticle === null,
+      actionSheetArticle === null &&
+      reportTarget === null &&
+      !pushThresholdSheetOpen,
   });
 
   const isMobileViewportDefault =
@@ -1647,6 +1649,7 @@ export function ArticleList({
     Boolean(onOpenBoardsDrawer) &&
     effectiveCanSwipeBackToBoards &&
     actionSheetArticle === null &&
+    reportTarget === null &&
     !pushThresholdSheetOpen;
 
   const handleBoardBackSwipeRight = useCallback(() => {
@@ -1751,6 +1754,19 @@ export function ArticleList({
     feedScrollEl,
   ]);
 
+  const visiblePinnedArticles = useMemo(() => {
+    if (pinnedArticles.length === 0) return pinnedArticles;
+    const blockedAuthorSet = new Set(blockedAuthors.map((a) => a.toLowerCase()));
+    const hiddenArticleKeySet = new Set(hiddenArticleKeys);
+    const lowerKeywords = blockedKeywords.map((k) => k.toLowerCase());
+    return pinnedArticles.filter((a) => {
+      if (hiddenArticleKeySet.has(`${a.board.toLowerCase()}:${a.id}`)) return false;
+      if (blockedAuthorSet.has(a.author.toLowerCase())) return false;
+      if (lowerKeywords.some((kw) => a.title.toLowerCase().includes(kw))) return false;
+      return true;
+    });
+  }, [pinnedArticles, blockedAuthors, blockedKeywords, hiddenArticleKeys]);
+
   // Keep local input synced if external search (like "同標題串") triggered
   React.useEffect(() => {
     setSearchInput(activeQuery);
@@ -1764,7 +1780,13 @@ export function ArticleList({
     setExpandedHotGroups({});
     setShowPinned(false);
     setActionSheetArticle(null);
+    setReportTarget(null);
     setPushThresholdSheetOpen(false);
+    if (localToastTimerRef.current) {
+      clearTimeout(localToastTimerRef.current);
+      localToastTimerRef.current = null;
+    }
+    setLocalToast(null);
     if (board === HOT_ARTICLES_BOARD || !activeQueryRef.current) {
       setSearchOpen(false);
       setSearchInput('');
@@ -2239,6 +2261,9 @@ export function ArticleList({
         feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
       }
       reversedInitialSettledKeyRef.current = scrollKey;
+    } else if (prev && prev.scrollKey === scrollKey && prev.selectedCategory !== selectedCategory) {
+      feedScrollEl.scrollTop = feedScrollEl.scrollHeight;
+      scrollPosMapRef.current.set(scrollKey, feedScrollEl.scrollTop);
     } else if (prev && !prev.wasVisible) {
       const saved = scrollPosMapRef.current.get(scrollKey);
       if (saved !== undefined) {
@@ -3094,12 +3119,27 @@ export function ArticleList({
                   重試
                 </button>
               </>
+            ) : !loading &&
+              (visibleArticles.length === 0 ||
+                (autoFillCountRef.current.scrollKey === scrollKey &&
+                  autoFillCountRef.current.count >= 3 &&
+                  ((feedScrollEl?.clientHeight ?? 0) > 0
+                    ? (feedScrollEl?.scrollHeight ?? 0) <= (feedScrollEl?.clientHeight ?? 0) + 160
+                    : visibleArticles.length < 12))) ? (
+              <button
+                type="button"
+                data-testid="article-list-load-more-manual"
+                onClick={handleTriggerLoadMore}
+                className="min-h-[2rem] rounded-lg bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                載入更舊文章
+              </button>
             ) : null}
           </div>
         )}
 
         {/* Collapsible Pinned Announcements (TOP in normal mode) */}
-        {!isReversedBoardList && !requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
+        {!isReversedBoardList && !requiresOver18 && visiblePinnedArticles.length > 0 && !activeQuery && (
           <div
             data-testid="pinned-articles-section"
             className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
@@ -3111,7 +3151,7 @@ export function ArticleList({
             >
               <span className="flex items-center gap-1.5">
                 <Pin className="h-3.5 w-3.5 text-amber-400" />
-                置底公告（{pinnedArticles.length}）
+                置底公告（{visiblePinnedArticles.length}）
               </span>
               {showPinned ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -3121,7 +3161,7 @@ export function ArticleList({
             </button>
             {showPinned && (
               <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                {pinnedArticles.map((art) => (
+                {visiblePinnedArticles.map((art) => (
                   <PinnedArticleRow
                     key={`${art.board}:${art.id}`}
                     article={art}
@@ -3294,7 +3334,7 @@ export function ArticleList({
         )}
 
         {/* Collapsible Pinned Announcements (BOTTOM in reversed mode — classic PTT 置底公告) */}
-        {isReversedBoardList && !requiresOver18 && pinnedArticles.length > 0 && !activeQuery && (
+        {isReversedBoardList && !requiresOver18 && visiblePinnedArticles.length > 0 && !activeQuery && (
           <div
             ref={pinnedBottomSectionRef}
             data-testid="pinned-articles-section"
@@ -3307,7 +3347,7 @@ export function ArticleList({
             >
               <span className="flex items-center gap-1.5">
                 <Pin className="h-3.5 w-3.5 text-amber-400" />
-                置底公告（{pinnedArticles.length}）
+                置底公告（{visiblePinnedArticles.length}）
               </span>
               {showPinned ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -3317,7 +3357,7 @@ export function ArticleList({
             </button>
             {showPinned && (
               <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                {pinnedArticles.map((art) => (
+                {visiblePinnedArticles.map((art) => (
                   <PinnedArticleRow
                     key={`${art.board}:${art.id}`}
                     article={art}
@@ -3440,7 +3480,7 @@ export function ArticleList({
       {localToast && (
         <div
           role="status"
-          className={`minptt-fade-in fixed bottom-20 left-1/2 z-50 inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in fixed bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+5rem)] left-1/2 z-[60] inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
             localToast.onAction ? 'pointer-events-auto' : 'pointer-events-none'
           } ${
             localToast.kind === 'err'
@@ -3587,7 +3627,8 @@ function PushThresholdSheet({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isVisible, onClose]);
 
-  const parsed = Number.parseInt(draft.trim(), 10);
+  const trimmedDraft = draft.trim();
+  const parsed = /^\d+$/.test(trimmedDraft) ? Number.parseInt(trimmedDraft, 10) : Number.NaN;
   const isDraftValid =
     Number.isFinite(parsed) &&
     parsed >= MIN_BOARD_PUSH_THRESHOLD &&
@@ -3606,7 +3647,7 @@ function PushThresholdSheet({
       role="dialog"
       aria-modal="true"
       aria-label={`自訂 ${board} 推數篩選門檻`}
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       onClick={onClose}
     >
       <div

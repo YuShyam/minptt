@@ -132,6 +132,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
 
   const mountedRef = useRef(true);
   const manualAbortRef = useRef<AbortController | null>(null);
+  const checkSeqRef = useRef(0);
   const nowFnRef = useRef(nowFn);
   nowFnRef.current = nowFn;
   const fetchImplRef = useRef(fetchImpl);
@@ -184,7 +185,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
 
       if (mode === 'auto') {
         syncSnoozeState();
-        if (!provider.supportsAutoCheck) return null;
+        if (!provider.supportsAutoCheck || manualAbortRef.current !== null) return null;
         if (isWithinCheckCooldown(nowMs, baseConfig.cooldownMs)) {
           return null;
         }
@@ -193,10 +194,11 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
         }
       }
 
+      const checkSeq = ++checkSeqRef.current;
       const dedupeKey = `${provider.id}:${baseConfig.channel}:${baseConfig.platform}:${baseConfig.currentVersion}`;
       if (mode === 'auto' && inFlightAutoCheck && inFlightAutoCheck.key === dedupeKey) {
         const shared = await inFlightAutoCheck.promise;
-        if (mountedRef.current && shared.ok) {
+        if (mountedRef.current && shared.ok && checkSeq === checkSeqRef.current) {
           const refreshedAt = getLastCheckedAt();
           if (refreshedAt !== null) {
             setLastCheckedAtState(refreshedAt);
@@ -254,7 +256,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
             update: validUpdate,
           });
 
-          if (!mountedRef.current || controller?.signal.aborted) {
+          if (!mountedRef.current || controller?.signal.aborted || checkSeq !== checkSeqRef.current) {
             return { ok: true, update: validUpdate };
           }
 
@@ -289,7 +291,7 @@ export function useAppUpdate(options: UseAppUpdateOptions = {}): UseAppUpdateRes
           const failTime = nowFnRef.current();
           setErrorBackoffUntil(failTime + baseConfig.errorBackoffMs);
 
-          if (mountedRef.current && mode === 'manual') {
+          if (mountedRef.current && mode === 'manual' && checkSeq === checkSeqRef.current) {
             setStatus('error');
             const message = isAbortOrTimeoutError(err)
               ? '檢查更新逾時，請稍後重試'

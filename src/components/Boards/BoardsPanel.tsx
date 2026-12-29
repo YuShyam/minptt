@@ -426,6 +426,8 @@ export function BoardsPanel({
 
   const trimmed = filter.trim();
   const lower = trimmed.toLowerCase();
+  const activeLiveProbe =
+    liveProbe && liveProbe.query.toLowerCase() === lower ? liveProbe : null;
 
   const {
     favorites,
@@ -967,6 +969,7 @@ export function BoardsPanel({
     const session = activeDragRef.current;
     if (!session) return;
     if (
+      reorderableFavorites.length !== session.rows.length ||
       session.fromIndex >= reorderableFavorites.length ||
       reorderableFavorites[session.fromIndex]?.toLowerCase() !== session.board.toLowerCase()
     ) {
@@ -995,6 +998,18 @@ export function BoardsPanel({
   }, []);
 
   useEffect(() => clearSeparatorHold, [clearSeparatorHold]);
+
+  useEffect(() => {
+    const onBlur = () => clearSeparatorHold();
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [clearSeparatorHold]);
+
+  useEffect(() => {
+    if (!isVisible) {
+      clearSeparatorHold();
+    }
+  }, [isVisible, clearSeparatorHold]);
 
   const closeActionSheet = useCallback(() => {
     setActionSheetBoard(null);
@@ -1294,11 +1309,11 @@ export function BoardsPanel({
         onSelectBoard(exactMatch.name);
         return;
       }
-      if (liveProbe?.status === 'found') {
-        onSelectBoard(liveProbe.board);
+      if (activeLiveProbe?.status === 'found') {
+        onSelectBoard(activeLiveProbe.board);
         return;
       }
-      if (liveProbe?.status === 'not_found') {
+      if (activeLiveProbe?.status === 'not_found') {
         return;
       }
       if (isValidBoardName(trimmed)) {
@@ -1377,7 +1392,7 @@ export function BoardsPanel({
     <div className="@container flex h-full min-h-0 flex-1 flex-col bg-[var(--bg-surface)]">
       {/* Desktop / Tablet / Foldable 2-Pane Focused Boards Header (Nav Rail already owns brand logo & Hot Feed) */}
       <div
-        className={`${desktopHeaderVisibilityClass} shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.625rem)] pb-2.5`}
+        className={`${desktopHeaderVisibilityClass} shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 pt-[calc(max(var(--app-safe-top,env(safe-area-inset-top,0px)),var(--ios-duo-top-clearance,0px))+0.625rem)] pb-2.5`}
       >
         <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
           看板
@@ -1617,27 +1632,27 @@ export function BoardsPanel({
             {/* Direct Jump & Live PTT Verification for Unlisted Board Names */}
             {canDirectJump && (
               <div className="px-0.5">
-                {liveProbe?.status === 'found' ? (
+                {activeLiveProbe?.status === 'found' ? (
                   <div
                     data-search-probe="found"
                     className={`no-touch-callout flex select-none items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-[var(--accent-soft)] px-2.5 transition ${fontScale.rowPadding}`}
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectBoard(liveProbe.board)}
+                      onClick={() => onSelectBoard(activeLiveProbe.board)}
                       className="no-touch-callout min-w-0 flex-1 select-none text-left"
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span
                           className={`min-w-0 truncate font-semibold text-[var(--accent-strong)] ${fontScale.boardName}`}
                         >
-                          {liveProbe.board}
+                          {activeLiveProbe.board}
                         </span>
-                        {liveProbe.className && (
+                        {activeLiveProbe.className && (
                           <span
                             className={`shrink-0 whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-muted)] ${fontScale.badge}`}
                           >
-                            {liveProbe.className}
+                            {activeLiveProbe.className}
                           </span>
                         )}
                         <span
@@ -1650,26 +1665,26 @@ export function BoardsPanel({
                       <p
                         className={`mt-0.5 truncate text-[var(--text-secondary)] ${fontScale.subtitle}`}
                       >
-                        {liveProbe.subtitle}
+                        {activeLiveProbe.subtitle}
                       </p>
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleFavorite(liveProbe.board)}
-                      title={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
-                      aria-label={isFavorite(liveProbe.board) ? '取消最愛' : '加入最愛'}
+                      onClick={() => toggleFavorite(activeLiveProbe.board)}
+                      title={isFavorite(activeLiveProbe.board) ? '取消最愛' : '加入最愛'}
+                      aria-label={isFavorite(activeLiveProbe.board) ? '取消最愛' : '加入最愛'}
                       className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
-                        isFavorite(liveProbe.board)
+                        isFavorite(activeLiveProbe.board)
                           ? 'text-amber-400 hover:bg-amber-500/10'
                           : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       <Star
-                        className={`h-4 w-4 ${isFavorite(liveProbe.board) ? 'fill-current' : ''}`}
+                        className={`h-4 w-4 ${isFavorite(activeLiveProbe.board) ? 'fill-current' : ''}`}
                       />
                     </button>
                   </div>
-                ) : liveProbe?.status === 'not_found' ? (
+                ) : activeLiveProbe?.status === 'not_found' ? (
                   <div
                     className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[var(--text-secondary)] ${fontScale.rowPadding} ${fontScale.subtitle}`}
                   >
@@ -1691,7 +1706,7 @@ export function BoardsPanel({
                     <span
                       className={`font-mono-num inline-flex shrink-0 whitespace-nowrap items-center gap-1 opacity-85 ${fontScale.badge}`}
                     >
-                      {liveProbe?.status === 'checking' ? (
+                      {activeLiveProbe?.status === 'checking' ? (
                         <>
                           <Loader2 className="h-3 w-3 animate-spin" />
                           查詢全站...
@@ -2902,7 +2917,7 @@ export function BoardsPanel({
             role="dialog"
             aria-modal="true"
             aria-label="看板快捷選單"
-            className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
+            className="no-touch-callout fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex select-none items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
             onClick={closeActionSheet}
             onContextMenu={(e) => e.preventDefault()}
           >
@@ -3061,7 +3076,7 @@ export function BoardsPanel({
           role="dialog"
           aria-modal="true"
           aria-label="分隔線選單"
-          className="no-touch-callout fixed inset-0 z-50 flex select-none items-end justify-center sm:items-center sm:p-4"
+          className="no-touch-callout fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex select-none items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
           onClick={closeSeparatorSheet}
           onContextMenu={(e) => e.preventDefault()}
         >

@@ -1275,8 +1275,6 @@ function MinPttAppShell() {
   );
   const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(initialLaunch.boardDrillOpen);
   const [masterPaneCollapsed, setMasterPaneCollapsed] = useState(false);
-  const masterPaneCollapsedRef = useRef(false);
-  masterPaneCollapsedRef.current = masterPaneCollapsed;
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
@@ -1376,6 +1374,19 @@ function MinPttAppShell() {
   const recentlyPushedRef = useRef<Map<string, RecentlyPushedRecord>>(new Map());
   const recentlyRatedRef = useRef<Map<string, RecentlyRatedRecord>>(new Map());
   const bbsAutoTailSyncAtRef = useRef<Map<string, number>>(new Map());
+  const loadBoardRef = useRef<
+    | ((
+        board: string,
+        opts?: {
+          query?: string;
+          refresh?: boolean;
+          silent?: boolean;
+          over18Override?: boolean;
+          signal?: AbortSignal;
+        },
+      ) => Promise<void>)
+    | null
+  >(null);
   const loadArticleRef = useRef<
     | ((
         board: string,
@@ -1413,7 +1424,10 @@ function MinPttAppShell() {
   const readerSwipeBackHost = useMemo<SwipeBackHost>(
     () => ({
       getSurface: () => articleReaderPaneRef.current,
-      getUnderlay: () => articleListPaneRef.current,
+      getUnderlay: () =>
+        activeSectionRef.current === 'boards' && !boardDrillOpenRef.current
+          ? boardsContainerRef.current
+          : articleListPaneRef.current,
       getScrim: () => readerScrimRef.current,
       onPhaseChange: setReaderSwipePhase,
     }),
@@ -1706,16 +1720,15 @@ function MinPttAppShell() {
   }, []);
 
   const loadHot = useCallback(async (refresh = false, signal?: AbortSignal) => {
+    if (signal?.aborted) {
+      return;
+    }
     const seq = ++hotBoardsReqSeqRef.current;
     hotBoardsAbortRef.current?.abort();
     const controller = new AbortController();
     hotBoardsAbortRef.current = controller;
     const onExternalAbort = () => controller.abort();
     if (signal) {
-      if (signal.aborted) {
-        controller.abort();
-        return;
-      }
       signal.addEventListener('abort', onExternalAbort, { once: true });
     }
     setLoadingHot(true);
@@ -1858,7 +1871,7 @@ function MinPttAppShell() {
         resetBoardFeedState(HOT_ARTICLES_BOARD);
         setActiveSection('hot');
         setBoardDrillOpen(false);
-        void loadBoard(HOT_ARTICLES_BOARD, { query: '', refresh: false });
+        void loadBoardRef.current?.(HOT_ARTICLES_BOARD, { query: '', refresh: false });
       }
       const curArt = selectedArticleRef.current;
       const artChanged =
@@ -1901,6 +1914,9 @@ function MinPttAppShell() {
         signal?: AbortSignal;
       } = {},
     ) => {
+      if (opts.signal?.aborted) {
+        return;
+      }
       const seq = ++boardReqSeqRef.current;
       boardAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
@@ -1910,10 +1926,6 @@ function MinPttAppShell() {
       boardAbortRef.current = controller;
       const onExternalAbort = () => controller.abort();
       if (opts.signal) {
-        if (opts.signal.aborted) {
-          controller.abort();
-          return;
-        }
         opts.signal.addEventListener('abort', onExternalAbort, { once: true });
       }
       const query = opts.query ?? '';
@@ -2040,6 +2052,7 @@ function MinPttAppShell() {
     },
     [settings.over18Confirmed, applyRecentArticleOverrides],
   );
+  loadBoardRef.current = loadBoard;
 
   useEffect(() => {
     if (skipNextBoardEffectRef.current) {
@@ -2082,6 +2095,7 @@ function MinPttAppShell() {
     if (
       !pendingFavCoverageCheckRef.current ||
       selectedBoard !== HOT_ARTICLES_BOARD ||
+      deferInitialHotFetchRef.current ||
       loadingBoard
     ) {
       return;
@@ -2196,8 +2210,8 @@ function MinPttAppShell() {
     } finally {
       if (loadMoreAbortRef.current === controller) {
         loadMoreAbortRef.current = null;
+        loadingMoreRef.current = false;
       }
-      loadingMoreRef.current = false;
       if (seq === boardReqSeqRef.current) {
         setLoadingMore(false);
       }
@@ -2370,17 +2384,24 @@ function MinPttAppShell() {
     async (
       board: string,
       articleId: string,
+      fallbackDetail?: ArticleDetail,
     ): Promise<{ addedCount: number; updatedInlineReplies: number }> => {
       if (isDemoMode()) {
         return { addedCount: 0, updatedInlineReplies: 0 };
       }
       const boardLower = board.toLowerCase();
+      const matchingFallback =
+        fallbackDetail &&
+        fallbackDetail.board.toLowerCase() === boardLower &&
+        fallbackDetail.id === articleId
+          ? fallbackDetail
+          : null;
       const currentDetail =
         articleDetailRef.current &&
         articleDetailRef.current.board.toLowerCase() === boardLower &&
         articleDetailRef.current.id === articleId
           ? articleDetailRef.current
-          : null;
+          : matchingFallback;
       if (currentDetail?.commentMode === 'nest') {
         return { addedCount: 0, updatedInlineReplies: 0 };
       }
@@ -2395,13 +2416,20 @@ function MinPttAppShell() {
         currentDetail?.authorId || undefined,
       );
 
-      const latest = articleDetailRef.current;
-      if (
-        !latest ||
-        latest.board.toLowerCase() !== boardLower ||
-        latest.id !== articleId ||
-        latest.commentMode === 'nest'
-      ) {
+      const selectedCur = selectedArticleRef.current;
+      const stillSelected =
+        selectedCur !== null &&
+        selectedCur.board.toLowerCase() === boardLower &&
+        selectedCur.id === articleId;
+      const latest =
+        articleDetailRef.current &&
+        articleDetailRef.current.board.toLowerCase() === boardLower &&
+        articleDetailRef.current.id === articleId
+          ? articleDetailRef.current
+          : stillSelected
+            ? matchingFallback
+            : null;
+      if (!latest || latest.commentMode === 'nest') {
         return { addedCount: 0, updatedInlineReplies: 0 };
       }
 
@@ -2681,7 +2709,7 @@ function MinPttAppShell() {
                 Date.now() - lastAutoSync >= BBS_AUTO_TAIL_SYNC_COOLDOWN_MS
               ) {
                 bbsAutoTailSyncAtRef.current.set(artKey, Date.now());
-                void handleBbsTailSync(merged.board, merged.id).catch(() => {});
+                void handleBbsTailSync(merged.board, merged.id, merged).catch(() => {});
               }
             })
             .catch(() => {
@@ -3167,7 +3195,7 @@ function MinPttAppShell() {
           setArticles([optimisticSummary]);
           setPinnedArticles([]);
           setPrevPage(null);
-          void loadBoard(info.board, { query: '', refresh: true, silent: true });
+          void loadBoard(info.board, { query: '', refresh: true, silent: false });
         } else {
           setArticles((prev) => {
             const { mergedArticles } = reconcileOptimisticArticles(
@@ -3725,6 +3753,8 @@ function MinPttAppShell() {
     masterPaneCollapsed &&
     isBrowsing &&
     (selectedArticle !== null || articleDetail !== null);
+  const isMasterPaneCollapsedRef = useRef(false);
+  isMasterPaneCollapsedRef.current = isMasterPaneCollapsed;
   const showBoardsPane =
     isBrowsing &&
     !isMasterPaneCollapsed &&
@@ -3737,22 +3767,27 @@ function MinPttAppShell() {
     (activeSection === 'hot' || boardDrillOpen) &&
     (isDesktopViewport || mobileView === 'list');
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
-  const isPeekingBoards =
-    !isDesktopViewport &&
-    boardSwipePhase !== 'idle' &&
-    activeSection === 'boards' &&
-    boardDrillOpen &&
-    mobileView === 'list';
-  const isPeekingArticleList =
+  const isReaderPeeking =
     !isDesktopViewport && readerSwipePhase !== 'idle' && isBrowsing && mobileView === 'reader';
-  // Keep BoardsPanel mounted (hidden) on mobile while drilled into a board so interactive swipe-back
-  // reveals it immediately on frame 0 without remount jank or losing scroll position.
+  const isPeekingBoardsFromReader =
+    isReaderPeeking && activeSection === 'boards' && !boardDrillOpen;
+  const isPeekingBoards =
+    (!isDesktopViewport &&
+      boardSwipePhase !== 'idle' &&
+      activeSection === 'boards' &&
+      boardDrillOpen &&
+      mobileView === 'list') ||
+    isPeekingBoardsFromReader;
+  const isPeekingArticleList = isReaderPeeking && !isPeekingBoardsFromReader;
+  // Keep BoardsPanel mounted (hidden) on mobile while drilled into a board (or reading directly
+  // from bookmarks/history after folding) so interactive swipe-back reveals it on frame 0.
   const mountBoardsPane =
     showBoardsPane ||
-    (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list');
+    (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list') ||
+    (!isDesktopViewport && activeSection === 'boards' && !boardDrillOpen && mobileView === 'reader');
   const showMobileBottomNav =
     shellLayout.navPlacement === 'bottom' &&
-    (!(isBrowsing && mobileView === 'reader') || isPeekingArticleList);
+    (!(isBrowsing && mobileView === 'reader') || isReaderPeeking);
   const isSelectedArticleLoaded = Boolean(
     selectedArticle &&
       articleDetail &&
@@ -3980,6 +4015,7 @@ function MinPttAppShell() {
     hotMode,
     mobileView,
     activeQuery,
+    masterPaneCollapsed,
     loginOpen,
     composerTarget,
     clearExitBackArm,
@@ -4022,11 +4058,15 @@ function MinPttAppShell() {
         }
       } else {
         setActiveSection('boards');
-        setBoardDrillOpen(true);
       }
       return;
     }
     if (isDesktopViewportRef.current) {
+      if (isMasterPaneCollapsedRef.current) {
+        clearExitBackArm();
+        setMasterPaneCollapsed(false);
+        return;
+      }
       if (activeSection === 'boards') {
         if (boardDrillOpen) {
           clearExitBackArm();
@@ -4132,11 +4172,44 @@ function MinPttAppShell() {
       if (document.querySelector('[role="dialog"]')) return;
 
       if (e.key === 'j' || e.key === 'k') {
-        if (!showArticleList) return;
-        const readable = articles.filter((a) => !a.isDeleted);
+        const canCycleArticles =
+          showArticleList ||
+          (isMasterPaneCollapsed && (activeSection === 'hot' || boardDrillOpen));
+        if (!canCycleArticles) return;
+        const readableRaw = articles.filter((a) => !a.isDeleted);
+        if (readableRaw.length === 0) return;
+        const byLowerKey = new Map<string, ArticleSummary>();
+        for (const a of readableRaw) {
+          byLowerKey.set(`${a.board.toLowerCase()}:${a.id}`, a);
+        }
+        const domNodes = articleListPaneRef.current?.querySelectorAll<HTMLElement>(
+          '[data-article-key]:not(:disabled)',
+        );
+        const readable =
+          domNodes && domNodes.length > 0
+            ? Array.from(domNodes)
+                .map((el) => {
+                  const rawKey = el.getAttribute('data-article-key') ?? '';
+                  const sep = rawKey.indexOf(':');
+                  const norm =
+                    sep > 0 ? `${rawKey.slice(0, sep).toLowerCase()}:${rawKey.slice(sep + 1)}` : rawKey;
+                  return byLowerKey.get(norm);
+                })
+                .filter((a): a is ArticleSummary => Boolean(a))
+            : articleListPaneRef.current
+              ? []
+              : readableRaw;
         if (readable.length === 0) return;
+        const selectedLower = selectedArticleKey
+          ? (() => {
+              const sep = selectedArticleKey.indexOf(':');
+              return sep > 0
+                ? `${selectedArticleKey.slice(0, sep).toLowerCase()}:${selectedArticleKey.slice(sep + 1)}`
+                : selectedArticleKey;
+            })()
+          : '';
         const curIdx = readable.findIndex(
-          (a) => `${a.board}:${a.id}` === selectedArticleKey,
+          (a) => `${a.board.toLowerCase()}:${a.id}` === selectedLower,
         );
         const nextIdx =
           e.key === 'j'
@@ -4171,6 +4244,8 @@ function MinPttAppShell() {
     selectedBoard,
     activeQuery,
     activeSection,
+    boardDrillOpen,
+    isMasterPaneCollapsed,
     showArticleList,
     showArticleReader,
     loginOpen,
@@ -4222,7 +4297,7 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
-    const wasCollapsed = masterPaneCollapsedRef.current;
+    const wasCollapsed = isMasterPaneCollapsedRef.current;
     setMasterPaneCollapsed(false);
     const needsDeferredLoad =
       selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current;
@@ -4286,10 +4361,12 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
-          const wasCollapsed = masterPaneCollapsedRef.current;
+          const wasCollapsed = isMasterPaneCollapsedRef.current;
           setMasterPaneCollapsed(false);
           if (activeSection === 'boards' && !boardDrillOpen) {
-            if (!wasCollapsed) {
+            if (!isDesktopViewportRef.current && mobileViewRef.current === 'reader') {
+              setMobileView('list');
+            } else if (!wasCollapsed) {
               boardsContainerRef.current
                 ?.querySelector('.overflow-y-auto')
                 ?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4537,7 +4614,7 @@ function MinPttAppShell() {
         {/* Single Inline Mail Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'mail' && (
           <div
-            className={`${isTrailingRail ? 'pl-safe' : 'pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
           >
             <ErrorBoundary
               variant="panel"
@@ -4560,7 +4637,7 @@ function MinPttAppShell() {
         {/* Single Inline Settings Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'settings' && (
           <div
-            className={`${isTrailingRail ? 'pl-safe' : 'pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
           >
             <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="settings-panel">
               <Suspense fallback={<LazyPanelFallback />}>
@@ -4583,13 +4660,23 @@ function MinPttAppShell() {
             aria-hidden={!showBoardsPane ? true : undefined}
             className={
               showBoardsPane
-                ? `${isTrailingRail ? 'pl-safe ' : ''}flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
+                ? `${
+                    isDesktopViewport
+                      ? isLeftRail
+                        ? ''
+                        : 'pl-safe '
+                      : isTrailingRail
+                        ? 'pl-safe '
+                        : isLeftRail
+                          ? 'pr-safe '
+                          : 'pl-safe pr-safe '
+                  }flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
                     isDesktopViewport
                       ? `${masterPaneWidthClass} shrink-0 border-r`
                       : 'w-full flex-1'
                   }`
                 : isPeekingBoards
-                  ? `${isTrailingRail ? 'pl-safe ' : ''}pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]`
+                  ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]`
                   : 'hidden'
             }
           >
@@ -4608,7 +4695,7 @@ function MinPttAppShell() {
             </ErrorBoundary>
           </aside>
         )}
-        {isPeekingBoards && (
+        {isPeekingBoards && !isPeekingBoardsFromReader && (
           <div
             ref={boardsScrimRef}
             data-testid="boards-swipe-scrim"
@@ -4623,7 +4710,17 @@ function MinPttAppShell() {
           ref={articleListPaneRef}
           data-testid="article-list-pane"
           aria-hidden={!showArticleList ? true : undefined}
-          className={`${isTrailingRail ? 'pl-safe ' : ''}h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] ${
+          className={`${
+            isDesktopViewport
+              ? isLeftRail
+                ? ''
+                : 'pl-safe '
+              : isTrailingRail
+                ? 'pl-safe '
+                : isLeftRail
+                  ? 'pr-safe '
+                  : 'pl-safe pr-safe '
+          }h-full min-w-0 shrink-0 overflow-hidden border-[var(--border-subtle)] ${
             isDesktopViewport ? 'border-r' : ''
           } ${
             showArticleList
@@ -4720,9 +4817,21 @@ function MinPttAppShell() {
           data-testid="article-reader-pane"
           className={
             showArticleReader
-              ? isPeekingArticleList
-                ? `${isTrailingRail ? 'pl-safe ' : ''}swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
-                : `${isTrailingRail ? (!isDesktopViewport || isMasterPaneCollapsed ? 'pl-safe ' : '') : 'pr-safe '}block h-full w-full min-w-0 flex-1`
+              ? isReaderPeeking
+                ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
+                : `${
+                    isDesktopViewport
+                      ? isTrailingRail
+                        ? isMasterPaneCollapsed
+                          ? 'pl-safe '
+                          : ''
+                        : 'pr-safe '
+                      : isTrailingRail
+                        ? 'pl-safe '
+                        : isLeftRail
+                          ? 'pr-safe '
+                          : 'pl-safe pr-safe '
+                  }block h-full w-full min-w-0 flex-1`
               : 'hidden h-full min-w-0 flex-1'
           }
         >
@@ -4803,11 +4912,12 @@ function MinPttAppShell() {
                       openLoginModal('default');
                       return;
                     }
-                    if (!art.aid) return;
+                    const resolvedAid = art.aid?.trim() || articleIdToAid(art.id);
+                    if (!resolvedAid) return;
                     setComposerTarget({
                       kind: 'reply',
                       board: art.board,
-                      aid: art.aid,
+                      aid: resolvedAid,
                       originalTitle: art.title,
                     });
                   }}
@@ -4837,7 +4947,7 @@ function MinPttAppShell() {
             )}
           </ErrorBoundary>
         </main>
-        {isPeekingArticleList && shellLayout.hasSideRail && (
+        {isReaderPeeking && shellLayout.hasSideRail && (
           <div
             ref={readerScrimRef}
             data-testid="reader-swipe-scrim"
@@ -4852,7 +4962,7 @@ function MinPttAppShell() {
         {isTrailingRail && sideRailNode}
       </div>
 
-      {isPeekingArticleList && !shellLayout.hasSideRail && (
+      {isReaderPeeking && !shellLayout.hasSideRail && (
         <div
           ref={readerScrimRef}
           data-testid="reader-swipe-scrim"
@@ -4867,8 +4977,8 @@ function MinPttAppShell() {
         <nav
           aria-label="主導覽列"
           data-testid="mobile-bottom-nav"
-          className={`pb-safe-nav grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md ${
-            isPeekingArticleList ? 'pointer-events-none relative z-10' : ''
+          className={`pb-safe-nav pl-safe pr-safe grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md ${
+            isReaderPeeking ? 'pointer-events-none relative z-10' : ''
           }`}
         >
           {navItems.map((item) => (
@@ -4908,6 +5018,8 @@ function MinPttAppShell() {
           dismissed={appUpdate.dismissed}
           yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
           navPlacement={shellLayout.navPlacement}
+          isNativeVerticalBar={isNativeVerticalBar}
+          isSlimSideRail={shellLayout.isSlimSideRail}
           onDismiss={appUpdate.dismissUpdate}
           onOpenDownload={appUpdate.openDownload}
         />
@@ -4921,9 +5033,9 @@ function MinPttAppShell() {
           data-testid="global-toast"
           className={`minptt-fade-in pointer-events-none fixed ${
             shellLayout.hasSideRail
-              ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]'
-              : 'bottom-[calc(env(safe-area-inset-bottom,0px)+5rem)]'
-          } left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
+              ? 'bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+1.5rem)]'
+              : 'bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+5rem)]'
+          } left-1/2 z-[60] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border bg-[var(--bg-surface)]/95 px-4 py-2 text-center text-xs font-semibold shadow-2xl backdrop-blur-md ${
             globalToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
               : globalToast.kind === 'info'

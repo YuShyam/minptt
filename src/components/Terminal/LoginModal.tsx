@@ -84,6 +84,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
           : 'offline_ready'
         : 'logged_out'));
 
+  const savedAccountsKey = (bbs.savedAccounts ?? []).join('\0');
+
+  useEffect(() => {
+    setConfirmingRemoveUser(null);
+  }, [accountState, bbs.username, savedAccountsKey, addAccountMode, bbs.status]);
+
   // Track which authenticated user (if any) was active when modal opened, plus initialMode
   useEffect(() => {
     setShowSignupGuide(false);
@@ -203,7 +209,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
     const isNightly = getDemoChannel() === 'nightly';
     return (
       <div
-        className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
+        className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
         role="dialog"
         aria-modal="true"
         aria-label={isNightly ? 'Nightly 網頁試用版' : '網頁試用版'}
@@ -377,7 +383,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   const handleReconnectNow = async () => {
     if (reconnectingManual || isBusy) return;
+    setConfirmingRemoveUser(null);
     setLocalError(null);
+    submittedAuthRef.current = true;
+    submittedUserRef.current = (bbs.effectiveUsername || bbs.username || '').trim().toLowerCase();
+    sawUnauthedAfterSubmitRef.current = !bbs.isAuthenticated;
+    didAutoCloseRef.current = false;
     setReconnectingManual(true);
     try {
       const ok = await pttBbsSession.reconnectNow();
@@ -393,6 +404,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   };
 
   const handleEnterAddAccountMode = () => {
+    setConfirmingRemoveUser(null);
     setLocalError(null);
     setAttemptedInAddMode(false);
     submittedAuthRef.current = false;
@@ -407,7 +419,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   const handleQuickLogin = async (acc: string, mode: 'login' | 'switch') => {
     if (quickLoginUser !== null || removingUser !== null || isBusy) return;
+    setConfirmingRemoveUser(null);
     setLocalError(null);
+    submittedAuthRef.current = true;
+    submittedUserRef.current = acc.trim().toLowerCase();
+    sawUnauthedAfterSubmitRef.current = !bbs.isAuthenticated;
+    didAutoCloseRef.current = false;
     setQuickLoginUser(acc);
     try {
       if (mode === 'switch') {
@@ -462,7 +479,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   return (
     <div
-      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       role="dialog"
       aria-modal="true"
       aria-label="PTT 帳號"
@@ -639,7 +656,10 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
               )}
               <button
                 type="button"
-                onClick={() => pttBbsSession.disconnect(false)}
+                onClick={() => {
+                    setConfirmingRemoveUser(null);
+                    pttBbsSession.disconnect(false);
+                  }}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] py-2.5 text-xs font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-[0.98] hover:bg-rose-500/12 hover:text-rose-400"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -933,7 +953,10 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={() => pttBbsSession.disconnect(false)}
+                  onClick={() => {
+                    setConfirmingRemoveUser(null);
+                    pttBbsSession.disconnect(false);
+                  }}
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/12 py-2.5 text-xs font-semibold text-rose-400 transition active:scale-[0.98] hover:bg-rose-500/20 disabled:opacity-50"
                 >
                   <LogOut className="h-3.5 w-3.5" />

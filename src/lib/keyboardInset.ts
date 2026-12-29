@@ -94,7 +94,7 @@ export function installKeyboardInsetSync(): () => void {
 
     root.style.setProperty('--keyboard-height', `${inset}px`);
     root.setAttribute('data-keyboard-open', isOpen ? 'true' : 'false');
-    if (vv && inset > 0 && vv.offsetTop > 0) {
+    if (vv && vv.offsetTop > 0 && (inset > 0 || curHeight - vv.height >= KEYBOARD_INSET_MIN_PX)) {
       window.scrollTo?.(0, 0);
     }
   };

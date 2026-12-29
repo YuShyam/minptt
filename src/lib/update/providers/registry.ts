@@ -1,3 +1,4 @@
+import { isDemoMode } from '../../demoMode';
 import {
   isSelfUpdateEnabled,
   isSelfUpdateForceDisabled,
@@ -84,6 +85,11 @@ export function resolveUpdateProvider(config: ResolveUpdateProviderConfig = {}):
   }
 
   const channel = config.channel ?? resolveDistributionChannel();
+
+  // Never run self-update providers in static Demo mode (even for custom registered providers)
+  if (isDemoMode()) {
+    return noopUpdateProvider;
+  }
 
   // Respect explicit kill-switch (`VITE_ENABLE_SELF_UPDATE=false`) across every channel
   if (isSelfUpdateForceDisabled(config.envFlag)) {

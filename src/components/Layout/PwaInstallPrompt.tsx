@@ -23,8 +23,10 @@ export function PwaInstallPrompt() {
     setIsStandalone(standalone);
 
     const ua = window.navigator.userAgent;
-    const ios = /iPad|iPhone|iPod/.test(ua) && !('MSStream' in window);
-    const safari = /Safari/.test(ua) && !/CriOS|FxiOS/.test(ua);
+    const isIpadOs =
+      window.navigator.platform === 'MacIntel' && (window.navigator.maxTouchPoints ?? 0) > 1;
+    const ios = (/iPad|iPhone|iPod/.test(ua) || isIpadOs) && !('MSStream' in window);
+    const safari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
     setIsIosSafari(ios && safari);
 
     const handler = (e: Event) => {
@@ -54,7 +56,7 @@ export function PwaInstallPrompt() {
   return (
     <div
       data-top-banner="true"
-      className="pt-safe pl-safe pr-safe border-b border-emerald-500/20 bg-emerald-500/10 text-xs text-emerald-200"
+      className="pt-safe pl-safe pr-safe shrink-0 border-b border-emerald-500/20 bg-emerald-500/10 text-xs text-emerald-200"
     >
       <div className="flex w-full items-center justify-between gap-2 px-3.5 py-2 md:pl-4 md:pr-3">
         <div className="flex min-w-0 items-center gap-2">

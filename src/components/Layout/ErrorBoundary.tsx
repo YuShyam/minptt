@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, ArrowLeft, RotateCcw, RefreshCw, X } from 'lucide-react';
+import { registerBackHandler } from '../../lib/backButton';
 
 export interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -23,6 +24,8 @@ const CHUNK_LOAD_ERROR_RE =
   /ChunkLoadError|Loading chunk \S+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  private unregisterBackHandler: (() => void) | null = null;
+
   constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, errorMessage: null, isChunkError: false };
@@ -60,7 +63,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     if (
       prevState.hasError !== this.state.hasError ||
       prevProps.variant !== this.props.variant ||
-      prevProps.onClose !== this.props.onClose
+      prevProps.onClose !== this.props.onClose ||
+      (prevProps.fallback !== undefined) !== (this.props.fallback !== undefined)
     ) {
       this.syncEscapeListener();
     }
@@ -68,22 +72,50 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   override componentWillUnmount(): void {
     if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', this.handleKeyDown);
+      window.removeEventListener('keydown', this.handleKeyDown, true);
+    }
+    if (this.unregisterBackHandler) {
+      this.unregisterBackHandler();
+      this.unregisterBackHandler = null;
     }
   }
 
   private syncEscapeListener(): void {
-    if (typeof window === 'undefined') return;
-    window.removeEventListener('keydown', this.handleKeyDown);
-    if (this.state.hasError && this.props.variant === 'modal' && this.props.onClose) {
-      window.addEventListener('keydown', this.handleKeyDown);
+    const shouldBindModalDismiss =
+      this.state.hasError &&
+      this.props.variant === 'modal' &&
+      Boolean(this.props.onClose) &&
+      this.props.fallback === undefined;
+
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.handleKeyDown, true);
+      if (shouldBindModalDismiss) {
+        window.addEventListener('keydown', this.handleKeyDown, true);
+      }
+    }
+
+    if (this.unregisterBackHandler) {
+      this.unregisterBackHandler();
+      this.unregisterBackHandler = null;
+    }
+    if (shouldBindModalDismiss) {
+      this.unregisterBackHandler = registerBackHandler(() => {
+        this.handleClose();
+        return true;
+      });
     }
   }
 
   private handleKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && this.props.variant === 'modal' && this.props.onClose) {
+    if (
+      event.key === 'Escape' &&
+      this.props.variant === 'modal' &&
+      this.props.onClose &&
+      this.props.fallback === undefined
+    ) {
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       this.handleClose();
     }
   };

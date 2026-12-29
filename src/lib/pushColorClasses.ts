@@ -3,6 +3,9 @@ import type { PushColorStyle, ReaderDockSide, ReaderWidth } from '../store/useAp
 export const ARTICLE_TITLE_FONT_CLASS =
   'text-[length:clamp(1.125rem,calc(1.25rem*var(--article-font-scale,1)),2rem)] font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-[length:clamp(1.25rem,calc(1.5rem*var(--article-font-scale,1)),2.25rem)]';
 
+export const PUSH_TEXT_FONT_CLASS =
+  'text-[length:calc(0.875rem*var(--article-font-scale,1))]';
+
 export function getReaderWidthClass(width: ReaderWidth): string {
   if (width === 'wide') return 'max-w-5xl';
   if (width === 'full') return 'max-w-none';

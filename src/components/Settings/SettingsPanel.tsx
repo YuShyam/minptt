@@ -55,6 +55,7 @@ import {
   getPushUserIdColorClass,
   getReaderMobileDockClusterClass,
   PUSH_OP_BADGE_CLASS,
+  PUSH_TEXT_FONT_CLASS,
 } from '../../lib/pushColorClasses';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -140,6 +141,7 @@ export function SettingsPanel({
     }
   });
   const [savedWs, setSavedWs] = useState(false);
+  const [wsUrlError, setWsUrlError] = useState<string | null>(null);
   const [clearedHistory, setClearedHistory] = useState(false);
   const [restoredHidden, setRestoredHidden] = useState(false);
   const savedWsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,6 +180,20 @@ export function SettingsPanel({
     setConfirmingClearHistory(false);
   }, [open]);
 
+  const topLevelAccountState = bbs.isAuthenticated
+    ? 'connected'
+    : (bbs.accountState ??
+      (bbs.hasSavedCredentials
+        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
+          ? 'reconnecting'
+          : 'offline_ready'
+        : 'logged_out'));
+  const savedAccountsKey = (bbs.savedAccounts ?? []).join('\0');
+
+  useEffect(() => {
+    setConfirmingRemoveAccount(null);
+  }, [topLevelAccountState, bbs.username, savedAccountsKey]);
+
   useEffect(() => {
     if (bbs.isAuthenticated) {
       setAccountActionError(null);
@@ -215,6 +231,12 @@ export function SettingsPanel({
   const handleSaveWs = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = wsUrl.trim();
+    if (trimmed && !/^wss?:\/\//i.test(trimmed)) {
+      setSavedWs(false);
+      setWsUrlError('請輸入以 ws:// 或 wss:// 開頭的網址，或留空恢復預設');
+      return;
+    }
+    setWsUrlError(null);
     try {
       if (trimmed) {
         window.localStorage.setItem('minptt_ws_url', trimmed);
@@ -467,7 +489,10 @@ export function SettingsPanel({
                     <button
                       type="button"
                       disabled={accountOpBusy}
-                      onClick={() => pttBbsSession.disconnect(false)}
+                      onClick={() => {
+                        setConfirmingRemoveAccount(null);
+                        pttBbsSession.disconnect(false);
+                      }}
                       className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-rose-500/12 px-3.5 py-2 text-xs font-semibold text-rose-400 transition active:scale-95 hover:bg-rose-500/20 disabled:opacity-50"
                     >
                       <LogOut className="h-3.5 w-3.5" />
@@ -477,7 +502,10 @@ export function SettingsPanel({
                     <button
                       type="button"
                       disabled={accountOpBusy}
-                      onClick={() => pttBbsSession.disconnect(false)}
+                      onClick={() => {
+                        setConfirmingRemoveAccount(null);
+                        pttBbsSession.disconnect(false);
+                      }}
                       className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-50"
                     >
                       <LogOut className="h-3.5 w-3.5" />
@@ -488,9 +516,17 @@ export function SettingsPanel({
                       <button
                         type="button"
                         disabled={accountOpBusy}
-                        onClick={() => {
+                        onClick={async () => {
+                          setConfirmingRemoveAccount(null);
                           setAccountActionError(null);
-                          void pttBbsSession.reconnectNow();
+                          const ok = await pttBbsSession.reconnectNow();
+                          if (!ok) {
+                            const snap = pttBbsSession.getSnapshot();
+                            if (snap.status === 'needs_2fa' || snap.status === 'needs_kick_confirm') {
+                              onClose?.();
+                              onOpenLogin?.();
+                            }
+                          }
                         }}
                         className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
                       >
@@ -501,6 +537,7 @@ export function SettingsPanel({
                         type="button"
                         disabled={accountOpBusy}
                         onClick={() => {
+                          setConfirmingRemoveAccount(null);
                           setAccountActionError(null);
                           pttBbsSession.disconnect(false);
                         }}
@@ -1176,7 +1213,7 @@ export function SettingsPanel({
               <div
                 data-testid="settings-preview-push-line"
                 data-push-color-style={settings.pushColorStyle}
-                className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[length:calc(0.875rem*var(--article-font-scale,1))] leading-snug"
+                className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs leading-snug"
               >
                 <span
                   className={`inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.6875rem] font-bold leading-none ${getPushTagColorClass('推', settings.pushColorStyle)}`}
@@ -1186,7 +1223,7 @@ export function SettingsPanel({
                 <span className={`font-semibold ${getPushUserIdColorClass(settings.pushColorStyle)}`}>
                   minptt
                 </span>
-                <span className={getPushContentColorClass(settings.pushColorStyle)}>
+                <span className={`${getPushContentColorClass(settings.pushColorStyle)} ${PUSH_TEXT_FONT_CLASS}`}>
                   推文配色也會同步預覽
                 </span>
               </div>
@@ -1920,7 +1957,11 @@ export function SettingsPanel({
               <input
                 type="text"
                 value={wsUrl}
-                onChange={(e) => setWsUrl(e.target.value)}
+                onChange={(e) => {
+                  setWsUrl(e.target.value);
+                  if (wsUrlError) setWsUrlError(null);
+                  if (savedWs) setSavedWs(false);
+                }}
                 placeholder="預設自動使用同源 /api/ws/bbs"
                 className="font-mono-num min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none sm:text-xs"
               />
@@ -1931,6 +1972,11 @@ export function SettingsPanel({
                 {savedWs ? '已儲存' : '套用'}
               </button>
             </form>
+            {wsUrlError && (
+              <p className="mt-1.5 text-xs text-rose-400" role="alert">
+                {wsUrlError}
+              </p>
+            )}
           </section>
         )}
 

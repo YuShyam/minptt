@@ -18,7 +18,7 @@ import {
 import { extractShortenableUrls, replaceUrlsInText } from '../../../shared/mediaTools';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
 import { fetchArticleDetail } from '../../api/pttApi';
-import { isEditPartialError, pttBbsSession } from '../../bbs/session';
+import { isAnonymousRequiredError, isEditPartialError, pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
@@ -224,6 +224,7 @@ export function PostComposerModal({
   const [bodyRetryTick, setBodyRetryTick] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [anonymousPromptPending, setAnonymousPromptPending] = useState(false);
   const [confirmCloseDraft, setConfirmCloseDraft] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [shorteningUrls, setShorteningUrls] = useState(false);
@@ -275,6 +276,8 @@ export function PostComposerModal({
   const mediaOpGenRef = useRef(0);
   const mediaAbortRef = useRef<AbortController | null>(null);
   const mediaBusyRef = useRef(false);
+  const submittingRef = useRef(false);
+  const submitSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const targetRef = useRef<PostComposerTarget | null>(target);
   targetRef.current = target;
@@ -435,6 +438,9 @@ export function PostComposerModal({
     setShorteningUrls(false);
     clearMediaFeedback();
     setError(null);
+    setAnonymousPromptPending(false);
+    submitSeqRef.current += 1;
+    submittingRef.current = false;
     setSubmitting(false);
     setConfirmCloseDraft(false);
     setBodyLoadError(null);
@@ -768,9 +774,8 @@ export function PostComposerModal({
     clearMediaFeedback();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting || mediaBusy || mediaBusyRef.current) return;
+  const submitComposer = async (anonymousChoice?: boolean) => {
+    if (submittingRef.current || submitting || mediaBusy || mediaBusyRef.current) return;
     if (demoMode || needsLogin) {
       onOpenLogin();
       return;
@@ -778,7 +783,10 @@ export function PostComposerModal({
 
     if (target.kind === 'edit') {
       if (!cleanEditTitle || titleTooLong || (!titleChanged && !bodyChanged)) return;
+      const submitSeq = ++submitSeqRef.current;
+      submittingRef.current = true;
       setError(null);
+      setAnonymousPromptPending(false);
       setSubmitting(true);
       try {
         await pttBbsSession.editArticle({
@@ -812,11 +820,15 @@ export function PostComposerModal({
           ...(bodyChanged ? { body: normalizedBody } : {}),
           bodyChanged,
         });
-        onClose();
+        if (mountedRef.current && submitSeq === submitSeqRef.current) {
+          onClose();
+        }
       } catch (err) {
         if (isEditPartialError(err) && err.bodyUpdated) {
-          setLoadedOriginalBody(normalizedBody);
-          restoredEditDraftBodyRef.current = false;
+          if (mountedRef.current && submitSeq === submitSeqRef.current) {
+            setLoadedOriginalBody(normalizedBody);
+            restoredEditDraftBodyRef.current = false;
+          }
           try {
             const activeKey = resolveEffectiveHydratedKey() || getDraftKey(target, draftOwner);
             if (!err.titleUpdated && titleChanged) {
@@ -842,16 +854,26 @@ export function PostComposerModal({
             bodyChanged: true,
           });
         }
-        setError(err instanceof Error ? err.message : '儲存修改失敗，請稍後再試');
+        if (mountedRef.current && submitSeq === submitSeqRef.current) {
+          setError(err instanceof Error ? err.message : '儲存修改失敗，請稍後再試');
+        }
       } finally {
-        setSubmitting(false);
+        if (submitSeq === submitSeqRef.current) {
+          submittingRef.current = false;
+          if (mountedRef.current) {
+            setSubmitting(false);
+          }
+        }
       }
       return;
     }
 
     if ((!isReply && !trimmedTitle) || !body.trim() || titleTooLong) return;
 
+    const submitSeq = ++submitSeqRef.current;
+    submittingRef.current = true;
     setError(null);
+    setAnonymousPromptPending(false);
     setSubmitting(true);
     try {
       const resolvedSignatureLine = includeSignature
@@ -873,6 +895,7 @@ export function PostComposerModal({
           title: customTitle,
           body: bodyToSubmit,
           quoteOriginal,
+          ...(anonymousChoice !== undefined ? { anonymous: anonymousChoice } : {}),
         });
       } else {
         finalTitle = effectiveTitle;
@@ -881,6 +904,7 @@ export function PostComposerModal({
           category,
           title,
           body: bodyToSubmit,
+          ...(anonymousChoice !== undefined ? { anonymous: anonymousChoice } : {}),
         });
       }
       skipFlushOnUnmountRef.current = true;
@@ -902,7 +926,9 @@ export function PostComposerModal({
         rawArticleId || (resolvedAid ? aidToArticleId(resolvedAid) ?? undefined : undefined);
       const snap = pttBbsSession.getSnapshot();
       const resolvedAuthor =
-        snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
+        anonymousChoice === true
+          ? 'Anonymous'
+          : snap.effectiveUsername || snap.username || bbs.effectiveUsername || bbs.username || '';
       onPublished({
         board: target.board,
         title: finalTitle,
@@ -911,12 +937,36 @@ export function PostComposerModal({
         ...(resolvedAid ? { aid: resolvedAid } : {}),
         ...(resolvedArticleId ? { articleId: resolvedArticleId } : {}),
       });
-      onClose();
+      if (mountedRef.current && submitSeq === submitSeqRef.current) {
+        onClose();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : isReply ? '回文失敗，請稍後再試' : '發文失敗，請稍後再試');
+      if (mountedRef.current && submitSeq === submitSeqRef.current) {
+        if (isAnonymousRequiredError(err)) {
+          setAnonymousPromptPending(true);
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : isReply
+                ? '回文失敗，請稍後再試'
+                : '發文失敗，請稍後再試',
+          );
+        }
+      }
     } finally {
-      setSubmitting(false);
+      if (submitSeq === submitSeqRef.current) {
+        submittingRef.current = false;
+        if (mountedRef.current) {
+          setSubmitting(false);
+        }
+      }
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitComposer();
   };
 
   const submitDisabled = isEdit
@@ -1096,7 +1146,7 @@ export function PostComposerModal({
             ? `回覆文章 · ${target.board}`
             : `發表文章 · ${target.board}`
       }
-      className="fixed inset-x-0 top-0 keyboard-inset-overlay z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-x-0 top-0 keyboard-inset-overlay pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       onClick={() => {
         if (submitting) return;
         if (hasDraftContent) {
@@ -1333,6 +1383,44 @@ export function PostComposerModal({
                       ? '正在送出回文至 PTT…'
                       : '正在發表文章至 PTT…'}
               </span>
+            </div>
+          )}
+
+          {anonymousPromptPending && !submitting && (
+            <div
+              role="alert"
+              data-testid="composer-anonymous-prompt"
+              className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>此看板為匿名板，請選擇本次要使用的發表身分（為避免誤用真實 ID 已先取消送出）。</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAnonymousPromptPending(false)}
+                  className="min-h-[2rem] rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 font-medium text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="composer-submit-real-id"
+                  onClick={() => void submitComposer(false)}
+                  className="min-h-[2rem] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 font-semibold text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                >
+                  使用真實 ID
+                </button>
+                <button
+                  type="button"
+                  data-testid="composer-submit-anonymous"
+                  onClick={() => void submitComposer(true)}
+                  className="min-h-[2rem] rounded-lg bg-[var(--accent)] px-3 py-1 font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
+                >
+                  匿名發表
+                </button>
+              </div>
             </div>
           )}
 

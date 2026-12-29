@@ -451,6 +451,7 @@ export function MailPanel({
   const [confirmDiscardMail, setConfirmDiscardMail] = useState(false);
   const [saveCopy, setSaveCopy] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [composeError, setComposeError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -552,6 +553,7 @@ export function MailPanel({
     setPendingPrefill(null);
     setConfirmDiscardMail(false);
     setSaveCopy(false);
+    sendingRef.current = false;
     setSending(false);
     setComposeError(null);
     setToast(null);
@@ -1072,6 +1074,7 @@ export function MailPanel({
       .sort((a, b) => b - a);
     if (targets.length === 0) return;
 
+    const initialMailCount = mailsCountRef.current;
     const mailByIndex = new Map(mails.map((m) => [m.index, m]));
     const opEpoch = ownerEpochRef.current;
     batchDeleteCancelledRef.current = false;
@@ -1138,7 +1141,7 @@ export function MailPanel({
     clearSelectionState();
     const reloadPages = Math.min(
       5,
-      Math.max(1, Math.ceil(Math.max(0, mailsCountRef.current - deletedCount) / MAIL_PAGE_SIZE)),
+      Math.max(1, Math.ceil(Math.max(0, initialMailCount - deletedCount) / MAIL_PAGE_SIZE)),
     );
     if (failedReason && failedIndex !== null) {
       setListError(
@@ -1246,11 +1249,28 @@ export function MailPanel({
     setComposeError(null);
   };
 
+  const handleReconnectNow = useCallback(async () => {
+    const snap = pttBbsSession.getSnapshot();
+    if (snap.status === 'needs_2fa' || snap.status === 'needs_kick_confirm') {
+      onOpenLogin();
+      return;
+    }
+    const ok = await pttBbsSession.reconnectNow();
+    if (!ok) {
+      const latest = pttBbsSession.getSnapshot();
+      if (latest.status === 'needs_2fa' || latest.status === 'needs_kick_confirm') {
+        onOpenLogin();
+      }
+    }
+  }, [onOpenLogin]);
+
   const handleSendMail = async (e: React.FormEvent) => {
     e.preventDefault();
+    const recipient = composeTo.trim();
+    if (sendingRef.current || !recipient || !composeSubject.trim()) return;
     const opEpoch = ownerEpochRef.current;
     const sendOwner = currentOwner;
-    const recipient = composeTo.trim();
+    sendingRef.current = true;
     setComposeError(null);
     setSending(true);
     try {
@@ -1278,6 +1298,7 @@ export function MailPanel({
       setComposeError(err instanceof Error ? err.message : '寄信失敗');
     } finally {
       if (opEpoch === ownerEpochRef.current) {
+        sendingRef.current = false;
         setSending(false);
       }
     }
@@ -1381,8 +1402,9 @@ export function MailPanel({
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={handleReplyCurrent}
-                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
+                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 disabled:opacity-45"
                 >
                   <Reply className="h-3.5 w-3.5" />
                   回覆
@@ -1821,11 +1843,11 @@ export function MailPanel({
                 </p>
                 <button
                   type="button"
-                  onClick={() => void pttBbsSession.reconnectNow()}
+                  onClick={() => void handleReconnectNow()}
                   className="mt-5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-[var(--accent-fg)] transition active:scale-[0.98] hover:brightness-110"
                 >
                   <RefreshCw className="h-4 w-4" />
-                  立即重連
+                  {awaitingInteractiveAuth ? '前往驗證／確認' : '立即重連'}
                 </button>
               </div>
             </div>
@@ -1869,11 +1891,11 @@ export function MailPanel({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void pttBbsSession.reconnectNow()}
+                    onClick={() => void handleReconnectNow()}
                     className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[0.75rem] font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    立即重連
+                    {awaitingInteractiveAuth ? '前往驗證／確認' : '立即重連'}
                   </button>
                 </div>
               )}
@@ -1963,7 +1985,7 @@ export function MailPanel({
       {/* Compose / Reply Modal */}
       {composeOpen && (
         <div
-          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
           role="dialog"
           aria-modal="true"
           aria-label="撰寫站內信"
@@ -2139,8 +2161,9 @@ export function MailPanel({
                   <input
                     type="checkbox"
                     checked={saveCopy}
+                    disabled={sending}
                     onChange={(e) => setSaveCopy(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-500"
+                    className="h-4 w-4 accent-emerald-500 disabled:opacity-50"
                   />
                   自存底稿
                 </label>

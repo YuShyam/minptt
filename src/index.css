@@ -202,34 +202,45 @@
     color: #475569;
   }
 
-  /* Keep hover pastel ink utilities readable on light surfaces (WCAG AA; omit :where() around :hover so (0,3,0) beats Tailwind's (0,2,0)) */
-  [data-theme="light"] .hover\:text-emerald-400:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
-    color: #065f46;
-  }
-  [data-theme="light"] .hover\:text-rose-400:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
-    color: #9f1239;
-  }
-  [data-theme="light"] .hover\:text-sky-300:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
-    color: #075985;
+  /* Keep hover pastel ink utilities readable on light surfaces (WCAG AA; omit :where() around :hover so (0,3,0) beats Tailwind's (0,2,0), and wrap in hover:hover to avoid sticky hover on touch) */
+  @media (hover: hover) {
+    [data-theme="light"] .hover\:text-emerald-400:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      color: #065f46;
+    }
+    [data-theme="light"] .hover\:text-rose-400:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      color: #9f1239;
+    }
+    [data-theme="light"] .hover\:text-sky-300:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      color: #075985;
+    }
   }
 
   /* Crisp light-mode tinted alert / badge surfaces (stepped shades preserve nested button contrast) */
   [data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fef3c7;
   }
-  [data-theme="light"] :where(.bg-amber-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)),
-  [data-theme="light"] .hover\:bg-amber-500\/20:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-amber-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fde68a;
   }
   [data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #ffe4e6;
   }
-  [data-theme="light"] :where(.bg-rose-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)),
-  [data-theme="light"] .hover\:bg-rose-500\/20:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-rose-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fecdd3;
+    color: #9f1239;
   }
-  [data-theme="light"] .hover\:bg-rose-500\/30:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
-    background-color: #fda4af;
+  @media (hover: hover) {
+    [data-theme="light"] .hover\:bg-amber-500\/20:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      background-color: #fde68a;
+    }
+    [data-theme="light"] .hover\:bg-rose-500\/20:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      background-color: #fecdd3;
+      color: #9f1239;
+    }
+    [data-theme="light"] .hover\:bg-rose-500\/30:hover:where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+      background-color: #fda4af;
+      color: #881337;
+    }
   }
   [data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15, .bg-emerald-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #d1fae5;
@@ -384,7 +395,7 @@
 [data-native-vertical-bar="true"] {
   width: max(3.5rem, var(--ios-vbar-inset, 0px));
   padding-top: max(
-    env(safe-area-inset-top, 0px),
+    var(--app-safe-top, env(safe-area-inset-top, 0px)),
     calc(var(--ios-vbar-occ-bottom, 0px) + 0.5rem)
   );
 }
