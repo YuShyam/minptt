@@ -2,7 +2,7 @@
 name: site-screenshots
 description: >-
   Automatically captures fresh, crisp WebP & PNG app screenshots from the live MinPtt
-  production server across Desktop (3-pane Dark & High-Contrast Light) and Mobile
+  production server across Desktop (2-pane Dark & High-Contrast Light) and Mobile
   (Boards/History, Hot Articles with Thumbnails, Dark Reader, Light Reader) using
   Headless Chrome CDP, and composes framed README showcase mockups + OpenGraph card.
   Use whenever UI changes require refreshing landing page, AltStore, or README preview images.
@@ -24,8 +24,8 @@ What this automates:
 
 1. Builds MinPtt (`npm run build`, skippable via `--skip-build`) and launches the local production server on an ephemeral `127.0.0.1` port.
 2. Drives Headless Chrome via CDP with exact viewports, DPR, theme overrides (`dark` / `light`), and pinned live evergreen PTT content (`Soft_Job/M.1797814677.A.688` `#1hA7cLQ8` for text-rich reader shots and `NBA/M.1798265140.A.C62` `#1hBraqnY` for 80-column ANSI Board Mode):
-   - `desktop.webp` / `desktop.png` — `1280×804 @ 1.5x` (`1920×1206`, Dark theme, 3-pane Desktop layout with pinned text-rich article)
-   - `desktop-light.webp` / `desktop-light.png` — `1280×804 @ 1.5x` (`1920×1206`, High-Contrast Light theme, 3-pane Desktop layout)
+   - `desktop.webp` / `desktop.png` — `1280×804 @ 1.5x` (`1920×1206`, Dark theme, 2-pane Desktop layout with 72px Left Navigation Rail and pinned text-rich article)
+   - `desktop-light.webp` / `desktop-light.png` — `1280×804 @ 1.5x` (`1920×1206`, High-Contrast Light theme, 2-pane Desktop layout with 72px Left Navigation Rail)
    - `mobile-boards.webp` / `mobile-boards.png` — `414×810 @ 2x` (`828×1620`, Dark theme, Boards / Favorites / Bookmarks / History)
    - `mobile-list.webp` / `mobile-list.png` — `414×810 @ 2x` (`828×1620`, Dark theme, Hot Articles feed with `6h / 24h / 3天` filter & thumbnails)
    - `mobile-reader-light.webp` / `mobile-reader-light.png` — `414×810 @ 2x` (`828×1620`, High-Contrast Light theme, daytime reading & pushes)
@@ -57,3 +57,8 @@ After regenerating screenshots, always inspect `docs/screenshots/readme-hero.png
 3. NBA Boxscore Board Mode screenshot displays the complete 80-column ANSI scoreboard with zero line wrapping and authentic colors.
 4. Both dark and light theme shots show sharp contrast and readable CJK typography.
 5. App header shows the current flat dark folded-ribbon icon without any removed badges or broken images.
+
+## 3. Companion Store Asset Scripts & Copy Hygiene
+
+- For App Store and Google Play assets, use `npm run screenshots:ios` (iOS Simulator `simctl` captures) and `npm run playstore:assets` (`scripts/generate-playstore-assets.mjs`).
+- Never mention competing PTT clients in `README.md`, `site/`, AltStore/Obtainium metadata, or generated captions.

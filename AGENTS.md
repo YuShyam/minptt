@@ -11,9 +11,9 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
   - Native plugin **`PttNative`** (`src/native/pttNative.ts`):
     - **Android**: `android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java` (`OkHttp` TLS HTTP + WebSocket with `Origin: https://term.ptt.cc`, `AndroidKeyStore` AES-256-GCM encrypted v2 multi-account credential vault with `deactivateOnly` logout retention & `listSavedAccounts`, Chrome Custom Tabs, Android Share sheet).
     - **iOS**: `ios/App/App/PttNativePlugin.swift` (`URLSession` + `URLSessionWebSocketTask` with `Origin: https://term.ptt.cc`, Apple Keychain `kSecClassGenericPassword` encrypted v2 multi-account vault, `SFSafariViewController`, `UIActivityViewController`).
-  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`, incl. full ANSI `f0..f7`/`b0..b7`/`hl` tokens, 80-col `hasAnsiArt` detection with `2ch` SVG box-drawing cells in `src/components/Reader/boardModeCells.tsx`, and metaline-stripped fallback recovery), real-time push hydration via `www.ptt.cc`'s `#article-polling` `/v1/longpoll` + `/poll` delta endpoints (`src/api/pttApi.ts`, `server/pttClient.ts`), Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap), full-site board search (`src/data/pttBoardDirectory.ts`), and opt-out cookieless Umami telemetry with `mp-edge` failover (`src/lib/analytics/`).
+  - Client-side HTML parsing (`src/lib/pttHtmlParser.ts` via native `DOMParser`, incl. full ANSI `f0..f7`/`b0..b7`/`hl` tokens, conservative 80-col `hasAnsiArt` detection in `shared/pttParserCore.ts` — `detectHasAnsiArt` ignores prose `b1..b7` highlights without layout padding/multi-cell density, pure `─`/`═` dividers, single-line block kaomoji/redactions, 1-col pasted `Q` AID boxes, scattered double-spaced prose, and photo-heavy/long-prose posts with only a tiny embedded table — with `2ch` SVG box-drawing cells in `src/components/Reader/boardModeCells.tsx`, and metaline-stripped fallback recovery), real-time push hydration via `www.ptt.cc`'s `#article-polling` `/v1/longpoll` + `/poll` delta endpoints (`src/api/pttApi.ts`, `server/pttClient.ts`), Hot Articles aggregation (`shared/hotRank.ts`, `src/lib/hotThumbnailHydrator.ts` with 48 KB native `maxBytes` cap), full-site board search (`src/data/pttBoardDirectory.ts`), and opt-out cookieless Umami telemetry with `mp-edge` failover (`src/lib/analytics/`).
 - **Optional Web PWA / Self-Host Mode (`server/`)**:
-  - Lightweight Hono + `ws` server (`server/index.ts`, `server/pttClient.ts`, `server/pttParser.ts`, `server/wsRelay.ts`) serving `dist/` and proxying `www.ptt.cc` / `wss://ws.ptt.cc/bbs` for desktop/NAS browsers.
+  - Lightweight Hono + `ws` server (`server/index.ts`, `server/pttClient.ts`, `server/pttParser.ts`, `server/wsRelay.ts`) serving `dist/` and proxying `www.ptt.cc` / `wss://ws.ptt.cc/bbs` for local testing and optional desktop/NAS self-hosting. Treat **server-only** refactors as lower priority than zero-server native/shared fixes unless they address client/shared parity drift.
 - **Headless PTT BBS Engine (`src/bbs/`)**:
   - `protocol.ts`: HTTP preface strip, Telnet IAC / NAWS (`80×24`), seamless Big5 → UTF-8 auto-switch.
   - `screen.ts`: 24×80 double-width CJK ANSI screen emulator.
@@ -36,15 +36,23 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 ```bash
 npm run dev           # Run local Hono relay + Vite dev server
 npm run typecheck     # Strict TypeScript check (web + server; noUnusedLocals + noUnusedParameters)
-npm run test          # Run offline Vitest unit, contract & native-bridge E2E suite (350+ tests; default!)
+npm run test          # Run offline Vitest unit, contract & native-bridge E2E suite (990+ tests; default!)
 npm run test:live     # Live PTT Test-board BBS E2E (1 shared login, 5m cooldown guard; NEVER run in CI/loops)
 npm run build:mobile  # Build standalone mobile web bundle (VITE_MOBILE_BUILD=1)
+npm run build:mobile:appstore  # Build App Store mobile bundle (disables in-app self-update)
 npm run build         # Build Web PWA + Node server
+npm run demo:snapshot # Refresh static PTT snapshot for offline/GitHub Pages demos
+npm run build:demo    # Build Stable Web Demo (/minptt/demo/, VITE_DEMO_MODE=true)
+npm run build:demo:nightly  # Build Nightly Web Demo (/minptt/demo/nightly/)
+npm run build:pages   # Snapshot + Stable/Nightly demos + assemble full _site/ distribution
+npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & Obtainium manifests)
 npm run version:sync -- <X.Y.Z>  # Sync version across all 9 tracked files (package/lock, Android, iOS, fallbacks)
 npm run version:check # Verify all 9 tracked version files match
 npm run icons         # Regenerate Web PWA, iOS 1024px AppIcon & Android Adaptive PNGs from public/favicon.svg
 npm run screenshots   # Capture fresh Desktop/Mobile screenshots & README/OG composites via local Chrome CDP
-npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & Obtainium manifests)
+npm run screenshots:ios  # Capture App Store screenshots via iOS Simulator (simctl)
+npm run playstore:assets # Generate Google Play Store graphic assets
+npm run wiki:push     # Publish docs/wiki/*.md to the GitHub Wiki repository
 ```
 
 ---
@@ -54,7 +62,7 @@ npm run build:site    # Assemble GitHub Pages distribution (_site/, AltStore & O
 PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` lockouts on repeated `wss://ws.ptt.cc/bbs` logins. Every agent and contributor MUST follow these rules:
 
 1. **Default to offline tests (`npm run test`)**:
-   - Use `npm run test` (350+ offline unit, contract, BBS protocol, and native-bridge E2E tests) for **all** everyday development, refactoring, UI, parser, and verification work.
+   - Use `npm run test` (990+ offline unit, contract, BBS protocol, and native-bridge E2E tests) for **all** everyday development, refactoring, UI, parser, and verification work.
    - **NEVER** run `npm run test:live` in CI, retry loops, watch mode, or after non-BBS changes.
 2. **Strict gate for `npm run test:live`**:
    - Run `npm run test:live` **ONLY** when explicitly requested by the user OR after modifying low-level `src/bbs/` protocol/state-machine code — and at most **once per session**.
@@ -83,6 +91,10 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
    - `AppBridgeViewController.swift` also locks the outer `WKWebView` scroll view (`scrollView.isScrollEnabled = false`, `scrollView.bounces = false`, `scrollView.contentInsetAdjustmentBehavior = .never`, KVO `scrollOffsetObservation` snapping `contentOffset` to `.zero`) and observes `keyboardWillChangeFrameNotification` / `keyboardWillHideNotification` to sync `--keyboard-height`, `data-keyboard-open`, and `data-native-keyboard="ios"` directly on `document.documentElement` (while `src/lib/keyboardInset.ts` provides the `visualViewport` fallback for Web/PWA).
    - `AppDelegate.swift` sets `application.applicationSupportsShakeToEdit = false` so reading on iPhone never triggers native "Undo Typing" alerts.
 4. **Android Double-Back-to-Exit Navigation**: `src/App.tsx` registers `@capacitor/app`'s `backButton` listener **once on mount (`[]`)** through a ref and dispatches through the LIFO overlay stack in `src/lib/backButton.ts`. At the root screen (Hot Articles, custom Boards startup root, or tablet/xl root), the first back gesture/press shows a 2-second confirmation toast (`EXIT_BACK_PROMPT_MESSAGE`, `EXIT_BACK_CONFIRM_WINDOW_MS = 2000`) and only a second back within that window calls `CapApp.exitApp()` (resetting on navigation, overlay dismissal, or app state changes so accidental single swipes never exit).
+5. **Native Project Registration & Cross-Platform Parity**:
+   - `ios/App/App.xcodeproj/project.pbxproj` is manually maintained (not Xcode synchronized folders): every new `.swift` file **must** be registered in `project.pbxproj` (`PBXFileReference`, `PBXBuildFile`, group, and `Sources` build phase). Android Gradle auto-compiles `.java` files under `android/app/src/main/java/`.
+   - `scripts/native-bridge.test.mjs` relies on static regex/slice checks against `PttNativePlugin.swift` and `PttNativePlugin.java`; update it whenever splitting native files or adding `CAPPluginMethod` / `@PluginMethod` entries.
+   - Keep iOS, Android, and `src/native/pttNative.ts` aligned on URL/port/userinfo allowlists, returned-URL host pinning, error codes, truncated UTF-8 decoding, `requestId` cancellation, and `NO_COOKIES` / `.never`.
 
 ### PTT BBS 24×80 Protocol Invariants (`src/bbs/prompts.ts`, `src/bbs/session.ts`)
 1. **Never match prompts on board article titles**: Lines `3..21` of a board screen contain user article titles (which frequently contain words like `水桶`, `確定`, `分類`, `禁止推薦`). Prompt/error detection must inspect **only bottom prompt lines (`22..23`)** or official non-board markers (`發表文章於【`, `無法發文: 未達看板要求權限`, `請輸入留言 (可多行`).
@@ -92,7 +104,7 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
    - Post/reply titles: max **44 Big5 bytes** (`mbbsd/bbs.c` `DISP_TTLEN=46` minus 2 bytes to avoid `vkey_purge`).
    - Edit article titles (`editArticleTitle` via `T`): max **64 Big5 bytes** (`MAX_EDIT_TITLE_BYTES = 64`).
    - Edit article body (`editArticleBody` via `E`, combined via `editArticle`): **push-safe** — MUST preserve the header, `※ 發信站:` origin marker, and all pushes below it (`※ 編輯:` appended by PTT).
-   - Classic push lines: max **34 Big5 bytes** per line (safe across IP-recording aligned boards); multiline comment boards wrap at 62 bytes up to 15 lines.
+   - Classic push lines: max **34 Big5 bytes** per line (safe across IP-recording aligned boards); Nest multiline comment boards wrap at **60 display columns** (`NEST_COMMENT_LINE_COLS = 60`), up to **15 rows** and **1,000 UTF-8 bytes** (`shared/nestComments.ts`).
    - `檔案處理` save prompts use one-shot flags (`sentSave`, `sentAnon`, `sentSign`, `sentConfirm`) because `pttbbs` keeps echoed answers visible on subsequent prompts.
 5. **Auto-Reconnect Keeps Duplicate Sessions by Default**: `tryAutoLogin()` (both silent resume and interactive `ensureAuthenticated()` / `reconnectNow()`) **MUST** keep `autoKeepDuplicate: true` so users logged in on desktop are never interrupted by a duplicate-kick prompt when pushing or posting from mobile. Only pause at `needs_kick_confirm` during non-silent auto-reconnect when PTT explicitly reports `已超過最大重複登入` alongside `您想刪除其他重複登入`.
 6. **Fresh-Post `#AID` Lookup & Row-22 `pressanykey()` Overlays**:
@@ -100,6 +112,7 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
    - `common/bbs/aids.c` returns `0` immediately when `search.svc` has not indexed a brand-new post yet (`svc_idx == 0`). On `找不到這個文章代碼` for a recently published or fresh (`<= 5 min`) AID, `jumpToAid()` retries once and falls back to `$` + scanning up to 5 newest regular rows with strict `Q` AID verification.
    - `captureLatestPublishedMeta()` must wait for the cursor to actually arrive on the target regular row (never a single `waitForScreenUpdate` after multi-`k` movement past pinned `★` notices) before pressing `Q`.
    - **Test-change discipline**: Never weaken or flip an existing user-contract assertion (e.g., changing an auto-keep duplicate E2E test to expect `needs_kick_confirm`) to match a new change without confirming the behavior change with the user first. Every `src/bbs/` protocol fix must be verified against actual `ptt/pttbbs` C source/rows and locked with a permanent regression test simulating the exact multi-packet screen sequence.
+7. **Monolith Boundaries & Test Seams**: `src/bbs/session.ts` is ~10k LOC and `src/bbs/session.test.ts` accesses private members via `as unknown as` casts and `vi.spyOn`. Prefer extracting cohesive domain modules behind the `PttBbsSession` facade rather than expanding `session.ts`, preserving those facade seams so existing tests stay green without rewrites.
 
 ### Typography, Theming & UI Rules
 1. **Use `rem` (never hardcoded `text-[Npx]`)**: Android WebView applies OS font scaling automatically while iOS `WKWebView` does not. Keep `html { font-size: 16px }` for Android/Web and `html[data-platform="ios"] { font-size: var(--ios-root-font-size, 18.5px) }` (synced live with `UIFont.preferredFont(forTextStyle: .body)` in `AppBridgeViewController.swift`).
@@ -107,13 +120,33 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
 3. **Single Source of Truth for Settings Previews**: Whenever changing visual tokens, typography, or colors for articles, lists, or pushes (e.g., push author/body colors, read-title contrast, font sizes), share the exact helper/CSS classes between the live component and `SettingsPanel.tsx`'s live previews (such as `src/lib/pushColorClasses.ts`) and verify both with tests so Settings previews never drift out of sync.
 4. **Unified 4-Tab Responsive Shell, iPhone Duo Native Support & Clean Chrome**:
    - One shared 4-tab navigation model (`熱門` | `看板` | `信箱` | `設定`) drives the Mobile Bottom Bar (`< md` candy-bar phones), the **iPhone Duo Shared Vertical Bar** (`ios/App/App/AppBridgeViewController.swift` bridges iOS 27.1+ `traitCollection.verticalBarEdge`, `UITraitCollection.systemTraitsAffectingVerticalBarEdge`, `view.reservedRegions(kind: .occlusion / .division)`, and `horizontalSizeClass` — guarded with `#if compiler(>=6.4)` and `#available(iOS 27.1, *)` so Xcode 26 CI continues compiling cleanly — into `src/lib/iosLayoutTraits.ts`, placing the 4-tab vertical rail directly inside Apple's 84pt trailing/leading column below `--ios-vbar-occ-bottom` on outer `466×678` & unfolded sideways `951×669`, and upgrading Regular-width upright `669×951` into compact 2-pane mode with `@container`-aware `QuickPushBar`), and the 72px (plus `pl-safe`) Left Navigation Rail (`>= md`, with brand home button & live account status indicator) paired with a unified **2-pane** layout (fluid master pane `w-[clamp(18.5rem,35vw,25rem)]` or compact `w-[clamp(16.75rem,40.5vw,19.5rem)]` shared identically by `BoardsPanel` and `ArticleList` + `flex-1` `ArticleReader`) across foldables, tablets, and desktops. `熱門` is a dedicated top-level tab (`HOT_ARTICLES_BOARD`); `看板` remains active across the boards list and drilled-in boards; `信箱` shows an unread badge dot (`mail-nav-dot`), and `設定` shows a conditional update dot (`settings-nav-dot`) only when an actionable app update is available (remaining visible while the floating `UpdateBanner` is snoozed; never add a permanent dot when up to date).
-   - `MailPanel` and `SettingsPanel` render as single inline workspaces (`asModal={false}`) shared across phone, tablet, and desktop (no duplicate modal vs. tab instances).
-   - Top-left icon in `ArticleList`: **no left icon** on the `熱門` feed, and a **`←` Back arrow** (`showBackButton={!isHotFeed}`) whenever drilled into a specific board (both mobile single-pane and `>= md` 2-pane).
-   - Keep Article Reader chrome minimal: on desktop/tablet (`sm+`), top-right keeps 3 icons (Bookmark, Share, `⋯` More menu); on mobile (`< sm`), top-right keeps Bookmark and Share while the idle bottom bar merges the rounded `推文…` pill (keeping the `<textarea>` mounted for synchronous iOS focus) with 3 thumb actions (Refresh, Smart Jump when long, `⋯` More menu).
+   - `MailPanel` and `SettingsPanel` always render as single inline workspaces shared across phone, tablet, and desktop (no modal prop or duplicate modal vs. tab instances).
+   - Top-left icon in `ArticleList`: **no left icon** on the `熱門` feed, and a **`←` Back arrow** (`showBackButton={!isHotFeed}`) whenever drilled into a specific board (both mobile single-pane and `>= md` 2-pane; on `>= md` the master pane is also collapsible).
+   - Keep Article Reader chrome minimal: on desktop/tablet (`sm+`), top-right toolbar keeps 3 icons (Bookmark, Share, `⋯` More menu); on mobile (`< sm`), top-right keeps Bookmark and Share while the idle bottom bar merges the rounded `推文…` pill (keeping the `<textarea>` mounted for synchronous iOS focus) with 3 thumb actions (Refresh, Smart Jump when long, `⋯` More menu). Inside the Article Header Card (all breakpoints), the inline `閱讀 | 看板` toggle sits opposite the category badge (`reader-mode-ansi-dot` when ANSI art is detected). Reader width (`標準 / 寬版 / 滿版`) is hidden on `< md`. Inline `>>N` floor preview pairs with a floating `返回 NF` pill, and `ImageLightbox` uses GPU FLIP double-tap/button zoom plus double-tap-drag smooth zoom.
    - Do **not** re-introduce a raw BBS Terminal UI or a `跳樓層` input box.
    - Mobile segmented tabs support horizontal touch swipe (`src/hooks/useHorizontalSwipe.ts`, excluding left-edge `startX <= 28px`, scrollable children, and vertical scroll/PTR) on Hot Articles (`全站熱門 ⇄ 最愛熱門`) and Boards (`最愛 ⇄ 熱門 ⇄ 收藏 ⇄ 紀錄`); PTT favorites auto-sync seamlessly on login and pull-to-refresh (with two-way star add/remove and drag-reorder sync via `M`, no manual sync buttons).
    - Master brand icon (`public/favicon.svg`, synced to `site/favicon.svg`) is a flat 2D dark-canvas (`#090E1A`) folded-ribbon mark regenerated across Web/PWA, opaque 1024px iOS AppIcon, and Android adaptive + monochrome mipmaps via `npm run icons`.
    - Settings footer stays clean and minimal (`© 2026 cmwang.dev · GitHub` / `MinPtt · vX.Y.Z`) without internal architecture jargon.
+5. **Tailwind v4 CSS & Safe-Area Traps (`src/index.css`)**:
+   - Keep the `@layer base` `border-color: var(--border-subtle, currentColor)` reset intact, and **never** use bare `transition` or `transition-colors` on dynamic `divide-y` list rows (it flashes white/default `border-color` on insertion/expand); use narrow transitions such as `transition-[background-color,opacity]` or `transition-[background-color,box-shadow,opacity]`.
+   - Avoid unlayered custom CSS blocks that override `@layer utilities` (`sm:`, `md:`, `hover:`).
+   - `@utility pt-safe` / `pb-safe` / `pl-safe` / `pr-safe` emit after Tailwind `p`/`px`/`py` shorthands: never combine them with unprefixed colliding same-axis padding on the same element (put padding on an inner wrapper or use `calc(env(...) + ...)`).
+   - Modal overlays **must** use `keyboard-inset-overlay` with explicit safe-area padding (`pt-safe pl-safe pr-safe` / `sm:pt-...`) — never bare `fixed inset-0 sm:p-4`.
+6. **Motion & Transitions (`src/lib/motion.ts`)**:
+   - Zero third-party animation libraries. Animate only GPU-composited `transform`/`opacity` (plus `height`/`grid-template-rows` for disclosures) using the unified `cubic-bezier(0.22, 1, 0.36, 1)` curve (`120–260ms`), and clear lingering `transform`/`will-change` after completion.
+   - Gate every CSS animation/transition under `@media (prefers-reduced-motion: reduce)` and every JS-driven animation via `prefersReducedMotion()`; do **not** add a separate in-app reduce-motion Settings toggle.
+   - Never delay synchronous state resets expected by UX or tests (e.g., `←`/Back dismissal, Lightbox `Esc`, or `跳至 NF`).
+
+### Performance & Architecture Hygiene
+- **Never add `content-visibility: auto` to push rows or OP inline replies**: explicitly locked by `src/components/Reader/ReaderJumpAndPushHardening.test.tsx` (Issue #54) because jumping to the bottom and scrolling up causes `scrollHeight` drift.
+- **Memoization & scroll hygiene**: do not bust `React.memo` by passing per-list changing aggregates to every row (e.g., `newPushCount` on `PushRow`) or unstable callback refs (`isRead`/`isBookmarked` on `HotGroupedSection`), and avoid synchronous `querySelectorAll` + `getBoundingClientRect` inside `scroll` handlers.
+- **Reuse canonical SSOT helpers** instead of duplicating them: `resolveBbsAccountState` (`src/hooks/useBbsSession.ts`), `prefersReducedMotion` / `replayCssAnimation` / `triggerIconPop` (`src/lib/motion.ts`), `LruTtlCache` (`shared/ttlCache.ts`), `isSameUserId` (`shared/pttParserCore.ts`), `parseArticleTimestamp` (`shared/aid.ts`), `formatUtc8PushTime` / `formatUtc8ArticleDate` (`shared/polling.ts`), `isAbortError` (`src/api/http.ts`), `clearWindowSelection` (`src/hooks/useGhostClickGuard.ts`), and `src/lib/pushColorClasses.ts`.
+- **Module & bundle boundaries**:
+  - Relative imports inside `shared/` **must** end in `.js` (`tsconfig.server.json` uses `NodeNext`).
+  - Do not introduce new runtime circular imports (1 known: `src/api/pttApi.ts` ↔ `src/api/hotFeed.ts`).
+  - Do not import tiny utilities from heavy UI chunks (e.g., `MediaWidgets.tsx`) into unrelated lazy chunks (e.g., `MailPanel.tsx`).
+  - Read `import.meta.env.VITE_*` directly (not via indirect wrapper objects) wherever Vite compile-time constant folding / dead-code elimination is expected (e.g., demo mode, store-channel self-update providers).
+- **Shell search**: prefer `git grep -n -E` (guarded with `|| true` inside `&&` chains) because `rg` may not be installed locally.
 
 ### Self-Update Channels & Store Compliance (`src/lib/update/`, `src/components/Update/`)
 - Control self-update at build time via `VITE_DISTRIBUTION_CHANNEL=sideload|playstore|appstore|web` (defaults to `sideload` on native builds, `web` on browser/PWA) or hard-disable with `VITE_ENABLE_SELF_UPDATE=false`.
@@ -121,14 +154,14 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
 - Fully removable without touching store or BBS logic: delete `src/lib/update/` + `src/components/Update/` and remove the single `useAppUpdate()` + `<UpdateBanner />` / `appUpdate` prop wiring in `src/App.tsx`.
 
 ### Copywriting & Security
-- **Never mention competing PTT clients** by name in `README*`, `site/`, `docs/`, `AGENTS.md`, AltStore/Obtainium metadata, UI strings, or code comments.
+- **Never mention competing PTT clients** by name in `README.md`, `site/`, `docs/`, `AGENTS.md`, `.agents/skills/`, AltStore/Obtainium metadata, UI strings, or code comments.
 - **Never commit or print signing keystores, passwords, or user PTT credentials.** Android release signing uses GitHub Actions Secrets (`ANDROID_KEYSTORE_*`).
 
 ---
 
 ## 5. Release & Verification Checklist
 
-Before tagging a release (`vX.Y.Z`):
+Before tagging a release (`vX.Y.Z`) — see `.agents/skills/release-minptt/SKILL.md` for the full step-by-step runbook:
 1. Run `node scripts/sync-version.mjs X.Y.Z` (automatically syncs all 9 tracked version files: `package.json`, `package-lock.json`, `android/app/build.gradle`, `ios/App/App.xcodeproj/project.pbxproj`, `src/components/Settings/SettingsPanel.tsx`, `src/lib/update/config.ts`, `src/lib/analytics/config.ts`, `vite.config.ts`, and `scripts/build-site.mjs`).
 2. Verify all offline checks pass (never run `npm run test:live` as part of routine release checks unless BBS protocol code changed):
    ```bash
@@ -136,7 +169,7 @@ Before tagging a release (`vX.Y.Z`):
    ```
 3. **Wiki & Docs Release Check**:
    - Before tagging, review whether the release changed user-facing features, installation/sideload steps, or core architecture/protocol flows.
-   - Update `docs/wiki/*.md` (and publish via `npm run wiki:push`), `README*.md`, or `site/index.html` **only when substantive behavior changed** — **skip when no docs need updating** (do NOT force-edit docs on pure bugfix/patch releases).
+   - Update `docs/wiki/*.md` (and publish via `npm run wiki:push`), `README.md`, or `site/index.html` **only when substantive behavior changed** — **skip when no docs need updating** (do NOT force-edit docs on pure bugfix/patch releases).
    - **Never hardcode `vX.Y.Z` version stamps inside `docs/wiki/*.md` prose** (link to GitHub Releases instead) so wiki pages never drift out of sync across patch releases.
 4. Visually inspect mobile `390×844` changes (Dark & Light themes) before shipping UI changes, and complete the Tier 0/1 device checks in `docs/manual-qa.md` against the latest Nightly build (keeping total live PTT logins minimal).
-5. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release, which automatically triggers `.github/workflows/pages.yml` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`.
+5. Push `main` and annotated tag `vX.Y.Z`; `.github/workflows/mobile.yml` runs the `verify` job (`version:check`, `typecheck`, `test`, and `npm run build`), builds signed APK + unsigned ARM64 IPA, and publishes the GitHub Release (with auto-generated notes), which automatically triggers `.github/workflows/pages.yml` via `workflow_run` to update `https://cmwang.dev/minptt/`, `altstore-source.json`, and `obtainium-stable.json`. Update the release with `gh release edit vX.Y.Z --title "MinPtt vX.Y.Z"` and concise Traditional Chinese release notes; if `Deploy Site` already finished before editing the notes, trigger `gh workflow run pages.yml` so `altstore-source.json` picks up the updated copy.
