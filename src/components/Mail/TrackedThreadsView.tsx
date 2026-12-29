@@ -26,6 +26,7 @@ import {
 } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
+import { resolveTargetElement } from '../../hooks/gestureTargets';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
@@ -78,12 +79,14 @@ function formatCheckedAtLabel(ts: number): string {
   return `${formatRelativeAge(Math.floor(ts / 1000))}更新`;
 }
 
+type TrackedActionOpenSource = 'touch' | 'click' | 'contextmenu';
+
 interface TrackedThreadRowProps {
   thread: TrackedThread;
   over18Confirmed: boolean;
   onOpen: (thread: TrackedThread) => void;
   onJumpFloor: (thread: TrackedThread, floor: number) => void;
-  onOpenActions: (thread: TrackedThread) => void;
+  onOpenActions: (thread: TrackedThread, source: TrackedActionOpenSource) => void;
   onLongPressTouchEnd: () => void;
   isGhostClickSuppressed: () => boolean;
 }
@@ -119,7 +122,7 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
         startRef.current = null;
         return;
       }
-      const target = e.target as HTMLElement | null;
+      const target = resolveTargetElement(e.target);
       if (target?.closest('[data-tracked-inline-btn="true"]')) return;
       const t = e.touches[0];
       startRef.current = { x: t.clientX, y: t.clientY };
@@ -131,7 +134,7 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
         suppressUntilRef.current = Date.now() + 700;
         clearWindowSelection();
         tryVibrate(12);
-        onOpenActions(thread);
+        onOpenActions(thread, 'touch');
       }, LONG_PRESS_DELAY_MS);
     },
     [clearTimer, onOpenActions, thread],
@@ -188,7 +191,7 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
       onTouchCancel={handleTouchEnd}
       onContextMenu={(e) => {
         e.preventDefault();
-        onOpenActions(thread);
+        onOpenActions(thread, 'contextmenu');
       }}
       onClick={() => {
         if (Date.now() < suppressUntilRef.current || isGhostClickSuppressed()) return;
@@ -199,6 +202,11 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
           e.preventDefault();
           onOpen(thread);
         }
+      }}
+      style={{
+        WebkitTouchCallout: 'none',
+        WebkitUserSelect: 'none',
+        userSelect: 'none',
       }}
       className={`no-touch-callout group flex w-full cursor-pointer select-none flex-col gap-1.5 px-3.5 py-3 text-left transition-[background-color,opacity] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] sm:px-4 ${
         thread.deleted ? 'opacity-55' : ''
@@ -334,7 +342,7 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
             aria-label={`更多操作：${thread.title}`}
             onClick={(e) => {
               e.stopPropagation();
-              onOpenActions(thread);
+              onOpenActions(thread, 'click');
             }}
             className="-mr-1 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition-[background-color,color] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
@@ -488,9 +496,16 @@ export function TrackedThreadsView({
     [onOpenArticle],
   );
 
-  const handleOpenActions = useCallback((t: TrackedThread) => {
-    setActionThreadKey(getTrackedThreadKey(t.board, t.articleId));
-  }, []);
+  const handleOpenActions = useCallback(
+    (t: TrackedThread, source: TrackedActionOpenSource) => {
+      clearWindowSelection();
+      if (source === 'touch') {
+        ghostGuard.arm(2_000);
+      }
+      setActionThreadKey(getTrackedThreadKey(t.board, t.articleId));
+    },
+    [ghostGuard.arm],
+  );
 
   const unreadAnyCount = useMemo(
     () => threads.filter((t) => !t.deleted && t.unreadCount > 0).length,
@@ -506,6 +521,7 @@ export function TrackedThreadsView({
 
   const checkedLabel = useMemo(() => formatCheckedAtLabel(lastCheckedAt), [lastCheckedAt, checking]);
   const handleLongPressTouchEnd = useCallback(() => {
+    clearWindowSelection();
     ghostGuard.arm(LONG_PRESS_GHOST_MS);
   }, [ghostGuard.arm]);
 
@@ -519,7 +535,7 @@ export function TrackedThreadsView({
             savedScrollTopRef.current = e.currentTarget.scrollTop;
           }
         }}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
+        className="no-touch-callout min-h-0 flex-1 select-none overflow-x-hidden overflow-y-auto overscroll-y-contain"
       >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}

@@ -1,18 +1,48 @@
-import type React from 'react';
+import { useLayoutEffect, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { resolveTargetElement } from '../../hooks/gestureTargets';
+import { clearWindowSelection } from '../../hooks/useGhostClickGuard';
 import type { UseSheetSwipeDismissResult } from '../../hooks/useSheetSwipeDismiss';
 
 export interface BottomSheetProps {
   ariaLabel: string;
   onClose: () => void;
   swipe: Pick<UseSheetSwipeDismissResult, 'sheetRef' | 'sheetStyle' | 'backdropStyle' | 'handleProps'>;
-  children: React.ReactNode;
+  children: ReactNode;
   testId?: string;
   maxWidthClass?: string;
   backdropClassName?: string;
   overlayClassName?: string;
   panelClassName?: string;
   grabberClassName?: string;
-  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onContextMenu?: (e: MouseEvent<HTMLDivElement>) => void;
+}
+
+const SELECTABLE_IN_SHEET_SELECTOR =
+  'input, textarea, .select-text, [contenteditable="true"], [contenteditable=""]';
+
+const NO_CALLOUT_INLINE_STYLE: CSSProperties = {
+  WebkitTouchCallout: 'none',
+  WebkitUserSelect: 'none',
+  userSelect: 'none',
+};
+
+let openSheetCount = 0;
+
+function isSelectableNode(target: EventTarget | null): boolean {
+  const el = resolveTargetElement(target);
+  return Boolean(el && ((el as HTMLElement).isContentEditable || el.closest(SELECTABLE_IN_SHEET_SELECTOR)));
+}
+
+function clearNonEditableSelection(): void {
+  if (typeof document === 'undefined') return;
+  if (isSelectableNode(document.activeElement)) return;
+  try {
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (sel && sel.anchorNode && isSelectableNode(sel.anchorNode)) return;
+  } catch {
+    // ignore
+  }
+  clearWindowSelection();
 }
 
 /**
@@ -34,6 +64,39 @@ export function BottomSheet({
   grabberClassName = '',
   onContextMenu,
 }: BottomSheetProps) {
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    openSheetCount++;
+    document.documentElement.dataset.sheetOpen = 'true';
+    clearNonEditableSelection();
+
+    const onSelectStart = (ev: Event) => {
+      if (isSelectableNode(ev.target)) return;
+      ev.preventDefault();
+    };
+    document.addEventListener('selectstart', onSelectStart, true);
+
+    // iOS WKWebView's native long-press selection (~500ms) can fire right after a 450ms
+    // long-press handler mounts this sheet while the finger is still pressed on the backdrop.
+    const rafId =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(clearNonEditableSelection)
+        : null;
+    const timerId = setTimeout(clearNonEditableSelection, 120);
+
+    return () => {
+      document.removeEventListener('selectstart', onSelectStart, true);
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      clearTimeout(timerId);
+      openSheetCount = Math.max(0, openSheetCount - 1);
+      if (openSheetCount === 0) {
+        delete document.documentElement.dataset.sheetOpen;
+      }
+    };
+  }, []);
+
   return (
     <div
       role="dialog"
@@ -41,14 +104,21 @@ export function BottomSheet({
       aria-label={ariaLabel}
       data-testid={testId}
       data-no-swipe="true"
-      className={`fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] ${overlayClassName}`.trim()}
+      style={NO_CALLOUT_INLINE_STYLE}
+      className={`no-touch-callout fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex select-none items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] ${overlayClassName}`.trim()}
       onClick={onClose}
-      onContextMenu={onContextMenu}
+      onContextMenu={(e) => {
+        if (onContextMenu) {
+          onContextMenu(e);
+        } else {
+          e.preventDefault();
+        }
+      }}
     >
       <div
         aria-hidden="true"
-        style={swipe.backdropStyle}
-        className={`minptt-fade-in pointer-events-none absolute inset-0 backdrop-blur-xs ${backdropClassName}`.trim()}
+        style={{ ...NO_CALLOUT_INLINE_STYLE, ...swipe.backdropStyle }}
+        className={`no-touch-callout minptt-fade-in pointer-events-none absolute inset-0 select-none backdrop-blur-xs ${backdropClassName}`.trim()}
       />
       <div
         ref={swipe.sheetRef}

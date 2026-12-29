@@ -2038,7 +2038,7 @@ export function MailPanel({
           <div
             ref={setSwipeContainerEl}
             data-testid="mail-panel-content"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            className="no-touch-callout flex min-h-0 flex-1 select-none flex-col overflow-hidden"
           >
           <div
             data-testid="mail-swipe-drag-container"

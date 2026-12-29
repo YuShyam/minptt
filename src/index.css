@@ -311,6 +311,26 @@
     -webkit-user-select: none;
     user-select: none;
   }
+
+  @media (pointer: coarse) {
+    .no-touch-callout
+      :where(:not(.select-text, .select-text *, input, textarea, [contenteditable="true"], [contenteditable=""])) {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+  }
+
+  /* While a modal BottomSheet is open, lock selection on the entire non-editable document so
+     iOS 26/27 WKWebView's native long-press recognizer (~500ms) cannot expand a full-page blue
+     selection or Copy/Look Up/Translate bar across the backdrop under a still-held finger. */
+  html[data-sheet-open="true"],
+  html[data-sheet-open="true"]
+    :where(:not(.select-text, .select-text *, input, textarea, [contenteditable="true"], [contenteditable=""])) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 @layer base {

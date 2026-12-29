@@ -160,7 +160,27 @@ describe('Shared UI primitives (ToggleSwitch & SavedAccountsRows)', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.className).toContain('keyboard-inset-overlay');
     expect(dialog.className).toContain('pt-safe');
+    expect(dialog.className).toContain('no-touch-callout');
+    expect(dialog.className).toContain('select-none');
+    expect(dialog.getAttribute('data-no-swipe')).toBe('true');
+    expect(document.documentElement.dataset.sheetOpen).toBe('true');
     expect(dialog.querySelector('[data-sheet-grabber="true"]')).not.toBeNull();
+
+    // Default contextmenu is prevented and selectstart is blocked outside editable/select-text targets
+    const ctxEvt = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    dialog.dispatchEvent(ctxEvt);
+    expect(ctxEvt.defaultPrevented).toBe(true);
+
+    const blockedSel = new Event('selectstart', { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(blockedSel);
+    expect(blockedSel.defaultPrevented).toBe(true);
+
+    const input = document.createElement('input');
+    dialog.appendChild(input);
+    const allowedSel = new Event('selectstart', { bubbles: true, cancelable: true });
+    input.dispatchEvent(allowedSel);
+    expect(allowedSel.defaultPrevented).toBe(false);
+    input.remove();
 
     act(() => {
       view.container.querySelector<HTMLButtonElement>('[data-testid="inside"]')!.click();
@@ -170,5 +190,6 @@ describe('Shared UI primitives (ToggleSwitch & SavedAccountsRows)', () => {
     act(() => dialog.click());
     expect(onClose).toHaveBeenCalledTimes(1);
     view.unmount();
+    expect(document.documentElement.dataset.sheetOpen).toBeUndefined();
   });
 });
