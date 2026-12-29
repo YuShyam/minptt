@@ -1086,7 +1086,8 @@ export function BoardsPanel({
       !trimmed &&
       !batchReorderMode &&
       !isDragging &&
-      actionSheetBoard === null,
+      actionSheetBoard === null &&
+      actionSheetSeparator === null,
   });
 
   const hotMap = useMemo(() => {
@@ -1128,7 +1129,8 @@ export function BoardsPanel({
       !isBoardSearchMode &&
       !batchReorderMode &&
       !isDragging &&
-      actionSheetBoard === null,
+      actionSheetBoard === null &&
+      actionSheetSeparator === null,
   });
   const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
   const tabSlideElRef = useRef<HTMLDivElement | null>(null);

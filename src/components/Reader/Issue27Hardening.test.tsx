@@ -818,4 +818,129 @@ describe('Issue #27 & #17 P2 ArticleReader hardening', () => {
     expect(css).toContain('.ptt-board-mode');
     expect(css).toContain('.ptt-ansi-f0, .ptt-ansi-f1');
   });
+
+  it('keeps ResizeObserver stable across incoming pushes and isolates push drafts per account owner', () => {
+    const prevRO = globalThis.ResizeObserver;
+    const roCtor = vi.fn();
+    class CountingResizeObserver {
+      constructor(_cb: ResizeObserverCallback) {
+        roCtor();
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', CountingResizeObserver);
+    const prevUser = mocks.bbsSnapshot.username;
+    const prevEff = mocks.bbsSnapshot.effectiveUsername;
+    try {
+      mocks.bbsSnapshot.username = 'alice';
+      mocks.bbsSnapshot.effectiveUsername = 'alice';
+      const base = makeArticle({ id: 'M.1798372886.A.CC3', aid: '#1eArtCC3', pushes: [] });
+      const view = mount(
+        <AppStoreProvider>
+          <ArticleReader
+            article={base}
+            loading={false}
+            error={null}
+            showBackButton={true}
+            onBack={vi.fn()}
+            onRefresh={vi.fn()}
+            onSearchInBoard={vi.fn()}
+            onOpenLogin={vi.fn()}
+          />
+        </AppStoreProvider>,
+      );
+
+      const initialCount = roCtor.mock.calls.length;
+      expect(initialCount).toBeGreaterThanOrEqual(1);
+
+      // Type a draft as alice
+      const input = view.container.querySelector<HTMLTextAreaElement>('textarea')!;
+      act(() => {
+        setTextareaValue(input, 'alice private draft');
+        vi.advanceTimersByTime(300);
+      });
+
+      // Rerender with an incoming push — ResizeObserver count for the reader must NOT increase
+      const withPush = makeArticle({
+        id: 'M.1798372886.A.CC3',
+        aid: '#1eArtCC3',
+        pushes: [
+          {
+            floor: 1,
+            tag: '推',
+            userId: 'other',
+            content: 'hello',
+            segments: [{ type: 'text', text: 'hello' }],
+            ipDatetime: '12/29 12:00',
+            isOp: false,
+            media: [],
+          },
+        ],
+        stats: { total: 1, push: 1, boo: 0, arrow: 0, score: 1 },
+      });
+      view.rerender(
+        <AppStoreProvider>
+          <ArticleReader
+            article={withPush}
+            loading={false}
+            error={null}
+            showBackButton={true}
+            onBack={vi.fn()}
+            onRefresh={vi.fn()}
+            onSearchInBoard={vi.fn()}
+            onOpenLogin={vi.fn()}
+          />
+        </AppStoreProvider>,
+      );
+      expect(roCtor.mock.calls.length).toBe(initialCount);
+
+      // Switch account to bob on the same article -> alice's draft must NOT leak
+      mocks.bbsSnapshot.username = 'bob';
+      mocks.bbsSnapshot.effectiveUsername = 'bob';
+      view.rerender(
+        <AppStoreProvider>
+          <ArticleReader
+            article={withPush}
+            loading={false}
+            error={null}
+            showBackButton={true}
+            onBack={vi.fn()}
+            onRefresh={vi.fn()}
+            onSearchInBoard={vi.fn()}
+            onOpenLogin={vi.fn()}
+          />
+        </AppStoreProvider>,
+      );
+      expect(view.container.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('');
+
+      // Switch back to alice -> alice's draft is restored
+      mocks.bbsSnapshot.username = 'alice';
+      mocks.bbsSnapshot.effectiveUsername = 'alice';
+      view.rerender(
+        <AppStoreProvider>
+          <ArticleReader
+            article={withPush}
+            loading={false}
+            error={null}
+            showBackButton={true}
+            onBack={vi.fn()}
+            onRefresh={vi.fn()}
+            onSearchInBoard={vi.fn()}
+            onOpenLogin={vi.fn()}
+          />
+        </AppStoreProvider>,
+      );
+      expect(view.container.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(
+        'alice private draft',
+      );
+
+      view.unmount();
+    } finally {
+      mocks.bbsSnapshot.username = prevUser;
+      mocks.bbsSnapshot.effectiveUsername = prevEff;
+      vi.stubGlobal('ResizeObserver', prevRO);
+    }
+  });
 });

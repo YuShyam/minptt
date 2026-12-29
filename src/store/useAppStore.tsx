@@ -588,6 +588,19 @@ function applyBoardMove(list: readonly string[], board: string, toIndex: number)
 
 const STORAGE_KEY = 'minptt_state_v1';
 const LAST_VISITED_BOARD_STORAGE_KEY = 'minptt_last_board_v1';
+const LAST_READ_FLOORS_STORAGE_KEY = 'minptt_read_floors_v1';
+export const MAX_BLOCKED_AUTHORS = 500;
+export const MAX_BLOCKED_KEYWORDS = 200;
+
+function normalizeFloorMap(raw: unknown, into: Record<string, number>): void {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
+    const sep = k.indexOf(':');
+    const key = sep > 0 ? `${k.slice(0, sep).toLowerCase()}:${k.slice(sep + 1)}` : k;
+    into[key] = Math.max(into[key] ?? 0, v);
+  }
+}
 
 export function readLastVisitedBoard(): string | null {
   if (typeof window === 'undefined') return null;
@@ -893,8 +906,25 @@ function persistStateToStorage(stateToSave: PersistedState): boolean {
 
 function loadState(): PersistedState {
   try {
+    let sidecarFloors: unknown = null;
+    try {
+      const sidecarFloorsRaw = window.localStorage.getItem(LAST_READ_FLOORS_STORAGE_KEY);
+      sidecarFloors = sidecarFloorsRaw ? (JSON.parse(sidecarFloorsRaw) as unknown) : null;
+    } catch {
+      // Corrupt sidecar floors must never discard the main minptt_state_v1 payload
+      sidecarFloors = null;
+    }
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_STATE;
+    if (!raw) {
+      if (!sidecarFloors) return DEFAULT_STATE;
+      const onlyFloors: Record<string, number> = {};
+      normalizeFloorMap(sidecarFloors, onlyFloors);
+      const entries = Object.entries(onlyFloors);
+      return {
+        ...DEFAULT_STATE,
+        lastReadFloors: entries.length > 350 ? Object.fromEntries(entries.slice(-240)) : onlyFloors,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<PersistedState> | null;
     if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE;
 
@@ -913,18 +943,8 @@ function loadState(): PersistedState {
       readEntries.length > 600 ? Object.fromEntries(readEntries.slice(-400)) : normalizedReadIds;
 
     const normalizedFloors: Record<string, number> = {};
-    if (
-      parsed.lastReadFloors &&
-      typeof parsed.lastReadFloors === 'object' &&
-      !Array.isArray(parsed.lastReadFloors)
-    ) {
-      for (const [k, v] of Object.entries(parsed.lastReadFloors)) {
-        if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
-        const sep = k.indexOf(':');
-        const key = sep > 0 ? `${k.slice(0, sep).toLowerCase()}:${k.slice(sep + 1)}` : k;
-        normalizedFloors[key] = Math.max(normalizedFloors[key] ?? 0, v);
-      }
-    }
+    normalizeFloorMap(parsed.lastReadFloors, normalizedFloors);
+    normalizeFloorMap(sidecarFloors, normalizedFloors);
     const floorEntries = Object.entries(normalizedFloors);
     const cappedFloors =
       floorEntries.length > 350 ? Object.fromEntries(floorEntries.slice(-240)) : normalizedFloors;
@@ -1018,8 +1038,8 @@ function loadState(): PersistedState {
       readIds: cappedReadIds,
       boardReadWatermarks: sanitizeBoardReadWatermarks(parsed.boardReadWatermarks),
       lastReadFloors: cappedFloors,
-      blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors),
-      blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords),
+      blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors).slice(0, MAX_BLOCKED_AUTHORS),
+      blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords).slice(0, MAX_BLOCKED_KEYWORDS),
       hiddenArticleKeys: sanitizeHiddenKeys(parsed.hiddenArticleKeys),
       hiddenPushKeys: sanitizeHiddenKeys(parsed.hiddenPushKeys),
       settings: {
@@ -1362,9 +1382,11 @@ export function AppStoreProvider({
   );
 
   const isDirtyRef = useRef(false);
+  const floorsDirtyRef = useRef(false);
   const hasMountedPersistRef = useRef(false);
   const lastFlushedStateRef = useRef<StoreReactState | null>(null);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const floorPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const buildPersistedSnapshot = useCallback(
     (): PersistedState => ({
@@ -1374,6 +1396,39 @@ export function AppStoreProvider({
     [],
   );
 
+  const clearSidecarFloors = useCallback(() => {
+    try {
+      window.localStorage.removeItem(LAST_READ_FLOORS_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistFloorsSidecar = useCallback(() => {
+    try {
+      window.localStorage.setItem(
+        LAST_READ_FLOORS_STORAGE_KEY,
+        JSON.stringify(lastReadFloorsRef.current),
+      );
+    } catch {
+      // ignore quota/privacy errors; flushPersist will retry into STORAGE_KEY
+    }
+  }, []);
+
+  const scheduleFloorPersist = useCallback(() => {
+    floorsDirtyRef.current = true;
+    if (floorPersistTimerRef.current !== null) {
+      clearTimeout(floorPersistTimerRef.current);
+    }
+    floorPersistTimerRef.current = setTimeout(() => {
+      floorPersistTimerRef.current = null;
+      if (!floorsDirtyRef.current) return;
+      // Avoid re-serializing the full minptt_state_v1 blob on every scroll-floor update;
+      // flushPersist() folds lastReadFloors back into minptt_state_v1 on hide/unmount.
+      persistFloorsSidecar();
+    }, 300);
+  }, [persistFloorsSidecar]);
+
   const schedulePersist = useCallback(() => {
     isDirtyRef.current = true;
     lastFlushedStateRef.current = null;
@@ -1382,28 +1437,46 @@ export function AppStoreProvider({
     }
     persistTimerRef.current = setTimeout(() => {
       persistTimerRef.current = null;
-      if (!isDirtyRef.current) return;
+      if (!isDirtyRef.current && !floorsDirtyRef.current) return;
+      if (floorPersistTimerRef.current !== null) {
+        clearTimeout(floorPersistTimerRef.current);
+        floorPersistTimerRef.current = null;
+      }
       if (persistStateToStorage(buildPersistedSnapshot())) {
         isDirtyRef.current = false;
+        floorsDirtyRef.current = false;
+        clearSidecarFloors();
       }
     }, 300);
-  }, [buildPersistedSnapshot]);
+  }, [buildPersistedSnapshot, clearSidecarFloors]);
 
   const flushPersist = useCallback(() => {
     if (persistTimerRef.current !== null) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
     }
-    if (!isDirtyRef.current) return;
+    if (floorPersistTimerRef.current !== null) {
+      clearTimeout(floorPersistTimerRef.current);
+      floorPersistTimerRef.current = null;
+    }
+    if (!isDirtyRef.current && !floorsDirtyRef.current) return;
     if (persistStateToStorage(buildPersistedSnapshot())) {
       isDirtyRef.current = false;
+      floorsDirtyRef.current = false;
+      clearSidecarFloors();
+    } else if (floorsDirtyRef.current) {
+      persistFloorsSidecar();
     }
-  }, [buildPersistedSnapshot]);
+  }, [buildPersistedSnapshot, clearSidecarFloors, persistFloorsSidecar]);
 
   const flushPersistNow = useCallback((nextState: StoreReactState) => {
     if (persistTimerRef.current !== null) {
       clearTimeout(persistTimerRef.current);
       persistTimerRef.current = null;
+    }
+    if (floorPersistTimerRef.current !== null) {
+      clearTimeout(floorPersistTimerRef.current);
+      floorPersistTimerRef.current = null;
     }
     const snapshot: PersistedState = {
       ...nextState,
@@ -1411,12 +1484,14 @@ export function AppStoreProvider({
     };
     if (persistStateToStorage(snapshot)) {
       isDirtyRef.current = false;
+      floorsDirtyRef.current = false;
       lastFlushedStateRef.current = nextState;
+      clearSidecarFloors();
     } else {
       isDirtyRef.current = true;
       lastFlushedStateRef.current = null;
     }
-  }, []);
+  }, [clearSidecarFloors]);
 
   // Debounced localStorage persistence (only writes when state actually changes)
   useEffect(() => {
@@ -2530,12 +2605,12 @@ export function AppStoreProvider({
         visitedAt: now,
       };
       let nextReadIds = prev.readIds;
-      if (
-        !prev.readIds[key] &&
-        !isCoveredByReadWatermark(prev.boardReadWatermarks, item.board, item.id)
-      ) {
-        const entries = Object.entries(prev.readIds);
-        const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : prev.readIds;
+      if (!isCoveredByReadWatermark(prev.boardReadWatermarks, item.board, item.id)) {
+        // Delete before re-inserting so revisited articles move to the end (true MRU)
+        const baseReadIds = { ...prev.readIds };
+        delete baseReadIds[key];
+        const entries = Object.entries(baseReadIds);
+        const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : baseReadIds;
         nextReadIds = { ...trimmed, [key]: now };
       }
       return {
@@ -2656,9 +2731,9 @@ export function AppStoreProvider({
       const trimmed =
         entries.length >= 350 ? Object.fromEntries(entries.slice(-240)) : nextFloors;
       lastReadFloorsRef.current = { ...trimmed, [key]: floor };
-      schedulePersist();
+      scheduleFloorPersist();
     },
-    [schedulePersist],
+    [scheduleFloorPersist],
   );
 
   const addBlockedAuthor = useCallback((author: string) => {
@@ -2667,7 +2742,10 @@ export function AppStoreProvider({
     const lower = clean.toLowerCase();
     setState((prev) => {
       if (prev.blockedAuthors.some((a) => a.toLowerCase() === lower)) return prev;
-      return { ...prev, blockedAuthors: [clean, ...prev.blockedAuthors] };
+      return {
+        ...prev,
+        blockedAuthors: [clean, ...prev.blockedAuthors].slice(0, MAX_BLOCKED_AUTHORS),
+      };
     });
   }, []);
 
@@ -2698,7 +2776,10 @@ export function AppStoreProvider({
     const lower = clean.toLowerCase();
     setState((prev) => {
       if (prev.blockedKeywords.some((k) => k.toLowerCase() === lower)) return prev;
-      return { ...prev, blockedKeywords: [clean, ...prev.blockedKeywords] };
+      return {
+        ...prev,
+        blockedKeywords: [clean, ...prev.blockedKeywords].slice(0, MAX_BLOCKED_KEYWORDS),
+      };
     });
   }, []);
 
@@ -2859,8 +2940,14 @@ export function AppStoreProvider({
 
   const clearReadHistory = useCallback(() => {
     lastReadFloorsRef.current = {};
+    floorsDirtyRef.current = true;
+    if (floorPersistTimerRef.current !== null) {
+      clearTimeout(floorPersistTimerRef.current);
+      floorPersistTimerRef.current = null;
+    }
+    clearSidecarFloors();
     setState((prev) => ({ ...prev, readIds: {}, boardReadWatermarks: {}, history: [] }));
-  }, []);
+  }, [clearSidecarFloors]);
 
   const value = useMemo<AppStoreValue>(
     () => ({

@@ -2536,6 +2536,17 @@ function MinPttAppShell() {
       articleDetail.id === selectedArticle.id &&
       articleDetail.commentMode === 'nest',
   );
+  const handleOpenDefaultLogin = useCallback(() => {
+    openLoginModal('default');
+  }, [openLoginModal]);
+
+  const handleRefreshSelectedArticle = useCallback(() => {
+    const cur = selectedArticleRef.current;
+    if (cur) {
+      void loadArticleRef.current?.(cur.board, cur.id, { refresh: true });
+    }
+  }, []);
+
   const handleCurrentArticleBbsTailSync = useMemo(() => {
     if (demoMode || !selectedArticle || isSelectedArticleNest) return undefined;
     const { board, id } = selectedArticle;
@@ -5028,11 +5039,7 @@ function MinPttAppShell() {
                       clearArticleSelection();
                     }
                   }}
-                  onRefresh={() => {
-                    if (selectedArticle) {
-                      void loadArticle(selectedArticle.board, selectedArticle.id, { refresh: true });
-                    }
-                  }}
+                  onRefresh={handleRefreshSelectedArticle}
                   onBbsTailSync={handleCurrentArticleBbsTailSync}
                   onLiveModeChange={setLiveModeActive}
                   onPushCommitted={handleArticlePushCommitted}
@@ -5088,7 +5095,7 @@ function MinPttAppShell() {
                   onSendMailToUser={handleSendMailToUser}
                   onArticleDeleted={handleArticleDeleted}
                   onNotify={handleNotify}
-                  onOpenLogin={() => openLoginModal('default')}
+                  onOpenLogin={handleOpenDefaultLogin}
                 />
               </Suspense>
             )}

@@ -2168,7 +2168,7 @@ const QuickPushBar = React.memo(
     }, [pushing]);
 
     useEffect(() => {
-      if (pushingRef.current) return;
+      if (pushingRef.current || prevDraftKeyRef.current !== draftKey) return;
       const key = draftKey;
       const text = pushText;
       if (!text.trim()) {
@@ -4942,9 +4942,10 @@ export function ArticleReader({
   ]);
 
   // Auto-expand more pushes smoothly as user scrolls near bottom of long threads
+  const hasMorePushesToRender = renderedPushes.length < filteredPushes.length;
   useEffect(() => {
     const sentinel = pushMoreSentinelRef.current;
-    if (!sentinel || !scrollEl || renderedPushes.length >= filteredPushes.length) return;
+    if (!sentinel || !scrollEl || !hasMorePushesToRender) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
@@ -4955,7 +4956,7 @@ export function ArticleReader({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [scrollEl, renderedPushes.length, filteredPushes.length]);
+  }, [scrollEl, hasMorePushesToRender]);
 
   const pushMergeLayout = useMemo(
     () =>
@@ -5743,9 +5744,13 @@ export function ArticleReader({
     };
   }, [scrollEl, clearScrollToBottomTimers, resetUserInteraction]);
 
-  // Keep `isAtBottom` and `inPushZone` accurate across push updates, board-mode toggles, and content resizes
+  // Keep `isAtBottom` and `inPushZone` accurate across content/viewport resizes without
+  // tearing down ResizeObserver on every Live push update.
+  const hasArticle = Boolean(article);
   useEffect(() => {
-    if (!scrollEl || !article) return;
+    if (!scrollEl || !hasArticle || typeof ResizeObserver === 'undefined' || !articleContentEl) {
+      return;
+    }
     prevScrollClientHeightRef.current = scrollEl.clientHeight;
     const handleResize = () => {
       const nextHeight = scrollEl.clientHeight;
@@ -5768,24 +5773,24 @@ export function ArticleReader({
       }
       syncScrollMetrics(scrollEl);
     };
-    const raf = requestAnimationFrame(() => {
-      prevScrollClientHeightRef.current = scrollEl.clientHeight;
-      syncScrollMetrics(scrollEl);
-    });
-    if (typeof ResizeObserver === 'undefined' || !articleContentEl) {
-      return () => cancelAnimationFrame(raf);
-    }
     const observer = new ResizeObserver(handleResize);
     observer.observe(articleContentEl);
     observer.observe(scrollEl);
     return () => {
-      cancelAnimationFrame(raf);
       observer.disconnect();
     };
+  }, [scrollEl, articleContentEl, hasArticle, syncScrollMetrics]);
+
+  useEffect(() => {
+    if (!scrollEl || !hasArticle) return;
+    const raf = requestAnimationFrame(() => {
+      prevScrollClientHeightRef.current = scrollEl.clientHeight;
+      syncScrollMetrics(scrollEl);
+    });
+    return () => cancelAnimationFrame(raf);
   }, [
     scrollEl,
-    articleContentEl,
-    article,
+    hasArticle,
     articleKey,
     filteredPushes.length,
     visiblePushLimit,
@@ -5838,20 +5843,18 @@ export function ArticleReader({
   }, [cancelActiveScrollAnchor, clearScrollToBottomTimers]);
 
   const handleScrollToLatestPushes = useCallback(() => {
-    if (!article) return;
+    if (!articleRef.current) return;
     cancelActiveScrollAnchor();
     resetUserInteraction();
     if (liveModeRef.current) {
       liveFollowPinnedRef.current = true;
       setLivePausedNewCount(0);
     }
-    setVisiblePushLimit((cur) => Math.max(cur, mergedPushes.length + 10));
+    setVisiblePushLimit((cur) => Math.max(cur, mergedPushesRef.current.length + 10));
     scheduleScrollToBottom(articleKey, { markLiveProgrammatic: liveModeRef.current });
   }, [
-    article,
     articleKey,
     cancelActiveScrollAnchor,
-    mergedPushes.length,
     resetUserInteraction,
     scheduleScrollToBottom,
   ]);

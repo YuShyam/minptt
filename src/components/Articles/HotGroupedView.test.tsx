@@ -88,7 +88,7 @@ vi.mock('../../native/pttNative', async () => {
 });
 
 import { AppStoreProvider, useAppStore } from '../../store/useAppStore';
-import { ArticleList } from './ArticleList';
+import { ArticleList, areHotGroupedSectionPropsEqual } from './ArticleList';
 import { SettingsPanel } from '../Settings/SettingsPanel';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1018,5 +1018,62 @@ describe('Hot Articles Grouped-by-Board View', () => {
     ).not.toMatch(/text-\[\d+px\]/);
 
     view.unmount();
+  });
+
+  it('areHotGroupedSectionPropsEqual skips re-render when isRead/isBookmarked change only for an unrelated board', () => {
+    const group = {
+      key: 'nba',
+      board: 'NBA',
+      maxHotScore: 100,
+      articles: [
+        { board: 'NBA', id: 'M.1.A.1' },
+        { board: 'NBA', id: 'M.2.A.2' },
+      ],
+    } as unknown as Parameters<typeof areHotGroupedSectionPropsEqual>[0]['group'];
+    const shared = {
+      group,
+      isExpanded: false,
+      selectedArticleKey: null,
+      listDensity: 'comfortable' as const,
+      fontSize: 'md' as const,
+      autoLoadImages: false,
+      hotThumbs: {},
+      brokenThumbs: {},
+      onOpenBoard: vi.fn(),
+      onToggleExpand: vi.fn(),
+      onSelect: vi.fn(),
+      onOpenActions: vi.fn(),
+      onLongPressTouchEnd: vi.fn(),
+      onThumbError: vi.fn(),
+    };
+    const readA = new Set(['stock:M.999.A.1']);
+    const readB = new Set(['stock:M.999.A.1', 'stock:M.998.A.2']);
+    const bmA = new Set<string>();
+    const bmB = new Set(['gossiping:M.777.A.1']);
+
+    expect(
+      areHotGroupedSectionPropsEqual(
+        { ...shared, isRead: (b, i) => readA.has(`${b.toLowerCase()}:${i}`), isBookmarked: (b, i) => bmA.has(`${b.toLowerCase()}:${i}`) },
+        { ...shared, isRead: (b, i) => readB.has(`${b.toLowerCase()}:${i}`), isBookmarked: (b, i) => bmB.has(`${b.toLowerCase()}:${i}`) },
+      ),
+    ).toBe(true);
+
+    // Flipping read status inside the same board MUST trigger re-render
+    const readC = new Set(['stock:M.999.A.1', 'nba:M.2.A.2']);
+    expect(
+      areHotGroupedSectionPropsEqual(
+        { ...shared, isRead: (b, i) => readB.has(`${b.toLowerCase()}:${i}`), isBookmarked: () => false },
+        { ...shared, isRead: (b, i) => readC.has(`${b.toLowerCase()}:${i}`), isBookmarked: () => false },
+      ),
+    ).toBe(false);
+
+    // Flipping bookmark status inside the same board MUST trigger re-render
+    const bmC = new Set(['nba:M.1.A.1']);
+    expect(
+      areHotGroupedSectionPropsEqual(
+        { ...shared, isRead: () => false, isBookmarked: (b, i) => bmB.has(`${b.toLowerCase()}:${i}`) },
+        { ...shared, isRead: () => false, isBookmarked: (b, i) => bmC.has(`${b.toLowerCase()}:${i}`) },
+      ),
+    ).toBe(false);
   });
 });

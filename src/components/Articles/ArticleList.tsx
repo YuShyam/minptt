@@ -632,7 +632,7 @@ interface HotGroupedSectionProps {
   onThumbError: (thumbKey: string) => void;
 }
 
-function areHotGroupedSectionPropsEqual(
+export function areHotGroupedSectionPropsEqual(
   prev: HotGroupedSectionProps,
   next: HotGroupedSectionProps,
 ): boolean {
@@ -640,8 +640,6 @@ function areHotGroupedSectionPropsEqual(
     prev.group !== next.group ||
     prev.isExpanded !== next.isExpanded ||
     prev.selectedArticleKey !== next.selectedArticleKey ||
-    prev.isRead !== next.isRead ||
-    prev.isBookmarked !== next.isBookmarked ||
     prev.listDensity !== next.listDensity ||
     prev.fontSize !== next.fontSize ||
     prev.autoLoadImages !== next.autoLoadImages ||
@@ -653,6 +651,17 @@ function areHotGroupedSectionPropsEqual(
     prev.onThumbError !== next.onThumbError
   ) {
     return false;
+  }
+  if (prev.isRead !== next.isRead || prev.isBookmarked !== next.isBookmarked) {
+    for (let i = 0; i < next.group.articles.length; i++) {
+      const art = next.group.articles[i];
+      if (
+        prev.isRead(art.board, art.id) !== next.isRead(art.board, art.id) ||
+        prev.isBookmarked(art.board, art.id) !== next.isBookmarked(art.board, art.id)
+      ) {
+        return false;
+      }
+    }
   }
   if (prev.autoLoadImages && (prev.hotThumbs !== next.hotThumbs || prev.brokenThumbs !== next.brokenThumbs)) {
     const limit = next.isExpanded
@@ -1426,6 +1435,8 @@ export function ArticleList({
   const pinnedBottomSectionRef = useRef<HTMLDivElement | null>(null);
   const prevShowPinnedRef = useRef(false);
   const reversedAnchorRef = useRef<ReversedArticleAnchor | null>(null);
+  const reversedAnchorRafRef = useRef<number | null>(null);
+  const reversedAnchorDirtyRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollPosMapRef = useRef<Map<string, number>>(new Map());
   const localToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1437,6 +1448,15 @@ export function ArticleList({
   const isReversedBoardList = !isHotFeed && Boolean(settings.reverseArticleList);
   const feedKey = `${board}:${effectiveHotMode}:${activeQuery}`;
   const scrollKey = `${feedKey}:${isReversedBoardList ? 'rev' : 'norm'}`;
+  useEffect(() => {
+    return () => {
+      if (reversedAnchorRafRef.current !== null) {
+        cancelAnimationFrame(reversedAnchorRafRef.current);
+        reversedAnchorRafRef.current = null;
+      }
+      reversedAnchorDirtyRef.current = false;
+    };
+  }, [scrollKey]);
   const scrollKeyRef = useRef(scrollKey);
   scrollKeyRef.current = scrollKey;
   const reversedInitialSettledKeyRef = useRef<string | null>(null);
@@ -1593,6 +1613,8 @@ export function ArticleList({
       isVisible &&
       !requiresOver18 &&
       actionSheetArticle === null &&
+      reportTarget === null &&
+      !pushThresholdSheetOpen &&
       !isReversedBoardList,
   });
 
@@ -1641,7 +1663,9 @@ export function ArticleList({
       isVisible &&
       isReversedBoardList &&
       !requiresOver18 &&
-      actionSheetArticle === null,
+      actionSheetArticle === null &&
+      reportTarget === null &&
+      !pushThresholdSheetOpen,
   });
 
   const isPullUpRefreshing =
@@ -2527,7 +2551,7 @@ export function ArticleList({
 
   // Escape closes open search input & clears transient filter
   useEffect(() => {
-    if (!isVisible || !searchOpen || actionSheetArticle !== null) return;
+    if (!isVisible || !searchOpen || actionSheetArticle !== null || reportTarget !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
@@ -2536,7 +2560,7 @@ export function ArticleList({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isVisible, searchOpen, actionSheetArticle, handleClearSearch]);
+  }, [isVisible, searchOpen, actionSheetArticle, reportTarget, handleClearSearch]);
 
   const handleOpenHotGroupBoard = useCallback(
     (targetBoard: string) => {
@@ -3006,7 +3030,22 @@ export function ArticleList({
             ) {
               scrollPosMapRef.current.set(scrollKey, st);
               if (isReversedBoardList) {
-                reversedAnchorRef.current = captureTopVisibleArticleAnchor(el);
+                if (st <= 280 || reversedAnchorRafRef.current === null) {
+                  if (reversedAnchorRafRef.current !== null) {
+                    cancelAnimationFrame(reversedAnchorRafRef.current);
+                  }
+                  reversedAnchorDirtyRef.current = false;
+                  reversedAnchorRef.current = captureTopVisibleArticleAnchor(el);
+                  reversedAnchorRafRef.current = requestAnimationFrame(() => {
+                    reversedAnchorRafRef.current = null;
+                    if (reversedAnchorDirtyRef.current) {
+                      reversedAnchorDirtyRef.current = false;
+                      reversedAnchorRef.current = captureTopVisibleArticleAnchor(el);
+                    }
+                  });
+                } else {
+                  reversedAnchorDirtyRef.current = true;
+                }
                 if (pendingPrependScrollHeightRef.current !== null) {
                   pendingPrependScrollHeightRef.current = el.scrollHeight;
                 }
@@ -3562,7 +3601,7 @@ export function ArticleList({
       {localToast && (
         <div
           role="status"
-          className={`minptt-fade-in fixed bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+5rem)] left-1/2 z-[60] inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in fixed bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+var(--keyboard-height,0px)+5rem)] md:bottom-[calc(var(--safe-area-bottom,env(safe-area-inset-bottom,0px))+1.5rem)] left-1/2 z-[60] inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
             localToast.onAction ? 'pointer-events-auto' : 'pointer-events-none'
           } ${
             localToast.kind === 'err'
