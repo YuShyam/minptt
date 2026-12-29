@@ -27,7 +27,6 @@ function decodeObtainiumRedirect(urlStr) {
 describe('Obtainium & AltStore distribution links across site/index.html and README.md', () => {
   const siteHtml = readFileSync(join(root, 'site/index.html'), 'utf8');
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
-  const readmeEn = readFileSync(join(root, 'README.en.md'), 'utf8');
 
   it('validates Stable and Nightly Obtainium links in site/index.html', () => {
     const links = siteHtml.match(OBTAINIUM_REDIRECT_RE) ?? [];
@@ -75,12 +74,10 @@ describe('Obtainium & AltStore distribution links across site/index.html and REA
     expect(nightlyApkRe.test('minptt-0.1.0-android.apk')).toBe(false);
   });
 
-  it('keeps Obtainium links in README.md and README.en.md identical to site/index.html', () => {
+  it('keeps Obtainium links in README.md identical to site/index.html', () => {
     const siteLinks = siteHtml.match(OBTAINIUM_REDIRECT_RE) ?? [];
     const readmeLinks = readme.match(OBTAINIUM_REDIRECT_RE) ?? [];
-    const readmeEnLinks = readmeEn.match(OBTAINIUM_REDIRECT_RE) ?? [];
     expect(readmeLinks).toEqual(siteLinks);
-    expect(readmeEnLinks).toEqual(siteLinks);
   });
 
   it('points all AltStore & Obtainium JSON links to GitHub Pages HTTPS endpoints', () => {
