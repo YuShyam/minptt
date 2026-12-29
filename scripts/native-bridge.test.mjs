@@ -79,7 +79,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(vc).toContain('data-native-keyboard');
     expect(vc).toContain('preferredFont(forTextStyle: .body)');
     expect(vc).toContain('--ios-root-font-size');
-    // iPhone Duo / iOS 27.1+ layout trait bridging (guarded for Xcode 26 CI compatibility)
+    // iPhone Duo / iOS 27.1+ layout trait bridging (guarded for older Xcode compatibility)
     expect(vc).toContain('#if compiler(>=6.4)');
     expect(vc).toContain('#available(iOS 27.1, *)');
     expect(vc).toContain('traitCollection.verticalBarEdge');

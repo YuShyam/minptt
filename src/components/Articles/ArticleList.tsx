@@ -60,7 +60,7 @@ import { BottomSheet } from '../UI/BottomSheet';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
-import { getTrackedOwnerKey } from '../../lib/trackedThreads';
+import { resolveTrackedOwnerKey } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import { shareArticleNative } from '../../native/pttNative';
 import {
@@ -1076,10 +1076,7 @@ function ArticleActionSheet({
 }: ArticleActionSheetProps) {
   const { getLastReadFloor } = useAppStore();
   const bbs = useBbsSession();
-  const actionAccountState = resolveBbsAccountState(bbs);
-  const trackedOwnerKey = getTrackedOwnerKey(
-    actionAccountState === 'logged_out' ? null : bbs.effectiveUsername || bbs.username,
-  );
+  const trackedOwnerKey = resolveTrackedOwnerKey(bbs);
   useTrackedThreads(trackedOwnerKey);
   const isArticleTracked =
     !art.id.startsWith('optimistic-') &&

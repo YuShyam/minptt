@@ -202,14 +202,14 @@ const TrackedThreadRow = React.memo(function TrackedThreadRow({
       } ${isActiveUnread ? 'bg-[var(--accent)]/[0.035]' : ''}`}
     >
       {/* Top meta line: board, source, reply/OP badges, status icons, relative time */}
-      <div className="flex min-w-0 items-center gap-1.5 text-[0.6875rem]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[0.6875rem]">
         {thread.pinned && (
           <Pin
             aria-label="已置頂"
             className="h-3 w-3 shrink-0 text-[var(--accent-strong)]"
           />
         )}
-        <span className="shrink-0 font-semibold text-[var(--accent-strong)]">
+        <span className="min-w-0 max-w-[9.5rem] truncate font-semibold text-[var(--accent-strong)]">
           {thread.board}
         </span>
         <span
@@ -351,10 +351,11 @@ export function TrackedThreadsView({
   onNotify,
   onScrollElChange,
 }: TrackedThreadsViewProps) {
-  const { threads, checking, lastCheckedAt } = useTrackedThreads(ownerKey);
+  const { threads, checking, checkingManual, lastCheckedAt } = useTrackedThreads(ownerKey);
   const [filter, setFilter] = useState<TrackedFilter>('all');
   const [actionThreadKey, setActionThreadKey] = useState<string | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const manualRefreshAbortRef = useRef<AbortController | null>(null);
   const demoReadOnly = !isNativeApp() && isDemoMode();
   const ghostGuard = useGhostClickGuard();
 
@@ -392,7 +393,14 @@ export function TrackedThreadsView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [actionThread, closeActions]);
 
-  // Throttled auto-check when opening/viewing the tracked tab (respects 3m global / 2m thread cooldowns).
+  useEffect(() => {
+    return () => {
+      manualRefreshAbortRef.current?.abort();
+      manualRefreshAbortRef.current = null;
+    };
+  }, []);
+
+  // Throttled auto-check when opening/viewing the tracked tab (respects 10m global / 5m thread cooldowns).
   const hasThreads = threads.length > 0;
   useEffect(() => {
     if (demoReadOnly || !hasThreads) return;
@@ -411,17 +419,27 @@ export function TrackedThreadsView({
       return;
     }
     if (threads.length === 0) return;
-    await trackedThreadsStore.checkForUpdates(ownerKey, {
-      over18Confirmed,
-      force: true,
-      activeArticleKey,
-    });
+    manualRefreshAbortRef.current?.abort();
+    const ac = new AbortController();
+    manualRefreshAbortRef.current = ac;
+    try {
+      await trackedThreadsStore.checkForUpdates(ownerKey, {
+        over18Confirmed,
+        force: true,
+        activeArticleKey,
+        signal: ac.signal,
+      });
+    } finally {
+      if (manualRefreshAbortRef.current === ac) {
+        manualRefreshAbortRef.current = null;
+      }
+    }
   }, [demoReadOnly, threads.length, ownerKey, over18Confirmed, activeArticleKey, onNotify]);
 
   const ptr = usePullToRefresh({
     target: scrollEl,
     onRefresh: handleForceRefresh,
-    refreshing: checking,
+    refreshing: checkingManual,
     enabled: !demoReadOnly && threads.length > 0 && !actionThread,
   });
 

@@ -1668,6 +1668,30 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     });
     expect(view.container.querySelector('[data-testid="tracked-threads-empty"]')).not.toBeNull();
     expect(view.container.textContent).toContain('本機公開網頁追蹤');
+
+    // Horizontal swipe works even while logged out (or offline_ready/reconnecting with empty inbox)
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-subtab-inbox"]')!.click();
+    });
+    const contentEl = view.container.querySelector<HTMLDivElement>('[data-testid="mail-panel-content"]')!;
+    expect(contentEl).not.toBeNull();
+    await act(async () => {
+      const start = new Event('touchstart', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(start, 'touches', { value: [{ clientX: 280, clientY: 200 }] });
+      contentEl.dispatchEvent(start);
+      const move = new Event('touchmove', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(move, 'touches', { value: [{ clientX: 140, clientY: 204 }] });
+      contentEl.dispatchEvent(move);
+      const end = new Event('touchend', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(end, 'touches', { value: [] });
+      Object.defineProperty(end, 'changedTouches', { value: [{ clientX: 140, clientY: 204 }] });
+      contentEl.dispatchEvent(end);
+    });
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="mail-subtab-tracked"]')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
     view.unmount();
   });
 });

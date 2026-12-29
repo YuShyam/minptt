@@ -1435,7 +1435,7 @@ export function SettingsPanel({
                 新推文提示紅點
               </div>
               <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                追蹤中的文章有新推文或回覆你時，在「信箱」頁籤顯示提示圓點（仍可針對單篇靜音）
+                追蹤中的文章有新推文或回覆你時，在「信箱」頁籤顯示提示圓點（仍可針對單篇靜音；關閉時亦會暫停返回 App 時自動檢查新推文）
               </div>
             </div>
             <ToggleSwitch

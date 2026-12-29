@@ -1944,4 +1944,77 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
 
     view.unmount();
   });
+
+  it('hides the new-push divider while filtering by same IP and restores it when cleared', () => {
+    mocks.highlightSameIpPushes = true;
+    const pushes: PushItem[] = [
+      makePush(1, { userId: 'alice', ipDatetime: '1.2.3.4 12/28 08:01' }),
+      makePush(2, { userId: 'bob', ipDatetime: '5.6.7.8 12/28 08:02' }),
+      makePush(3, { userId: 'carol', ipDatetime: '1.2.3.4 12/28 08:03' }),
+    ];
+    const article = makeArticle(pushes);
+    const view = renderReader({
+      article,
+      initialJump: {
+        board: article.board,
+        articleId: article.id,
+        kind: 'unread',
+        baselineFloor: 1,
+        nonce: 7,
+      },
+    });
+    expect(view.container.querySelector('#minptt-new-pushes-divider')).not.toBeNull();
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="push-same-ip-badge-1"]')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="push-filter-ip-chip"]')).not.toBeNull();
+    expect(view.container.querySelector('#minptt-new-pushes-divider')).toBeNull();
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="push-filter-ip-chip"]')!.click();
+    });
+    expect(view.container.querySelector('#minptt-new-pushes-divider')).not.toBeNull();
+    view.unmount();
+  });
+
+  it('waits to consume initialJump while loading a stale snapshot missing the target floor', () => {
+    const stalePushes: PushItem[] = [
+      makePush(1, { userId: 'alice' }),
+      makePush(2, { userId: 'bob' }),
+    ];
+    const freshPushes: PushItem[] = [
+      ...stalePushes,
+      makePush(3, { userId: 'carol' }),
+    ];
+    const staleArticle = makeArticle(stalePushes, { id: 'M.1798372886.A.E99' });
+    const freshArticle = makeArticle(freshPushes, { id: 'M.1798372886.A.E99' });
+    const onConsume = vi.fn();
+    const jump = {
+      board: staleArticle.board,
+      articleId: staleArticle.id,
+      kind: 'unread' as const,
+      baselineFloor: 2,
+      nonce: 42,
+    };
+
+    const view = renderReader({
+      article: staleArticle,
+      loading: true,
+      initialJump: jump,
+      onConsumeInitialJump: onConsume,
+    });
+    expect(onConsume).not.toHaveBeenCalled();
+
+    view.rerender({
+      article: freshArticle,
+      loading: false,
+      initialJump: jump,
+      onConsumeInitialJump: onConsume,
+    });
+    expect(onConsume).toHaveBeenCalledTimes(1);
+    expect(onConsume).toHaveBeenCalledWith(42);
+    expect(view.container.querySelector('#minptt-new-pushes-divider')).not.toBeNull();
+    view.unmount();
+  });
 });

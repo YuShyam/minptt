@@ -79,7 +79,11 @@ import {
 } from './lib/articleEditUtils';
 import type { MailComposePrefill, MailSubTab } from './components/Mail/MailPanel';
 import type { OpenTrackedArticleHandler } from './components/Mail/TrackedThreadsView';
-import { getTrackedOwnerKey, type ArticleInitialJump } from './lib/trackedThreads';
+import {
+  extractMaxPushFloor,
+  resolveTrackedOwnerKey,
+  type ArticleInitialJump,
+} from './lib/trackedThreads';
 import {
   TRACKED_RESUME_DELAY_MS,
   trackedThreadsStore,
@@ -1297,9 +1301,7 @@ function MinPttAppShell() {
     bbsAccountState === 'logged_out'
       ? 'logged_out'
       : (anchoredAccountUser || '').trim().toLowerCase() || 'guest';
-  const trackedOwnerKey = getTrackedOwnerKey(
-    bbsAccountState === 'logged_out' ? null : anchoredAccountUser,
-  );
+  const trackedOwnerKey = resolveTrackedOwnerKey(bbs);
   const trackedSnap = useTrackedThreads(trackedOwnerKey);
   const [mailInitialTab, setMailInitialTab] = useState<MailSubTab>('inbox');
   const lastMailTabRef = useRef<MailSubTab>('inbox');
@@ -1749,6 +1751,7 @@ function MinPttAppShell() {
   const articleBgPollAbortRef = useRef<AbortController | null>(null);
   const pendingOver18BoardRefreshRef = useRef(false);
   const pendingOver18ArticleRefreshRef = useRef(false);
+  const pendingTrackedArticleRefreshRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -2353,14 +2356,27 @@ function MinPttAppShell() {
           articlesRef.current.find(
             (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
           );
-        const base =
+        const prevFloor = curMatches && curSnap ? extractMaxPushFloor(curSnap.pushes) : null;
+        const nextFloor = reconciledSnap
+          ? extractMaxPushFloor(reconciledSnap.detail.pushes)
+          : null;
+        const rawBase =
           normalizedEntries.length > 0
             ? normalizedEntries[0].baseCount
             : (maxBaseCount ?? 0);
-        const committedFloors = normalizedEntries.map((_, idx) => base + idx + 1);
+        const priorPendingAtBase =
+          !curMatches && existing
+            ? existing.entries.filter((e) => e.baseCount === rawBase).length
+            : 0;
+        const committedBase =
+          prevFloor !== null && nextFloor !== null && nextFloor > prevFloor
+            ? Math.max(0, nextFloor - normalizedEntries.length)
+            : rawBase + priorPendingAtBase;
+        const committedFloors = normalizedEntries.map((_, idx) => committedBase + idx + 1);
         const currentMaxFloor = Math.max(
+          nextFloor ?? 0,
           maxBaseCount ?? 0,
-          base + normalizedEntries.length,
+          committedBase + normalizedEntries.length,
         );
         trackedThreadsStore.recordOwnPush(
           trackedOwnerKeyRef.current,
@@ -3034,8 +3050,10 @@ function MinPttAppShell() {
 
   useEffect(() => {
     if (!selectedArticle) return;
-    const refresh = pendingOver18ArticleRefreshRef.current;
+    const refresh =
+      pendingOver18ArticleRefreshRef.current || pendingTrackedArticleRefreshRef.current;
     pendingOver18ArticleRefreshRef.current = false;
+    pendingTrackedArticleRefreshRef.current = false;
     const controller = new AbortController();
     void loadArticle(selectedArticle.board, selectedArticle.id, {
       refresh,
@@ -3481,6 +3499,28 @@ function MinPttAppShell() {
   const handleOpenTrackedArticle = useCallback<OpenTrackedArticleHandler>(
     (board, articleId, meta, jump) => {
       rememberArticleMeta(board, articleId, meta);
+      const thread = trackedThreadsStore.getThread(trackedOwnerKeyRef.current, board, articleId);
+      const expectedMinFloor =
+        jump?.kind === 'unread'
+          ? (jump.baselineFloor ?? 0) + 1
+          : jump?.kind === 'floor'
+            ? (jump.floor ?? 0)
+            : 0;
+      const curDetail = articleDetailRef.current;
+      const sameLoadedDetail = Boolean(
+        curDetail &&
+          curDetail.board.toLowerCase() === board.toLowerCase() &&
+          curDetail.id === articleId,
+      );
+      const curMaxFloor = sameLoadedDetail && curDetail ? extractMaxPushFloor(curDetail.pushes) : 0;
+      const detailLacksTarget =
+        expectedMinFloor > 0 && sameLoadedDetail && curMaxFloor < expectedMinFloor;
+      const hasUnreadBeyondLoaded = Boolean(
+        thread && thread.unreadCount > 0 && (!sameLoadedDetail || curMaxFloor < thread.latestKnownFloor),
+      );
+      if (detailLacksTarget || hasUnreadBeyondLoaded) {
+        pendingTrackedArticleRefreshRef.current = true;
+      }
       if (jump) {
         const nonce = ++articleJumpNonceRef.current;
         setPendingArticleJump({ board, articleId, ...jump, nonce });
@@ -3489,9 +3529,18 @@ function MinPttAppShell() {
       }
       returnToMailTrackedRef.current = true;
       handleSelectBookmark(board, articleId);
+      if (detailLacksTarget || (sameLoadedDetail && hasUnreadBeyondLoaded)) {
+        // Clear stale in-memory snapshot (e.g. desktop pane still holding pre-unread detail)
+        // so `ArticleReader` waits for the refreshed article before consuming `initialJump`.
+        setArticleDetail(null);
+      }
     },
     [rememberArticleMeta, handleSelectBookmark],
   );
+
+  const handleMailTabChange = useCallback((tab: MailSubTab) => {
+    lastMailTabRef.current = tab;
+  }, []);
 
   const handleConsumeInitialJump = useCallback((nonce: number) => {
     setPendingArticleJump((cur) => (cur && cur.nonce === nonce ? null : cur));
@@ -3805,6 +3854,8 @@ function MinPttAppShell() {
     if (prevKey !== activeAccountKey) {
       setMailPrefill(null);
       setUnreadMailCount(0);
+      lastMailTabRef.current = 'inbox';
+      setMailInitialTab('inbox');
     }
     if (switchedSignedInAccount) {
       composerOwnerKeyRef.current = null;
@@ -4974,9 +5025,7 @@ function MinPttAppShell() {
                   composePrefill={mailPrefill}
                   onConsumePrefill={handleConsumeMailPrefill}
                   initialTab={mailInitialTab}
-                  onTabChange={(tab) => {
-                    lastMailTabRef.current = tab;
-                  }}
+                  onTabChange={handleMailTabChange}
                   over18Confirmed={settings.over18Confirmed}
                   activeArticleKey={showArticleReader ? selectedArticleKey : null}
                   onOpenTrackedArticle={handleOpenTrackedArticle}

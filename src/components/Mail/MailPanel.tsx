@@ -43,7 +43,7 @@ import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 import { safeHttpUrl } from '../../lib/safeUrl';
 import { isNativeApp } from '../../native/pttNative';
 import { useHorizontalSwipe } from '../../hooks/useHorizontalSwipe';
-import { getTrackedOwnerKey } from '../../lib/trackedThreads';
+import { resolveTrackedOwnerKey } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import { TrackedThreadsView, type OpenTrackedArticleHandler } from './TrackedThreadsView';
 
@@ -420,10 +420,11 @@ export function MailPanel({
       ? null
       : ((bbs.isAuthenticated ? bbs.username : bbs.savedUsername) || '').trim().toLowerCase() ||
         null;
-  const trackedOwnerKey = getTrackedOwnerKey(currentOwner);
+  const trackedOwnerKey = resolveTrackedOwnerKey(bbs);
   const trackedSnap = useTrackedThreads(trackedOwnerKey);
   const [activeTab, setActiveTabState] = useState<MailSubTab>(initialTab);
-  const [trackedScrollEl, setTrackedScrollEl] = useState<HTMLDivElement | null>(null);
+  const [swipeContainerEl, setSwipeContainerEl] = useState<HTMLDivElement | null>(null);
+  const trackedManualAbortRef = useRef<AbortController | null>(null);
   const setActiveTab = useCallback(
     (next: MailSubTab) => {
       setActiveTabState(next);
@@ -621,11 +622,43 @@ export function MailPanel({
     };
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 2600);
-  };
+  }, []);
+
+  const handleTrackedNotify = useCallback(
+    (_kind: 'ok' | 'err', msg: string) => {
+      showToast(msg);
+    },
+    [showToast],
+  );
+
+  const handleManualTrackedRefresh = useCallback(() => {
+    trackedManualAbortRef.current?.abort();
+    const ac = new AbortController();
+    trackedManualAbortRef.current = ac;
+    void trackedThreadsStore
+      .checkForUpdates(trackedOwnerKey, {
+        over18Confirmed,
+        force: true,
+        activeArticleKey,
+        signal: ac.signal,
+      })
+      .finally(() => {
+        if (trackedManualAbortRef.current === ac) {
+          trackedManualAbortRef.current = null;
+        }
+      });
+  }, [trackedOwnerKey, over18Confirmed, activeArticleKey]);
+
+  useEffect(() => {
+    return () => {
+      trackedManualAbortRef.current?.abort();
+      trackedManualAbortRef.current = null;
+    };
+  }, []);
 
   const loadInbox = useCallback(
     async (
@@ -887,7 +920,7 @@ export function MailPanel({
   });
 
   useHorizontalSwipe({
-    target: isTrackedTab ? trackedScrollEl : listScrollEl,
+    target: swipeContainerEl,
     onSwipeLeft: () => setActiveTab('tracked'),
     onSwipeRight: () => setActiveTab('inbox'),
     canSwipeLeft: activeTab === 'inbox',
@@ -1776,14 +1809,8 @@ export function MailPanel({
                         <button
                           type="button"
                           data-testid="tracked-refresh-btn"
-                          onClick={() =>
-                            void trackedThreadsStore.checkForUpdates(trackedOwnerKey, {
-                              over18Confirmed,
-                              force: true,
-                              activeArticleKey,
-                            })
-                          }
-                          disabled={trackedSnap.checking}
+                          onClick={handleManualTrackedRefresh}
+                          disabled={trackedSnap.checkingManual}
                           title="檢查追蹤文章更新"
                           aria-label="檢查追蹤文章更新"
                           className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
@@ -1992,14 +2019,18 @@ export function MailPanel({
             </div>
           )}
 
+          <div
+            ref={setSwipeContainerEl}
+            data-testid="mail-panel-content"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
           {isTrackedTab ? (
             <TrackedThreadsView
               ownerKey={trackedOwnerKey}
               over18Confirmed={over18Confirmed}
               activeArticleKey={activeArticleKey}
               onOpenArticle={onOpenTrackedArticle ?? (() => {})}
-              onNotify={(_kind, msg) => showToast(msg)}
-              onScrollElChange={setTrackedScrollEl}
+              onNotify={handleTrackedNotify}
             />
           ) : !isSignedIn ? (
             <div className="flex flex-1 items-center justify-center p-6">
@@ -2208,6 +2239,7 @@ export function MailPanel({
               </div>
             </div>
           )}
+          </div>
       </div>
 
       {/* Compose / Reply Modal */}

@@ -57,7 +57,7 @@
 3. 若要直接送進 TestFlight，一併勾選 **`appstore_upload = true`**
 4. Workflow 會於 `xcode-27`（Xcode 27 / iOS 27 SDK）執行 `npm run build:mobile:appstore`，自動雲端簽章打包 `minptt-<ver>-<build>-appstore.ipa` 並上傳。
 
-### 方式 B：本機 Xcode 26 Archive 上傳
+### 方式 B：本機 Xcode 27 Archive 上傳
 
 ```bash
 npm run build:mobile:appstore
@@ -177,7 +177,7 @@ MinPtt does NOT create, register, or manage its own user accounts, and does NOT 
 
 ## 7. 自動擷取 App Store 截圖（iPhone 6.9" `1320×2868`）
 
-使用本機 Xcode 26 iOS Simulator 一鍵自動編譯 App Store 版並擷取所有無透明通道、9:41 乾淨狀態列截圖：
+使用本機 Xcode 27 iOS Simulator 一鍵自動編譯 App Store 版並擷取所有無透明通道、9:41 乾淨狀態列截圖：
 
 ```bash
 npm run screenshots:ios

@@ -88,6 +88,7 @@ import {
   getTrackedOwnerKey,
   getTrackedThreadKey,
   reconcileMyFloorsWithDetail,
+  resolveTrackedOwnerUsername,
   type ArticleInitialJump,
 } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
@@ -3467,10 +3468,7 @@ export function ArticleReader({
   const isBbsConnected = Boolean(bbs.isAuthenticated || bbs.status === 'logged_in');
   const readerAccountState = isBbsConnected ? 'connected' : resolveBbsAccountState(bbs);
   const isReaderSignedIn = readerAccountState !== 'logged_out';
-  const trackedUserLower =
-    readerAccountState !== 'logged_out'
-      ? (bbs.effectiveUsername || bbs.username || '').trim().toLowerCase()
-      : '';
+  const trackedUserLower = resolveTrackedOwnerUsername(bbs);
   const trackedOwnerKey = getTrackedOwnerKey(trackedUserLower);
   const trackedSnap = useTrackedThreads(trackedOwnerKey);
   const currentTrackedThread = useMemo(() => {
@@ -4958,7 +4956,8 @@ export function ArticleReader({
     return count;
   }, [article, baselineFloor, mergedPushes]);
 
-  const canShowNewPushDivider = newPushCount > 0 && pushFilter === 'all' && !filterUserId;
+  const canShowNewPushDivider =
+    newPushCount > 0 && pushFilter === 'all' && !filterUserId && !filterIp;
 
   const renderedPushes = useMemo(() => {
     if (visiblePushLimit >= filteredPushes.length) return filteredPushes;
@@ -5578,6 +5577,20 @@ export function ArticleReader({
     ) {
       return;
     }
+    const targetReady =
+      initialJump.kind === 'unread'
+        ? initialJump.baselineFloor !== undefined &&
+          initialJump.baselineFloor > 0 &&
+          article.pushes.some((p) => p.floor > initialJump.baselineFloor!)
+        : initialJump.kind === 'floor' &&
+            initialJump.floor !== undefined &&
+            initialJump.floor > 0
+          ? article.pushes.some((p) => p.floor >= initialJump.floor!)
+          : true;
+    // Wait for an in-flight refresh when the currently mounted snapshot predates the target floor.
+    if (loading && !targetReady) {
+      return;
+    }
     consumedJumpNonceRef.current = initialJump.nonce;
     onConsumeInitialJump?.(initialJump.nonce);
     if (initialJump.kind === 'unread') {
@@ -5597,7 +5610,9 @@ export function ArticleReader({
           fallbackScrollIntoView: { block: 'start' },
         });
       } else if (article.pushes.length > 0) {
-        handleJumpToFloor(article.pushes[0].floor);
+        const fallbackFloor =
+          base > 0 ? article.pushes[article.pushes.length - 1].floor : article.pushes[0].floor;
+        handleJumpToFloor(fallbackFloor);
       }
       return;
     }
@@ -5618,6 +5633,7 @@ export function ArticleReader({
     article,
     articleKey,
     isVisible,
+    loading,
     onConsumeInitialJump,
     handleJumpToFloor,
     scrollToAnchoredElement,

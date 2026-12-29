@@ -1,6 +1,7 @@
 import type { ArticleDetail, ArticleLine, PushItem, RichSegment } from '../../shared/types';
 import { isValidArticleId, isValidBoardName } from '../../shared/aid';
 import { isSameUserId } from '../../shared/pttParserCore';
+import { resolveBbsAccountState, type BbsAccountStateInput } from './bbsAccountState';
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './safeStorage';
 
 export const TRACKED_THREADS_STORAGE_KEY = 'minptt_tracked_threads_v1';
@@ -79,6 +80,33 @@ const AT_MENTION_RE = /(?:^|[^A-Za-z0-9_@])@([A-Za-z][A-Za-z0-9_]{1,15})(?![A-Za
 export function getTrackedOwnerKey(username?: string | null): string {
   const normalized = username?.trim().toLowerCase() || '';
   return normalized || TRACKED_GUEST_OWNER_KEY;
+}
+
+/**
+ * Resolves the canonical lowercase tracked-thread owner username (or `''` for guest)
+ * from a `useBbsSession()` snapshot. Keeps `App`, `MailPanel`, `ArticleReader`, and
+ * `ArticleList` aligned on the exact same bucket across connected, reconnecting,
+ * offline-ready, and logged-out transitions.
+ */
+export function resolveTrackedOwnerUsername(
+  bbs: BbsAccountStateInput & { effectiveUsername?: string | null },
+): string {
+  const state =
+    bbs.isAuthenticated || bbs.status === 'logged_in'
+      ? 'connected'
+      : resolveBbsAccountState(bbs);
+  if (state === 'logged_out') return '';
+  const raw =
+    state === 'connected'
+      ? bbs.username || bbs.effectiveUsername || bbs.savedUsername
+      : bbs.savedUsername || bbs.effectiveUsername || bbs.username;
+  return (raw || '').trim().toLowerCase();
+}
+
+export function resolveTrackedOwnerKey(
+  bbs: BbsAccountStateInput & { effectiveUsername?: string | null },
+): string {
+  return getTrackedOwnerKey(resolveTrackedOwnerUsername(bbs));
 }
 
 export function normalizeTrackedArticleId(articleId: string): string {
@@ -353,6 +381,21 @@ export function applyDetailToTrackedThread(
   if (opts.markRead) {
     const seen = Math.max(thread.lastSeenFloor, realMaxFloor);
     const known = Math.max(thread.latestKnownFloor, seen);
+    const unreadCount = Math.max(0, known - seen);
+    const firstReplyFloor =
+      unreadCount > 0 && thread.firstReplyFloor !== null && thread.firstReplyFloor > seen
+        ? thread.firstReplyFloor
+        : null;
+    const firstOpReplyFloor =
+      unreadCount > 0 && thread.firstOpReplyFloor !== null && thread.firstOpReplyFloor > seen
+        ? thread.firstOpReplyFloor
+        : null;
+    const hasReplyToMe =
+      unreadCount > 0 &&
+      (firstReplyFloor !== null || (thread.hasReplyToMe && thread.firstReplyFloor === null));
+    const hasOpReply =
+      unreadCount > 0 &&
+      (firstOpReplyFloor !== null || (thread.hasOpReply && thread.firstOpReplyFloor === null));
     return {
       ...thread,
       board: detail.board || thread.board,
@@ -361,12 +404,12 @@ export function applyDetailToTrackedThread(
       date,
       lastSeenFloor: seen,
       latestKnownFloor: known,
-      unreadCount: Math.max(0, known - seen),
+      unreadCount,
       myFloors,
-      hasReplyToMe: false,
-      firstReplyFloor: null,
-      hasOpReply: false,
-      firstOpReplyFloor: null,
+      hasReplyToMe,
+      firstReplyFloor,
+      hasOpReply,
+      firstOpReplyFloor,
       requiresOver18: false,
       deleted: false,
       updatedAt: realMaxFloor > thread.latestKnownFloor ? now : thread.updatedAt,

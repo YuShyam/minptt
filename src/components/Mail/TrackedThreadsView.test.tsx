@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -97,6 +98,10 @@ describe('TrackedThreadsView', () => {
   });
 
   it('supports unread/reply/my-last-floor jump actions, filtering, and action sheet mutations', () => {
+    const checkSpy = vi
+      .spyOn(trackedThreadsStore, 'checkForUpdates')
+      .mockResolvedValue({ checkedCount: 0, updatedCount: 0, skippedByCooldown: true });
+    try {
     const now = Date.now();
     // Pre-populate recently checked so mount auto-check skips
     trackedThreadsStore.upsert('alice', {
@@ -194,5 +199,8 @@ describe('TrackedThreadsView', () => {
       container.querySelector<HTMLButtonElement>('[data-testid="tracked-action-remove"]')!.click();
     });
     expect(trackedThreadsStore.isTracked('alice', 'MobileComm', 'M.1.A.001')).toBe(false);
+    } finally {
+      checkSpy.mockRestore();
+    }
   });
 });

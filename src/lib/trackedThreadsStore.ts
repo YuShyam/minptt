@@ -43,8 +43,15 @@ export const TRACKED_RESUME_DELAY_MS = 2_500;
 export interface TrackedThreadsSnapshot {
   threads: readonly TrackedThread[];
   checking: boolean;
+  checkingManual: boolean;
   lastCheckedAt: number;
   badge: TrackedThreadsBadgeSummary;
+}
+
+interface InFlightCheckEntry {
+  promise: Promise<CheckTrackedResult>;
+  force: boolean;
+  controller: AbortController;
 }
 
 export interface UpsertTrackedInput {
@@ -124,7 +131,7 @@ class TrackedThreadsStore {
   private byOwner: Record<string, TrackedThread[]> = {};
   private checkingOwners = new Set<string>();
   private lastGlobalCheckByOwner = new Map<string, number>();
-  private inFlightByOwner = new Map<string, Promise<CheckTrackedResult>>();
+  private inFlightByOwner = new Map<string, InFlightCheckEntry>();
   private snapshotCache = new Map<string, TrackedThreadsSnapshot>();
   private listeners = new Set<() => void>();
 
@@ -168,9 +175,11 @@ class TrackedThreadsStore {
     const cached = this.snapshotCache.get(ownerKey);
     if (cached) return cached;
     const threads = this.byOwner[ownerKey] ?? EMPTY_THREADS;
+    const inFlight = this.inFlightByOwner.get(ownerKey);
     const snap: TrackedThreadsSnapshot = {
       threads,
       checking: this.checkingOwners.has(ownerKey),
+      checkingManual: Boolean(inFlight?.force),
       lastCheckedAt: this.lastGlobalCheckByOwner.get(ownerKey) ?? 0,
       badge: threads.length > 0 ? countBadgeUnreadThreads(threads) : EMPTY_BADGE,
     };
@@ -338,7 +347,9 @@ class TrackedThreadsStore {
       prev.title === next.title &&
       prev.author === next.author &&
       prev.hasReplyToMe === next.hasReplyToMe &&
+      prev.firstReplyFloor === next.firstReplyFloor &&
       prev.hasOpReply === next.hasOpReply &&
+      prev.firstOpReplyFloor === next.firstOpReplyFloor &&
       Boolean(prev.deleted) === Boolean(next.deleted) &&
       Boolean(prev.requiresOver18) === Boolean(next.requiresOver18) &&
       prev.myFloors.length === next.myFloors.length &&
@@ -464,8 +475,14 @@ class TrackedThreadsStore {
     if (!deps.isNative() && deps.isDemo()) {
       return { checkedCount: 0, updatedCount: 0, skippedByCooldown: false };
     }
+    if (opts.signal?.aborted) {
+      return { checkedCount: 0, updatedCount: 0, skippedByCooldown: false };
+    }
+    const force = Boolean(opts.force);
     const existing = this.inFlightByOwner.get(ownerKey);
-    if (existing) return existing;
+    if (existing && (!force || existing.force)) {
+      return existing.promise;
+    }
 
     const list = this.byOwner[ownerKey];
     if (!list || list.length === 0) {
@@ -473,7 +490,6 @@ class TrackedThreadsStore {
     }
 
     const now = opts.now ?? Date.now();
-    const force = Boolean(opts.force);
     const lastGlobal = this.lastGlobalCheckByOwner.get(ownerKey) ?? 0;
     if (!force && lastGlobal > 0 && now - lastGlobal < TRACKED_GLOBAL_COOLDOWN_MS) {
       return { checkedCount: 0, updatedCount: 0, skippedByCooldown: true };
@@ -502,11 +518,30 @@ class TrackedThreadsStore {
       return { checkedCount: 0, updatedCount: 0, skippedByCooldown: !force };
     }
 
+    if (existing && force && !existing.force) {
+      // Upgrade an in-flight background auto-check to an immediate manual forced refresh.
+      existing.controller.abort();
+    }
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const onExternalAbort = () => controller.abort();
+    if (opts.signal) {
+      opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     const ownerUserLower = ownerKeyToUsernameLower(ownerKey);
     const runEpoch = this.epoch;
     const yieldMs = opts.yieldMs !== undefined ? opts.yieldMs : force ? 0 : TRACKED_AUTO_YIELD_MS;
     const sleepFn = deps.sleep ?? abortableSleep;
     let dirty = false;
+
+    const entry: InFlightCheckEntry = {
+      promise: Promise.resolve({ checkedCount: 0, updatedCount: 0, skippedByCooldown: false }),
+      force,
+      controller,
+    };
+    this.inFlightByOwner.set(ownerKey, entry);
     this.checkingOwners.add(ownerKey);
     this.emit(ownerKey);
 
@@ -546,18 +581,21 @@ class TrackedThreadsStore {
       const worker = async () => {
         let processedInWorker = 0;
         while (cursor < candidates.length) {
-          if (opts.signal?.aborted || this.epoch !== runEpoch) return;
+          if (signal.aborted || this.epoch !== runEpoch) return;
           if (processedInWorker > 0 && yieldMs > 0) {
-            await sleepFn(yieldMs, opts.signal);
-            if (opts.signal?.aborted || this.epoch !== runEpoch) return;
+            await sleepFn(yieldMs, signal);
+            if (signal.aborted || this.epoch !== runEpoch) return;
           }
           const target = candidates[cursor++];
           processedInWorker++;
           const key = getTrackedThreadKey(target.board, target.articleId);
           const stamp = opts.now ?? Date.now();
           try {
+            const hadPollingSession =
+              deps.isNative() && deps.hasPollingSession(target.board, target.articleId);
             let handledByPoll = false;
-            if (deps.isNative() && deps.hasPollingSession(target.board, target.articleId)) {
+            let needsRefetch = false;
+            if (hadPollingSession) {
               const latestSnapshot = this.getThread(ownerKey, target.board, target.articleId);
               if (!latestSnapshot || latestSnapshot.deleted) continue;
               const pollRes = await deps.pollOnce({
@@ -566,9 +604,11 @@ class TrackedThreadsStore {
                 over18: opts.over18Confirmed,
                 longPoll: false,
                 sincePushCount: latestSnapshot.latestKnownFloor,
-                signal: opts.signal,
+                signal,
               });
-              if (pollRes && (pollRes.status === 'idle' || pollRes.status === 'timeout')) {
+              if (pollRes && pollRes.status === 'refetch') {
+                needsRefetch = true;
+              } else if (pollRes && (pollRes.status === 'idle' || pollRes.status === 'timeout')) {
                 checkedCount++;
                 handledByPoll = true;
                 updateOne(key, (cur) => ({ ...cur, lastCheckedAt: stamp }));
@@ -576,7 +616,8 @@ class TrackedThreadsStore {
                 checkedCount++;
                 handledByPoll = true;
                 const deltaPushes = pollRes.pushes ?? [];
-                const totalPushes = pollRes.totalPushes ?? latestSnapshot.latestKnownFloor + deltaPushes.length;
+                const totalPushes =
+                  pollRes.totalPushes ?? latestSnapshot.latestKnownFloor + deltaPushes.length;
                 if (deltaPushes.length > 0 || totalPushes > latestSnapshot.latestKnownFloor) {
                   updatedCount++;
                 }
@@ -591,28 +632,78 @@ class TrackedThreadsStore {
               board: target.board,
               articleId: target.articleId,
               over18: opts.over18Confirmed,
-              refresh: force,
-              signal: opts.signal,
+              refresh: force || needsRefetch,
+              signal,
             });
             checkedCount++;
+            let itemUpdated = false;
             updateOne(key, (cur) => {
               const next = applyDetailToTrackedThread(cur, detail, ownerUserLower, {
                 markRead: false,
                 now: stamp,
               });
               if (next.latestKnownFloor > cur.latestKnownFloor) {
-                updatedCount++;
+                itemUpdated = true;
               }
               return next;
             });
-          } catch (err) {
-            if (isAbortError(err)) return;
-            checkedCount++;
-            if (isArticleNotFoundError(err)) {
-              updateOne(key, (cur) => ({ ...cur, deleted: true, lastCheckedAt: stamp }));
-            } else {
-              updateOne(key, (cur) => ({ ...cur, lastCheckedAt: stamp }));
+
+            // On native cold start (no prior polling session), `fetchDetail({ refresh: false })`
+            // parses static HTML which can lag PTT's nchan `/poll` stream by up to ~15 minutes.
+            // Follow up with a single non-blocking delta poll using the newly registered session.
+            if (
+              !force &&
+              !needsRefetch &&
+              !hadPollingSession &&
+              !detail.requiresOver18 &&
+              !signal.aborted &&
+              this.epoch === runEpoch &&
+              deps.isNative() &&
+              deps.hasPollingSession(target.board, target.articleId)
+            ) {
+              try {
+                const tailRes = await deps.pollOnce({
+                  board: target.board,
+                  articleId: target.articleId,
+                  over18: opts.over18Confirmed,
+                  longPoll: false,
+                  sincePushCount: detail.pushes.length,
+                  signal,
+                });
+                if (tailRes && tailRes.status === 'updated') {
+                  const deltaPushes = tailRes.pushes ?? [];
+                  const totalPushes =
+                    tailRes.totalPushes ?? detail.pushes.length + deltaPushes.length;
+                  updateOne(key, (cur) => {
+                    const next = applyDeltaToTrackedThread(
+                      cur,
+                      deltaPushes,
+                      totalPushes,
+                      ownerUserLower,
+                      stamp,
+                    );
+                    if (next.latestKnownFloor > cur.latestKnownFloor) {
+                      itemUpdated = true;
+                    }
+                    return next;
+                  });
+                }
+              } catch (pollErr) {
+                if (isAbortError(pollErr) || signal.aborted) return;
+              }
             }
+
+            if (itemUpdated) {
+              updatedCount++;
+            }
+          } catch (err) {
+            if (isAbortError(err) || signal.aborted) return;
+            if (isArticleNotFoundError(err)) {
+              checkedCount++;
+              updateOne(key, (cur) => ({ ...cur, deleted: true, lastCheckedAt: stamp }));
+            }
+            // Leave `checkedCount` and `lastCheckedAt` untouched on transient network errors so a
+            // brief offline resume does not stamp a bogus "just updated" / 10m global cooldown.
           }
         }
       };
@@ -620,26 +711,37 @@ class TrackedThreadsStore {
       const maxConcurrency = force ? TRACKED_MANUAL_CONCURRENCY : TRACKED_AUTO_CONCURRENCY;
       const workerCount = Math.min(maxConcurrency, candidates.length);
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
-      if (checkedCount > 0 && this.epoch === runEpoch) {
+      if (checkedCount > 0 && !signal.aborted && this.epoch === runEpoch) {
         this.lastGlobalCheckByOwner.set(ownerKey, opts.now ?? Date.now());
       }
       return { checkedCount, updatedCount, skippedByCooldown: false };
     })().finally(() => {
+      if (opts.signal) {
+        opts.signal.removeEventListener('abort', onExternalAbort);
+      }
       if (this.epoch !== runEpoch) return;
       if (dirty) {
         savePersistedTrackedMap(this.byOwner, opts.now ?? Date.now());
       }
-      this.checkingOwners.delete(ownerKey);
-      this.inFlightByOwner.delete(ownerKey);
-      this.emit(ownerKey);
+      const isCurrent = this.inFlightByOwner.get(ownerKey) === entry;
+      if (isCurrent) {
+        this.checkingOwners.delete(ownerKey);
+        this.inFlightByOwner.delete(ownerKey);
+      }
+      if (dirty || isCurrent) {
+        this.emit(ownerKey);
+      }
     });
 
-    this.inFlightByOwner.set(ownerKey, run);
+    entry.promise = run;
     return run;
   }
 
   resetForTests(): void {
     this.epoch++;
+    for (const entry of this.inFlightByOwner.values()) {
+      entry.controller.abort();
+    }
     this.hydrated = false;
     this.byOwner = {};
     this.checkingOwners.clear();

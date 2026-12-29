@@ -10,6 +10,7 @@ import {
   loadPersistedTrackedMap,
   MAX_TRACKED_THREADS_PER_OWNER,
   reconcileMyFloorsWithDetail,
+  resolveTrackedOwnerKey,
   TRACKED_INACTIVE_TTL_MS,
   TRACKED_THREADS_STORAGE_KEY,
 } from './trackedThreads';
@@ -416,7 +417,7 @@ describe('trackedThreadsStore lifecycle & throttled HTTPS checker', () => {
     expect(res.checkedCount).toBe(3); // M.1 (poll), M.2 (404), M.4 (over18); M.3 skipped
     expect(maxInFlight).toBe(TRACKED_AUTO_CONCURRENCY); // auto check runs sequentially (1)
     expect(sleepSpy).toHaveBeenCalledTimes(2); // yields between 3 items (not before 1st or after last)
-    expect(sleepSpy).toHaveBeenCalledWith(TRACKED_AUTO_YIELD_MS, undefined);
+    expect(sleepSpy).toHaveBeenCalledWith(TRACKED_AUTO_YIELD_MS, expect.any(AbortSignal));
     expect(setItemSpy).toHaveBeenCalledTimes(1); // single batched localStorage flush
     expect(pollMock).toHaveBeenCalledTimes(1);
 
@@ -551,5 +552,279 @@ describe('trackedThreadsStore lifecycle & throttled HTTPS checker', () => {
     expect(maxInFlight).toBe(TRACKED_MANUAL_CONCURRENCY);
     expect(sleepSpy).not.toHaveBeenCalled();
     expect(setItemSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves unread reply/OP flags when syncOpenedArticle receives a stale snapshot below latestKnownFloor', () => {
+    const now = 1_800_000_000_000;
+    trackedThreadsStore.recordOwnPush(
+      'alice',
+      {
+        board: 'MobileComm',
+        articleId: 'M.300.A.001',
+        title: 'Stale sync test',
+        author: 'op',
+        committedFloors: [1],
+        currentMaxFloor: 10,
+      },
+      now,
+    );
+    const updated = trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      now: now + 1000,
+      deps: {
+        fetchDetail: vi.fn(async () =>
+          makeDetail('MobileComm', 'M.300.A.001', [
+            makePush({ floor: 1, userId: 'alice' }),
+            makePush({ floor: 10, userId: 'bob' }),
+            makePush({ floor: 11, userId: 'op', isOp: true }),
+            makePush({
+              floor: 12,
+              userId: 'carol',
+              segments: [{ type: 'floorRef', floor: 1, raw: '>>1' }],
+            }),
+          ]),
+        ),
+        pollOnce: vi.fn(async () => ({ status: 'idle' as const })),
+        hasPollingSession: () => false,
+        isNative: () => true,
+        isDemo: () => false,
+      },
+    });
+    return updated.then(() => {
+      const before = trackedThreadsStore.getThread('alice', 'MobileComm', 'M.300.A.001')!;
+      expect(before.unreadCount).toBe(2);
+      expect(before.hasReplyToMe).toBe(true);
+      expect(before.firstReplyFloor).toBe(12);
+      expect(before.hasOpReply).toBe(true);
+      expect(before.firstOpReplyFloor).toBe(11);
+
+      // Stale 10F snapshot (e.g. desktop pane still mounted) must keep both flags intact
+      trackedThreadsStore.syncOpenedArticle(
+        'alice',
+        makeDetail('MobileComm', 'M.300.A.001', [
+          makePush({ floor: 1, userId: 'alice' }),
+          makePush({ floor: 10, userId: 'bob' }),
+        ]),
+        now + 2000,
+      );
+      const afterStale = trackedThreadsStore.getThread('alice', 'MobileComm', 'M.300.A.001')!;
+      expect(afterStale.unreadCount).toBe(2);
+      expect(afterStale.hasReplyToMe).toBe(true);
+      expect(afterStale.firstReplyFloor).toBe(12);
+      expect(afterStale.hasOpReply).toBe(true);
+      expect(afterStale.firstOpReplyFloor).toBe(11);
+
+      // Partial 11F snapshot clears OP flag (at 11F) while keeping reply flag (at 12F)
+      trackedThreadsStore.syncOpenedArticle(
+        'alice',
+        makeDetail('MobileComm', 'M.300.A.001', [
+          makePush({ floor: 1, userId: 'alice' }),
+          makePush({ floor: 10, userId: 'bob' }),
+          makePush({ floor: 11, userId: 'op', isOp: true }),
+        ]),
+        now + 2500,
+      );
+      const afterPartial = trackedThreadsStore.getThread('alice', 'MobileComm', 'M.300.A.001')!;
+      expect(afterPartial.unreadCount).toBe(1);
+      expect(afterPartial.hasOpReply).toBe(false);
+      expect(afterPartial.firstOpReplyFloor).toBeNull();
+      expect(afterPartial.hasReplyToMe).toBe(true);
+      expect(afterPartial.firstReplyFloor).toBe(12);
+
+      // Full 12F snapshot clears everything
+      trackedThreadsStore.syncOpenedArticle(
+        'alice',
+        makeDetail('MobileComm', 'M.300.A.001', [
+          makePush({ floor: 1, userId: 'alice' }),
+          makePush({ floor: 10, userId: 'bob' }),
+          makePush({ floor: 11, userId: 'op', isOp: true }),
+          makePush({ floor: 12, userId: 'carol' }),
+        ]),
+        now + 3000,
+      );
+      const afterFull = trackedThreadsStore.getThread('alice', 'MobileComm', 'M.300.A.001')!;
+      expect(afterFull.unreadCount).toBe(0);
+      expect(afterFull.hasReplyToMe).toBe(false);
+      expect(afterFull.firstReplyFloor).toBeNull();
+    });
+  });
+
+  it('hydrates trailing delta via pollOnce after native cold-start fetchDetail when a polling session opens', async () => {
+    const now = 1_800_000_000_000;
+    trackedThreadsStore.upsert('alice', {
+      board: 'Test',
+      articleId: 'M.301.A.001',
+      title: 'Cold start',
+      author: 'op',
+      source: 'auto_push',
+      lastSeenFloor: 1,
+      latestKnownFloor: 1,
+      myFloors: [1],
+      now,
+    });
+    let sessionReady = false;
+    const pollMock = vi.fn(async () => ({
+      status: 'updated' as const,
+      pushes: [
+        makePush({
+          floor: 2,
+          userId: 'bob',
+          segments: [{ type: 'floorRef', floor: 1, raw: '>>1' }],
+        }),
+      ],
+      totalPushes: 2,
+    }));
+    const res = await trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      now: now + 1000,
+      deps: {
+        fetchDetail: vi.fn(async () => {
+          sessionReady = true;
+          // Static HTML still lags behind nchan `/poll` and only has 1F
+          return makeDetail('Test', 'M.301.A.001', [makePush({ floor: 1, userId: 'alice' })]);
+        }),
+        pollOnce: pollMock,
+        hasPollingSession: () => sessionReady,
+        isNative: () => true,
+        isDemo: () => false,
+      },
+    });
+    expect(res.checkedCount).toBe(1);
+    expect(res.updatedCount).toBe(1);
+    expect(pollMock).toHaveBeenCalledTimes(1);
+    expect(pollMock).toHaveBeenCalledWith(expect.objectContaining({ sincePushCount: 1, longPoll: false }));
+    const t = trackedThreadsStore.getThread('alice', 'Test', 'M.301.A.001')!;
+    expect(t.latestKnownFloor).toBe(2);
+    expect(t.unreadCount).toBe(1);
+    expect(t.hasReplyToMe).toBe(true);
+    expect(t.firstReplyFloor).toBe(2);
+  });
+
+  it('upgrades an in-flight auto check when manual force refresh is requested and does not lock out after transient errors', async () => {
+    const now = 1_800_000_000_000;
+    trackedThreadsStore.upsert('alice', {
+      board: 'Test',
+      articleId: 'M.302.A.001',
+      title: 'Transient fail',
+      author: 'op',
+      source: 'manual',
+      now,
+    });
+    trackedThreadsStore.upsert('alice', {
+      board: 'Test',
+      articleId: 'M.303.A.001',
+      title: 'Second',
+      author: 'op',
+      source: 'manual',
+      now: now - 1000,
+    });
+
+    // 1. Transient network error leaves lastCheckedAt & global cooldown untouched
+    const errRes = await trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      now: now + 1000,
+      yieldMs: 0,
+      deps: {
+        fetchDetail: vi.fn(async () => {
+          throw new Error('Network offline');
+        }),
+        pollOnce: vi.fn(async () => ({ status: 'idle' as const })),
+        hasPollingSession: () => false,
+        isNative: () => true,
+        isDemo: () => false,
+      },
+    });
+    expect(errRes.checkedCount).toBe(0);
+    expect(trackedThreadsStore.getSnapshot('alice').lastCheckedAt).toBe(0);
+    expect(trackedThreadsStore.getThread('alice', 'Test', 'M.302.A.001')!.lastCheckedAt).toBe(0);
+
+    // 2. Immediately subsequent auto check is NOT blocked by cooldown, and a manual force call aborts & supersedes it
+    let autoAborted = false;
+    let resolveAutoFetch!: (d: ArticleDetail) => void;
+    const autoFetch = vi.fn(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise<ArticleDetail>((resolve, reject) => {
+          resolveAutoFetch = resolve;
+          signal?.addEventListener(
+            'abort',
+            () => {
+              autoAborted = true;
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+    );
+    const autoPromise = trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      now: now + 2000,
+      deps: {
+        fetchDetail: autoFetch,
+        pollOnce: vi.fn(async () => ({ status: 'idle' as const })),
+        hasPollingSession: () => false,
+        isNative: () => true,
+        isDemo: () => false,
+      },
+    });
+    expect(trackedThreadsStore.getSnapshot('alice').checking).toBe(true);
+    expect(trackedThreadsStore.getSnapshot('alice').checkingManual).toBe(false);
+
+    const forceFetch = vi.fn(async ({ board, articleId, refresh }: { board: string; articleId: string; refresh?: boolean }) => {
+      expect(refresh).toBe(true);
+      return makeDetail(board, articleId, [makePush({ floor: 1, userId: 'bob' })]);
+    });
+    const forcePromise = trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      force: true,
+      now: now + 2100,
+      deps: {
+        fetchDetail: forceFetch,
+        pollOnce: vi.fn(async () => ({ status: 'idle' as const })),
+        hasPollingSession: () => false,
+        isNative: () => true,
+        isDemo: () => false,
+      },
+    });
+    expect(autoAborted).toBe(true);
+    expect(trackedThreadsStore.getSnapshot('alice').checkingManual).toBe(true);
+    // Keep TS happy if abort fired synchronously before resolveAutoFetch usage
+    void resolveAutoFetch;
+
+    const [, forceRes] = await Promise.all([autoPromise, forcePromise]);
+    expect(forceRes.checkedCount).toBe(2);
+    expect(forceFetch).toHaveBeenCalledTimes(2);
+    expect(trackedThreadsStore.getSnapshot('alice').checking).toBe(false);
+    expect(trackedThreadsStore.getSnapshot('alice').checkingManual).toBe(false);
+    expect(trackedThreadsStore.getSnapshot('alice').lastCheckedAt).toBe(now + 2100);
+  });
+
+  it('resolves tracked owner key consistently across auth states', () => {
+    expect(
+      resolveTrackedOwnerKey({
+        isAuthenticated: true,
+        accountState: 'connected',
+        username: 'Alice',
+        savedUsername: 'bob',
+      }),
+    ).toBe('alice');
+    expect(
+      resolveTrackedOwnerKey({
+        isAuthenticated: false,
+        accountState: 'offline_ready',
+        username: 'staleUser',
+        savedUsername: 'Bob',
+        effectiveUsername: 'staleUser',
+      }),
+    ).toBe('bob');
+    expect(
+      resolveTrackedOwnerKey({
+        isAuthenticated: false,
+        accountState: 'logged_out',
+        username: 'Alice',
+        savedUsername: 'Alice',
+      }),
+    ).toBe('__guest__');
   });
 });
