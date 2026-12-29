@@ -219,6 +219,11 @@ interface ArticleListProps {
 
 interface ArticleFontScaleConfig {
   pushBadge: string;
+  pushBadgeUltra: string;
+  pushBadgeCjk: string;
+  pushBadgeCjkUltra: string;
+  stackedCategory: string;
+  stackedCategoryUltra: string;
   reBadge: string;
   categoryBadge: string;
   meta: string;
@@ -234,7 +239,12 @@ interface ArticleFontScaleConfig {
 }
 
 const SCALED_ARTICLE_FONT_CLASSES: ArticleFontScaleConfig = {
-  pushBadge: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
+  pushBadge: 'text-[length:calc(0.875rem*var(--list-font-scale,1))]',
+  pushBadgeUltra: 'text-[length:calc(0.78125rem*var(--list-font-scale,1))]',
+  pushBadgeCjk: 'text-[length:calc(0.8125rem*var(--list-font-scale,1))]',
+  pushBadgeCjkUltra: 'text-[length:calc(0.71875rem*var(--list-font-scale,1))]',
+  stackedCategory: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
+  stackedCategoryUltra: 'text-[length:calc(0.625rem*var(--list-font-scale,1))]',
   reBadge: 'text-[length:calc(0.625rem*var(--list-font-scale,1))]',
   categoryBadge: 'text-[length:calc(0.6875rem*var(--list-font-scale,1))]',
   meta: 'text-[length:calc(0.71875rem*var(--list-font-scale,1))]',
@@ -260,23 +270,39 @@ function getArticleFontScale(fontSize: FontSizeScale): ArticleFontScaleConfig {
   return ARTICLE_FONT_SCALE_CLASSES[fontSize] ?? ARTICLE_FONT_SCALE_CLASSES.md;
 }
 
-function getPushBadgeStyle(pushRaw: string, score: number): string {
+/**
+ * Stack standard PTT categories (<= 4 display columns: up to 2 CJK or 4 ASCII chars)
+ * above the push count in the fixed-width left gutter. Wider custom bracket tags
+ * (e.g. `賣/台北/皆可`, `極好雷`, `iPhone`) stay inline in the title without truncation.
+ */
+function canStackCategoryInGutter(category: string | null): category is string {
+  if (!category) return false;
+  let cols = 0;
+  for (const ch of category) {
+    const cp = ch.codePointAt(0) ?? 0;
+    cols += cp > 0x7f ? 2 : 1;
+    if (cols > 4) return false;
+  }
+  return cols > 0;
+}
+
+function getPushCountStyle(pushRaw: string, score: number): string {
   if (pushRaw === '爆' || score >= 100) {
-    return 'bg-rose-500/18 text-rose-400 border border-rose-500/30 font-bold';
+    return 'text-rose-400 font-bold';
   }
   if (score >= 50) {
-    return 'bg-amber-500/16 text-amber-400 border border-amber-500/25 font-bold';
+    return 'text-amber-400 font-bold';
   }
   if (score >= 10) {
-    return 'bg-amber-500/10 text-amber-300 font-semibold';
+    return 'text-amber-300 font-semibold';
   }
   if (score > 0) {
-    return 'bg-emerald-500/10 text-emerald-400 font-medium';
+    return 'text-emerald-400 font-semibold';
   }
-  if (pushRaw.startsWith('X')) {
-    return 'bg-slate-500/15 text-slate-400 border border-slate-500/20 font-bold';
+  if (pushRaw.startsWith('X') || score < 0) {
+    return 'text-slate-400 font-bold';
   }
-  return 'text-[var(--text-muted)]';
+  return 'text-[var(--text-muted)] opacity-55 font-medium';
 }
 
 function useRowLongPress(
@@ -428,9 +454,16 @@ const ArticleRow = React.memo(function ArticleRow({
   onLongPressTouchEnd,
   onThumbError,
 }: ArticleRowProps) {
-  const titleWithoutCat = art.category
+  const trimmedCategory = art.category?.trim() || null;
+  const stackedCategory = canStackCategoryInGutter(trimmedCategory) ? trimmedCategory : null;
+  const inlineCategory = trimmedCategory && !stackedCategory ? trimmedCategory : null;
+  const titleWithoutCat = trimmedCategory
     ? art.title.replace(/^(?:(?:Re|Fw|R):\s*)?\[[^\]]+\]\s*/i, '')
-    : art.title;
+    : art.isReply
+      ? art.title.replace(/^(?:Re|R):\s*/i, '')
+      : art.title;
+  const pushRaw = art.pushRaw?.trim() || '';
+  const isWidePushGlyph = pushRaw.length > 0 && /[^\x20-\x7e·]/.test(pushRaw);
   const hotItem = isHotFeed ? (art as HotArticleItem) : null;
   const fontScale = getArticleFontScale(fontSize);
   const isUltra = listDensity === 'ultra';
@@ -475,10 +508,10 @@ const ArticleRow = React.memo(function ArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`group no-touch-callout flex w-full select-none items-start text-left transition-[background-color,opacity] ${
+      className={`group no-touch-callout flex w-full select-none items-center text-left transition-[background-color,opacity] ${
         isUltra
-          ? 'gap-1.5 px-2.5 py-1'
-          : `gap-2 px-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
+          ? 'gap-1.5 py-1 pl-2 pr-2.5'
+          : `gap-2 pl-2.5 pr-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
       } ${
         art.isDeleted
           ? 'cursor-default opacity-45'
@@ -487,20 +520,40 @@ const ArticleRow = React.memo(function ArticleRow({
             : 'active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]'
       }`}
     >
-      {/* Push Count Pill */}
+      {/* Stacked Category + Push Count Gutter (keeps a single crisp title axis even without a category) */}
       <div
-        className={`mt-0.5 flex shrink-0 justify-center ${
+        data-testid="article-row-gutter"
+        className={`flex shrink-0 flex-col items-center justify-center text-center ${
           isUltra
-            ? 'w-[calc(1.4375rem*var(--list-font-scale,1))]'
-            : 'w-[calc(1.625rem*var(--list-font-scale,1))]'
+            ? 'w-[calc(2rem*var(--list-font-scale,1))] gap-0.5'
+            : 'w-[calc(2.25rem*var(--list-font-scale,1))] gap-[0.1875rem]'
         }`}
       >
+        {stackedCategory && (
+          <span
+            data-testid="article-row-category"
+            className={`max-w-full truncate font-medium text-[var(--accent-strong)] ${
+              isUltra
+                ? `leading-none ${fontScale.stackedCategoryUltra}`
+                : `leading-tight ${fontScale.stackedCategory}`
+            }`}
+          >
+            {stackedCategory}
+          </span>
+        )}
         <span
-          className={`font-mono-num inline-flex min-w-full items-center justify-center whitespace-nowrap rounded-md px-0.5 leading-tight ${
-            isUltra ? 'py-0' : 'py-0.5'
-          } ${fontScale.pushBadge} ${getPushBadgeStyle(art.pushRaw, art.pushScore)}`}
+          data-testid="article-row-push-count"
+          className={`font-mono-num whitespace-nowrap leading-none ${
+            isUltra
+              ? isWidePushGlyph
+                ? fontScale.pushBadgeCjkUltra
+                : fontScale.pushBadgeUltra
+              : isWidePushGlyph
+                ? fontScale.pushBadgeCjk
+                : fontScale.pushBadge
+          } ${getPushCountStyle(pushRaw, art.pushScore)}`}
         >
-          {art.pushRaw || '·'}
+          {pushRaw || '–'}
         </span>
       </div>
 
@@ -530,13 +583,14 @@ const ArticleRow = React.memo(function ArticleRow({
               Re
             </span>
           )}
-          {art.category && (
+          {inlineCategory && (
             <span
+              data-testid="article-row-category-inline"
               className={`inline-block rounded bg-[var(--accent-soft)] align-middle font-semibold text-[var(--accent-strong)] ${
                 isUltra ? 'mr-1 px-1 py-0' : 'mr-1.5 px-1.5 py-0.5'
               } ${fontScale.categoryBadge}`}
             >
-              {art.category}
+              {inlineCategory}
             </span>
           )}
           <span className={`align-middle ${isUltra ? '' : 'break-words'}`}>{titleWithoutCat}</span>
@@ -581,7 +635,7 @@ const ArticleRow = React.memo(function ArticleRow({
       {/* Right-side thumbnail preview for Hot Articles */}
       {thumbUrl && (
         <div
-          className={`mt-0.5 shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
+          className={`shrink-0 overflow-hidden rounded-lg transition-opacity duration-200 ${
             isUltra ? 'h-10 w-14' : 'h-12 w-16'
           } ${
             thumbLoaded
@@ -3168,8 +3222,11 @@ export function ArticleList({
               className="minptt-skeleton-fade divide-y divide-[var(--border-subtle)] select-none"
             >
               {LIST_SKELETON_ROWS.map(([titleWidth, metaWidth], i) => (
-                <div key={i} className="flex items-center gap-2 px-3 py-3">
-                  <div className="minptt-skeleton h-5 w-[calc(1.625rem*var(--list-font-scale,1))] shrink-0 rounded-md" />
+                <div key={i} className="flex items-center gap-2 py-3 pl-2.5 pr-3">
+                  <div className="flex w-[calc(2.25rem*var(--list-font-scale,1))] shrink-0 flex-col items-center gap-1">
+                    <div className="minptt-skeleton h-2.5 w-6 rounded-sm" />
+                    <div className="minptt-skeleton h-3.5 w-5 rounded-sm" />
+                  </div>
                   <div className="flex-1 space-y-2">
                     <div
                       style={{ width: titleWidth }}

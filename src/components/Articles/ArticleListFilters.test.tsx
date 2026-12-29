@@ -848,4 +848,79 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
     ).toBeNull();
     searchView.unmount();
   });
+
+  it('stacks standard categories above push count, centers lone push count for uncategorized rows, and keeps wide categories inline', () => {
+    const base = makeDefaultProps().articles[0];
+    const articles: ArticleSummary[] = [
+      { ...base, id: 'M.1.A.1', board: 'MobileComm', title: '[閒聊] 標準中文分類', category: '閒聊', pushRaw: '17', pushScore: 17 },
+      { ...base, id: 'M.1.A.2', board: 'MobileComm', title: '[GKMS] 四碼英文分類', category: 'GKMS', pushRaw: '爆', pushScore: 100 },
+      { ...base, id: 'M.1.A.3', board: 'MobileComm', title: '無分類文章標題', category: null, pushRaw: '23', pushScore: 23 },
+      { ...base, id: 'M.1.A.4', board: 'MobileComm', title: '空白分類零推文', category: '   ', pushRaw: '', pushScore: 0 },
+      { ...base, id: 'M.1.A.5', board: 'MobileComm', title: '(本文已被刪除) [foo]', category: null, pushRaw: '', pushScore: 0, isDeleted: true },
+      { ...base, id: 'M.1.A.6', board: 'MobileComm', title: '[賣/台北/皆可] RTX 5090', category: '賣/台北/皆可', pushRaw: '5', pushScore: 5 },
+      { ...base, id: 'M.1.A.7', board: 'MobileComm', title: 'Re: [討論] 回覆串', category: '討論', isReply: true, pushRaw: '-5', pushScore: -5 },
+      { ...base, id: 'M.1.A.8', board: 'MobileComm', title: 'Re: 無分類回覆', category: null, isReply: true, pushRaw: '3', pushScore: 3 },
+    ];
+    const view = renderWithStore(<ArticleList {...makeDefaultProps({ board: 'MobileComm', articles })} />);
+    const getRow = (id: string) =>
+      view.container.querySelector<HTMLButtonElement>(`[data-article-key="MobileComm:${id}"]`)!;
+
+    // 1. 2-CJK category stacks inside gutter above numeric push count
+    const r1 = getRow('M.1.A.1');
+    const g1 = r1.querySelector('[data-testid="article-row-gutter"]')!;
+    expect(g1.querySelector('[data-testid="article-row-category"]')?.textContent).toBe('閒聊');
+    expect(g1.querySelector('[data-testid="article-row-push-count"]')?.textContent).toBe('17');
+    expect(g1.querySelector('[data-testid="article-row-push-count"]')?.className).toContain('0.875rem');
+    expect(r1.querySelector('[data-testid="article-row-category-inline"]')).toBeNull();
+    expect(r1.className).toContain('items-center');
+
+    // 2. 4-ASCII category stacks; 爆 uses slightly smaller optical CJK size
+    const r2 = getRow('M.1.A.2');
+    const g2 = r2.querySelector('[data-testid="article-row-gutter"]')!;
+    expect(g2.querySelector('[data-testid="article-row-category"]')?.textContent).toBe('GKMS');
+    const push2 = g2.querySelector('[data-testid="article-row-push-count"]')!;
+    expect(push2.textContent).toBe('爆');
+    expect(push2.className).toContain('0.8125rem');
+    expect(push2.className).toContain('text-rose-400');
+
+    // 3. Uncategorized row omits category label and keeps the exact same centered gutter width
+    const r3 = getRow('M.1.A.3');
+    const g3 = r3.querySelector('[data-testid="article-row-gutter"]')!;
+    expect(g3.querySelector('[data-testid="article-row-category"]')).toBeNull();
+    expect(r3.querySelector('[data-testid="article-row-category-inline"]')).toBeNull();
+    expect(g3.querySelector('[data-testid="article-row-push-count"]')?.textContent).toBe('23');
+    expect(g3.className).toBe(g1.className);
+    expect(r3.textContent).toContain('無分類文章標題');
+
+    // 4. Whitespace-only category + 0 push & deleted row show muted en-dash without phantom category
+    for (const id of ['M.1.A.4', 'M.1.A.5']) {
+      const g = getRow(id).querySelector('[data-testid="article-row-gutter"]')!;
+      expect(g.querySelector('[data-testid="article-row-category"]')).toBeNull();
+      expect(g.querySelector('[data-testid="article-row-push-count"]')?.textContent).toBe('–');
+    }
+
+    // 5. Wide custom category (> 4 display columns) stays inline while push count centers in gutter
+    const r6 = getRow('M.1.A.6');
+    const g6 = r6.querySelector('[data-testid="article-row-gutter"]')!;
+    expect(g6.querySelector('[data-testid="article-row-category"]')).toBeNull();
+    expect(g6.querySelector('[data-testid="article-row-push-count"]')?.textContent).toBe('5');
+    expect(r6.querySelector('[data-testid="article-row-category-inline"]')?.textContent).toBe('賣/台北/皆可');
+
+    // 6. Reply keeps Re inline while stacking category; negative score uses muted slate
+    const r7 = getRow('M.1.A.7');
+    const g7 = r7.querySelector('[data-testid="article-row-gutter"]')!;
+    expect(g7.querySelector('[data-testid="article-row-category"]')?.textContent).toBe('討論');
+    expect(g7.querySelector('[data-testid="article-row-push-count"]')?.className).toContain('text-slate-400');
+    expect(r7.textContent).toContain('Re');
+    expect(r7.textContent).toContain('回覆串');
+
+    // 7. Uncategorized reply strips duplicate leading "Re:" so only the Re badge shows
+    const r8 = getRow('M.1.A.8');
+    expect(r8.querySelector('[data-testid="article-row-category"]')).toBeNull();
+    expect(r8.textContent).toContain('Re');
+    expect(r8.textContent).toContain('無分類回覆');
+    expect(r8.textContent).not.toContain('Re:');
+
+    view.unmount();
+  });
 });
