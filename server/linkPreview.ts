@@ -225,6 +225,7 @@ function fetchPinnedResponse(
         }
 
         if (NULL_BODY_STATUSES.has(status) || REDIRECT_STATUSES.has(status)) {
+          clearTimeout(timer);
           incoming.resume();
           incoming.destroy();
           resolve(new Response(null, { status, headers }));
@@ -276,9 +277,9 @@ function fetchPinnedResponse(
   });
 }
 
-function findHeadCloseBytes(chunks: Uint8Array[], totalLength: number): boolean {
+function findHeadCloseBytes(chunks: Uint8Array[], totalLength: number, recentBytes: number): boolean {
   // Decode only the tail window needed to detect </head> across chunk boundaries
-  const tailLen = Math.min(totalLength, 4096);
+  const tailLen = Math.min(totalLength, Math.max(4096, recentBytes + 16));
   const tail = new Uint8Array(tailLen);
   let remaining = tailLen;
   for (let i = chunks.length - 1; i >= 0 && remaining > 0; i--) {
@@ -319,7 +320,7 @@ async function readBoundedHtml(res: Response, maxBytes: number): Promise<string>
       chunks.push(value);
       total += value.byteLength;
 
-      if (findHeadCloseBytes(chunks, total)) {
+      if (findHeadCloseBytes(chunks, total, value.byteLength)) {
         await reader.cancel().catch(() => {});
         break;
       }

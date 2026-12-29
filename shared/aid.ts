@@ -16,7 +16,7 @@ export function articleIdToAid(articleId: string): string | null {
   if (!match) return null;
 
   const typeBit = match[1] === 'M' ? 0n : 1n;
-  const timestamp = BigInt(parseInt(match[2], 10));
+  const timestamp = BigInt(match[2]);
   const randomHex = match[3] ? BigInt(parseInt(match[3], 16)) : 0n;
 
   const aidu = (typeBit << 44n) | ((timestamp & 0xffffffffn) << 12n) | (randomHex & 0xfffn);

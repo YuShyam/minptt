@@ -181,7 +181,7 @@ export async function fetchLinkPreview(
 
   let sharedPromise = inflightRequests.get(key);
   if (!sharedPromise) {
-    sharedPromise = performPreviewRequest(key)
+    const created = performPreviewRequest(key)
       .then((result) => {
         setCachedPreview(key, result);
         return result;
@@ -191,9 +191,12 @@ export async function fetchLinkPreview(
         return null;
       })
       .finally(() => {
-        inflightRequests.delete(key);
+        if (inflightRequests.get(key) === created) {
+          inflightRequests.delete(key);
+        }
       });
-    inflightRequests.set(key, sharedPromise);
+    inflightRequests.set(key, created);
+    sharedPromise = created;
   }
 
   try {
@@ -205,4 +208,5 @@ export async function fetchLinkPreview(
 
 export function clearLinkPreviewCache(): void {
   previewCache.clear();
+  inflightRequests.clear();
 }

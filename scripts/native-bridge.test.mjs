@@ -694,12 +694,13 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
   it('rejects hollow/partial demo snapshots in both isValidSnapshotData and verifyDemoAssets (NAT-2)', () => {
     const full = {
       hotBoards: [{ name: 'NBA' }],
-      hotArticles: { articles: [] },
+      hotArticles: { articles: [{ id: 'M.1.A.1', board: 'NBA' }] },
       boards: { nba: { board: 'NBA', articles: [] } },
       articles: { 'nba:M.1.A.1': { id: 'M.1.A.1' } },
     };
     expect(isValidSnapshotData(full)).toBe(true);
     expect(isValidSnapshotData({ ...full, hotBoards: [] })).toBe(false);
+    expect(isValidSnapshotData({ ...full, hotArticles: { articles: [] } })).toBe(false);
     expect(isValidSnapshotData({ ...full, boards: {} })).toBe(false);
     expect(isValidSnapshotData({ ...full, articles: {} })).toBe(false);
 

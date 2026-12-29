@@ -685,9 +685,10 @@ if (isCliEntry) {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const args = process.argv.slice(2);
   if (args[0] === '--nightly') {
-    const outPath = args[1]
-      ? resolve(args[1])
-      : join(root, 'nightly-assets/altstore-nightly-source.json');
+    const outPath =
+      args[1] && !args[1].startsWith('-')
+        ? resolve(args[1])
+        : join(root, 'nightly-assets/altstore-nightly-source.json');
     const getFlag = (name) => {
       const idx = args.indexOf(name);
       return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : '';

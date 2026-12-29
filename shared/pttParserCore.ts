@@ -243,10 +243,6 @@ export function detectHasAnsiArt(lines: ArticleLine[]): boolean {
 
   for (const line of lines) {
     if (line.isMeta || line.isSignature) continue;
-    const plain = getLinePlainText(line);
-    const trimmed = plain.trim();
-    if (!trimmed) continue;
-
     if (
       line.segments.some(
         (seg) => seg.type === 'text' && seg.colorClass && ANSI_BG_COLOR_REGEX.test(seg.colorClass),
@@ -255,6 +251,10 @@ export function detectHasAnsiArt(lines: ArticleLine[]): boolean {
       bgColorLines++;
       if (bgColorLines >= 3) return true;
     }
+
+    const plain = getLinePlainText(line);
+    const trimmed = plain.trim();
+    if (!trimmed) continue;
 
     const blockCount = plain.match(ANSI_BLOCK_ART_REGEX)?.length ?? 0;
     if (blockCount > 0) {

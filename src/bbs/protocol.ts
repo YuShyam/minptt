@@ -375,7 +375,7 @@ export class PttStreamDecoder {
         case 'sb_iac':
           if (b === SE) {
             this.iacState = 'data';
-          } else if (b !== IAC) {
+          } else {
             this.iacState = 'sb';
           }
           break;

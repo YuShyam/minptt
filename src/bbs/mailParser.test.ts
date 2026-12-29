@@ -170,4 +170,20 @@ describe('PTT mailParser', () => {
       isEnd: false,
     });
   });
+
+  it('parseMailContent stops header parsing after divider or body and does not overwrite date', () => {
+    const parsed = parseMailContent(
+      [
+        ' 作者  alice (暱稱)',
+        ' 標題  聚餐通知',
+        ' 時間  Tue Dec 29 10:00:00 2026',
+        '───────────────────────────────────────',
+        '大家好',
+        '時間：明天 19:00',
+      ],
+      {},
+    );
+    expect(parsed.date).toBe('Tue Dec 29 10:00:00 2026');
+    expect(parsed.bodyLines).toEqual(['大家好', '時間：明天 19:00']);
+  });
 });

@@ -14,6 +14,7 @@ import {
   findLatestRegularBoardArticle,
   formatSanitizedLoginSnippet,
   getTopBottomPromptText,
+  hasBoardListChrome,
   hasEmptyFavoritesMarker,
   hasMailListChrome,
   isAddFavoritePrompt,
@@ -2010,5 +2011,26 @@ describe('BBS 24x80 bottom-line prompt detection', () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it('guards choosePushOptionKey fallback, hasBoardListChrome mail inbox, and reader cooldown fallback', () => {
+    expect(choosePushOptionKey('push', '未知提示')).toBe('1');
+    expect(choosePushOptionKey('boo', '未知提示')).toBe('2');
+    expect(choosePushOptionKey('arrow', '未知提示')).toBe('3');
+
+    const mailInbox = makeScreen({
+      0: '【郵件選單】',
+      2: '  編號    日 期  作  者       信  件  標  題',
+      23: ' 郵件選單  (h)說明',
+    });
+    expect(hasMailListChrome(mailInbox)).toBe(true);
+    expect(hasBoardListChrome(mailInbox)).toBe(false);
+
+    const readerWithCooldownBody = makeScreen({
+      0: ' 作者  demo (demo)                                             看板  Gossiping',
+      5: '內文提到系統要你再等 300 秒',
+      23: ' 瀏覽 第 1/2 頁 ( 50%)  目前顯示: 第 01~23 行',
+    });
+    expect(extractBbsCooldownSeconds(readerWithCooldownBody)).toBeNull();
   });
 });

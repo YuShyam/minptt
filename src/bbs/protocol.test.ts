@@ -143,4 +143,15 @@ describe('PttStreamDecoder', () => {
     expect(out).toContain('\uFFFD');
     expect(decoder.getEncoding()).toBe('utf-8');
   });
+
+  it('keeps Telnet subnegotiation active across escaped IAC IAC SE until a real IAC SE', () => {
+    const decoder = new PttStreamDecoder();
+    // "A" + IAC SB 24 IAC IAC SE 'X' 'Y' IAC SE + "B"
+    const payload = new Uint8Array([
+      0x41,
+      255, 250, 24, 255, 255, 240, 0x58, 0x59, 255, 240,
+      0x42,
+    ]);
+    expect(decoder.feed(payload)).toBe('AB');
+  });
 });

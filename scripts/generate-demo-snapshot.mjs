@@ -94,6 +94,8 @@ export function isValidSnapshotData(parsed) {
       typeof parsed === 'object' &&
       Array.isArray(parsed.hotBoards) &&
       parsed.hotBoards.length > 0 &&
+      Array.isArray(parsed.hotArticles?.articles) &&
+      parsed.hotArticles.articles.length > 0 &&
       parsed.boards &&
       typeof parsed.boards === 'object' &&
       Object.keys(parsed.boards).length > 0 &&
@@ -137,14 +139,23 @@ async function fetchValidLiveSnapshot() {
 
 function ensureServerDistBuilt() {
   const clientJs = join(root, 'dist-server/server/pttClient.js');
-  const parserTs = join(root, 'server/pttParser.ts');
-  const clientTs = join(root, 'server/pttClient.ts');
-  const hotRankTs = join(root, 'shared/hotRank.ts');
+  const sourceFiles = [
+    join(root, 'server/pttParser.ts'),
+    join(root, 'server/pttClient.ts'),
+    join(root, 'shared/hotRank.ts'),
+    join(root, 'shared/pttParserCore.ts'),
+    join(root, 'shared/polling.ts'),
+    join(root, 'shared/aid.ts'),
+    join(root, 'shared/nestComments.ts'),
+    join(root, 'shared/bbsTailPushes.ts'),
+    join(root, 'shared/ttlCache.ts'),
+    join(root, 'shared/types.ts'),
+  ];
 
   let needsBuild = !existsSync(clientJs);
   if (!needsBuild) {
     const builtMtime = statSync(clientJs).mtimeMs;
-    for (const src of [parserTs, clientTs, hotRankTs]) {
+    for (const src of sourceFiles) {
       if (existsSync(src) && statSync(src).mtimeMs > builtMtime) {
         needsBuild = true;
         break;

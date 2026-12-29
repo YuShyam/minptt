@@ -196,8 +196,14 @@ function setServerPollingSession(key: string, session: ServerArticlePollingSessi
 }
 
 function clearInFlightServerPollsForSession(sessionKey: string): void {
-  inFlightServerPolls.delete(`${sessionKey}:0`);
-  inFlightServerPolls.delete(`${sessionKey}:1`);
+  for (const suffix of ['0', '1']) {
+    const key = `${sessionKey}:${suffix}`;
+    const entry = inFlightServerPolls.get(key);
+    if (entry) {
+      inFlightServerPolls.delete(key);
+      entry.controller.abort();
+    }
+  }
 }
 
 function evictServerArticleCacheAndSession(board: string, cleanId: string, sessionKey: string): void {
@@ -872,6 +878,7 @@ async function runServerUpstreamPoll(params: {
   }
   session.offset = lp.size;
   session.pendingRefetch = false;
+  session.replacedAfterRefetch = false;
   touchServerPollingSession(sessionKey, session);
 
   const contentHtml = typeof payload.contentHtml === 'string' ? payload.contentHtml : '';
@@ -1010,6 +1017,10 @@ export async function pollArticlePushes(options: {
   if (existing && existing.session === session) {
     entry = existing;
   } else {
+    if (existing) {
+      inFlightServerPolls.delete(flightKey);
+      existing.controller.abort();
+    }
     const controller = new AbortController();
     const activeSession = session;
     const created: CoalescedPollEntry<ServerArticlePollingSession, ServerPollArticleResult> = {

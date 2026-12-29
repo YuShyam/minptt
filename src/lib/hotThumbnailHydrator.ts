@@ -9,10 +9,18 @@ const thumbCache = new LruTtlCache<string, string | null>({
   maxEntries: MAX_CACHE_ENTRIES,
   defaultTtlMs: THUMB_TTL_MS,
 });
-const inFlightFetches = new Map<string, Promise<string | null | undefined>>();
+interface InFlightThumbEntry {
+  promise: Promise<string | null | undefined>;
+  controller: AbortController;
+  waiters: number;
+}
+const inFlightFetches = new Map<string, InFlightThumbEntry>();
 
 export function clearThumbnailCache(): void {
   thumbCache.clear();
+  for (const entry of inFlightFetches.values()) {
+    entry.controller.abort();
+  }
   inFlightFetches.clear();
 }
 
@@ -56,29 +64,76 @@ function fetchThumbnailDeduped(
   board: string,
   articleId: string,
   over18: boolean,
+  signal?: AbortSignal,
 ): Promise<string | null | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
   const flightKey = `${getThumbCacheKey(board, articleId)}:${over18 ? '1' : '0'}`;
-  const existing = inFlightFetches.get(flightKey);
-  if (existing) return existing;
-
-  const promise = fetchArticlePreviewDetail({
-    board,
-    articleId,
-    over18,
-  })
-    .then((detail) => {
-      if (detail.requiresOver18) return undefined;
-      const thumb = extractBestThumbnail(detail);
-      setCachedThumbnail(board, articleId, thumb);
-      return thumb;
+  let entry = inFlightFetches.get(flightKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightThumbEntry = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve(undefined),
+    };
+    created.promise = fetchArticlePreviewDetail({
+      board,
+      articleId,
+      over18,
+      signal: controller.signal,
     })
-    .catch(() => undefined)
-    .finally(() => {
-      inFlightFetches.delete(flightKey);
-    });
+      .then((detail) => {
+        if (detail.requiresOver18) return undefined;
+        const thumb = extractBestThumbnail(detail);
+        setCachedThumbnail(board, articleId, thumb);
+        return thumb;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (inFlightFetches.get(flightKey) === created) {
+          inFlightFetches.delete(flightKey);
+        }
+      });
+    inFlightFetches.set(flightKey, created);
+    entry = created;
+  }
 
-  inFlightFetches.set(flightKey, promise);
-  return promise;
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+  return new Promise<string | null | undefined>((resolve) => {
+    let settled = false;
+    const detach = (mayAbort: boolean) => {
+      if (settled) return false;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (mayAbort && activeEntry.waiters === 0) {
+        // Defer abort by one microtask so overlapping synchronous cancel + restart
+        // (e.g. progressive onProgress or React effect re-runs) still shares the request.
+        queueMicrotask(() => {
+          if (activeEntry.waiters === 0 && !activeEntry.controller.signal.aborted) {
+            if (inFlightFetches.get(flightKey) === activeEntry) {
+              inFlightFetches.delete(flightKey);
+            }
+            activeEntry.controller.abort();
+          }
+        });
+      }
+      return true;
+    };
+    const onAbort = () => {
+      if (detach(true)) resolve(undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    activeEntry.promise.then(
+      (thumb) => {
+        if (detach(false)) resolve(thumb);
+      },
+      () => {
+        if (detach(false)) resolve(undefined);
+      },
+    );
+  });
 }
 
 /**
@@ -154,6 +209,7 @@ export function hydrateHotThumbnails(options: {
   let pendingBatch: Record<string, string> = {};
   let pendingCount = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  const runController = new AbortController();
 
   const flushPending = () => {
     if (flushTimer !== null) {
@@ -182,7 +238,7 @@ export function hydrateHotThumbnails(options: {
     try {
       while (!cancelled && cursor < queue.length) {
         const art = queue[cursor++];
-        const thumb = await fetchThumbnailDeduped(art.board, art.id, over18);
+        const thumb = await fetchThumbnailDeduped(art.board, art.id, over18, runController.signal);
         if (cancelled) return;
         if (thumb) {
           scheduleUpdate(getThumbCacheKey(art.board, art.id), thumb);
@@ -202,6 +258,7 @@ export function hydrateHotThumbnails(options: {
 
   return () => {
     cancelled = true;
+    runController.abort();
     if (flushTimer !== null) {
       clearTimeout(flushTimer);
       flushTimer = null;

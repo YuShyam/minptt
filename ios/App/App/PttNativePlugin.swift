@@ -36,6 +36,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private let keychainService = "dev.cmwang.minptt.ptt"
     private let keychainAccount = "default"
     private let keychainInstallSentinelKey = "dev.cmwang.minptt.keychain_initialized_v1"
+    private let keychainPendingCleanupKey = "dev.cmwang.minptt.keychain_pending_cleanup_v1"
     private let maxSavedAccounts = 20
     private let vaultLock = NSLock()
     private var vaultInitialized = false
@@ -292,6 +293,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
               url.password == nil,
               let host = url.host,
               !isBlockedLinkPreviewHostname(host) else {
+            return false
+        }
+        if let port = url.port, port != 80 && port != 443 {
             return false
         }
         return true
@@ -1026,11 +1030,14 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         var isDir: ObjCBool = false
         let hasExistingWebKitData =
             FileManager.default.fileExists(atPath: websiteDataUrl.path, isDirectory: &isDir) && isDir.boolValue
-        if !hasExistingWebKitData {
+        let shouldCleanup = defaults.bool(forKey: keychainPendingCleanupKey) || !hasExistingWebKitData
+        if shouldCleanup {
+            defaults.set(true, forKey: keychainPendingCleanupKey)
             let delStatus = deleteKeychainVaultLocked()
             guard Self.isKeychainDeleteOk(delStatus) else {
                 return
             }
+            defaults.removeObject(forKey: keychainPendingCleanupKey)
         }
         defaults.set(true, forKey: keychainInstallSentinelKey)
         vaultInitialized = true
@@ -2255,8 +2262,8 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
         state.call.resolve(result)
     }
 
-    private func hasClosingHeadTag(_ data: Data) -> Bool {
-        let windowLen = min(data.count, 4096)
+    private func hasClosingHeadTag(_ data: Data, recentBytes: Int) -> Bool {
+        let windowLen = min(data.count, max(4096, recentBytes + 16))
         guard windowLen >= 7 else { return false }
         let tail = data.suffix(windowLen)
         guard let text = String(data: tail, encoding: .isoLatin1) else { return false }
@@ -2369,10 +2376,11 @@ private final class LinkPreviewSessionDelegate: NSObject, URLSessionDataDelegate
         lock.lock()
         if let state = states[taskId] {
             let remaining = state.maxBytes - state.buffer.count
-            if remaining > 0 {
-                state.buffer.append(data.prefix(remaining))
+            let appendedCount = remaining > 0 ? min(remaining, data.count) : 0
+            if appendedCount > 0 {
+                state.buffer.append(data.prefix(appendedCount))
             }
-            if state.buffer.count >= state.maxBytes || hasClosingHeadTag(state.buffer) {
+            if state.buffer.count >= state.maxBytes || hasClosingHeadTag(state.buffer, recentBytes: appendedCount) {
                 completedState = states.removeValue(forKey: taskId)
                 completedState?.timeoutItem?.cancel()
                 completedState?.timeoutItem = nil

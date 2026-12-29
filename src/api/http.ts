@@ -62,9 +62,20 @@ export async function fetchJson<T>(
         }
       : undefined;
   const res = await fetch(url, init);
-  const data = await res.json().catch(() => ({}));
+  let data: unknown = {};
+  let jsonFailed = false;
+  try {
+    data = await res.json();
+  } catch (err) {
+    throwIfAborted(signal);
+    if (isAbortError(err)) throw err;
+    jsonFailed = true;
+  }
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || `請求失敗 (${res.status})`);
+  }
+  if (jsonFailed) {
+    throw new Error('伺服器回應格式錯誤，請稍後再試');
   }
   return data as T;
 }

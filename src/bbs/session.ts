@@ -204,6 +204,23 @@ export function isEditPartialError(err: unknown): err is EditPartialError {
   return err instanceof EditPartialError;
 }
 
+export class AnonymousBoardRequiredError extends Error {
+  constructor(
+    message = '此看板為匿名板，為避免誤用真實 ID 已取消送出，請明確指定匿名設定後再試',
+  ) {
+    super(message);
+    this.name = 'AnonymousBoardRequiredError';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isAnonymousRequiredError(err: unknown): err is AnonymousBoardRequiredError {
+  return (
+    err instanceof AnonymousBoardRequiredError ||
+    (err instanceof Error && err.name === 'AnonymousBoardRequiredError')
+  );
+}
+
 export interface BbsEndpointConfig {
   wsUrl: string;
   origin: string;
@@ -1582,8 +1599,12 @@ export class PttBbsSession {
     if (this.endpoint.wsUrl !== PTT_DIRECT_WSS) {
       return this.endpoint.wsUrl;
     }
-    const custom =
-      typeof window !== 'undefined' ? window.localStorage.getItem('minptt_ws_url') : null;
+    let custom: string | null = null;
+    try {
+      custom = typeof window !== 'undefined' ? window.localStorage.getItem('minptt_ws_url') : null;
+    } catch {
+      custom = null;
+    }
     if (custom && /^wss?:\/\//.test(custom.trim())) {
       return custom.trim();
     }
@@ -3813,13 +3834,14 @@ export class PttBbsSession {
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
       const row23 = lines[23] ?? '';
+      const hasListChrome = hasBoardListChrome(lines) || hasMailListChrome(lines);
       const mailboxQuota = detectMailboxQuotaPrompt(lines);
 
       if (isEditorScreen(lines)) {
         this.sendRaw(`${KEY_CTRL_X}a\r`, startEpoch);
       } else if (isVeditSaveMenuScreen(lines)) {
         this.sendRaw('a\r', startEpoch);
-      } else if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
+      } else if (!hasListChrome && (full.includes('互動式動畫') || bottom.includes('動畫播放中'))) {
         this.sendRaw(KEY_CTRL_C, startEpoch);
       } else if (isAddFavoritePrompt(lines)) {
         // pttbbs CompleteBoard ignores Ctrl-Y / Left; backspaces + Enter cancels cleanly
@@ -3897,7 +3919,11 @@ export class PttBbsSession {
         continue;
       } else if (isArticleReaderScreen(lines) || isPagerScreen(lines)) {
         this.sendRaw('q', startEpoch);
-      } else if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+      } else if (
+        hasListChrome
+          ? row23.includes('任意鍵')
+          : bottom.includes('任意鍵') || full.includes('請按任意鍵')
+      ) {
         this.sendRaw(' ', startEpoch);
       } else if (i >= 5) {
         this.sendRaw(`q${KEY_LEFT}`, startEpoch);
@@ -5510,17 +5536,26 @@ export class PttBbsSession {
 
       const full = lines.join('\n');
       const bottom = getBottomPromptText(lines);
+      const row23 = lines[23] ?? '';
+      const hasListChrome = hasBoardListChrome(lines) || hasMailListChrome(lines);
+      const permArea = hasListChrome ? row23 : bottom;
 
-      if (bottom.includes('您沒有進入此看板的權限') || full.includes('您沒有進入此看板的權限')) {
+      if (
+        permArea.includes('您沒有進入此看板的權限') ||
+        (!hasListChrome && full.includes('您沒有進入此看板的權限'))
+      ) {
         this.sendRaw(' ');
         throw new Error(`你沒有進入 ${cleanBoard} 板的權限`);
       }
-      if (bottom.includes('沒有這個看板') || bottom.includes('無法建立或進入看板目錄')) {
+      if (permArea.includes('沒有這個看板') || permArea.includes('無法建立或進入看板目錄')) {
         this.sendRaw(' ');
         throw new Error(`找不到看板「${cleanBoard}」`);
       }
 
-      if (full.includes('滿十八歲') || full.includes('滿18歲') || full.includes('年滿十八歲')) {
+      if (
+        !hasListChrome &&
+        (full.includes('滿十八歲') || full.includes('滿18歲') || full.includes('年滿十八歲'))
+      ) {
         if ((opts.allowOver18 ?? this.allowOver18) === false) {
           this.sendRaw('n\r');
           throw new Error('此看板為 18 禁看板');
@@ -5530,7 +5565,7 @@ export class PttBbsSession {
         await this.waitForScreenUpdate(snap, 1_000);
         continue;
       }
-      if (full.includes('互動式動畫') || bottom.includes('動畫播放中')) {
+      if (!hasListChrome && (full.includes('互動式動畫') || bottom.includes('動畫播放中'))) {
         const snap = this.screen.getPlainText();
         this.sendRaw(full.includes('互動式動畫') ? KEY_CTRL_C : 'q');
         await this.waitForScreenUpdate(snap, 900);
@@ -5543,7 +5578,7 @@ export class PttBbsSession {
         await this.waitForScreenUpdate(snap, 900);
         continue;
       }
-      if (bottom.includes('任意鍵') || full.includes('任意鍵')) {
+      if (hasListChrome ? row23.includes('任意鍵') : bottom.includes('任意鍵') || full.includes('任意鍵')) {
         const snap = this.screen.getPlainText();
         this.sendRaw(' ');
         await this.waitForScreenUpdate(snap, 1_000);
@@ -5771,9 +5806,7 @@ export class PttBbsSession {
       if (options.mode === 'post' && !sentAnon && topBottom.includes('請輸入你想用的ID')) {
         if (options.anonymous === undefined) {
           this.sendRaw(KEY_CTRL_C);
-          throw new Error(
-            '此看板為匿名板，為避免誤用真實 ID 已取消送出，請明確指定匿名設定後再試',
-          );
+          throw new AnonymousBoardRequiredError();
         }
         const snap = this.screen.getPlainText();
         this.sendRaw(options.anonymous ? '\r' : 'r\r');
@@ -5911,15 +5944,20 @@ export class PttBbsSession {
             (l) => {
               const full = l.join('\n');
               const bottom = getBottomPromptText(l);
-              const inPostScreen = full.includes('發表文章於【');
+              const row23 = l[23] ?? '';
+              const hasListChrome = hasBoardListChrome(l) || hasMailListChrome(l);
+              const inPostScreen = isPostFormScreen(l);
               const hasTemplatePrompt = this.hasPostTemplatePrompt(l, inPostScreen);
+              const hasAnyKey = hasListChrome
+                ? !isBoardListScreen(l) && row23.includes('任意鍵')
+                : bottom.includes('任意鍵') || full.includes('請按任意鍵');
               return (
                 isEditorScreen(l) ||
                 isPagerScreen(l) ||
                 hasTemplatePrompt ||
                 (!sentTitle && inPostScreen && isPostTitlePrompt(l)) ||
                 (!sentCategorySkip && !sentTitle && inPostScreen && isPostCategoryPrompt(l)) ||
-                (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
+                (!inPostScreen && hasAnyKey) ||
                 Boolean(detectBbsRestriction(l))
               );
             },
@@ -5928,8 +5966,16 @@ export class PttBbsSession {
           );
 
           const restriction = detectBbsRestriction(lines);
-          if (restriction && restriction !== 'RATE_LIMIT') {
+          if (restriction) {
             this.sendRaw(' ');
+            if (restriction === 'RATE_LIMIT') {
+              const sec = extractBbsCooldownSeconds(lines);
+              throw new Error(
+                sec !== null
+                  ? `發文冷卻中，請再等 ${sec} 秒後再試`
+                  : '操作過於頻繁，請稍候再試',
+              );
+            }
             throw new Error(restriction);
           }
           if (isEditorScreen(lines)) {
@@ -5938,7 +5984,12 @@ export class PttBbsSession {
 
           const full = lines.join('\n');
           const bottom = getBottomPromptText(lines);
-          const inPostScreen = full.includes('發表文章於【');
+          const row23 = lines[23] ?? '';
+          const hasListChrome = hasBoardListChrome(lines) || hasMailListChrome(lines);
+          const inPostScreen = isPostFormScreen(lines);
+          const hasAnyKey = hasListChrome
+            ? !isBoardListScreen(lines) && row23.includes('任意鍵')
+            : bottom.includes('任意鍵') || full.includes('請按任意鍵');
 
           if (isPagerScreen(lines)) {
             const snap = this.screen.getPlainText();
@@ -5952,7 +6003,7 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 900);
             continue;
           }
-          if (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) {
+          if (!inPostScreen && hasAnyKey) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 900);
@@ -6404,8 +6455,13 @@ export class PttBbsSession {
             (l) => {
               const bottom = getBottomPromptText(l);
               const full = l.join('\n');
+              const row23 = l[23] ?? '';
+              const hasListChrome = hasBoardListChrome(l) || hasMailListChrome(l);
               const inPostScreen = isPostFormScreen(l);
               const hasTemplatePrompt = this.hasPostTemplatePrompt(l, inPostScreen);
+              const hasAnyKey = hasListChrome
+                ? !isBoardListScreen(l) && row23.includes('任意鍵')
+                : bottom.includes('任意鍵') || full.includes('請按任意鍵');
               return (
                 isEditorScreen(l) ||
                 isPagerScreen(l) ||
@@ -6413,7 +6469,7 @@ export class PttBbsSession {
                 (!respondedDest && isReplyDestPrompt(l)) ||
                 (!respondedTitle && isReplyAdoptTitlePrompt(l)) ||
                 (!respondedQuote && isReplyQuotePrompt(l)) ||
-                (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) ||
+                (!inPostScreen && hasAnyKey) ||
                 Boolean(detectBbsRestriction(l))
               );
             },
@@ -6422,8 +6478,16 @@ export class PttBbsSession {
           );
 
           const restriction = detectBbsRestriction(lines);
-          if (restriction && restriction !== 'RATE_LIMIT') {
+          if (restriction) {
             this.sendRaw(' ');
+            if (restriction === 'RATE_LIMIT') {
+              const sec = extractBbsCooldownSeconds(lines);
+              throw new Error(
+                sec !== null
+                  ? `回文冷卻中，請再等 ${sec} 秒後再試`
+                  : '操作過於頻繁，請稍候再試',
+              );
+            }
             throw new Error(restriction);
           }
           if (isEditorScreen(lines)) {
@@ -6489,7 +6553,12 @@ export class PttBbsSession {
             await this.waitForScreenUpdate(snap, 1_000);
             continue;
           }
-          if (!inPostScreen && (bottom.includes('任意鍵') || full.includes('請按任意鍵'))) {
+          const replyRow23 = lines[23] ?? '';
+          const replyHasListChrome = hasBoardListChrome(lines) || hasMailListChrome(lines);
+          const replyHasAnyKey = replyHasListChrome
+            ? !isBoardListScreen(lines) && replyRow23.includes('任意鍵')
+            : bottom.includes('任意鍵') || full.includes('請按任意鍵');
+          if (!inPostScreen && replyHasAnyKey) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 800);
@@ -6612,14 +6681,22 @@ export class PttBbsSession {
             (l) => {
               const full = l.join('\n');
               const bottom = getBottomPromptText(l);
+              const row23 = l[23] ?? '';
+              const hasChrome = hasBoardListChrome(l);
+              const hasPromptDone = hasChrome
+                ? !isBoardListScreen(l) &&
+                  (row23.includes('任意鍵') ||
+                    row23.includes('已刪除文章') ||
+                    row23.includes('刪除完畢'))
+                : bottom.includes('任意鍵') ||
+                  full.includes('請按任意鍵') ||
+                  full.includes('已刪除文章') ||
+                  full.includes('刪除完畢');
               return (
                 isBoardListScreen(l) ||
                 isMainMenuScreen(l) ||
                 Boolean(detectDeleteRejection(l)) ||
-                bottom.includes('任意鍵') ||
-                full.includes('請按任意鍵') ||
-                full.includes('已刪除文章') ||
-                full.includes('刪除完畢') ||
+                hasPromptDone ||
                 (!isDeleteConfirmPrompt(l) && this.screen.getPlainText() !== beforeConfirm)
               );
             },
@@ -6639,12 +6716,17 @@ export class PttBbsSession {
 
           const full = lines.join('\n');
           const bottom = getBottomPromptText(lines);
-          if (
-            bottom.includes('任意鍵') ||
-            full.includes('請按任意鍵') ||
-            full.includes('已刪除文章') ||
-            full.includes('刪除完畢')
-          ) {
+          const row23 = lines[23] ?? '';
+          const hasChrome = hasBoardListChrome(lines);
+          const hasPromptDone = hasChrome
+            ? row23.includes('任意鍵') ||
+              row23.includes('已刪除文章') ||
+              row23.includes('刪除完畢')
+            : bottom.includes('任意鍵') ||
+              full.includes('請按任意鍵') ||
+              full.includes('已刪除文章') ||
+              full.includes('刪除完畢');
+          if (hasPromptDone) {
             const snap = this.screen.getPlainText();
             this.sendRaw(' ');
             await this.waitForScreenUpdate(snap, 1_500);
@@ -6783,12 +6865,15 @@ export class PttBbsSession {
           (l) => {
             const full = l.join('\n');
             const bottom = getBottomPromptText(l);
+            const row23 = l[23] ?? '';
+            const hasAnyKey = hasBoardListChrome(l)
+              ? !isBoardListScreen(l) && row23.includes('任意鍵')
+              : bottom.includes('任意鍵') || full.includes('請按任意鍵');
             return (
               isBoardListScreen(l) ||
               isMainMenuScreen(l) ||
               Boolean(detectEditRejection(l)) ||
-              bottom.includes('任意鍵') ||
-              full.includes('請按任意鍵')
+              hasAnyKey
             );
           },
           4_000,
@@ -6805,7 +6890,12 @@ export class PttBbsSession {
         }
         const full = lines.join('\n');
         const bottom = getBottomPromptText(lines);
-        if (bottom.includes('任意鍵') || full.includes('請按任意鍵')) {
+        const row23 = lines[23] ?? '';
+        if (
+          hasBoardListChrome(lines)
+            ? row23.includes('任意鍵')
+            : bottom.includes('任意鍵') || full.includes('請按任意鍵')
+        ) {
           const snap = this.screen.getPlainText();
           this.sendRaw(' ');
           await this.waitForScreenUpdate(snap, 1_200);
@@ -7619,8 +7709,18 @@ export class PttBbsSession {
               CLASSIC_PUSH_INTER_LINE_PACING_MS,
               signal,
             );
-            if (!pacingDone || signal?.aborted) {
+            if (signal?.aborted) {
               throw makeCancelledPartialError(idx);
+            }
+            if (!pacingDone) {
+              throw new PushPartialError(
+                `已送出前 ${idx}/${classicChunks.length} 行，與 PTT 的連線已中斷，剩餘內容已保留`,
+                {
+                  sentCount: idx,
+                  totalCount: classicChunks.length,
+                  remainingText: classicChunks.slice(idx).join('\n'),
+                },
+              );
             }
           } else if (signal?.aborted) {
             throw makeCancelledPartialError(0);
@@ -7695,16 +7795,36 @@ export class PttBbsSession {
                     phase: 'cooldown',
                   });
                   const ticked = await this.delayAbortable(1_000, signal);
-                  if (!ticked || signal?.aborted) {
+                  if (signal?.aborted) {
                     throw makeCancelledPartialError(idx);
+                  }
+                  if (!ticked) {
+                    throw new PushPartialError(
+                      `已送出前 ${idx}/${classicChunks.length} 行，與 PTT 的連線已中斷，剩餘內容已保留`,
+                      {
+                        sentCount: idx,
+                        totalCount: classicChunks.length,
+                        remainingText: classicChunks.slice(idx).join('\n'),
+                      },
+                    );
                   }
                 }
                 const marginDone = await this.delayAbortable(
                   CLASSIC_PUSH_COOLDOWN_MARGIN_MS,
                   signal,
                 );
-                if (!marginDone || signal?.aborted) {
+                if (signal?.aborted) {
                   throw makeCancelledPartialError(idx);
+                }
+                if (!marginDone) {
+                  throw new PushPartialError(
+                    `已送出前 ${idx}/${classicChunks.length} 行，與 PTT 的連線已中斷，剩餘內容已保留`,
+                    {
+                      sentCount: idx,
+                      totalCount: classicChunks.length,
+                      remainingText: classicChunks.slice(idx).join('\n'),
+                    },
+                  );
                 }
                 this.setStatus('busy', `正在送出第 ${idx + 1}/${classicChunks.length} 行推文...`);
                 onProgress?.(idx + 1, classicChunks.length, {
@@ -9285,7 +9405,15 @@ export class PttBbsSession {
           if (row23.includes('任意鍵')) this.sendRaw(' ');
           throw new Error(`無法開啟信件內容（${formatScreenDebugSnippet(openedLines)}）`);
         }
-        await this.delay(80);
+        if (!isArticleReaderScreen(openedLines)) {
+          await this.waitForScreenQuietSettle(
+            120,
+            800,
+            (l) => isArticleReaderScreen(l) || !isMailReaderScreen(l),
+          ).catch(() => {});
+        } else {
+          await this.delay(80);
+        }
 
         let accumulated: string[] = [];
         let prevEndLine: number | null = null;
@@ -9713,20 +9841,31 @@ export class PttBbsSession {
           (l) => {
             if (isArticleReaderScreen(l)) return true;
             if (detectBbsRestriction(l)) return true;
+            const hasChanged =
+              this.screenRevision !== beforeOpenRev || this.screen.getPlainText() !== beforeOpen;
+            if (!hasChanged) return false;
             const bottom = getBottomPromptText(l);
+            const row23 = l[23] ?? '';
+            const hasChrome = hasBoardListChrome(l);
+            const errArea = hasChrome
+              ? !isBoardListScreen(l) && row23.includes('任意鍵')
+                ? bottom
+                : isBoardListScreen(l)
+                  ? ''
+                  : row23
+              : bottom;
             if (
-              bottom.includes('文章已被刪除') ||
-              bottom.includes('文章已不存在') ||
-              bottom.includes('本文已被刪除') ||
-              bottom.includes('無法讀取') ||
-              bottom.includes('沒有權限')
+              errArea.includes('文章已被刪除') ||
+              errArea.includes('文章已不存在') ||
+              errArea.includes('本文已被刪除') ||
+              errArea.includes('無法讀取') ||
+              errArea.includes('沒有權限')
             ) {
               return true;
             }
             if (
-              (this.screenRevision !== beforeOpenRev || this.screen.getPlainText() !== beforeOpen) &&
               !isBoardListScreen(l) &&
-              bottom.includes('任意鍵')
+              (hasChrome ? row23.includes('任意鍵') : bottom.includes('任意鍵'))
             ) {
               return true;
             }

@@ -49,7 +49,14 @@ const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
 const appVersion = resolveAppVersion();
 
 // Must remain completely self-contained: Workbox serializes this function via `.toString()` into `sw.js`.
-export const boardApiRuntimeCachePattern = ({ url }: { url: URL }): boolean =>
+export const boardApiRuntimeCachePattern = ({
+  url,
+  sameOrigin = true,
+}: {
+  url: URL;
+  sameOrigin?: boolean;
+}): boolean =>
+  sameOrigin &&
   url.pathname.startsWith('/api/boards/') &&
   !/\/poll\/?$/i.test(url.pathname) &&
   url.searchParams.get('refresh') !== '1' &&

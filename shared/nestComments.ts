@@ -294,7 +294,7 @@ export function parseNestRsComments(
       floor,
       userId,
       ipDatetime,
-      isOp: opStar || Boolean(authorId && userId === authorId),
+      isOp: opStar || Boolean(authorId && userId.toLowerCase() === authorId.toLowerCase()),
       isEdited,
       isDeleted: statusFlag === '-',
       isRemoved: statusFlag === '!',

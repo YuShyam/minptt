@@ -148,8 +148,14 @@ function setNativePollingSession(key: string, session: NativeArticlePollingSessi
 }
 
 function clearInFlightNativePollsForSession(sessionKey: string): void {
-  inFlightNativePolls.delete(`${sessionKey}:0`);
-  inFlightNativePolls.delete(`${sessionKey}:1`);
+  for (const suffix of ['0', '1']) {
+    const key = `${sessionKey}:${suffix}`;
+    const entry = inFlightNativePolls.get(key);
+    if (entry) {
+      inFlightNativePolls.delete(key);
+      entry.controller.abort();
+    }
+  }
 }
 
 function evictNativeArticleEntry(board: string, cleanId: string, evictHotFeed: boolean): void {
@@ -771,7 +777,8 @@ export async function fetchArticleDetail(params: {
       prevSession &&
       prevSession.hydratedDetail &&
       htmlOffset <= prevSession.offset &&
-      offset < prevSession.offset &&
+      (offset < prevSession.offset ||
+        (offset === prevSession.offset && prevSession.hasAheadBbsTail)) &&
       prevSession.hydratedDetail.pushes.length > detail.pushes.length
     ) {
       const tailSlice = prevSession.hydratedDetail.pushes.slice(
@@ -1004,6 +1011,7 @@ async function runNativeUpstreamPoll(params: {
   }
   session.offset = lp.size;
   session.pendingRefetch = false;
+  session.replacedAfterRefetch = false;
   touchNativePollingSession(sessionKey, session);
 
   const contentHtml = typeof payload.contentHtml === 'string' ? payload.contentHtml : '';
@@ -1159,6 +1167,10 @@ export async function pollArticlePushesOnce(params: {
     if (existing && existing.session === session) {
       entry = existing;
     } else {
+      if (existing) {
+        inFlightNativePolls.delete(flightKey);
+        existing.controller.abort();
+      }
       const controller = new AbortController();
       const created: CoalescedPollEntry<NativeArticlePollingSession, PollArticlePushesResult> = {
         session,

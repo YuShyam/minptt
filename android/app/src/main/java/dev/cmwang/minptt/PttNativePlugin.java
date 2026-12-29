@@ -511,6 +511,10 @@ public class PttNativePlugin extends Plugin {
         if (!url.username().isEmpty() || !url.password().isEmpty()) {
             return false;
         }
+        int port = url.port();
+        if (port != 80 && port != 443) {
+            return false;
+        }
         String host = url.host().trim().toLowerCase(Locale.ROOT);
         while (host.endsWith(".")) {
             host = host.substring(0, host.length() - 1);

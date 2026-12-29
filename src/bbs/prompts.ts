@@ -527,6 +527,9 @@ export function hasBoardListChrome(lines: string[]): boolean {
   const line0 = lines[0] ?? '';
   const line1 = lines[1] ?? '';
   const line2 = lines[2] ?? '';
+  if (line0.includes('【郵件選單】') || MAIL_INBOX_TITLE_COL_RE.test(line2)) {
+    return false;
+  }
   const hasColHeader =
     line2.includes('編號') &&
     (line2.includes('作  者') || line2.includes('作者')) &&
@@ -1069,6 +1072,10 @@ export function extractBbsCooldownSeconds(lines: string[]): number | null {
   const bottomMatch = matchCooldownSecondsInText(bottomArea);
   if (bottomMatch !== null) return bottomMatch;
 
+  if (hasArticleReaderChrome(lines) || hasVeditStatusBar(lines)) {
+    return null;
+  }
+
   return matchCooldownSecondsInText(lines.join('\n'));
 }
 
@@ -1199,7 +1206,7 @@ export function detectBbsRestriction(lines: string[]): 'RATE_LIMIT' | string | n
  */
 export function choosePushOptionKey(pushType: PushType, promptLine: string): string {
   const available: Partial<Record<PushType, string>> = {};
-  let firstAvailable = '';
+  let firstAvailable: string | undefined;
 
   if (promptLine.includes('值得推薦')) {
     available.push = '1';

@@ -208,24 +208,33 @@ export function parseMailContent(
   let title = fallback.title || '';
   let date = fallback.date || '';
 
+  let seenAuthor = false;
+  let seenTitle = false;
+  let seenDate = false;
   let bodyStart = 0;
   const headerScanLimit = Math.min(6, rawLines.length);
   for (let i = 0; i < headerScanLimit; i++) {
     const trimmed = rawLines[i].trim();
-    if (trimmed.startsWith('作者')) {
+    if (!seenAuthor && trimmed.startsWith('作者')) {
       const m = /^作者\s*[:：]?\s*(.+?)(?:\s+看板\s*[:：].*)?$/.exec(trimmed);
       if (m) author = m[1].trim();
+      seenAuthor = true;
       bodyStart = i + 1;
-    } else if (trimmed.startsWith('標題')) {
+    } else if (!seenTitle && trimmed.startsWith('標題')) {
       const m = /^標題\s*[:：]?\s*(.+)$/.exec(trimmed);
       if (m) title = m[1].trim();
+      seenTitle = true;
       bodyStart = i + 1;
-    } else if (trimmed.startsWith('時間')) {
+    } else if (!seenDate && trimmed.startsWith('時間')) {
       const m = /^時間\s*[:：]?\s*(.+)$/.exec(trimmed);
       if (m) date = m[1].trim();
+      seenDate = true;
       bodyStart = i + 1;
     } else if (bodyStart > 0 && /^─{6,}$/.test(trimmed)) {
       bodyStart = i + 1;
+      break;
+    } else if (bodyStart > 0) {
+      break;
     }
   }
 
