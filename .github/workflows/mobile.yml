@@ -1,3 +1,4 @@
+# Custom Android-only hardened build (no analytics, no self-update)
 name: Mobile App (Android APK & iOS Build)
 
 on:
