@@ -1,5 +1,6 @@
 import { getNativePlatform } from '../../native/pttNative';
 import { isDemoMode } from '../demoMode';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../safeStorage';
 
 export type AnalyticsPlatform = 'ios' | 'android' | 'web';
 
@@ -87,30 +88,15 @@ export function getAnalyticsTitle(platform: AnalyticsPlatform): string {
 }
 
 export function safeLocalStorageGet(key: string): string | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  return safeStorageGet(key);
 }
 
 export function safeLocalStorageSet(key: string, value: string): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota or privacy-mode errors
-  }
+  safeStorageSet(key, value);
 }
 
 export function safeLocalStorageRemove(key: string): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(key);
-  } catch {
-    // Ignore storage errors
-  }
+  safeStorageRemove(key);
 }
 
 export function isAnalyticsOptedOut(): boolean {

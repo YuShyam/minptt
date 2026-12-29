@@ -44,6 +44,7 @@ import {
   syncCachedArticleDetail,
   type PollArticlePushesResult,
 } from './api/pttApi';
+import { isAbortError } from './api/http';
 import {
   appendPushesToArticleDetail,
   dedupeNestPushesByFloor,
@@ -1035,10 +1036,6 @@ export function mergePolledPushDelta(
     opts?.onGap?.();
   }
   return resolved.detail;
-}
-
-function isAbortError(err: unknown): boolean {
-  return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
 }
 
 function safeDecodeURIComponent(raw: string): string {

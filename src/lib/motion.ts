@@ -1,3 +1,5 @@
+export const EASE_OUT_EXPO = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
 const activeReplayCleanups = new WeakMap<Element, Map<string, () => void>>();
 
 /** Returns true when the user has enabled OS-level reduced motion. */
@@ -61,6 +63,17 @@ export function replayCssAnimation(el: HTMLElement | SVGElement | null, classNam
   el.addEventListener('animationend', onDone);
   el.addEventListener('animationcancel', onDone);
   el.classList.add(className);
+}
+
+/** Triggers a brief haptic vibration on supported devices, safely swallowing errors. */
+export function tryVibrate(ms = 12): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(ms);
+    }
+  } catch {
+    // ignore unsupported haptics
+  }
 }
 
 /** Triggers a subtle GPU scale pop on the first SVG inside a button/container (or itself). */

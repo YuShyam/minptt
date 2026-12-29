@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useRef } from 'react';
 import { clearWindowSelection } from '../../hooks/useGhostClickGuard';
+import { tryVibrate } from '../../lib/motion';
 
 export const PUSH_LONG_PRESS_DELAY_MS = 450;
 export const PUSH_LONG_PRESS_MOVE_THRESHOLD_PX = 10;
@@ -90,13 +91,7 @@ export function usePushRowLongPress({
         longPressFiredRef.current = true;
         suppressClickUntilRef.current = Date.now() + 700;
         clearWindowSelection();
-        try {
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(12);
-          }
-        } catch {
-          // ignore unsupported haptics
-        }
+        tryVibrate(12);
         onOpenRef.current('touch');
       }, PUSH_LONG_PRESS_DELAY_MS);
     },

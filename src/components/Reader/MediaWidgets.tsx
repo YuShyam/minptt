@@ -1269,10 +1269,7 @@ export function ImageLightbox({
       }, SHEET_SNAP_BACK_MS);
     };
 
-    const reducedMotion = () =>
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotion = prefersReducedMotion;
 
     const finishGesture = (cancelled: boolean) => {
       const finalAxis = axis;

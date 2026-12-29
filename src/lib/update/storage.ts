@@ -6,6 +6,7 @@ import {
   UPDATE_LAST_CHECKED_AT_KEY,
 } from './config';
 import { hasNewerUpdate, isValidSemver } from './semver';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../safeStorage';
 import { isTrustedUpdateUrl } from './providers/staticFeedProvider';
 import type { DistributionChannel, UpdateInfo, UpdatePlatform } from './types';
 
@@ -23,39 +24,16 @@ export interface SnoozedUpdateRecord {
 
 const MAX_SNOOZE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // Guard against corrupted far-future clocks
 
-function getStorage(): Storage | null {
-  try {
-    if (typeof globalThis.localStorage !== 'undefined' && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    // Ignore restricted/private storage environments
-  }
-  return null;
-}
-
 export function safeReadStorage(key: string): string | null {
-  try {
-    return getStorage()?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
+  return safeStorageGet(key);
 }
 
 export function safeWriteStorage(key: string, value: string): void {
-  try {
-    getStorage()?.setItem(key, value);
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
+  safeStorageSet(key, value);
 }
 
 export function safeRemoveStorage(key: string): void {
-  try {
-    getStorage()?.removeItem(key);
-  } catch {
-    // Ignore storage errors
-  }
+  safeStorageRemove(key);
 }
 
 export function getLastCheckedAt(): number | null {

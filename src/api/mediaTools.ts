@@ -1,3 +1,4 @@
+import { isAbortError as isHttpAbortError } from './http';
 import {
   DEFAULT_SHORTEN_MIN_LENGTH,
   extractShortenableUrls,
@@ -263,9 +264,10 @@ function createTimeoutError(message: string): Error {
 }
 
 function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const name = (err as { name?: unknown }).name;
-  return name === 'AbortError' || name === 'TimeoutError';
+  if (isHttpAbortError(err)) return true;
+  return Boolean(
+    err && typeof err === 'object' && (err as { name?: unknown }).name === 'TimeoutError',
+  );
 }
 
 function throwIfAborted(signal: AbortSignal | undefined, message: string): void {

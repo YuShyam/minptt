@@ -26,7 +26,7 @@ import {
   isDemoMode,
 } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { clearCssAnimation, prefersReducedMotion, replayCssAnimation } from '../../lib/motion';
+import { clearCssAnimation, prefersReducedMotion, replayCssAnimation, tryVibrate } from '../../lib/motion';
 import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import {
   SWIPE_BACK_SCRIM_MAX_OPACITY,
@@ -178,13 +178,7 @@ const MailListRow = React.memo(function MailListRow({
         longPressFiredRef.current = true;
         suppressClickUntilRef.current = Date.now() + 700;
         clearWindowSelection();
-        try {
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(12);
-          }
-        } catch {
-          // ignore unsupported haptics
-        }
+        tryVibrate(12);
         onEnterSelect(mail.index);
       }, MAIL_LONG_PRESS_DELAY_MS);
     },

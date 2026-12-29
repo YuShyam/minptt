@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { prefersReducedMotion } from '../lib/motion';
 import {
   isInsideHorizontallyScrollableChild,
   isInteractiveControl,
@@ -85,11 +86,6 @@ export function shouldCommitInteractiveSwipeBack(
     return totalDx / durationMs >= SWIPE_BACK_FAST_VELOCITY;
   }
   return false;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function computeSwipeBackSettleMs(

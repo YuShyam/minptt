@@ -42,7 +42,7 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { prefersReducedMotion, triggerIconPop } from '../../lib/motion';
+import { prefersReducedMotion, triggerIconPop, tryVibrate } from '../../lib/motion';
 import {
   BOARD_PUSH_THRESHOLD_PRESETS,
   DEFAULT_BOARD_PUSH_THRESHOLD,
@@ -313,13 +313,7 @@ function useRowLongPress(
         timerRef.current = null;
         longPressFiredRef.current = true;
         suppressClickUntilRef.current = Date.now() + 700;
-        try {
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(12);
-          }
-        } catch {
-          // ignore unsupported haptics
-        }
+        tryVibrate(12);
         onOpenActions(article, 'touch');
       }, LONG_PRESS_DELAY_MS);
     },

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { prefersReducedMotion } from '../lib/motion';
 import {
   isInsideHorizontallyScrollableChild,
   isInteractiveControl,
@@ -72,11 +73,6 @@ export function computeHorizontalDragOffset(
   const rounded = Math.round(damped);
   if (rounded === 0) return 0;
   return isLeft ? -rounded : rounded;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 export interface UseHorizontalSwipeOptions {

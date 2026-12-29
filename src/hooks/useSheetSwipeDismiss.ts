@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { prefersReducedMotion } from '../lib/motion';
 import { isInteractiveControl, resolveTargetElement } from './gestureTargets';
 
 export const SHEET_DISMISS_THRESHOLD_PX = 84;
@@ -124,11 +125,6 @@ function hasScrolledVerticalAncestor(
     cur = cur.parentElement;
   }
   return sheetEl.scrollTop > 1;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 export interface UseSheetSwipeDismissOptions {

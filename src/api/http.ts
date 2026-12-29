@@ -1,14 +1,16 @@
-export function createAbortError(): Error {
+export function createAbortError(message = 'The operation was aborted.'): Error {
   if (typeof DOMException !== 'undefined') {
-    return new DOMException('The operation was aborted.', 'AbortError');
+    return new DOMException(message, 'AbortError');
   }
-  const err = new Error('The operation was aborted.');
+  const err = new Error(message);
   err.name = 'AbortError';
   return err;
 }
 
 export function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
+  return Boolean(
+    err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError',
+  );
 }
 
 export function throwIfAborted(signal?: AbortSignal): void {

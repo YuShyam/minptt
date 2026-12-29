@@ -35,7 +35,7 @@ import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { triggerIconPop } from '../../lib/motion';
+import { triggerIconPop, tryVibrate } from '../../lib/motion';
 import {
   useAppStore,
   useFavoriteSyncState,
@@ -144,16 +144,6 @@ interface PendingHoldSession {
   startClientX: number;
   startClientY: number;
   timer: ReturnType<typeof setTimeout>;
-}
-
-function tryVibrate(ms: number): void {
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(ms);
-    }
-  } catch {
-    // ignore unsupported haptics
-  }
 }
 
 function getTouchPoint(
