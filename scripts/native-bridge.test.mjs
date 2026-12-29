@@ -108,14 +108,17 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(plugin).toContain('jsName = "PttNative"');
     for (const method of [
       'httpGet',
+      'cancelHttpRequest',
       'fetchLinkPreview',
       'shortenUrl',
       'uploadImage',
+      'cancelUpload',
       'saveCredentials',
       'loadCredentials',
       'clearCredentials',
       'listSavedAccounts',
       'openBrowser',
+      'copyToClipboard',
       'share',
       'getDeviceInfo',
       'wsConnect',
@@ -341,17 +344,22 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     );
     for (const method of [
       'public void httpGet',
+      'public void cancelHttpRequest',
       'public void fetchLinkPreview',
       'public void shortenUrl',
       'public void uploadImage',
+      'public void cancelUpload',
       'public void saveCredentials',
       'public void loadCredentials',
       'public void clearCredentials',
       'public void listSavedAccounts',
       'public void openBrowser',
+      'public void copyToClipboard',
       'public void share',
       'public void getDeviceInfo',
       'public void wsConnect',
+      'public void wsSend',
+      'public void wsClose',
     ]) {
       expect(plugin).toContain(method);
     }
@@ -560,7 +568,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(androidPlugin).toContain('https://catbox.moe/user/api.php');
     expect(androidPlugin).toContain('MultipartBody.Builder()');
     expect(androidPlugin).toContain('isAllowedLinkPreviewUrl(parsedTarget)');
-    expect(androidPlugin).toContain('return isAllowedLinkPreviewUrl(parsed);');
+    expect(androidPlugin).toContain('if (!isAllowedLinkPreviewUrl(parsed))');
     // httpGet remains strictly locked to www.ptt.cc
     const androidHttpGet = androidPlugin.slice(
       androidPlugin.indexOf('public void httpGet('),
@@ -788,5 +796,50 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
 
     const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
     expect(viteConfig).toContain('injectRegister: null');
+  });
+
+  it('pins returned provider hosts, strips WS cookies, decodes truncated UTF-8 on Android, sanitizes Android share URLs, and cancels duplicate upload requestIds', () => {
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+
+    // Returned URL provider host pinning on both platforms
+    expect(iosPlugin).toContain('isValidReturnedHttpsUrl(text, allowedHosts: ["tinyurl.com"])');
+    expect(iosPlugin).toContain('isValidReturnedHttpsUrl(rawShort, allowedHosts: ["is.gd"])');
+    expect(iosPlugin).toContain('isValidReturnedHttpsUrl(text, allowedHosts: ["catbox.moe"])');
+    expect(iosPlugin).toContain('isValidReturnedHttpsUrl(rawUrl, allowedHosts: ["iili.io", "freeimage.host"])');
+    expect(androidPlugin).toContain('isValidReturnedHttpsUrl(text, "tinyurl.com")');
+    expect(androidPlugin).toContain('isValidReturnedHttpsUrl(shortUrl, "is.gd")');
+    expect(androidPlugin).toContain('isValidReturnedHttpsUrl(text, "catbox.moe")');
+    expect(androidPlugin).toContain('isValidReturnedHttpsUrl(url, "iili.io", "freeimage.host")');
+
+    // Explicit cookie rejection on WS clients
+    const iosWsIdx = iosPlugin.indexOf('let cfg = URLSessionConfiguration.ephemeral\n            cfg.httpCookieAcceptPolicy = .never');
+    expect(iosWsIdx).toBeGreaterThan(-1);
+    const androidWsSlice = androidPlugin.slice(
+      androidPlugin.indexOf('WS_CLIENT = new OkHttpClient.Builder()'),
+      androidPlugin.indexOf('MEDIA_SHORTEN_CLIENT ='),
+    );
+    expect(androidWsSlice).toContain('.cookieJar(CookieJar.NO_COOKIES)');
+
+    // Android </head> scan window parity & truncated UTF-8 decoding
+    expect(androidPlugin).toContain('Math.max(4096, Math.max(0, recentBytes) + 16)');
+    expect(androidPlugin).toContain('private static String decodeTruncatedUtf8(byte[] data)');
+    expect(androidPlugin).toContain('out.put("body", decodeTruncatedUtf8(raw));');
+    expect(androidPlugin).toContain(': decodeTruncatedUtf8(raw);');
+
+    // Android share URL sanitization & empty-share rejection
+    const androidShareSlice = androidPlugin.slice(
+      androidPlugin.indexOf('public void share(PluginCall call)'),
+      androidPlugin.indexOf('private static String normalizeManufacturerName'),
+    );
+    expect(androidShareSlice).toContain('sanitizeExternalUrl(url)');
+    expect(androidShareSlice).toContain('call.reject("Nothing to share")');
+
+    // Duplicate uploadImage requestId cancels prior in-flight task/call
+    expect(iosPlugin).toContain('replacedTask?.cancel()');
+    expect(androidPlugin).toContain('replacedCall.cancel()');
   });
 });

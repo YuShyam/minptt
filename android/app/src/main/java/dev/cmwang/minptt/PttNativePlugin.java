@@ -293,6 +293,7 @@ public class PttNativePlugin extends Plugin {
         .build();
 
     private static final OkHttpClient WS_CLIENT = new OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
@@ -568,11 +569,44 @@ public class PttNativePlugin extends Plugin {
     }
 
     private static boolean containsClosingHeadTag(byte[] data, int len, int recentBytes) {
-        int window = Math.min(len, Math.max(0, recentBytes) + 8);
+        int window = Math.min(len, Math.max(4096, Math.max(0, recentBytes) + 16));
         if (window < 7) return false;
         String tail = new String(data, len - window, window, StandardCharsets.ISO_8859_1)
             .toLowerCase(Locale.ROOT);
         return tail.contains("</head>");
+    }
+
+    private static String decodeTruncatedUtf8(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        int end = data.length;
+        int contCount = 0;
+        while (end > 0 && contCount < 4 && (data[end - 1] & 0xC0) == 0x80) {
+            end -= 1;
+            contCount += 1;
+        }
+        if (end > 0) {
+            int lead = data[end - 1] & 0xFF;
+            int expectedLen;
+            if ((lead & 0x80) == 0x00) {
+                expectedLen = 1;
+            } else if ((lead & 0xE0) == 0xC0) {
+                expectedLen = 2;
+            } else if ((lead & 0xF0) == 0xE0) {
+                expectedLen = 3;
+            } else if ((lead & 0xF8) == 0xF0) {
+                expectedLen = 4;
+            } else {
+                expectedLen = 1;
+            }
+            if (1 + contCount < expectedLen) {
+                end -= 1;
+            } else {
+                end = data.length;
+            }
+        } else {
+            end = data.length;
+        }
+        return new String(data, 0, end, StandardCharsets.UTF_8);
     }
 
     private static byte[] readBoundedHtmlBytes(
@@ -844,7 +878,7 @@ public class PttNativePlugin extends Plugin {
                     byte[] raw = readBoundedBytes(callRef, res.body(), effectiveMaxBytes, truncate);
                     JSObject out = new JSObject();
                     out.put("status", res.code());
-                    out.put("body", new String(raw, StandardCharsets.UTF_8));
+                    out.put("body", decodeTruncatedUtf8(raw));
                     out.put("url", res.request().url().toString());
                     String lastModified = res.header("Last-Modified");
                     if (lastModified != null && !lastModified.isEmpty()) {
@@ -967,7 +1001,7 @@ public class PttNativePlugin extends Plugin {
                     String lowerCt = contentType != null ? contentType.toLowerCase(Locale.ROOT) : "";
                     String bodyStr = (lowerCt.contains("iso-8859-1") || lowerCt.contains("latin1"))
                         ? new String(raw, StandardCharsets.ISO_8859_1)
-                        : new String(raw, StandardCharsets.UTF_8);
+                        : decodeTruncatedUtf8(raw);
 
                     JSObject out = new JSObject();
                     out.put("status", res.code());
@@ -988,7 +1022,7 @@ public class PttNativePlugin extends Plugin {
         });
     }
 
-    private static boolean isValidReturnedHttpsUrl(@Nullable String raw) {
+    private static boolean isValidReturnedHttpsUrl(@Nullable String raw, @NonNull String... allowedHosts) {
         if (raw == null) return false;
         String trimmed = raw.trim();
         if (!trimmed.startsWith("https://") || trimmed.length() > 2048) return false;
@@ -1003,7 +1037,16 @@ public class PttNativePlugin extends Plugin {
         if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) {
             return false;
         }
-        return isAllowedLinkPreviewUrl(parsed);
+        if (!isAllowedLinkPreviewUrl(parsed)) {
+            return false;
+        }
+        String host = parsed.host().toLowerCase(Locale.ROOT);
+        for (String allowed : allowedHosts) {
+            if (host.equals(allowed) || host.endsWith("." + allowed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String sanitizeUploadFilename(@Nullable String raw, @NonNull String ext) {
@@ -1094,7 +1137,7 @@ public class PttNativePlugin extends Plugin {
                         }
                         byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
                         String text = new String(raw, StandardCharsets.UTF_8).trim();
-                        if (!isValidReturnedHttpsUrl(text)) {
+                        if (!isValidReturnedHttpsUrl(text, "tinyurl.com")) {
                             call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED");
                             return;
                         }
@@ -1129,7 +1172,7 @@ public class PttNativePlugin extends Plugin {
                         byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
                         JSONObject json = new JSONObject(new String(raw, StandardCharsets.UTF_8));
                         String shortUrl = json.optString("shorturl", "").trim();
-                        if (isValidReturnedHttpsUrl(shortUrl)) {
+                        if (isValidReturnedHttpsUrl(shortUrl, "is.gd")) {
                             JSObject out = new JSObject();
                             out.put("shortUrl", shortUrl);
                             out.put("provider", "is.gd");
@@ -1225,12 +1268,21 @@ public class PttNativePlugin extends Plugin {
 
         if (requestId != null) {
             boolean preCancelled = false;
+            Call replacedCall = null;
             synchronized (uploadLock) {
                 if (pendingCancelledUploads.remove(requestId)) {
                     preCancelled = true;
                 } else {
-                    activeUploads.put(requestId, handle);
+                    UploadHandle prev = activeUploads.put(requestId, handle);
+                    if (prev != null) {
+                        prev.cancelled = true;
+                        replacedCall = prev.activeCall;
+                        prev.activeCall = null;
+                    }
                 }
+            }
+            if (replacedCall != null) {
+                replacedCall.cancel();
             }
             if (preCancelled) {
                 call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
@@ -1342,7 +1394,7 @@ public class PttNativePlugin extends Plugin {
                             }
                             byte[] raw = readBoundedBytes(httpCall, res.body(), MAX_MEDIA_RESPONSE_BYTES, false);
                             String text = new String(raw, StandardCharsets.UTF_8).trim();
-                            if (!isValidReturnedHttpsUrl(text)) {
+                            if (!isValidReturnedHttpsUrl(text, "catbox.moe")) {
                                 finishUpload(requestId, handle);
                                 call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED");
                                 return;
@@ -1416,7 +1468,7 @@ public class PttNativePlugin extends Plugin {
                             if (json.optInt("status_code", 0) == 200) {
                                 JSONObject imageObj = json.optJSONObject("image");
                                 String url = imageObj != null ? imageObj.optString("url", "").trim() : "";
-                                if (isValidReturnedHttpsUrl(url)) {
+                                if (isValidReturnedHttpsUrl(url, "iili.io", "freeimage.host")) {
                                     if (isUploadCancelled(handle)) {
                                         finishUpload(requestId, handle);
                                         call.reject("已取消圖片上傳", "UPLOAD_CANCELLED");
@@ -1792,22 +1844,33 @@ public class PttNativePlugin extends Plugin {
             call.reject("No active activity");
             return;
         }
+        String trimmedTitle = title != null ? title.trim() : "";
+        String trimmedText = text != null ? text.trim() : "";
+        String safeUrl = (url != null && !url.trim().isEmpty()) ? sanitizeExternalUrl(url) : null;
         StringBuilder body = new StringBuilder();
-        if (text != null && !text.trim().isEmpty()) {
-            body.append(text.trim());
+        if (!trimmedText.isEmpty()) {
+            body.append(trimmedText);
+        } else if (!trimmedTitle.isEmpty()) {
+            body.append(trimmedTitle);
         }
-        if (url != null && !url.trim().isEmpty()) {
+        if (safeUrl != null) {
             if (body.length() > 0) body.append("\n");
-            body.append(url.trim());
+            body.append(safeUrl);
         }
+        if (body.length() == 0) {
+            call.reject("Nothing to share");
+            return;
+        }
+        final String shareSubject = trimmedTitle;
+        final String shareBody = body.toString();
         activity.runOnUiThread(() -> {
             try {
                 Intent sendIntent = new Intent(Intent.ACTION_SEND);
                 sendIntent.setType("text/plain");
-                if (title != null && !title.trim().isEmpty()) {
-                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+                if (!shareSubject.isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, shareSubject);
                 }
-                sendIntent.putExtra(Intent.EXTRA_TEXT, body.toString());
+                sendIntent.putExtra(Intent.EXTRA_TEXT, shareBody);
                 activity.startActivity(Intent.createChooser(sendIntent, "分享文章"));
                 call.resolve();
             } catch (Exception ex) {

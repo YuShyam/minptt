@@ -593,7 +593,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         return false
     }
 
-    private static func isValidReturnedHttpsUrl(_ raw: String) -> Bool {
+    private static func isValidReturnedHttpsUrl(_ raw: String, allowedHosts: [String]) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("https://"),
               trimmed.count <= 2048,
@@ -601,8 +601,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
               let url = URL(string: trimmed),
               url.scheme?.lowercased() == "https",
               Self.isAllowedLinkPreviewUrlSyntax(url),
-              let host = url.host,
-              !Self.isBlockedIpLiteral(host) else {
+              let host = url.host?.lowercased(),
+              !Self.isBlockedIpLiteral(host),
+              allowedHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) else {
             return false
         }
         return true
@@ -703,7 +704,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                       let data = data,
                       data.count <= Self.maxMediaResponseBytes,
                       let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      Self.isValidReturnedHttpsUrl(text) else {
+                      Self.isValidReturnedHttpsUrl(text, allowedHosts: ["tinyurl.com"]) else {
                     call.reject("縮網址服務暫時無法使用，請稍後再試", "SHORTEN_FAILED")
                     return
                 }
@@ -732,7 +733,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                data.count <= Self.maxMediaResponseBytes,
                let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
                let rawShort = (json["shorturl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               Self.isValidReturnedHttpsUrl(rawShort) {
+               Self.isValidReturnedHttpsUrl(rawShort, allowedHosts: ["is.gd"]) {
                 call.resolve([
                     "shortUrl": rawShort,
                     "provider": "is.gd"
@@ -773,14 +774,21 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
         if let requestId = requestId {
             var preCancelled = false
+            var replacedTask: URLSessionDataTask?
             uploadLock.lock()
             if let idx = pendingCancelledUploadIds.firstIndex(of: requestId) {
                 pendingCancelledUploadIds.remove(at: idx)
                 preCancelled = true
             } else {
+                if let prev = activeUploads[requestId] {
+                    prev.cancelled = true
+                    replacedTask = prev.task
+                    prev.task = nil
+                }
                 activeUploads[requestId] = handle
             }
             uploadLock.unlock()
+            replacedTask?.cancel()
             if preCancelled {
                 call.reject("已取消圖片上傳", "UPLOAD_CANCELLED")
                 return
@@ -908,7 +916,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                       let data = data,
                       data.count <= Self.maxMediaResponseBytes,
                       let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      Self.isValidReturnedHttpsUrl(text) else {
+                      Self.isValidReturnedHttpsUrl(text, allowedHosts: ["catbox.moe"]) else {
                     call.reject("圖片上傳失敗，請稍後再試", "UPLOAD_FAILED")
                     return
                 }
@@ -967,7 +975,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
                statusCode == 200,
                let imageObj = json["image"] as? [String: Any],
                let rawUrl = (imageObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               Self.isValidReturnedHttpsUrl(rawUrl) {
+               Self.isValidReturnedHttpsUrl(rawUrl, allowedHosts: ["iili.io", "freeimage.host"]) {
                 finishUpload()
                 call.resolve([
                     "url": rawUrl,
@@ -1659,6 +1667,9 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
             request.setValue("Mozilla/5.0 (MinPtt iOS)", forHTTPHeaderField: "User-Agent")
 
             let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpCookieAcceptPolicy = .never
+            cfg.httpShouldSetCookies = false
+            cfg.httpCookieStorage = nil
             let opQueue = OperationQueue()
             opQueue.maxConcurrentOperationCount = 1
             let proxy = PttWebSocketDelegateProxy(owner: self)

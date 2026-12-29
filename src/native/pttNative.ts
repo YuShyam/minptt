@@ -23,7 +23,17 @@ export type PttNativeErrorCode =
   | 'INVALID_HEADER'
   | 'INVALID_ARGUMENT'
   | 'NOT_CONNECTED'
-  | 'SEND_FAILED';
+  | 'SEND_FAILED'
+  | 'SHORTEN_FAILED'
+  | 'UPLOAD_CANCELLED'
+  | 'UPLOAD_FAILED'
+  | 'INVALID_MIME_TYPE'
+  | 'INVALID_IMAGE_DATA'
+  | 'IMAGE_TOO_LARGE'
+  | 'KEYCHAIN_ERROR'
+  | 'KEYSTORE_ERROR'
+  | 'ENCODE_ERROR'
+  | 'PRESENTATION_BUSY';
 
 export interface PttHttpResponse {
   status: number;
