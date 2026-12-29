@@ -707,4 +707,145 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
     ).toBe('30推+');
     cchatAgain.unmount();
   });
+
+  it('supports mark-read-up-to watermark (#57) with normal/reversed copy, undo, persistence, and pinned/hot/search exclusions', () => {
+    const base = makeDefaultProps().articles[0];
+    const articles = [
+      { ...base, id: 'M.1700000400.A.004', board: 'MobileComm', title: '[閒聊] 最新一', pushScore: 100, pushRaw: '爆' },
+      { ...base, id: 'M.1700000300.A.003', board: 'MobileComm', title: '[情報] 最新二', pushScore: 20, pushRaw: '20' },
+      { ...base, id: 'M.1700000200.A.002', board: 'MobileComm', title: '[討論] 分界篇', pushScore: 10, pushRaw: '10' },
+      { ...base, id: 'M.1700000100.A.001', board: 'MobileComm', title: '[問題] 更舊篇', pushScore: 5, pushRaw: '5' },
+    ];
+    const pinned = [
+      { ...base, id: 'M.1699000001.A.000', board: 'MobileComm', title: '[公告] 板規', category: '公告' },
+    ];
+    // Pre-mark the newest article as read (should flip back to unread after marking 分界篇!)
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        readIds: { 'mobilecomm:M.1700000400.A.004': Date.now() },
+        history: [],
+      }),
+    );
+
+    const onNotify = vi.fn();
+    const view = renderWithStore(
+      <ArticleList
+        {...makeDefaultProps({ board: 'MobileComm', articles, pinnedArticles: pinned, onNotify })}
+      />,
+    );
+    const getReadMap = () =>
+      Object.fromEntries(
+        Array.from(
+          view.container.querySelectorAll<HTMLButtonElement>('[data-testid="article-list-items"] button'),
+        ).map((b) => [b.getAttribute('data-article-key'), b.getAttribute('data-read')]),
+      );
+
+    expect(getReadMap()).toEqual({
+      'MobileComm:M.1700000400.A.004': 'true',
+      'MobileComm:M.1700000300.A.003': 'false',
+      'MobileComm:M.1700000200.A.002': 'false',
+      'MobileComm:M.1700000100.A.001': 'false',
+    });
+
+    // Right-click 分界篇 -> action sheet shows 標記看到這裡 with normal-order subtitle
+    const pivotBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-article-key="MobileComm:M.1700000200.A.002"]',
+    )!;
+    act(() => {
+      pivotBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    const markBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="article-action-mark-read-up-to"]',
+    )!;
+    expect(markBtn).not.toBeNull();
+    expect(markBtn.textContent).toContain('標記看到這裡');
+    expect(markBtn.textContent).toContain('含這篇以下已讀，以上改未讀');
+
+    // Click -> newer flips unread, pivot & older turn read, undo toast shown even when onNotify is passed
+    act(() => markBtn.click());
+    expect(getReadMap()).toEqual({
+      'MobileComm:M.1700000400.A.004': 'false',
+      'MobileComm:M.1700000300.A.003': 'false',
+      'MobileComm:M.1700000200.A.002': 'true',
+      'MobileComm:M.1700000100.A.001': 'true',
+    });
+    const toast = view.container.querySelector('[role="status"]')!;
+    expect(toast.textContent).toContain('已標記看到這裡');
+
+    // Click undo -> exact original read state restored
+    const undoBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="article-list-toast-action"]',
+    )!;
+    act(() => undoBtn.click());
+    expect(getReadMap()).toEqual({
+      'MobileComm:M.1700000400.A.004': 'true',
+      'MobileComm:M.1700000300.A.003': 'false',
+      'MobileComm:M.1700000200.A.002': 'false',
+      'MobileComm:M.1700000100.A.001': 'false',
+    });
+    expect(onNotify).toHaveBeenCalledWith('ok', '已復原');
+
+    // Pinned article does NOT show mark-read-up-to action
+    act(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="pinned-articles-section"] button')!
+        .click();
+    });
+    const pinnedRow = view.container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pinned-articles-section"] button',
+    )[1];
+    act(() => {
+      pinnedRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(
+      view.container.querySelector('[data-testid="article-action-mark-read-up-to"]'),
+    ).toBeNull();
+    view.unmount();
+
+    // Reversed mode updates subtitle to 含這篇以上已讀，以下改未讀
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({ settings: { reverseArticleList: true } }),
+    );
+    const revView = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: 'MobileComm', articles })} />,
+    );
+    act(() => {
+      revView.container
+        .querySelector<HTMLButtonElement>('[data-article-key="MobileComm:M.1700000200.A.002"]')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(
+      revView.container.querySelector('[data-testid="article-action-mark-read-up-to"]')?.textContent,
+    ).toContain('含這篇以上已讀，以下改未讀');
+    revView.unmount();
+
+    // Hot feed & active search hide the action
+    const hotView = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: '__hot__', isHotFeed: true, articles })} />,
+    );
+    act(() => {
+      hotView.container
+        .querySelector<HTMLButtonElement>('[data-article-key="MobileComm:M.1700000200.A.002"]')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(
+      hotView.container.querySelector('[data-testid="article-action-mark-read-up-to"]'),
+    ).toBeNull();
+    hotView.unmount();
+
+    const searchView = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: 'MobileComm', activeQuery: 'author:foo', articles })} />,
+    );
+    act(() => {
+      searchView.container
+        .querySelector<HTMLButtonElement>('[data-article-key="MobileComm:M.1700000200.A.002"]')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(
+      searchView.container.querySelector('[data-testid="article-action-mark-read-up-to"]'),
+    ).toBeNull();
+    searchView.unmount();
+  });
 });

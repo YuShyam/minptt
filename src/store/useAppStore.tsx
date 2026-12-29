@@ -14,7 +14,7 @@ import {
   type FavoriteBoardItem,
   type FavoriteTreeNode,
 } from '../../shared/types';
-import { isValidBoardName } from '../../shared/aid';
+import { isValidBoardName, parseArticleTimestamp } from '../../shared/aid';
 
 export type AppTheme = 'dark' | 'oled' | 'light';
 export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
@@ -103,6 +103,19 @@ export interface ReadingHistoryEntry {
   visitedAt: number;
 }
 
+export interface BoardReadWatermark {
+  /** Unix publish timestamp (seconds) from PTT article ID (`M.<ts>.A.xxx` / `G.<ts>.A.xxx`). */
+  ts: number;
+  /** Canonical normalized article ID (without `.html`) used for deterministic same-second ordering. */
+  id: string;
+}
+
+export interface BoardReadUndoSnapshot {
+  board: string;
+  prevWatermark: BoardReadWatermark | null;
+  removedReadIds: Record<string, number>;
+}
+
 export interface AppSettings {
   theme: AppTheme;
   fontSize: FontSizeScale;
@@ -140,6 +153,7 @@ interface PersistedState {
   bookmarks: BookmarkedArticle[];
   history: ReadingHistoryEntry[];
   readIds: Record<string, number>;
+  boardReadWatermarks: Record<string, BoardReadWatermark>;
   lastReadFloors: Record<string, number>;
   blockedAuthors: string[];
   blockedKeywords: string[];
@@ -635,6 +649,7 @@ const DEFAULT_STATE: PersistedState = {
   bookmarks: [],
   history: [],
   readIds: {},
+  boardReadWatermarks: {},
   lastReadFloors: {},
   blockedAuthors: [],
   blockedKeywords: [],
@@ -708,6 +723,50 @@ function makeArticleKey(board: string, id: string): string {
 
 function makePushKey(board: string, id: string, floor: number): string {
   return `${board.toLowerCase()}:${id}:${floor}`;
+}
+
+const MAX_BOARD_READ_WATERMARKS = 300;
+
+function normalizeArticleId(id: string): string {
+  return id.replace(/\.html$/i, '').trim();
+}
+
+function isCoveredByReadWatermark(
+  watermarks: Record<string, BoardReadWatermark>,
+  board: string,
+  id: string,
+): boolean {
+  const wm = watermarks[board.toLowerCase()];
+  if (!wm) return false;
+  const cleanId = normalizeArticleId(id);
+  if (!cleanId) return false;
+  if (cleanId === wm.id) return true;
+  const ts = parseArticleTimestamp(cleanId);
+  if (ts === null) return false;
+  if (ts < wm.ts) return true;
+  if (ts > wm.ts) return false;
+  return cleanId <= wm.id;
+}
+
+function sanitizeBoardReadWatermarks(raw: unknown): Record<string, BoardReadWatermark> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Array<[string, BoardReadWatermark]> = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const boardLower = k.trim().toLowerCase();
+    if (!boardLower || !v || typeof v !== 'object') continue;
+    const rec = v as { ts?: unknown; id?: unknown };
+    const cleanId = typeof rec.id === 'string' ? normalizeArticleId(rec.id) : '';
+    const parsedTs = cleanId ? parseArticleTimestamp(cleanId) : null;
+    const ts =
+      parsedTs ?? (typeof rec.ts === 'number' && Number.isFinite(rec.ts) && rec.ts > 0 ? Math.trunc(rec.ts) : null);
+    if (!cleanId || ts === null) continue;
+    entries.push([boardLower, { ts, id: cleanId }]);
+  }
+  const trimmed =
+    entries.length > MAX_BOARD_READ_WATERMARKS
+      ? entries.slice(-MAX_BOARD_READ_WATERMARKS)
+      : entries;
+  return Object.fromEntries(trimmed);
 }
 
 const MAX_HIDDEN_CONTENT_KEYS = 500;
@@ -937,6 +996,7 @@ function loadState(): PersistedState {
       bookmarks: sanitizeBookmarks(parsed.bookmarks),
       history: sanitizeHistory(parsed.history),
       readIds: cappedReadIds,
+      boardReadWatermarks: sanitizeBoardReadWatermarks(parsed.boardReadWatermarks),
       lastReadFloors: cappedFloors,
       blockedAuthors: dedupeCaseInsensitive(parsed.blockedAuthors),
       blockedKeywords: dedupeCaseInsensitive(parsed.blockedKeywords),
@@ -1024,6 +1084,8 @@ interface AppStoreValue extends PersistedState {
   removeHistoryItem: (board: string, id: string) => void;
   clearHistory: () => void;
   isRead: (board: string, id: string) => boolean;
+  markBoardReadUpTo: (board: string, id: string) => BoardReadUndoSnapshot | null;
+  restoreBoardReadSnapshot: (snapshot: BoardReadUndoSnapshot) => void;
   getLastReadFloor: (board: string, id: string) => number;
   setLastReadFloor: (board: string, id: string, floor: number) => void;
   addBlockedAuthor: (author: string) => void;
@@ -2441,7 +2503,10 @@ export function AppStoreProvider({
         visitedAt: now,
       };
       let nextReadIds = prev.readIds;
-      if (!prev.readIds[key]) {
+      if (
+        !prev.readIds[key] &&
+        !isCoveredByReadWatermark(prev.boardReadWatermarks, item.board, item.id)
+      ) {
         const entries = Object.entries(prev.readIds);
         const trimmed = entries.length > 600 ? Object.fromEntries(entries.slice(-400)) : prev.readIds;
         nextReadIds = { ...trimmed, [key]: now };
@@ -2466,10 +2531,84 @@ export function AppStoreProvider({
     setState((prev) => ({ ...prev, history: [] }));
   }, []);
 
+  const readIdsRef = useRef(state.readIds);
+  readIdsRef.current = state.readIds;
+  const boardReadWatermarksRef = useRef(state.boardReadWatermarks);
+  boardReadWatermarksRef.current = state.boardReadWatermarks;
+
   const isRead = useCallback(
-    (board: string, id: string) => Boolean(state.readIds[makeArticleKey(board, id)]),
-    [state.readIds],
+    (board: string, id: string) =>
+      Boolean(state.readIds[makeArticleKey(board, id)]) ||
+      isCoveredByReadWatermark(state.boardReadWatermarks, board, id),
+    [state.readIds, state.boardReadWatermarks],
   );
+
+  const markBoardReadUpTo = useCallback(
+    (board: string, id: string): BoardReadUndoSnapshot | null => {
+      const boardLower = board.trim().toLowerCase();
+      const cleanId = normalizeArticleId(id);
+      const ts = parseArticleTimestamp(cleanId);
+      if (!boardLower || !cleanId || ts === null) return null;
+
+      const prefix = `${boardLower}:`;
+      const removedReadIds: Record<string, number> = {};
+      for (const [k, v] of Object.entries(readIdsRef.current)) {
+        if (k.startsWith(prefix)) {
+          removedReadIds[k] = v;
+        }
+      }
+      const snapshot: BoardReadUndoSnapshot = {
+        board: boardLower,
+        prevWatermark: boardReadWatermarksRef.current[boardLower] ?? null,
+        removedReadIds,
+      };
+      const nextWatermark: BoardReadWatermark = { ts, id: cleanId };
+
+      setState((prev) => {
+        const nextReadIds: Record<string, number> = {};
+        for (const [k, v] of Object.entries(prev.readIds)) {
+          if (!k.startsWith(prefix)) {
+            nextReadIds[k] = v;
+          }
+        }
+        const nextWatermarks = { ...prev.boardReadWatermarks };
+        delete nextWatermarks[boardLower];
+        const entries = Object.entries(nextWatermarks);
+        const trimmed =
+          entries.length >= MAX_BOARD_READ_WATERMARKS
+            ? Object.fromEntries(entries.slice(-(MAX_BOARD_READ_WATERMARKS - 1)))
+            : nextWatermarks;
+        const finalWatermarks = { ...trimmed, [boardLower]: nextWatermark };
+        return {
+          ...prev,
+          readIds: nextReadIds,
+          boardReadWatermarks: finalWatermarks,
+        };
+      });
+
+      return snapshot;
+    },
+    [],
+  );
+
+  const restoreBoardReadSnapshot = useCallback((snapshot: BoardReadUndoSnapshot) => {
+    const boardLower = snapshot.board.trim().toLowerCase();
+    if (!boardLower) return;
+    setState((prev) => {
+      const nextReadIds = { ...prev.readIds, ...snapshot.removedReadIds };
+      const nextWatermarks = { ...prev.boardReadWatermarks };
+      if (snapshot.prevWatermark) {
+        nextWatermarks[boardLower] = snapshot.prevWatermark;
+      } else {
+        delete nextWatermarks[boardLower];
+      }
+      return {
+        ...prev,
+        readIds: nextReadIds,
+        boardReadWatermarks: nextWatermarks,
+      };
+    });
+  }, []);
 
   const getLastReadFloor = useCallback(
     (board: string, id: string) => lastReadFloorsRef.current[makeArticleKey(board, id)] ?? 0,
@@ -2688,7 +2827,7 @@ export function AppStoreProvider({
 
   const clearReadHistory = useCallback(() => {
     lastReadFloorsRef.current = {};
-    setState((prev) => ({ ...prev, readIds: {}, history: [] }));
+    setState((prev) => ({ ...prev, readIds: {}, boardReadWatermarks: {}, history: [] }));
   }, []);
 
   const value = useMemo<AppStoreValue>(
@@ -2716,6 +2855,8 @@ export function AppStoreProvider({
       removeHistoryItem,
       clearHistory,
       isRead,
+      markBoardReadUpTo,
+      restoreBoardReadSnapshot,
       getLastReadFloor,
       setLastReadFloor,
       addBlockedAuthor,
@@ -2753,6 +2894,8 @@ export function AppStoreProvider({
       removeHistoryItem,
       clearHistory,
       isRead,
+      markBoardReadUpTo,
+      restoreBoardReadSnapshot,
       getLastReadFloor,
       setLastReadFloor,
       addBlockedAuthor,

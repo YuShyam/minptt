@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Ban,
   Bookmark,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   CornerDownRight,
@@ -32,7 +33,12 @@ import type {
   HotTimeWindow,
 } from '../../../shared/types';
 import { HOT_ARTICLES_BOARD } from '../../../shared/types';
-import { articleIdToAid, isValidArticleId, parseArticleJumpTarget } from '../../../shared/aid';
+import {
+  articleIdToAid,
+  isValidArticleId,
+  parseArticleJumpTarget,
+  parseArticleTimestamp,
+} from '../../../shared/aid';
 import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
@@ -846,6 +852,7 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
 interface ArticleActionSheetProps {
   article: ArticleSummary;
   isHotFeed: boolean;
+  isReversedBoardList?: boolean;
   isVisible: boolean;
   bookmarked: boolean;
   isBlockedAuthor: (author: string) => boolean;
@@ -856,6 +863,7 @@ interface ArticleActionSheetProps {
     author: string;
     date: string;
   }) => void;
+  onMarkReadUpTo?: (article: ArticleSummary) => void;
   onAddBlockedAuthor: (author: string) => void;
   onRemoveBlockedAuthor: (author: string) => void;
   onReportArticle: (article: ArticleSummary) => void;
@@ -869,10 +877,12 @@ interface ArticleActionSheetProps {
 function ArticleActionSheet({
   article: art,
   isHotFeed,
+  isReversedBoardList = false,
   isVisible,
   bookmarked,
   isBlockedAuthor,
   onToggleBookmark,
+  onMarkReadUpTo,
   onAddBlockedAuthor,
   onRemoveBlockedAuthor,
   onReportArticle,
@@ -1117,6 +1127,29 @@ function ArticleActionSheet({
             </button>
           )}
 
+          {onMarkReadUpTo && (
+            <button
+              type="button"
+              data-testid="article-action-mark-read-up-to"
+              disabled={deletingArticle}
+              onClick={() => {
+                onMarkReadUpTo(art);
+                safeClose();
+              }}
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2 text-left transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <CheckCheck className="h-4 w-4 shrink-0 text-amber-400" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium leading-tight text-[var(--text-primary)]">
+                  標記看到這裡
+                </span>
+                <span className="mt-0.5 block text-[0.6875rem] leading-tight text-[var(--text-muted)]">
+                  {isReversedBoardList ? '含這篇以上已讀，以下改未讀' : '含這篇以下已讀，以上改未讀'}
+                </span>
+              </span>
+            </button>
+          )}
+
           {canBlockAuthor && (
             <button
               type="button"
@@ -1282,6 +1315,8 @@ export function ArticleList({
     isBookmarked,
     toggleBookmark,
     isRead,
+    markBoardReadUpTo,
+    restoreBoardReadSnapshot,
     blockedAuthors,
     blockedKeywords,
     hiddenArticleKeys,
@@ -1304,7 +1339,12 @@ export function ArticleList({
   const [actionSheetArticle, setActionSheetArticle] = useState<ArticleSummary | null>(null);
   const [pushThresholdSheetOpen, setPushThresholdSheetOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
-  const [localToast, setLocalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [localToast, setLocalToast] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const [pullUpRefreshing, setPullUpRefreshing] = useState(false);
 
@@ -1393,6 +1433,35 @@ export function ArticleList({
       }, 3000);
     },
     [onNotify],
+  );
+
+  const showActionToast = useCallback(
+    (text: string, actionLabel: string, onAction: () => void, durationMs = 5000) => {
+      setLocalToast({ kind: 'ok', text, actionLabel, onAction });
+      if (localToastTimerRef.current) clearTimeout(localToastTimerRef.current);
+      localToastTimerRef.current = setTimeout(() => {
+        setLocalToast((cur) => (cur?.text === text && cur.actionLabel === actionLabel ? null : cur));
+        localToastTimerRef.current = null;
+      }, durationMs);
+    },
+    [],
+  );
+
+  const handleMarkReadUpTo = useCallback(
+    (art: ArticleSummary) => {
+      const snapshot = markBoardReadUpTo(art.board, art.id);
+      if (!snapshot) return;
+      showActionToast('已標記看到這裡', '復原', () => {
+        restoreBoardReadSnapshot(snapshot);
+        setLocalToast(null);
+        if (localToastTimerRef.current) {
+          clearTimeout(localToastTimerRef.current);
+          localToastTimerRef.current = null;
+        }
+        notify('ok', '已復原');
+      });
+    },
+    [markBoardReadUpTo, restoreBoardReadSnapshot, showActionToast, notify],
   );
 
   const handleSelectRow = useCallback((art: ArticleSummary) => {
@@ -3367,17 +3436,32 @@ export function ArticleList({
         )}
       </div>
 
-      {/* Standalone Toast Feedback Banner (used when parent does not provide onNotify) */}
+      {/* Standalone / Actionable Toast Feedback Banner */}
       {localToast && (
         <div
           role="status"
-          className={`minptt-fade-in pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+          className={`minptt-fade-in fixed bottom-20 left-1/2 z-50 inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-2xl backdrop-blur-md ${
+            localToast.onAction ? 'pointer-events-auto' : 'pointer-events-none'
+          } ${
             localToast.kind === 'err'
               ? 'border-rose-500/30 text-rose-300'
               : 'border-emerald-500/35 text-emerald-300'
           }`}
         >
-          {localToast.text}
+          <span>{localToast.text}</span>
+          {localToast.actionLabel && localToast.onAction && (
+            <>
+              <span aria-hidden="true" className="h-3.5 w-px bg-[var(--border-strong)]" />
+              <button
+                type="button"
+                data-testid="article-list-toast-action"
+                onClick={localToast.onAction}
+                className="-my-1 -mr-1.5 min-h-[1.75rem] rounded-full px-1.5 font-bold text-[var(--accent-strong)] transition hover:brightness-110 active:scale-95"
+              >
+                {localToast.actionLabel}
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -3400,10 +3484,24 @@ export function ArticleList({
           key={`${actionSheetArticle.board}:${actionSheetArticle.id}`}
           article={actionSheetArticle}
           isHotFeed={isHotFeed}
+          isReversedBoardList={isReversedBoardList}
           isVisible={isVisible}
           bookmarked={isBookmarked(actionSheetArticle.board, actionSheetArticle.id)}
           isBlockedAuthor={isBlockedAuthor}
           onToggleBookmark={toggleBookmark}
+          onMarkReadUpTo={
+            !isHotFeed &&
+            !activeQuery &&
+            !actionSheetArticle.isDeleted &&
+            parseArticleTimestamp(actionSheetArticle.id) !== null &&
+            !pinnedArticles.some(
+              (p) =>
+                p.board.toLowerCase() === actionSheetArticle.board.toLowerCase() &&
+                p.id === actionSheetArticle.id,
+            )
+              ? handleMarkReadUpTo
+              : undefined
+          }
           onAddBlockedAuthor={addBlockedAuthor}
           onRemoveBlockedAuthor={removeBlockedAuthor}
           onReportArticle={(art) => {

@@ -207,6 +207,14 @@ export function isValidBoardName(board: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(board) && !board.includes('..');
 }
 
+export function parseArticleTimestamp(articleId: string): number | null {
+  const cleaned = articleId.replace(/\.html$/i, '').trim();
+  const match = ARTICLE_ID_REGEX.exec(cleaned);
+  if (!match) return null;
+  const ts = Number.parseInt(match[2], 10);
+  return Number.isFinite(ts) && ts > 0 ? ts : null;
+}
+
 export function isValidArticleId(articleId: string): boolean {
   return ARTICLE_ID_REGEX.test(articleId.replace(/\.html$/i, '').trim());
 }
