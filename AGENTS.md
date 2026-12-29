@@ -37,6 +37,8 @@ MinPtt is a zero-ad, zero-server, open-source cross-platform PTT client packaged
 npm run dev           # Run local Hono relay + Vite dev server
 npm run typecheck     # Strict TypeScript check (web + server; noUnusedLocals + noUnusedParameters)
 npm run test          # Run offline Vitest unit, contract & native-bridge E2E suite (990+ tests; default!)
+npm run verify:ui     # Run deterministic offline Chrome CDP UI/layout verification against golden snapshot
+npm run fixture:fetch # Fetch one public www.ptt.cc HTTPS HTML page into scripts/fixtures/ui-golden/html/
 npm run test:live     # Live PTT Test-board BBS E2E (1 shared login, 5m cooldown guard; NEVER run in CI/loops)
 npm run build:mobile  # Build standalone mobile web bundle (VITE_MOBILE_BUILD=1)
 npm run build:mobile:appstore  # Build App Store mobile bundle (disables in-app self-update)
@@ -147,6 +149,7 @@ PTT enforces strict server-side rate-limiting and `[PTT DDoS/BOT 偵測系統]` 
   - Do not import tiny utilities from heavy UI chunks (e.g., `MediaWidgets.tsx`) into unrelated lazy chunks (e.g., `MailPanel.tsx`).
   - Read `import.meta.env.VITE_*` directly (not via indirect wrapper objects) wherever Vite compile-time constant folding / dead-code elimination is expected (e.g., demo mode, store-channel self-update providers).
 - **Shell search**: prefer `git grep -n -E` (guarded with `|| true` inside `&&` chains) because `rg` may not be installed locally.
+- **Deterministic UI snapshot verification (`.agents/skills/ui-verify/SKILL.md`)**: `happy-dom` cannot catch CSS `@layer` cascades, `divide-y` border flashes, safe-area clipping, `z-index` overlap, `ImageLightbox` zoom, or real scroll-up jitter. Whenever editing `src/components/`, `src/hooks/`, `src/index.css`, `src/lib/pttHtmlParser.ts`, `shared/pttParserCore.ts`, `shared/nestComments.ts`, or `src/App.tsx` layout/routing, run `npm run verify:ui` (100% offline Chrome CDP against `dist-demo/` + `scripts/fixtures/ui-golden/`) and inspect changed screenshots in `artifacts/ui-verify/`. Keep `scripts/fixtures/ui-golden/` pinned and deterministic during routine work; fetch a fresh public `www.ptt.cc` HTTPS HTML fixture via `npm run fixture:fetch` (never BBS WebSocket) **only** when PTT changes its HTML/markup contract, a real user reports a parsing/rendering bug on a specific URL, or a new UI archetype is missing from `manifest.json`.
 
 ### Self-Update Channels & Store Compliance (`src/lib/update/`, `src/components/Update/`)
 - Control self-update at build time via `VITE_DISTRIBUTION_CHANNEL=sideload|playstore|appstore|web` (defaults to `sideload` on native builds, `web` on browser/PWA) or hard-disable with `VITE_ENABLE_SELF_UPDATE=false`.

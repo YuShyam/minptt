@@ -1,0 +1,825 @@
+#!/usr/bin/env node
+// Deterministic, 100% offline UI behavior & layout verifier using real Headless
+// Chrome CDP (zero external npm deps, Node 22+ built-in WebSocket).
+//
+// Serves the built demo bundle (`dist-demo/`) with a merged deterministic
+// golden snapshot (site/demo-snapshot.json + scripts/fixtures/ui-golden/articles.json),
+// intercepts all external network requests so the run never touches PTT or external
+// image hosts, asserts key UI/layout/scroll invariants across Mobile (390x844) and
+// Desktop (1280x804) in Dark & Light themes, and saves screenshots to artifacts/ui-verify/.
+//
+// Usage:
+//   npm run verify:ui
+//   node scripts/verify-ui-snapshot.mjs --skip-build
+//   node scripts/verify-ui-snapshot.mjs --out-dir artifacts/ui-verify-after
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CdpClient,
+  delay,
+  evalJs,
+  findChrome,
+  launchChrome,
+  screenshotPng,
+  setViewport,
+  startStaticServer,
+  waitUntil,
+} from './lib/cdp.mjs';
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(SCRIPT_DIR, '..');
+const DEMO_DIR = join(REPO_ROOT, 'dist-demo');
+const DEMO_SNAPSHOT_PATH = join(REPO_ROOT, 'site/demo-snapshot.json');
+const GOLDEN_ARTICLES_PATH = join(REPO_ROOT, 'scripts/fixtures/ui-golden/articles.json');
+const BASE_PATH = '/minptt/demo/';
+const FIXTURE_ORIGIN_TOKEN = '__FIXTURE_ORIGIN__';
+
+// Valid 1x1 dark-slate PNG for deterministic offline external-image fulfillment.
+const STUB_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkqAcAAIUAgUW0RjgAAAAASUVORK5CYII=';
+
+function makeSvgFixture(width, height, label, accent) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <rect width="${width}" height="${height}" fill="#111722"/>
+  <rect x="16" y="16" width="${width - 32}" height="${height - 32}" rx="12" fill="#171f2e" stroke="${accent}" stroke-width="4"/>
+  <circle cx="${Math.round(width / 2)}" cy="${Math.round(height / 2) - 24}" r="42" fill="${accent}" fill-opacity="0.25" stroke="${accent}" stroke-width="3"/>
+  <text x="50%" y="${Math.round(height / 2) + 52}" text-anchor="middle" fill="#eef2f7" font-family="sans-serif" font-size="24" font-weight="700">${label}</text>
+  <text x="50%" y="${Math.round(height / 2) + 84}" text-anchor="middle" fill="#9aa7bc" font-family="monospace" font-size="16">${width}x${height}</text>
+</svg>`;
+}
+
+function parseArgs(argv) {
+  const opts = {
+    skipBuild: false,
+    chrome: process.env.CHROME_PATH || null,
+    outDir: join(REPO_ROOT, 'artifacts/ui-verify'),
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--skip-build') opts.skipBuild = true;
+    else if (a === '--chrome' && i + 1 < argv.length) opts.chrome = argv[++i];
+    else if (a === '--out-dir' && i + 1 < argv.length) opts.outDir = resolve(argv[++i]);
+  }
+  return opts;
+}
+
+function buildMergedSnapshotJson(origin) {
+  const demo = JSON.parse(readFileSync(DEMO_SNAPSHOT_PATH, 'utf8'));
+  const goldenRaw = readFileSync(GOLDEN_ARTICLES_PATH, 'utf8').replaceAll(
+    FIXTURE_ORIGIN_TOKEN,
+    origin,
+  );
+  const goldenArticles = JSON.parse(goldenRaw);
+
+  const mergedArticles = { ...(demo.articles || {}), ...goldenArticles };
+  const mergedBoards = { ...(demo.boards || {}) };
+
+  const testSummaries = Object.values(goldenArticles)
+    .filter((a) => a.board.toLowerCase() === 'test')
+    .map((a) => ({
+      id: a.id,
+      board: a.board,
+      title: a.title,
+      category: a.category,
+      cleanTitle: a.cleanTitle,
+      isReply: false,
+      author: a.authorId,
+      date: '12/29',
+      pushRaw: a.stats.score >= 100 ? '爆' : String(a.stats.score || ''),
+      pushScore: a.stats.score,
+      url: a.url,
+      aid: a.aid,
+      isPinned: false,
+      isDeleted: false,
+    }));
+
+  mergedBoards.test = {
+    board: 'Test',
+    page: 1,
+    prevPage: null,
+    nextPage: null,
+    query: null,
+    articles: testSummaries,
+    pinnedArticles: [],
+  };
+
+  return JSON.stringify({
+    ...demo,
+    boards: mergedBoards,
+    articles: mergedArticles,
+    stats: {
+      ...(demo.stats || {}),
+      boardCount: Object.keys(mergedBoards).length,
+      articleDetailCount: Object.keys(mergedArticles).length,
+    },
+  });
+}
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+async function assertNoHorizontalOverflow(cdp, label) {
+  const metrics = await evalJs(
+    cdp,
+    `(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, bsw: document.body.scrollWidth, bcw: document.body.clientWidth }))()`,
+  );
+  assert(
+    metrics.sw <= metrics.cw + 1 && metrics.bsw <= metrics.bcw + 1,
+    `[${label}] Horizontal overflow detected: doc ${metrics.sw}/${metrics.cw}, body ${metrics.bsw}/${metrics.bcw}`,
+  );
+}
+
+async function navigateHash(cdp, hash) {
+  await evalJs(cdp, `window.location.hash = ${JSON.stringify(hash)}; true`);
+  await delay(120);
+}
+
+async function waitForArticleTitle(cdp, expectedSubstr, timeoutMs = 10_000) {
+  await waitUntil(
+    cdp,
+    `(() => {
+      const h1 = document.querySelector('article h1');
+      return Boolean(h1 && h1.textContent && h1.textContent.includes(${JSON.stringify(expectedSubstr)}));
+    })()`,
+    timeoutMs,
+    `article title containing "${expectedSubstr}"`,
+  );
+  await delay(180);
+}
+
+async function clickSelector(cdp, selector) {
+  const ok = await evalJs(
+    cdp,
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      el.click();
+      return true;
+    })()`,
+  );
+  assert(ok, `Selector not found for click: ${selector}`);
+}
+
+async function clickButtonByText(cdp, containerSelector, text) {
+  const ok = await evalJs(
+    cdp,
+    `(() => {
+      const root = ${containerSelector ? `document.querySelector(${JSON.stringify(containerSelector)})` : 'document'};
+      if (!root) return false;
+      const btns = Array.from(root.querySelectorAll('button, [role="tab"], [role="button"]'));
+      const target = btns.find((b) => {
+        const rect = b.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        return (b.textContent || '').trim().includes(${JSON.stringify(text)});
+      });
+      if (!target) return false;
+      target.scrollIntoView({ block: 'center', inline: 'center' });
+      target.click();
+      return true;
+    })()`,
+  );
+  assert(ok, `Visible button containing "${text}" not found in ${containerSelector || 'document'}`);
+}
+
+async function pressEscape(cdp) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+  await delay(150);
+}
+
+async function saveShot(cdp, outDir, name) {
+  const buf = await screenshotPng(cdp);
+  writeFileSync(join(outDir, name), buf);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const chromeBin = findChrome(opts.chrome);
+  if (!chromeBin) {
+    throw new Error('No Chrome/Chromium binary found. Pass --chrome or set CHROME_PATH.');
+  }
+
+  if (!opts.skipBuild || !existsSync(join(DEMO_DIR, 'index.html'))) {
+    console.log('[verify:ui] Building dist-demo/ (`npm run build:demo`)...');
+    execFileSync('npm', ['run', 'build:demo'], { cwd: REPO_ROOT, stdio: 'inherit' });
+  }
+
+  mkdirSync(opts.outDir, { recursive: true });
+  const tempProfile = mkdtempSync(join(tmpdir(), 'minptt-ui-verify-'));
+  let snapshotJson = '';
+  const landscapeSvg = makeSvgFixture(800, 450, 'LANDSCAPE', '#10b981');
+  const portraitSvg = makeSvgFixture(450, 800, 'PORTRAIT', '#38bdf8');
+
+  const { server, port } = await startStaticServer(DEMO_DIR, {
+    basePath: BASE_PATH,
+    customHandler: async (_req, res, url) => {
+      if (url.pathname === `${BASE_PATH}demo-snapshot.json` || url.pathname === '/demo-snapshot.json') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(snapshotJson);
+        return true;
+      }
+      if (url.pathname === '/__fixture__/img-landscape.svg') {
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(landscapeSvg);
+        return true;
+      }
+      if (url.pathname === '/__fixture__/img-portrait.svg') {
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(portraitSvg);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  const origin = `http://127.0.0.1:${port}`;
+  snapshotJson = buildMergedSnapshotJson(origin);
+
+  const { proc: chromeProc, port: cdpPort } = await launchChrome(chromeBin, tempProfile);
+  let cdp = null;
+  const consoleErrors = [];
+  const pageErrors = [];
+  const results = [];
+
+  async function runCheck(name, fn) {
+    const t0 = Date.now();
+    try {
+      await fn();
+      const ms = Date.now() - t0;
+      results.push({ name, ok: true, ms });
+      console.log(`  PASS  ${name} (${ms}ms)`);
+    } catch (err) {
+      const ms = Date.now() - t0;
+      const message = err instanceof Error ? err.message : String(err);
+      results.push({ name, ok: false, ms, message });
+      console.error(`  FAIL  ${name} (${ms}ms): ${message}`);
+    }
+  }
+
+  try {
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      throw new Error('Could not acquire Chrome page WebSocket URL');
+    }
+    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Network.enable');
+    await cdp.send('Fetch.enable', {
+      patterns: [{ urlPattern: 'http://*' }, { urlPattern: 'https://*' }],
+    });
+
+    // Block all external network traffic so the run is 100% offline & deterministic.
+    cdp.on('Fetch.requestPaused', async (params) => {
+      const reqUrl = params.request?.url || '';
+      try {
+        if (reqUrl.startsWith(`${origin}/`) || reqUrl === origin) {
+          await cdp.send('Fetch.continueRequest', { requestId: params.requestId });
+          return;
+        }
+        const isImg =
+          params.resourceType === 'Image' ||
+          /\.(png|jpe?g|gif|webp|avif|svg)(\?|$)/i.test(reqUrl) ||
+          /(imgur\.com|meee\.com\.tw|iili\.io|catbox\.moe|twimg\.com)/i.test(reqUrl);
+        if (isImg) {
+          await cdp.send('Fetch.fulfillRequest', {
+            requestId: params.requestId,
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'image/png' },
+              { name: 'Access-Control-Allow-Origin', value: '*' },
+            ],
+            body: STUB_PNG_BASE64,
+          });
+          return;
+        }
+        await cdp.send('Fetch.failRequest', {
+          requestId: params.requestId,
+          errorReason: 'BlockedByClient',
+        });
+      } catch {
+        // target may be navigating/closing
+      }
+    });
+
+    cdp.on('Runtime.consoleAPICalled', (params) => {
+      if (params.type === 'error') {
+        const text = (params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+        // Ignore browser-logged ERR_BLOCKED_BY_CLIENT only if no app code threw
+        if (!text.includes('ERR_BLOCKED_BY_CLIENT')) {
+          consoleErrors.push(text);
+        }
+      }
+    });
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const desc =
+        params.exceptionDetails?.exception?.description ||
+        params.exceptionDetails?.text ||
+        'Unknown page exception';
+      pageErrors.push(desc);
+    });
+
+    // Reduce-motion off so real transition/layout paths run normally.
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
+
+    // =========================================================================
+    // MOBILE 390x844 @ 2x
+    // =========================================================================
+    console.log('[verify:ui] Running Mobile 390x844 checks...');
+    await setViewport(cdp, 390, 844, 2, true);
+    await cdp.send('Page.navigate', { url: `${origin}${BASE_PATH}#/_hot` });
+
+    await runCheck('Mobile Dark: Hot Articles loads with zero overflow & expands group', async () => {
+      await waitUntil(
+        cdp,
+        `Boolean(document.querySelector('[data-testid="mobile-bottom-nav"]')) && Boolean(document.querySelector('[data-testid^="hot-board-section-"], [data-testid="article-row-board-badge"]'))`,
+        15_000,
+        'mobile hot feed articles',
+      );
+      await delay(250);
+      await assertNoHorizontalOverflow(cdp, 'mobile-hot-dark');
+
+      const theme = await evalJs(cdp, `document.documentElement.dataset.theme || 'dark'`);
+      assert(theme === 'dark', `Expected default dark theme, got ${theme}`);
+
+      const demoBannerVisible = await evalJs(
+        cdp,
+        `(() => { const el = document.querySelector('[data-top-banner="true"]'); if (!el) return false; const r = el.getBoundingClientRect(); return r.height >= 24 && getComputedStyle(el).display !== 'none'; })()`,
+      );
+      assert(demoBannerVisible, 'DemoBanner should be visible on demo build');
+
+      // Expand a grouped hot board if a "展開更多" button exists
+      const expandInfo = await evalJs(
+        cdp,
+        `(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('展開更多'));
+          if (!btn) return { found: false };
+          const before = document.querySelectorAll('[data-article-key]').length;
+          btn.click();
+          return { found: true, before };
+        })()`,
+      );
+      if (expandInfo.found) {
+        await delay(300);
+        const after = await evalJs(
+          cdp,
+          `document.querySelectorAll('[data-article-key]').length`,
+        );
+        assert(after >= expandInfo.before, `Expected expanded row count >= ${expandInfo.before}, got ${after}`);
+        await assertNoHorizontalOverflow(cdp, 'mobile-hot-dark-expanded');
+      }
+      await saveShot(cdp, opts.outDir, 'mobile-hot-dark.png');
+    });
+
+    await runCheck('Mobile Dark: NBA boxscore auto-enables 80-col Board Mode & toggles back', async () => {
+      await navigateHash(cdp, '#/NBA/M.1798265140.A.C62');
+      await waitForArticleTitle(cdp, 'Nuggets 116:108 Warriors');
+
+      const state = await evalJs(
+        cdp,
+        `(() => {
+          const boardBtn = document.querySelector('[data-testid="reader-mode-board"]');
+          const readingBtn = document.querySelector('[data-testid="reader-mode-reading"]');
+          const boardModeEl = document.querySelector('.ptt-board-mode');
+          const ansiDot = document.querySelector('[data-testid="reader-mode-ansi-dot"]');
+          const boardRect = boardModeEl ? boardModeEl.getBoundingClientRect() : null;
+          return {
+            boardPressed: boardBtn?.getAttribute('aria-pressed'),
+            readingPressed: readingBtn?.getAttribute('aria-pressed'),
+            hasBoardModeEl: Boolean(boardModeEl && boardRect && boardRect.height > 100),
+            hasAnsiDot: Boolean(ansiDot),
+          };
+        })()`,
+      );
+      assert(state.boardPressed === 'true', `Expected NBA boxscore to auto-enable board mode, got ${JSON.stringify(state)}`);
+      assert(state.hasBoardModeEl, 'Expected .ptt-board-mode container to render with height > 100');
+      await assertNoHorizontalOverflow(cdp, 'mobile-nba-board-dark');
+      await saveShot(cdp, opts.outDir, 'mobile-nba-board-dark.png');
+
+      // Toggle back to Reading Mode
+      await clickSelector(cdp, '[data-testid="reader-mode-reading"]');
+      await delay(150);
+      const afterToggle = await evalJs(
+        cdp,
+        `({ readingPressed: document.querySelector('[data-testid="reader-mode-reading"]')?.getAttribute('aria-pressed'), hasBoardModeEl: Boolean(document.querySelector('.ptt-board-mode')) })`,
+      );
+      assert(afterToggle.readingPressed === 'true' && !afterToggle.hasBoardModeEl, `Toggle to reading mode failed: ${JSON.stringify(afterToggle)}`);
+    });
+
+    await runCheck('Mobile Dark: Baseball ANSI stats auto-enables Board Mode', async () => {
+      await navigateHash(cdp, '#/Baseball/M.1798338503.A.67B');
+      await waitForArticleTitle(cdp, '阿部翔太');
+      const pressed = await evalJs(
+        cdp,
+        `document.querySelector('[data-testid="reader-mode-board"]')?.getAttribute('aria-pressed')`,
+      );
+      assert(pressed === 'true', `Expected Baseball ANSI table to auto-enable board mode, got ${pressed}`);
+    });
+
+    await runCheck('Mobile Dark: News with ANSI b1..b7 highlights stays in Reading Mode', async () => {
+      await navigateHash(cdp, '#/Gossiping/M.1798332486.A.0F7');
+      await waitForArticleTitle(cdp, '南韓');
+      const state = await evalJs(
+        cdp,
+        `({ reading: document.querySelector('[data-testid="reader-mode-reading"]')?.getAttribute('aria-pressed'), boardEl: Boolean(document.querySelector('.ptt-board-mode')) })`,
+      );
+      assert(state.reading === 'true' && !state.boardEl, `News highlight false-triggered board mode: ${JSON.stringify(state)}`);
+    });
+
+    await runCheck('Mobile Dark: ANSI false-positives sample stays in Reading Mode', async () => {
+      await navigateHash(cdp, '#/Test/M.1798000502.A.003');
+      await waitForArticleTitle(cdp, 'ANSI 誤判防線');
+      const state = await evalJs(
+        cdp,
+        `({ reading: document.querySelector('[data-testid="reader-mode-reading"]')?.getAttribute('aria-pressed'), boardEl: Boolean(document.querySelector('.ptt-board-mode')), dot: Boolean(document.querySelector('[data-testid="reader-mode-ansi-dot"]')) })`,
+      );
+      assert(state.reading === 'true' && !state.boardEl, `ANSI false-positive triggered board mode: ${JSON.stringify(state)}`);
+    });
+
+    await runCheck('Mobile Dark: Photo-heavy post stays in Reading Mode with loaded images', async () => {
+      await navigateHash(cdp, '#/C_Chat/M.1798340569.A.F34');
+      await waitForArticleTitle(cdp, '博衣');
+      await delay(250);
+      const state = await evalJs(
+        cdp,
+        `(() => {
+          const imgs = Array.from(document.querySelectorAll('article img'));
+          return {
+            reading: document.querySelector('[data-testid="reader-mode-reading"]')?.getAttribute('aria-pressed'),
+            boardEl: Boolean(document.querySelector('.ptt-board-mode')),
+            imgCount: imgs.length,
+            loadedCount: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
+          };
+        })()`,
+      );
+      assert(state.reading === 'true' && !state.boardEl, `Photo-heavy post triggered board mode: ${JSON.stringify(state)}`);
+      assert(state.imgCount >= 10 && state.loadedCount >= 5, `Expected images loaded, got ${JSON.stringify(state)}`);
+      await assertNoHorizontalOverflow(cdp, 'mobile-photo-heavy');
+    });
+
+    await runCheck('Mobile Dark: Hyphenated board (Boy-Girl) long prose with 0 pushes', async () => {
+      await navigateHash(cdp, '#/Boy-Girl/M.1798342619.A.A64');
+      await waitForArticleTitle(cdp, '收入級距');
+      await assertNoHorizontalOverflow(cdp, 'mobile-boygirl');
+    });
+
+    await runCheck('Mobile Dark: 500-push thread — Lightbox double-tap zoom, >>12 jump, Issue #54 scroll stability', async () => {
+      await navigateHash(cdp, '#/Test/M.1798000500.A.001');
+      await waitForArticleTitle(cdp, '500 樓長推文');
+      await delay(300);
+
+      // 1. Open ImageLightbox from local deterministic SVG image & verify double-tap zoom + Escape close
+      await waitUntil(
+        cdp,
+        `(() => { const img = document.querySelector('article img'); return Boolean(img && img.complete && img.naturalWidth > 0); })()`,
+        8_000,
+        'fixture image loaded',
+      );
+      await clickSelector(cdp, 'article img');
+      await waitUntil(cdp, `Boolean(document.querySelector('[data-testid="lightbox-stage"]'))`, 5_000, 'lightbox-stage');
+      await delay(220);
+
+      const lbCheck = await evalJs(
+        cdp,
+        `(() => {
+          const stage = document.querySelector('[data-testid="lightbox-stage"]');
+          const darkSurface = Boolean(stage?.closest('[data-surface="dark"]'));
+          const img = stage?.querySelector('img');
+          const r = img?.getBoundingClientRect();
+          const sr = stage?.getBoundingClientRect();
+          return { darkSurface, imgW: r?.width || 0, cx: sr ? sr.left + sr.width / 2 : 0, cy: sr ? sr.top + sr.height / 2 : 0 };
+        })()`,
+      );
+      assert(lbCheck.darkSurface, 'ImageLightbox must live inside data-surface="dark"');
+      assert(lbCheck.imgW > 50, `ImageLightbox image width too small: ${lbCheck.imgW}`);
+      await saveShot(cdp, opts.outDir, 'mobile-lightbox-dark.png');
+
+      // Double-click center of lightbox stage to trigger GPU FLIP zoom
+      for (let clickCount = 1; clickCount <= 2; clickCount++) {
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: lbCheck.cx,
+          y: lbCheck.cy,
+          button: 'left',
+          clickCount,
+        });
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: lbCheck.cx,
+          y: lbCheck.cy,
+          button: 'left',
+          clickCount,
+        });
+        await delay(40);
+      }
+      await delay(360);
+      const zoomedW = await evalJs(
+        cdp,
+        `document.querySelector('[data-testid="lightbox-stage"] img')?.getBoundingClientRect().width || 0`,
+      );
+      assert(zoomedW > lbCheck.imgW * 1.25, `Expected double-click zoom to enlarge image (${lbCheck.imgW} -> ${zoomedW})`);
+
+      await pressEscape(cdp);
+      const lbGone = await evalJs(cdp, `!document.querySelector('[data-testid="lightbox-stage"]')`);
+      assert(lbGone, 'ImageLightbox should close synchronously on Escape');
+
+      // 2. Merged consecutive pushes (3-5F) + >>12 floor preview & return pill
+      const hasMergedRange = await evalJs(
+        cdp,
+        `(document.querySelector('[data-testid="push-list-container"]')?.textContent || '').includes('3-5F') || (document.querySelector('[data-testid="push-list-container"]')?.textContent || '').includes('3–5F')`,
+      );
+      assert(hasMergedRange, 'Expected merged same-author push range 3-5F');
+
+      await clickSelector(cdp, '[data-testid="floor-ref-12"]');
+      await waitUntil(cdp, `Boolean(document.querySelector('[data-testid="floor-ref-preview"]'))`, 5_000, 'floor-ref-preview');
+      await clickSelector(cdp, '[data-testid="floor-preview-jump"]');
+      await waitUntil(cdp, `Boolean(document.querySelector('[data-testid="floor-return-pill"]'))`, 5_000, 'floor-return-pill');
+      await clickSelector(cdp, '[data-testid="floor-return-btn"]');
+      await delay(180);
+
+      // 3. Issue #54: Jump to bottom & scroll up — verify zero content-visibility:auto & monotonic scrollTop
+      const jumpBtnExists = await evalJs(cdp, `Boolean(document.querySelector('[data-testid="reader-bottom-jump"]'))`);
+      if (jumpBtnExists) {
+        await clickSelector(cdp, '[data-testid="reader-bottom-jump"]');
+        await delay(700);
+      } else {
+        await evalJs(
+          cdp,
+          `(() => { const sc = document.querySelector('article')?.closest('.overflow-y-auto'); if (sc) sc.scrollTop = sc.scrollHeight; })()`,
+        );
+        await delay(500);
+      }
+
+      const cvCount = await evalJs(
+        cdp,
+        `(() => {
+          const list = document.querySelector('[data-testid="push-list-container"]');
+          if (!list) return -1;
+          let count = 0;
+          for (const el of list.querySelectorAll('*')) {
+            if (getComputedStyle(el).contentVisibility === 'auto') count++;
+          }
+          return count;
+        })()`,
+      );
+      assert(cvCount === 0, `Issue #54 violation: found ${cvCount} elements with content-visibility: auto inside push list`);
+
+      let prevTop = await evalJs(
+        cdp,
+        `(() => {
+          const sc = document.querySelector('article')?.closest('.overflow-y-auto');
+          return sc ? { top: sc.scrollTop, sh: sc.scrollHeight, ch: sc.clientHeight } : null;
+        })()`,
+      );
+      assert(prevTop && prevTop.sh > prevTop.ch + 2000, `Expected tall 500-push scroll container, got ${JSON.stringify(prevTop)}`);
+      // Ensure we are near bottom before stepping up
+      if (prevTop.top < prevTop.sh - prevTop.ch - 800) {
+        await evalJs(
+          cdp,
+          `(() => { const sc = document.querySelector('article')?.closest('.overflow-y-auto'); if (sc) sc.scrollTop = sc.scrollHeight; })()`,
+        );
+        await delay(400);
+        prevTop.top = await evalJs(cdp, `document.querySelector('article')?.closest('.overflow-y-auto')?.scrollTop || 0`);
+      }
+
+      let lastTop = prevTop.top;
+      for (let step = 0; step < 5; step++) {
+        await evalJs(
+          cdp,
+          `(() => { const sc = document.querySelector('article')?.closest('.overflow-y-auto'); if (sc) sc.scrollTop = Math.max(0, sc.scrollTop - 300); })()`,
+        );
+        await delay(140);
+        const curTop = await evalJs(cdp, `document.querySelector('article')?.closest('.overflow-y-auto')?.scrollTop || 0`);
+        assert(
+          curTop <= lastTop - 100,
+          `Scroll-up jitter detected at step ${step}: expected scrollTop <= ${lastTop - 100}, got ${curTop}`,
+        );
+        lastTop = curTop;
+      }
+      await saveShot(cdp, opts.outDir, 'mobile-long-thread-dark.png');
+    });
+
+    await runCheck('Mobile Dark: 2026 Nest multiline comment & rating bar (no BBS tail hint)', async () => {
+      await navigateHash(cdp, '#/Test/M.1798000501.A.002');
+      await waitForArticleTitle(cdp, 'Nest 多行留言');
+      const state = await evalJs(
+        cdp,
+        `(() => {
+          const ratingBar = document.querySelector('[data-testid="article-rating-bar"]');
+          const score = document.querySelector('[data-testid="rating-score"]')?.textContent || '';
+          const listText = document.querySelector('[data-testid="push-list-container"]')?.textContent || '';
+          const tailHint = document.querySelector('[data-testid="bbs-tail-sync-hint"]');
+          return {
+            hasRatingBar: Boolean(ratingBar),
+            score,
+            hasLine1: listText.includes('第一行新式多行留言'),
+            hasLine2: listText.includes('第二行補充說明'),
+            hasTailHint: Boolean(tailHint),
+          };
+        })()`,
+      );
+      assert(state.hasRatingBar && state.score.includes('37'), `Expected rating score 37, got ${JSON.stringify(state)}`);
+      assert(state.hasLine1 && state.hasLine2, `Expected multiline Nest comment text, got ${JSON.stringify(state)}`);
+      assert(!state.hasTailHint, 'Nest mode must NOT show classic BBS tail sync hint');
+      await saveShot(cdp, opts.outDir, 'mobile-nest-dark.png');
+    });
+
+    await runCheck('Mobile: Reader More sheet Escape dismiss + 4-tab nav + Light theme', async () => {
+      await clickSelector(cdp, '[data-testid="reader-bottom-more"]');
+      await waitUntil(cdp, `Boolean(document.querySelector('[data-testid="reader-more-bookmark"]'))`, 5_000, 'reader more sheet');
+      await pressEscape(cdp);
+      const sheetGone = await evalJs(cdp, `!document.querySelector('[data-testid="reader-more-bookmark"]')`);
+      assert(sheetGone, 'Reader More bottom sheet should close on Escape');
+
+      // Go back to root / navigate tabs
+      await navigateHash(cdp, '#/_hot');
+      await waitUntil(cdp, `Boolean(document.querySelector('[data-testid="mobile-bottom-nav"]'))`, 8_000, 'mobile bottom nav');
+
+      await clickButtonByText(cdp, '[data-testid="mobile-bottom-nav"]', '看板');
+      await delay(200);
+      await assertNoHorizontalOverflow(cdp, 'mobile-boards-dark');
+
+      await clickButtonByText(cdp, '[data-testid="mobile-bottom-nav"]', '信箱');
+      await delay(200);
+      await assertNoHorizontalOverflow(cdp, 'mobile-mail-dark');
+
+      await clickButtonByText(cdp, '[data-testid="mobile-bottom-nav"]', '設定');
+      await waitUntil(
+        cdp,
+        `Array.from(document.querySelectorAll('button')).some((b) => (b.textContent || '').includes('清爽淺色'))`,
+        8_000,
+        'SettingsPanel lazy load',
+      );
+      await delay(150);
+      // Verify reader width row is hidden on < md
+      const readerWidthHidden = await evalJs(
+        cdp,
+        `(() => { const el = document.querySelector('[data-testid="settings-reader-width-row"]'); return !el || getComputedStyle(el).display === 'none' || el.getBoundingClientRect().height === 0; })()`,
+      );
+      assert(readerWidthHidden, 'Reader width setting row should be hidden on mobile (< md)');
+
+      // Toggle Light theme
+      await clickButtonByText(cdp, null, '清爽淺色');
+      await delay(200);
+      const theme = await evalJs(cdp, `document.documentElement.dataset.theme`);
+      assert(theme === 'light', `Expected light theme after toggle, got ${theme}`);
+      await assertNoHorizontalOverflow(cdp, 'mobile-settings-light');
+      await saveShot(cdp, opts.outDir, 'mobile-settings-light.png');
+
+      await clickButtonByText(cdp, '[data-testid="mobile-bottom-nav"]', '熱門');
+      await delay(250);
+      await assertNoHorizontalOverflow(cdp, 'mobile-hot-light');
+      await saveShot(cdp, opts.outDir, 'mobile-hot-light.png');
+    });
+
+    // =========================================================================
+    // DESKTOP 1280x804 @ 1x (2-Pane Dark & Light)
+    // =========================================================================
+    console.log('[verify:ui] Running Desktop 1280x804 checks...');
+    await runCheck('Desktop Dark: 2-pane layout + Left Nav Rail + NBA auto Board Mode', async () => {
+      // Switch back to dark first
+      await clickButtonByText(cdp, '[data-testid="mobile-bottom-nav"]', '設定');
+      await waitUntil(
+        cdp,
+        `Array.from(document.querySelectorAll('button')).some((b) => (b.textContent || '').includes('深邃暗黑'))`,
+        8_000,
+        'SettingsPanel dark theme button',
+      );
+      await clickButtonByText(cdp, null, '深邃暗黑');
+      await delay(150);
+
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+      await setViewport(cdp, 1280, 804, 1, false);
+      await cdp.send('Page.navigate', { url: 'about:blank' });
+      await delay(100);
+      await cdp.send('Page.navigate', { url: `${origin}${BASE_PATH}#/_hot/NBA/M.1798265140.A.C62` });
+
+      await waitUntil(
+        cdp,
+        `(() => {
+          const rail = document.querySelector('[data-testid="desktop-nav-rail"]');
+          const h1 = document.querySelector('article h1');
+          const list = document.querySelector('[data-testid="article-list-scroll"]');
+          return Boolean(rail && rail.getBoundingClientRect().width >= 60 && h1 && (h1.textContent || '').includes('Nuggets') && list && list.getBoundingClientRect().width > 200);
+        })()`,
+        12_000,
+        'desktop 2-pane NBA boxscore',
+      );
+      await delay(250);
+
+      const layout = await evalJs(
+        cdp,
+        `(() => {
+          const rail = document.querySelector('[data-testid="desktop-nav-rail"]').getBoundingClientRect();
+          const list = document.querySelector('[data-testid="article-list-scroll"]').getBoundingClientRect();
+          const art = document.querySelector('article').getBoundingClientRect();
+          const boardPressed = document.querySelector('[data-testid="reader-mode-board"]')?.getAttribute('aria-pressed');
+          return { railW: rail.width, listRight: list.right, artLeft: art.left, artW: art.width, boardPressed };
+        })()`,
+      );
+      assert(layout.artLeft >= layout.listRight - 2, `Expected 2-pane side-by-side layout, got ${JSON.stringify(layout)}`);
+      assert(layout.artW >= 500, `Expected reader pane width >= 500, got ${layout.artW}`);
+      assert(layout.boardPressed === 'true', `Expected NBA auto board mode on desktop, got ${layout.boardPressed}`);
+      await assertNoHorizontalOverflow(cdp, 'desktop-nba-dark');
+      await saveShot(cdp, opts.outDir, 'desktop-nba-dark.png');
+    });
+
+    await runCheck('Desktop Light: 2-pane layout & Settings reader width row visible', async () => {
+      await clickButtonByText(cdp, '[data-testid="desktop-nav-rail"]', '設定');
+      await waitUntil(
+        cdp,
+        `Array.from(document.querySelectorAll('button')).some((b) => (b.textContent || '').includes('清爽淺色'))`,
+        8_000,
+        'Desktop SettingsPanel',
+      );
+      const rwVisible = await evalJs(
+        cdp,
+        `(() => { const el = document.querySelector('[data-testid="settings-reader-width-row"]'); return Boolean(el && el.getBoundingClientRect().height > 0); })()`,
+      );
+      assert(rwVisible, 'Reader width setting row should be visible on desktop (>= md)');
+      await clickButtonByText(cdp, null, '清爽淺色');
+      await delay(180);
+      await clickButtonByText(cdp, '[data-testid="desktop-nav-rail"]', '熱門');
+      await delay(250);
+      await assertNoHorizontalOverflow(cdp, 'desktop-nba-light');
+      await saveShot(cdp, opts.outDir, 'desktop-nba-light.png');
+    });
+
+    await runCheck('Zero runtime console.error & uncaught page exceptions', async () => {
+      assert(consoleErrors.length === 0, `console.error (${consoleErrors.length}):\n${consoleErrors.join('\n')}`);
+      assert(pageErrors.length === 0, `pageerror (${pageErrors.length}):\n${pageErrors.join('\n')}`);
+    });
+  } finally {
+    cdp?.close();
+    await new Promise((res) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        res();
+      };
+      if (chromeProc.exitCode !== null || chromeProc.killed) {
+        finish();
+        return;
+      }
+      const killTimer = setTimeout(() => {
+        try {
+          chromeProc.kill('SIGKILL');
+        } catch {}
+        finish();
+      }, 3000);
+      chromeProc.once('exit', () => {
+        clearTimeout(killTimer);
+        finish();
+      });
+      try {
+        chromeProc.kill('SIGTERM');
+      } catch {
+        clearTimeout(killTimer);
+        finish();
+      }
+    });
+    await new Promise((r) => server.close(r));
+    try {
+      rmSync(tempProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // ignore lingering OS temp lock
+    }
+  }
+
+  const passed = results.filter((r) => r.ok).length;
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`\n[verify:ui] ${passed}/${results.length} passed, ${failed} failed. Screenshots: ${opts.outDir}`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error('[verify:ui] Fatal error:', err);
+  process.exit(1);
+});
