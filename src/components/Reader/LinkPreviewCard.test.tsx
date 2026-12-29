@@ -620,6 +620,102 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
     clearMediaWidgetCachesForTests();
     lbView.unmount();
   });
+
+  it('ImageLightbox ignores single-tap zoom, toggles on double-tap/dblclick, and supports double-tap-drag zoom (down=in, up=out) (#58)', () => {
+    clearMediaWidgetCachesForTests();
+    const onClose = vi.fn();
+    let now = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const lbView = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'z1',
+            url: 'https://example.com/zoom.jpg',
+            originalUrl: 'https://example.com/zoom.jpg',
+            source: 'body',
+          },
+        ]}
+        initialIndex={0}
+        onClose={onClose}
+      />,
+    );
+    const stage = lbView.container.querySelector<HTMLElement>('[data-testid="lightbox-stage"]')!;
+    const img = stage.querySelector<HTMLImageElement>('img')!;
+
+    const makeTouch = (type: string, points: Array<[number, number]>) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'touches', {
+        value: points.map(([clientX, clientY]) => ({ clientX, clientY })),
+      });
+      return ev;
+    };
+
+    // Single click on image must NOT zoom (prevents accidental zoom)
+    act(() => img.click());
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).toBeNull();
+
+    // Desktop double-click zooms in, second double-click resets
+    act(() => {
+      img.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 200 }));
+    });
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).not.toBeNull();
+    act(() => {
+      img.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 200 }));
+    });
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).toBeNull();
+
+    // Touch double-tap zooms in, and second touch double-tap zooms back out
+    act(() => {
+      img.dispatchEvent(makeTouch('touchstart', [[180, 220]]));
+      now += 40;
+      img.dispatchEvent(makeTouch('touchend', []));
+      now += 100;
+      img.dispatchEvent(makeTouch('touchstart', [[184, 222]]));
+      now += 40;
+      img.dispatchEvent(makeTouch('touchend', []));
+    });
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).not.toBeNull();
+    act(() => {
+      now += 50;
+      img.dispatchEvent(makeTouch('touchstart', [[180, 220]]));
+      now += 40;
+      img.dispatchEvent(makeTouch('touchend', []));
+      now += 100;
+      img.dispatchEvent(makeTouch('touchstart', [[182, 221]]));
+      now += 40;
+      img.dispatchEvent(makeTouch('touchend', []));
+    });
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).toBeNull();
+
+    // Double-tap + drag DOWN zooms in smoothly (~2x at +148px including 8px slop) without dismissing
+    act(() => {
+      now += 50;
+      img.dispatchEvent(makeTouch('touchstart', [[180, 200]]));
+      now += 30;
+      img.dispatchEvent(makeTouch('touchend', []));
+      now += 100;
+      img.dispatchEvent(makeTouch('touchstart', [[180, 200]]));
+      now += 20;
+      img.dispatchEvent(makeTouch('touchmove', [[180, 348]]));
+    });
+    expect(Number(img.getAttribute('data-zoom-scale'))).toBeCloseTo(2, 1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Drag back UP past origin -> shrinks back to 1.0x and snaps to unzoomed on release
+    act(() => {
+      now += 30;
+      img.dispatchEvent(makeTouch('touchmove', [[180, 120]]));
+      img.dispatchEvent(makeTouch('touchend', []));
+    });
+    expect(img.getAttribute('data-zoom-scale')).toBe('1.00');
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    nowSpy.mockRestore();
+    clearMediaWidgetCachesForTests();
+    lbView.unmount();
+  });
 });
 
 describe('ArticleReader link preview integration', () => {

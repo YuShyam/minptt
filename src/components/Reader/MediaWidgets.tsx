@@ -42,6 +42,11 @@ const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const MAX_MEDIA_CACHE_ENTRIES = 300;
 const LIGHTBOX_MIN_SCALE = 1;
 const LIGHTBOX_MAX_SCALE = 4;
+const DOUBLE_TAP_MAX_DELAY_MS = 300;
+const DOUBLE_TAP_MAX_DIST_PX = 36;
+const TAP_MAX_MOVE_PX = 10;
+const TAP_DRAG_ZOOM_SLOP_PX = 8;
+const TAP_DRAG_ZOOM_PX_PER_OCTAVE = 140;
 
 const imageAspectCache = new Map<string, number>();
 const resolvedImageUrlCache = new Map<string, string>();
@@ -699,6 +704,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   const [isSnappingBack, setIsSnappingBack] = useState(false);
   const [isDismissing, setIsDismissing] = useState(false);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
+  const stageElRef = useRef<HTMLDivElement | null>(null);
+  stageElRef.current = stageEl;
   const imgRef = useRef<HTMLImageElement | null>(null);
   const thumbRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const onCloseRef = useRef(onClose);
@@ -830,34 +837,55 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     }
   }, [zoomed]);
 
-  const toggleZoom = useCallback((fromImageClick = false) => {
-    if (isDismissingRef.current) return;
-    if (fromImageClick && Date.now() < suppressClickUntilRef.current) return;
-    if (imgFailed) return;
-    if (zoomed) {
-      resetZoom();
-      return;
-    }
-    const img = imgRef.current;
-    let targetScale = 1.75;
-    if (img) {
-      const rect = img.getBoundingClientRect();
-      const baseW = rect.width;
-      const naturalW = img.naturalWidth;
-      if (baseW > 0) {
-        baseWidthRef.current = baseW;
-        targetScale = Math.max(1.75, Math.min(naturalW ? naturalW / baseW : 1.75, 2.5));
-        setZoomWidth(Math.round(baseW * targetScale));
-      } else {
-        baseWidthRef.current = null;
-        setZoomWidth(null);
+  const toggleZoom = useCallback(
+    (fromImageClick = false, focalClientX?: number, focalClientY?: number) => {
+      if (isDismissingRef.current) return;
+      if (fromImageClick && Date.now() < suppressClickUntilRef.current) return;
+      if (imgFailedRef.current) return;
+      if (zoomedRef.current) {
+        resetZoom();
+        return;
       }
-    }
-    zoomScaleRef.current = targetScale;
-    zoomedRef.current = true;
-    setDragOffset({ x: 0, y: 0 });
-    setZoomScale(targetScale);
-  }, [zoomed, imgFailed, resetZoom]);
+      const img = imgRef.current;
+      const stage = stageElRef.current;
+      if (
+        stage &&
+        typeof focalClientX === 'number' &&
+        typeof focalClientY === 'number' &&
+        stage.scrollWidth > 0 &&
+        stage.scrollHeight > 0
+      ) {
+        const stageRect = stage.getBoundingClientRect();
+        const viewX = focalClientX - stageRect.left;
+        const viewY = focalClientY - stageRect.top;
+        pendingFocalScrollRef.current = {
+          ratioX: (stage.scrollLeft + viewX) / stage.scrollWidth,
+          ratioY: (stage.scrollTop + viewY) / stage.scrollHeight,
+          viewX,
+          viewY,
+        };
+      }
+      let targetScale = 1.75;
+      if (img) {
+        const rect = img.getBoundingClientRect();
+        const baseW = rect.width;
+        const naturalW = img.naturalWidth;
+        if (baseW > 0) {
+          baseWidthRef.current = baseW;
+          targetScale = Math.max(1.75, Math.min(naturalW ? naturalW / baseW : 1.75, 2.5));
+          setZoomWidth(Math.round(baseW * targetScale));
+        } else {
+          baseWidthRef.current = null;
+          setZoomWidth(null);
+        }
+      }
+      zoomScaleRef.current = targetScale;
+      zoomedRef.current = true;
+      setDragOffset({ x: 0, y: 0 });
+      setZoomScale(targetScale);
+    },
+    [resetZoom],
+  );
 
   const goPrev = useCallback(() => {
     if (isDismissingRef.current || media.length === 0) return;
@@ -884,14 +912,16 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [media.length, goNext, goPrev, closeImmediately]);
 
-  // Unified non-passive touch & mouse gestures (reads zoom via refs so pinching never tears down listeners):
+  // Unified non-passive touch & mouse gestures (reads zoom via refs so pinching/tap-drag never tears down listeners):
   // - zoom <= 1: single-finger/mouse swipe-down-to-close and horizontal album swipe
-  // - any zoom: two-finger pinch-to-zoom with focal-point preservation (works even when WebView pinch is locked)
-  // - zoom > 1: native touch scroll panning + desktop mouse drag-to-pan (suppressing release click)
+  // - double-tap on image: toggle focal zoom (single tap does not zoom, preventing accidental triggers)
+  // - double-tap + hold & vertical drag on image: smooth continuous one-handed zoom (down = zoom in, up = zoom out)
+  // - two-finger pinch: continuous focal zoom at any scale (works even when WebView pinch is locked)
+  // - zoom > 1: native touch scroll panning + desktop mouse drag-to-pan
   useEffect(() => {
     if (!stageEl) return;
 
-    let mode: 'idle' | 'touch' | 'pinch' | 'mouse' | 'pan' = 'idle';
+    let mode: 'idle' | 'touch' | 'pinch' | 'tap-drag-zoom' | 'mouse' | 'pan' = 'idle';
     let axis: 'none' | 'x' | 'y' = 'none';
     let startX = 0;
     let startY = 0;
@@ -904,6 +934,16 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     let pinchStartScale = LIGHTBOX_MIN_SCALE;
     let pinchFocalRatioX = 0.5;
     let pinchFocalRatioY = 0.5;
+    let tapDragStartX = 0;
+    let tapDragStartY = 0;
+    let tapDragStartScale = LIGHTBOX_MIN_SCALE;
+    let tapDragFocalRatioX = 0.5;
+    let tapDragFocalRatioY = 0.5;
+    let tapDragViewX = 0;
+    let tapDragViewY = 0;
+    let tapDragMoved = false;
+    let pendingTap: { time: number; x: number; y: number; src: string } | null = null;
+    let lastTap: { time: number; x: number; y: number; src: string } | null = null;
     let samplesY: VelocitySample[] = [];
     let samplesX: VelocitySample[] = [];
     let lastTouchTime = 0;
@@ -931,6 +971,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       lastDy = 0;
       didPan = false;
       pinchStartDist = 0;
+      tapDragMoved = false;
       samplesY = [];
       samplesX = [];
       detachMouse();
@@ -1060,6 +1101,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         setIsSnappingBack(false);
       }
       detachMouse();
+      pendingTap = null;
+      lastTap = null;
       const dist = getTouchDistance(t0, t1);
       if (dist <= 0) return;
       mode = 'pinch';
@@ -1090,19 +1133,88 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       }
     };
 
+    const endTapDragZoom = (cancelled: boolean) => {
+      const didDrag = tapDragMoved;
+      const fx = tapDragStartX;
+      const fy = tapDragStartY;
+      resetSession();
+      pendingTap = null;
+      lastTap = null;
+      suppressClickUntilRef.current = Date.now() + 400;
+      if (didDrag) {
+        if (zoomScaleRef.current < 1.05) {
+          resetZoom();
+        }
+      } else if (!cancelled) {
+        toggleZoom(false, fx, fy);
+      }
+    };
+
     const onTouchStart = (e: TouchEvent) => {
-      lastTouchTime = Date.now();
+      const now = Date.now();
+      lastTouchTime = now;
       if (isDismissingRef.current) return;
       if (e.touches.length === 2) {
         beginPinch(e.touches[0], e.touches[1]);
         return;
       }
       if (e.touches.length !== 1) {
+        pendingTap = null;
+        lastTap = null;
         if (mode === 'pinch') endPinch();
+        else if (mode === 'tap-drag-zoom') endTapDragZoom(true);
         else if (mode === 'touch' && axis !== 'none') finishGesture(true);
         else resetSession();
         return;
       }
+
+      const touch = e.touches[0];
+      const isOnImage = e.target instanceof Element && e.target.tagName === 'IMG';
+      const currentSrc = imgRef.current?.currentSrc || imgRef.current?.getAttribute('src') || '';
+
+      if (
+        isOnImage &&
+        !imgFailedRef.current &&
+        lastTap &&
+        lastTap.src === currentSrc &&
+        now - lastTap.time <= DOUBLE_TAP_MAX_DELAY_MS &&
+        Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) <= DOUBLE_TAP_MAX_DIST_PX
+      ) {
+        if (snapBackTimer !== null) {
+          clearTimeout(snapBackTimer);
+          snapBackTimer = null;
+          setIsSnappingBack(false);
+        }
+        detachMouse();
+        pendingTap = null;
+        lastTap = null;
+        mode = 'tap-drag-zoom';
+        axis = 'none';
+        tapDragMoved = false;
+        tapDragStartX = touch.clientX;
+        tapDragStartY = touch.clientY;
+        tapDragStartScale = zoomScaleRef.current;
+        const img = imgRef.current;
+        if (img && (!baseWidthRef.current || !zoomedRef.current)) {
+          const w = img.getBoundingClientRect().width;
+          if (w > 0) {
+            baseWidthRef.current = zoomedRef.current ? w / zoomScaleRef.current : w;
+          }
+        }
+        const stageRect = stageEl.getBoundingClientRect();
+        tapDragViewX = touch.clientX - stageRect.left;
+        tapDragViewY = touch.clientY - stageRect.top;
+        tapDragFocalRatioX =
+          stageEl.scrollWidth > 0 ? (stageEl.scrollLeft + tapDragViewX) / stageEl.scrollWidth : 0.5;
+        tapDragFocalRatioY =
+          stageEl.scrollHeight > 0 ? (stageEl.scrollTop + tapDragViewY) / stageEl.scrollHeight : 0.5;
+        return;
+      }
+
+      pendingTap = isOnImage && !imgFailedRef.current
+        ? { time: now, x: touch.clientX, y: touch.clientY, src: currentSrc }
+        : null;
+
       if (zoomedRef.current) {
         resetSession();
         return;
@@ -1112,15 +1224,14 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         snapBackTimer = null;
         setIsSnappingBack(false);
       }
-      const touch = e.touches[0];
       mode = 'touch';
       axis = 'none';
       startX = touch.clientX;
       startY = touch.clientY;
       lastDx = 0;
       lastDy = 0;
-      samplesY = [{ y: touch.clientY, t: Date.now() }];
-      samplesX = [{ y: touch.clientX, t: Date.now() }];
+      samplesY = [{ y: touch.clientY, t: now }];
+      samplesX = [{ y: touch.clientX, t: now }];
     };
 
     const onTouchMove = (e: TouchEvent) => {
@@ -1157,6 +1268,50 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
         endPinch();
         return;
       }
+      if (mode === 'tap-drag-zoom') {
+        if (e.touches.length !== 1) {
+          endTapDragZoom(true);
+          return;
+        }
+        const dy = e.touches[0].clientY - tapDragStartY;
+        if (!tapDragMoved && Math.abs(dy) >= TAP_DRAG_ZOOM_SLOP_PX) {
+          tapDragMoved = true;
+        }
+        if (!tapDragMoved) return;
+        if (e.cancelable) e.preventDefault();
+        // Standard one-handed gesture (Maps / Photos / Telegram): drag down = zoom in, drag up = zoom out
+        const effectiveDy = dy > 0 ? dy - TAP_DRAG_ZOOM_SLOP_PX : dy + TAP_DRAG_ZOOM_SLOP_PX;
+        const nextScale = Math.max(
+          LIGHTBOX_MIN_SCALE,
+          Math.min(
+            LIGHTBOX_MAX_SCALE,
+            tapDragStartScale * Math.pow(2, effectiveDy / TAP_DRAG_ZOOM_PX_PER_OCTAVE),
+          ),
+        );
+        pendingFocalScrollRef.current = {
+          ratioX: tapDragFocalRatioX,
+          ratioY: tapDragFocalRatioY,
+          viewX: tapDragViewX,
+          viewY: tapDragViewY,
+        };
+        zoomScaleRef.current = nextScale;
+        zoomedRef.current = nextScale > 1.01;
+        setZoomScale(nextScale);
+        if (nextScale > 1.01 && baseWidthRef.current && baseWidthRef.current > 0) {
+          setZoomWidth(Math.round(baseWidthRef.current * nextScale));
+        } else if (nextScale <= 1.01) {
+          setZoomWidth(null);
+        }
+        return;
+      }
+      if (pendingTap && e.touches.length === 1) {
+        if (
+          Math.hypot(e.touches[0].clientX - pendingTap.x, e.touches[0].clientY - pendingTap.y) >
+          TAP_MAX_MOVE_PX
+        ) {
+          pendingTap = null;
+        }
+      }
       if (mode !== 'touch' || zoomedRef.current) return;
       if (e.touches.length !== 1) {
         if (axis !== 'none') finishGesture(true);
@@ -1167,19 +1322,40 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     };
 
     const onTouchEnd = (e: TouchEvent) => {
-      lastTouchTime = Date.now();
+      const now = Date.now();
+      lastTouchTime = now;
       if (mode === 'pinch') {
         if (e.touches.length < 2) endPinch();
         return;
       }
-      if (mode !== 'touch') return;
-      finishGesture(false);
+      if (mode === 'tap-drag-zoom') {
+        if (e.touches.length === 0) endTapDragZoom(false);
+        return;
+      }
+      const hadSwipe = mode === 'touch' && axis !== 'none';
+      if (mode === 'touch') {
+        finishGesture(false);
+      }
+      if (e.touches.length === 0) {
+        if (!hadSwipe && pendingTap && now - pendingTap.time <= DOUBLE_TAP_MAX_DELAY_MS) {
+          lastTap = { time: now, x: pendingTap.x, y: pendingTap.y, src: pendingTap.src };
+        } else {
+          lastTap = null;
+        }
+        pendingTap = null;
+      }
     };
 
     const onTouchCancel = () => {
       lastTouchTime = Date.now();
+      pendingTap = null;
+      lastTap = null;
       if (mode === 'pinch') {
         endPinch();
+        return;
+      }
+      if (mode === 'tap-drag-zoom') {
+        endTapDragZoom(true);
         return;
       }
       if (mode !== 'touch') return;
@@ -1288,7 +1464,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       setIsPanning(false);
       resetSession();
     };
-  }, [stageEl, media.length, goNext, goPrev, resetZoom, clearDismissTimer, closeImmediately]);
+  }, [stageEl, media.length, goNext, goPrev, resetZoom, toggleZoom, clearDismissTimer, closeImmediately]);
 
   if (!current) return null;
 
@@ -1459,7 +1635,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
                 alt=""
                 draggable={false}
                 referrerPolicy="no-referrer"
-                onClick={() => toggleZoom(true)}
+                data-zoom-scale={zoomScale.toFixed(2)}
+                onDoubleClick={(e) => toggleZoom(true, e.clientX, e.clientY)}
                 onLoad={(e) => {
                   if (currentCacheKey && activeCurrentUrl) {
                     recordResolvedImage(currentCacheKey, activeCurrentUrl, e.currentTarget);
@@ -1508,7 +1685,7 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
                 } ${
                   zoomed
                     ? `max-h-none max-w-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`
-                    : 'max-h-[82dvh] max-w-full cursor-zoom-in object-contain'
+                    : 'max-h-[82dvh] max-w-full cursor-default object-contain'
                 }`}
               />
           )}
