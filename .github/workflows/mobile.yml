@@ -101,6 +101,8 @@ jobs:
 
       - name: Resolve version metadata
         id: meta
+        env:
+          PLAYSTORE_RELEASE_INPUT: ${{ inputs.playstore_release == true && 'true' || 'false' }}
         run: |
           BASE_VERSION="$(node -p "require('./package.json').version")"
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -115,6 +117,7 @@ jobs:
             VERSION_NAME="${GITHUB_REF_NAME#v}"
             ANDROID_VERSION_NAME="${VERSION_NAME}"
             PLAYSTORE_VERSION_NAME="${VERSION_NAME}"
+            PLAYSTORE_VITE_VERSION="${VERSION_NAME}"
           else
             if [[ ! "${BASE_VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               echo "::error::package.json version '${BASE_VERSION}' must match MAJOR.MINOR.PATCH."
@@ -125,7 +128,13 @@ jobs:
             V_PAT="${BASH_REMATCH[3]}"
             VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
             ANDROID_VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}"
-            PLAYSTORE_VERSION_NAME="${BASE_VERSION}"
+            if [ "${PLAYSTORE_RELEASE_INPUT}" = "true" ]; then
+              PLAYSTORE_VERSION_NAME="${BASE_VERSION}"
+              PLAYSTORE_VITE_VERSION="${BASE_VERSION}"
+            else
+              PLAYSTORE_VERSION_NAME="${ANDROID_VERSION_NAME}"
+              PLAYSTORE_VITE_VERSION="${VERSION_NAME}"
+            fi
           fi
           ARTIFACT_VERSION="${VERSION_NAME/+/.}"
           PLAYSTORE_ARTIFACT_VERSION="${PLAYSTORE_VERSION_NAME/+/.}"
@@ -133,6 +142,7 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "android_version_name=${ANDROID_VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "playstore_version_name=${PLAYSTORE_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "playstore_vite_version=${PLAYSTORE_VITE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "artifact_version=${ARTIFACT_VERSION}" >> "$GITHUB_OUTPUT"
           echo "playstore_artifact_version=${PLAYSTORE_ARTIFACT_VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -231,7 +241,7 @@ jobs:
           inputs.playstore_release == true ||
           (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
         env:
-          VITE_APP_VERSION: ${{ steps.meta.outputs.playstore_version_name }}
+          VITE_APP_VERSION: ${{ steps.meta.outputs.playstore_vite_version }}
           VITE_DISTRIBUTION_CHANNEL: playstore
         run: |
           npm run build:mobile:playstore

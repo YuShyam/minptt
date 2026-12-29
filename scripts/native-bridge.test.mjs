@@ -665,6 +665,18 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(tfWorkflow).toContain('npm run build:mobile:appstore');
     expect(tfWorkflow).toContain('AuthKey_*.p8');
 
+    // Automated nightly Play Store Internal Testing workflow contract
+    const playWorkflow = readFileSync(
+      join(root, '.github/workflows/playstore-nightly.yml'),
+      'utf8',
+    );
+    expect(playWorkflow).toContain('cancel-in-progress: true');
+    expect(playWorkflow).toContain("vars.AUTO_PLAYSTORE_NIGHTLY == 'true'");
+    expect(playWorkflow).toContain('github.event.workflow_run.head_repository.full_name == github.repository');
+    expect(playWorkflow).toContain('scripts/upload-play-internal.mjs');
+    expect(playWorkflow).toContain('--track "internal"');
+    expect(playWorkflow).toContain('GOOGLE_PLAY_SERVICE_ACCOUNT_JSON');
+
     // Demo snapshot partial-failure guard & verification contract (NAT-2)
     const demoGen = readFileSync(join(root, 'scripts/generate-demo-snapshot.mjs'), 'utf8');
     expect(demoGen).toContain('if (!isValidSnapshotData({ hotBoards, hotArticles, boards, articles }))');
