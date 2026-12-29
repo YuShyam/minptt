@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Security
 import SafariServices
+import Photos
 import Capacitor
 
 /// Zero-server native plugin for MinPtt on iOS / iPadOS:
@@ -27,6 +28,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "openBrowser", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "share", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "copyToClipboard", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveImage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getDeviceInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsConnect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wsSend", returnType: CAPPluginReturnPromise),
@@ -122,6 +124,35 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private var mediaToolsDelegate: MediaToolsSessionDelegate? {
         return mediaToolsSession.delegate as? MediaToolsSessionDelegate
     }
+
+    private let imageDownloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg, delegate: ImageDownloadSessionDelegate(), delegateQueue: nil)
+    }()
+
+    private var imageDownloadDelegate: ImageDownloadSessionDelegate? {
+        return imageDownloadSession.delegate as? ImageDownloadSessionDelegate
+    }
+
+    fileprivate static let maxImageSaveBytes = 20 * 1024 * 1024
+    fileprivate static let maxImageSaveRedirects = 4
+    private static let imageSaveTimeoutSeconds: TimeInterval = 30
+    fileprivate static let savableImageMimeTypes: [String: (mime: String, ext: String)] = [
+        "image/jpeg": ("image/jpeg", "jpg"),
+        "image/jpg": ("image/jpeg", "jpg"),
+        "image/png": ("image/png", "png"),
+        "image/gif": ("image/gif", "gif"),
+        "image/webp": ("image/webp", "webp"),
+        "image/heic": ("image/heic", "heic"),
+        "image/heif": ("image/heif", "heif"),
+        "image/avif": ("image/avif", "avif")
+    ]
 
     private static let maxImageUploadBytes = 10 * 1024 * 1024
     private static let maxMediaResponseBytes = 64 * 1024
@@ -1435,6 +1466,134 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    fileprivate static func sniffImageMime(_ data: Data) -> (mime: String, ext: String)? {
+        let count = data.count
+        guard count >= 4 else { return nil }
+        let bytes = [UInt8](data.prefix(16))
+        if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return ("image/jpeg", "jpg")
+        }
+        if count >= 8
+            && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
+            return ("image/png", "png")
+        }
+        if count >= 6
+            && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38
+            && (bytes[4] == 0x37 || bytes[4] == 0x39) && bytes[5] == 0x61 {
+            return ("image/gif", "gif")
+        }
+        if count >= 12
+            && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+            return ("image/webp", "webp")
+        }
+        if count >= 12
+            && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
+            if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx" {
+                return ("image/heic", "heic")
+            }
+            if brand == "mif1" || brand == "msf1" {
+                return ("image/heif", "heif")
+            }
+            if brand == "avif" || brand == "avis" {
+                return ("image/avif", "avif")
+            }
+        }
+        return nil
+    }
+
+    private static func resolveDownloadFilename(requested: String?, finalUrl: URL?, ext: String) -> String {
+        let candidate = (requested?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? requested
+            : finalUrl?.lastPathComponent
+        let sanitized = sanitizeUploadFilename(candidate, ext: ext)
+        if sanitized == "upload.\(ext)" {
+            return "minptt-\(Int64(Date().timeIntervalSince1970 * 1000)).\(ext)"
+        }
+        return sanitized
+    }
+
+    @objc public func saveImage(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: urlStr),
+              Self.isAllowedLinkPreviewUrlSyntax(url) else {
+            call.reject("Invalid or blocked image URL", "INVALID_URL")
+            return
+        }
+        let requestedFilename = call.getString("filename")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else {
+                call.reject("Plugin unavailable", "SAVE_FAILED")
+                return
+            }
+            guard Self.validateLinkPreviewUrlAndDns(url) else {
+                call.reject("Invalid or blocked image URL", "INVALID_URL")
+                return
+            }
+            guard let delegate = self.imageDownloadDelegate else {
+                call.reject("Image downloader unavailable", "SAVE_FAILED")
+                return
+            }
+
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.httpMethod = "GET"
+            request.httpShouldHandleCookies = false
+            request.setValue(
+                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                forHTTPHeaderField: "Accept"
+            )
+            request.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                forHTTPHeaderField: "User-Agent"
+            )
+
+            let task = self.imageDownloadSession.dataTask(with: request)
+            delegate.register(
+                task: task,
+                maxBytes: Self.maxImageSaveBytes,
+                maxRedirects: Self.maxImageSaveRedirects,
+                timeoutSeconds: Self.imageSaveTimeoutSeconds
+            ) { result in
+                switch result {
+                case .failure(let failure):
+                    call.reject(failure.message, failure.code, failure.error)
+                case .success(let payload):
+                    let filename = Self.resolveDownloadFilename(
+                        requested: requestedFilename,
+                        finalUrl: payload.finalUrl ?? url,
+                        ext: payload.ext
+                    )
+                    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                        guard status == .authorized || status == .limited else {
+                            call.reject("Photo library add permission denied", "PERMISSION_DENIED")
+                            return
+                        }
+                        PHPhotoLibrary.shared().performChanges({
+                            let creationRequest = PHAssetCreationRequest.forAsset()
+                            let options = PHAssetResourceCreationOptions()
+                            options.originalFilename = filename
+                            creationRequest.addResource(with: .photo, data: payload.data, options: options)
+                        }) { success, error in
+                            if success {
+                                call.resolve(["saved": true, "filename": filename])
+                            } else {
+                                call.reject(
+                                    error?.localizedDescription ?? "Failed to save image to Photos",
+                                    "SAVE_FAILED",
+                                    error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            task.resume()
+        }
+    }
+
     @objc public func share(_ call: CAPPluginCall) {
         let trimmedTitle = (call.getString("title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedText = (call.getString("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1877,6 +2036,7 @@ public class PttNativePlugin: CAPPlugin, CAPBridgedPlugin {
         httpSession.invalidateAndCancel()
         linkPreviewSession.invalidateAndCancel()
         mediaToolsSession.invalidateAndCancel()
+        imageDownloadSession.invalidateAndCancel()
         pingTimer?.cancel()
         pingTimer = nil
         pongTimer?.cancel()
@@ -2530,5 +2690,244 @@ private final class MediaToolsSessionDelegate: NSObject, URLSessionDataDelegate 
         } else {
             state.completion(state.buffer, state.response, nil)
         }
+    }
+}
+
+/// Shared delegate for SSRF-safe, cookie-less, bounded image downloads (used by `saveImage`).
+private final class ImageDownloadSessionDelegate: NSObject, URLSessionDataDelegate {
+    struct DownloadPayload {
+        let data: Data
+        let mime: String
+        let ext: String
+        let finalUrl: URL?
+    }
+
+    struct DownloadFailure: Error {
+        let code: String
+        let message: String
+        let error: Error?
+    }
+
+    private final class TaskState {
+        let maxBytes: Int
+        let maxRedirects: Int
+        let completion: (Result<DownloadPayload, DownloadFailure>) -> Void
+        var redirectCount = 0
+        var resolvedMime = ""
+        var resolvedExt = ""
+        var needsSniff = false
+        var finalUrl: URL?
+        var buffer = Data()
+        var timeoutItem: DispatchWorkItem?
+
+        init(
+            maxBytes: Int,
+            maxRedirects: Int,
+            completion: @escaping (Result<DownloadPayload, DownloadFailure>) -> Void
+        ) {
+            self.maxBytes = maxBytes
+            self.maxRedirects = maxRedirects
+            self.completion = completion
+        }
+    }
+
+    private let lock = NSLock()
+    private let timeoutQueue = DispatchQueue(label: "dev.cmwang.minptt.imagedownload.timeout")
+    private var states: [Int: TaskState] = [:]
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int,
+        maxRedirects: Int,
+        timeoutSeconds: TimeInterval,
+        completion: @escaping (Result<DownloadPayload, DownloadFailure>) -> Void
+    ) {
+        let taskId = task.taskIdentifier
+        let state = TaskState(maxBytes: maxBytes, maxRedirects: maxRedirects, completion: completion)
+        let timeoutItem = DispatchWorkItem { [weak self, weak task] in
+            guard let self = self else { return }
+            self.failOnce(taskId: taskId, code: "REQUEST_TIMEOUT", message: "Image download timed out")
+            task?.cancel()
+        }
+        state.timeoutItem = timeoutItem
+        lock.lock()
+        states[taskId] = state
+        lock.unlock()
+        timeoutQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutItem)
+    }
+
+    private func takeState(for taskId: Int) -> TaskState? {
+        lock.lock()
+        let state = states.removeValue(forKey: taskId)
+        let timeoutItem = state?.timeoutItem
+        state?.timeoutItem = nil
+        lock.unlock()
+        timeoutItem?.cancel()
+        return state
+    }
+
+    private func failOnce(taskId: Int, code: String, message: String, error: Error? = nil) {
+        guard let state = takeState(for: taskId) else { return }
+        state.completion(.failure(DownloadFailure(code: code, message: message, error: error)))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let taskId = task.taskIdentifier
+        lock.lock()
+        guard let state = states[taskId] else {
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        state.redirectCount += 1
+        let exceeded = state.redirectCount > state.maxRedirects
+        lock.unlock()
+        if exceeded {
+            failOnce(taskId: taskId, code: "TOO_MANY_REDIRECTS", message: "Too many redirects")
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetUrl = request.url else {
+            failOnce(taskId: taskId, code: "FORBIDDEN_REDIRECT", message: "Redirect to blocked host")
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak task] in
+            guard let self = self, let task = task else {
+                completionHandler(nil)
+                return
+            }
+            guard PttNativePlugin.validateLinkPreviewUrlAndDns(targetUrl) else {
+                self.failOnce(taskId: taskId, code: "FORBIDDEN_REDIRECT", message: "Redirect to blocked host")
+                task.cancel()
+                completionHandler(nil)
+                return
+            }
+            self.lock.lock()
+            let stillActive = self.states[taskId] != nil
+            self.lock.unlock()
+            guard stillActive else {
+                completionHandler(nil)
+                return
+            }
+            var sanitized = request
+            sanitized.httpShouldHandleCookies = false
+            sanitized.setValue(nil, forHTTPHeaderField: "Referer")
+            sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+            completionHandler(sanitized)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let taskId = dataTask.taskIdentifier
+        guard let http = response as? HTTPURLResponse else {
+            failOnce(taskId: taskId, code: "INVALID_RESPONSE", message: "Invalid HTTP response")
+            completionHandler(.cancel)
+            return
+        }
+        guard (200...299).contains(http.statusCode) else {
+            failOnce(taskId: taskId, code: "DOWNLOAD_FAILED", message: "HTTP \(http.statusCode)")
+            completionHandler(.cancel)
+            return
+        }
+        let rawCt = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let normalizedMime = rawCt
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+
+        let matched = PttNativePlugin.savableImageMimeTypes[normalizedMime]
+        let needsSniff = matched == nil && (normalizedMime.isEmpty || normalizedMime == "application/octet-stream")
+        if matched == nil && !needsSniff {
+            failOnce(taskId: taskId, code: "UNSUPPORTED_CONTENT_TYPE", message: "Unsupported image content type")
+            completionHandler(.cancel)
+            return
+        }
+
+        var oversized = false
+        var active = false
+        lock.lock()
+        if let state = states[taskId] {
+            active = true
+            if http.expectedContentLength > Int64(state.maxBytes) {
+                oversized = true
+            } else {
+                state.resolvedMime = matched?.mime ?? ""
+                state.resolvedExt = matched?.ext ?? ""
+                state.needsSniff = needsSniff
+                state.finalUrl = http.url
+                if http.expectedContentLength > 0 && http.expectedContentLength <= Int64(state.maxBytes) {
+                    state.buffer.reserveCapacity(Int(http.expectedContentLength))
+                }
+            }
+        }
+        lock.unlock()
+
+        if !active {
+            completionHandler(.cancel)
+            return
+        }
+        if oversized {
+            failOnce(taskId: taskId, code: "IMAGE_TOO_LARGE", message: "Image exceeds size limit")
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let taskId = dataTask.taskIdentifier
+        var oversized = false
+        lock.lock()
+        if let state = states[taskId] {
+            if state.buffer.count + data.count > state.maxBytes {
+                oversized = true
+            } else {
+                state.buffer.append(data)
+            }
+        }
+        lock.unlock()
+        if oversized {
+            failOnce(taskId: taskId, code: "IMAGE_TOO_LARGE", message: "Image exceeds size limit")
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let state = takeState(for: task.taskIdentifier) else { return }
+        if let error = error {
+            let code = PttNativePlugin.isTimeoutError(error) ? "REQUEST_TIMEOUT" : "NETWORK_ERROR"
+            state.completion(.failure(DownloadFailure(code: code, message: error.localizedDescription, error: error)))
+            return
+        }
+        guard !state.buffer.isEmpty else {
+            state.completion(.failure(DownloadFailure(code: "INVALID_IMAGE_DATA", message: "Empty image response", error: nil)))
+            return
+        }
+        var mime = state.resolvedMime
+        var ext = state.resolvedExt
+        if state.needsSniff {
+            guard let sniffed = PttNativePlugin.sniffImageMime(state.buffer) else {
+                state.completion(.failure(DownloadFailure(code: "UNSUPPORTED_CONTENT_TYPE", message: "Unsupported image format", error: nil)))
+                return
+            }
+            mime = sniffed.mime
+            ext = sniffed.ext
+        }
+        state.completion(.success(DownloadPayload(data: state.buffer, mime: mime, ext: ext, finalUrl: state.finalUrl)))
     }
 }

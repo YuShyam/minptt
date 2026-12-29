@@ -3,16 +3,21 @@ package dev.cmwang.minptt;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import androidx.activity.result.ActivityResult;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
@@ -22,11 +27,16 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -45,6 +55,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -105,6 +116,7 @@ public class PttNativePlugin extends Plugin {
     private static final int LINK_PREVIEW_MAX_MAX_BYTES = 131072;
     private static final int LINK_PREVIEW_DEFAULT_TIMEOUT_MS = 4500;
     private static final int MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_IMAGE_SAVE_BYTES = 20 * 1024 * 1024;
     private static final int MAX_MEDIA_RESPONSE_BYTES = 64 * 1024;
     private static final String FREEIMAGE_API_KEY = "6d207e02198a847aa98d0a2a901485a5";
     private static final Map<String, String> ALLOWED_IMAGE_MIME_EXT;
@@ -292,6 +304,12 @@ public class PttNativePlugin extends Plugin {
         .callTimeout(LINK_PREVIEW_DEFAULT_TIMEOUT_MS + 1500L, TimeUnit.MILLISECONDS)
         .build();
 
+    private static final OkHttpClient IMAGE_DOWNLOAD_CLIENT = LINK_PREVIEW_CLIENT.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build();
+
     private static final OkHttpClient WS_CLIENT = new OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -328,7 +346,13 @@ public class PttNativePlugin extends Plugin {
     private final Object wsLock = new Object();
     private final Object vaultLock = new Object();
     private final Object uploadLock = new Object();
+    private final Object saveImageLock = new Object();
     private final ConcurrentHashMap<String, Call> activeHttpCalls = new ConcurrentHashMap<>();
+    private final Set<Call> activeImageDownloads = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    @Nullable
+    private File pendingSaveImageFile = null;
+    @Nullable
+    private String pendingSaveImageName = null;
     private final Map<String, UploadHandle> activeUploads = new HashMap<>();
     private final Set<String> pendingCancelledUploads = new LinkedHashSet<>();
     private final ScheduledExecutorService wsCloseScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -716,8 +740,18 @@ public class PttNativePlugin extends Plugin {
         int maxBytes,
         boolean truncateAtLimit
     ) throws IOException {
+        return readBoundedBytesWithCap(httpCall, body, maxBytes, MAX_HTTP_BYTES, truncateAtLimit);
+    }
+
+    private static byte[] readBoundedBytesWithCap(
+        @NonNull Call httpCall,
+        @Nullable ResponseBody body,
+        int maxBytes,
+        int hardCapBytes,
+        boolean truncateAtLimit
+    ) throws IOException {
         if (body == null) return new byte[0];
-        int limit = Math.max(1024, Math.min(maxBytes, MAX_HTTP_BYTES));
+        int limit = Math.max(1024, Math.min(maxBytes, hardCapBytes));
         if (!truncateAtLimit && body.contentLength() > limit) {
             httpCall.cancel();
             throw new ResponseTooLargeException("Response exceeds size safety limit");
@@ -1834,6 +1868,393 @@ public class PttNativePlugin extends Plugin {
         }
     }
 
+    @Nullable
+    private static String[] resolveSavableImageMime(@Nullable String contentType) {
+        if (contentType == null) return null;
+        int semi = contentType.indexOf(';');
+        String mime = (semi >= 0 ? contentType.substring(0, semi) : contentType)
+            .trim()
+            .toLowerCase(Locale.ROOT);
+        switch (mime) {
+            case "image/jpeg":
+            case "image/jpg":
+                return new String[] { "image/jpeg", "jpg" };
+            case "image/png":
+                return new String[] { "image/png", "png" };
+            case "image/gif":
+                return new String[] { "image/gif", "gif" };
+            case "image/webp":
+                return new String[] { "image/webp", "webp" };
+            case "image/heic":
+                return new String[] { "image/heic", "heic" };
+            case "image/heif":
+                return new String[] { "image/heif", "heif" };
+            case "image/avif":
+                return new String[] { "image/avif", "avif" };
+            default:
+                return null;
+        }
+    }
+
+    private static boolean isEmptyOrOctetStream(@Nullable String contentType) {
+        if (contentType == null || contentType.trim().isEmpty()) return true;
+        int semi = contentType.indexOf(';');
+        String mime = (semi >= 0 ? contentType.substring(0, semi) : contentType)
+            .trim()
+            .toLowerCase(Locale.ROOT);
+        return mime.isEmpty() || "application/octet-stream".equals(mime);
+    }
+
+    @Nullable
+    private static String[] sniffImageMime(@NonNull byte[] bytes) {
+        int len = bytes.length;
+        if (len < 4) return null;
+        if ((bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) {
+            return new String[] { "image/jpeg", "jpg" };
+        }
+        if (
+            len >= 8
+                && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A
+        ) {
+            return new String[] { "image/png", "png" };
+        }
+        if (
+            len >= 6
+                && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38
+                && (bytes[4] == 0x37 || bytes[4] == 0x39) && bytes[5] == 0x61
+        ) {
+            return new String[] { "image/gif", "gif" };
+        }
+        if (
+            len >= 12
+                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50
+        ) {
+            return new String[] { "image/webp", "webp" };
+        }
+        if (
+            len >= 12
+                && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70
+        ) {
+            String brand = new String(bytes, 8, 4, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
+            if ("heic".equals(brand) || "heix".equals(brand) || "hevc".equals(brand) || "hevx".equals(brand)) {
+                return new String[] { "image/heic", "heic" };
+            }
+            if ("mif1".equals(brand) || "msf1".equals(brand)) {
+                return new String[] { "image/heif", "heif" };
+            }
+            if ("avif".equals(brand) || "avis".equals(brand)) {
+                return new String[] { "image/avif", "avif" };
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private static String resolveDownloadFilename(
+        @Nullable String requested,
+        @Nullable HttpUrl finalUrl,
+        @NonNull String ext
+    ) {
+        String candidate = requested != null && !requested.trim().isEmpty() ? requested : null;
+        if (candidate == null && finalUrl != null) {
+            List<String> segments = finalUrl.pathSegments();
+            if (!segments.isEmpty()) {
+                candidate = segments.get(segments.size() - 1);
+            }
+        }
+        String sanitized = sanitizeUploadFilename(candidate, ext);
+        if (("upload." + ext).equals(sanitized)) {
+            return "minptt-" + System.currentTimeMillis() + "." + ext;
+        }
+        return sanitized;
+    }
+
+    private void clearPendingSaveImage() {
+        File stale;
+        synchronized (saveImageLock) {
+            stale = pendingSaveImageFile;
+            pendingSaveImageFile = null;
+            pendingSaveImageName = null;
+        }
+        if (stale != null && stale.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            stale.delete();
+        }
+    }
+
+    private void cancelAllActiveImageDownloads() {
+        for (Call active : activeImageDownloads) {
+            active.cancel();
+        }
+        activeImageDownloads.clear();
+        clearPendingSaveImage();
+    }
+
+    private void saveImageToGallery(
+        @NonNull PluginCall call,
+        @NonNull byte[] bytes,
+        @NonNull String mimeType,
+        @NonNull String filename
+    ) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("No active context", "SAVE_FAILED");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = ctx.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
+            values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+            values.put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + File.separator + "MinPtt"
+            );
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+            Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri itemUri = null;
+            try {
+                itemUri = resolver.insert(collection, values);
+                if (itemUri == null) {
+                    call.reject("Failed to create MediaStore entry", "SAVE_FAILED");
+                    return;
+                }
+                try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                    if (out == null) {
+                        throw new IOException("Unable to open MediaStore output stream");
+                    }
+                    out.write(bytes);
+                    out.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                resolver.update(itemUri, done, null, null);
+                JSObject result = new JSObject();
+                result.put("saved", true);
+                result.put("filename", filename);
+                call.resolve(result);
+            } catch (Exception ex) {
+                if (itemUri != null) {
+                    try {
+                        resolver.delete(itemUri, null, null);
+                    } catch (Exception ignored) {
+                        // Best-effort cleanup of incomplete pending MediaStore row
+                    }
+                }
+                call.reject("Failed to save image", "SAVE_FAILED", ex);
+            }
+            return;
+        }
+
+        // Android 7-9 (API 24-28): zero-permission system document saver via ACTION_CREATE_DOCUMENT
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("No active activity", "SAVE_FAILED");
+            return;
+        }
+        File tempFile = new File(ctx.getCacheDir(), "minptt-save-" + UUID.randomUUID() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+            fos.write(bytes);
+            fos.flush();
+        } catch (IOException ex) {
+            //noinspection ResultOfMethodCallIgnored
+            tempFile.delete();
+            call.reject("Failed to prepare image file", "SAVE_FAILED", ex);
+            return;
+        }
+        synchronized (saveImageLock) {
+            if (pendingSaveImageFile != null) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+                call.reject("Another save dialog is already open", "PRESENTATION_BUSY");
+                return;
+            }
+            pendingSaveImageFile = tempFile;
+            pendingSaveImageName = filename;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, filename);
+        activity.runOnUiThread(() -> {
+            try {
+                startActivityForResult(call, intent, "handleSaveImageDocumentResult");
+            } catch (Exception ex) {
+                clearPendingSaveImage();
+                call.reject("Unable to open save dialog", "SAVE_FAILED", ex);
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void handleSaveImageDocumentResult(@Nullable PluginCall call, @NonNull ActivityResult result) {
+        File tempFile;
+        String filename;
+        synchronized (saveImageLock) {
+            tempFile = pendingSaveImageFile;
+            filename = pendingSaveImageName != null ? pendingSaveImageName : "minptt-image";
+            pendingSaveImageFile = null;
+            pendingSaveImageName = null;
+        }
+        if (call == null) {
+            if (tempFile != null && tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
+            return;
+        }
+        Intent data = result.getData();
+        Uri destUri = data != null ? data.getData() : null;
+        if (result.getResultCode() != Activity.RESULT_OK || destUri == null) {
+            if (tempFile != null && tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
+            call.reject("Image save cancelled", ERR_REQUEST_CANCELLED);
+            return;
+        }
+        if (tempFile == null || !tempFile.exists()) {
+            call.reject("Image data expired", "SAVE_FAILED");
+            return;
+        }
+        Context ctx = getContext();
+        if (ctx == null) {
+            //noinspection ResultOfMethodCallIgnored
+            tempFile.delete();
+            call.reject("No active context", "SAVE_FAILED");
+            return;
+        }
+        final File sourceFile = tempFile;
+        final String resolvedName = filename;
+        IMAGE_DOWNLOAD_CLIENT.dispatcher().executorService().execute(() -> {
+            try (
+                InputStream in = new FileInputStream(sourceFile);
+                OutputStream out = ctx.getContentResolver().openOutputStream(destUri)
+            ) {
+                if (out == null) {
+                    throw new IOException("Unable to open destination output stream");
+                }
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    out.write(buf, 0, read);
+                }
+                out.flush();
+                JSObject payload = new JSObject();
+                payload.put("saved", true);
+                payload.put("filename", resolvedName);
+                call.resolve(payload);
+            } catch (Exception ex) {
+                call.reject("Failed to write image", "SAVE_FAILED", ex);
+            } finally {
+                if (sourceFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    sourceFile.delete();
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveImage(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String trimmedUrl = rawUrl != null ? rawUrl.trim() : "";
+        if (trimmedUrl.isEmpty() || hasRawUserInfo(trimmedUrl)) {
+            call.reject("Invalid or blocked image URL", ERR_INVALID_URL);
+            return;
+        }
+        HttpUrl parsed = HttpUrl.parse(trimmedUrl);
+        if (!isAllowedLinkPreviewUrl(parsed)) {
+            call.reject("Invalid or blocked image URL", ERR_INVALID_URL);
+            return;
+        }
+        String requestedFilename = call.getString("filename");
+        Request request = new Request.Builder()
+            .url(parsed)
+            .get()
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            )
+            .build();
+        Call httpCall = IMAGE_DOWNLOAD_CLIENT.newCall(request);
+        activeImageDownloads.add(httpCall);
+        httpCall.enqueue(new Callback() {
+            @Override
+            public void onFailure(@NonNull Call callRef, @NonNull IOException e) {
+                activeImageDownloads.remove(callRef);
+                if (e instanceof TooManyRedirectsException) {
+                    call.reject("Too many redirects", ERR_TOO_MANY_REDIRECTS, e);
+                } else if (e instanceof ForbiddenRedirectException) {
+                    call.reject("Redirect to blocked host", ERR_FORBIDDEN_REDIRECT, e);
+                } else if (e instanceof SocketTimeoutException || e instanceof InterruptedIOException) {
+                    call.reject("Image download timed out", ERR_REQUEST_TIMEOUT, e);
+                } else if (callRef.isCanceled()) {
+                    call.reject("Image download cancelled", ERR_REQUEST_CANCELLED, e);
+                } else {
+                    call.reject("Image download failed", ERR_NETWORK_ERROR, e);
+                }
+            }
+
+            @Override
+            public void onResponse(@NonNull Call callRef, @NonNull Response response) {
+                try (Response resp = response) {
+                    if (!resp.isSuccessful()) {
+                        call.reject("HTTP " + resp.code(), "DOWNLOAD_FAILED");
+                        return;
+                    }
+                    String contentType = resp.header("Content-Type");
+                    String[] resolved = resolveSavableImageMime(contentType);
+                    boolean needsSniff = resolved == null && isEmptyOrOctetStream(contentType);
+                    if (resolved == null && !needsSniff) {
+                        call.reject("Unsupported image content type", "UNSUPPORTED_CONTENT_TYPE");
+                        return;
+                    }
+                    byte[] bytes = readBoundedBytesWithCap(
+                        callRef,
+                        resp.body(),
+                        MAX_IMAGE_SAVE_BYTES,
+                        MAX_IMAGE_SAVE_BYTES,
+                        false
+                    );
+                    if (bytes.length == 0) {
+                        call.reject("Empty image response", "INVALID_IMAGE_DATA");
+                        return;
+                    }
+                    if (needsSniff) {
+                        resolved = sniffImageMime(bytes);
+                        if (resolved == null) {
+                            call.reject("Unsupported image format", "UNSUPPORTED_CONTENT_TYPE");
+                            return;
+                        }
+                    }
+                    String filename = resolveDownloadFilename(
+                        requestedFilename,
+                        resp.request().url(),
+                        resolved[1]
+                    );
+                    saveImageToGallery(call, bytes, resolved[0], filename);
+                } catch (ResponseTooLargeException ex) {
+                    call.reject("Image exceeds size limit", "IMAGE_TOO_LARGE", ex);
+                } catch (InterruptedIOException ex) {
+                    call.reject("Image download timed out", ERR_REQUEST_TIMEOUT, ex);
+                } catch (IOException ex) {
+                    if (callRef.isCanceled()) {
+                        call.reject("Image download cancelled", ERR_REQUEST_CANCELLED, ex);
+                    } else {
+                        call.reject("Image download failed", ERR_NETWORK_ERROR, ex);
+                    }
+                } finally {
+                    activeImageDownloads.remove(callRef);
+                }
+            }
+        });
+    }
+
     @PluginMethod
     public void share(PluginCall call) {
         String title = call.getString("title", "");
@@ -2208,6 +2629,7 @@ public class PttNativePlugin extends Plugin {
     protected void handleOnDestroy() {
         cancelAllActiveHttpCalls();
         cancelAllActiveUploads();
+        cancelAllActiveImageDownloads();
         closeSocketInternal(true);
         wsCloseScheduler.shutdownNow();
         super.handleOnDestroy();

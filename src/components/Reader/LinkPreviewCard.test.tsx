@@ -11,6 +11,15 @@ const mocks = vi.hoisted(() => ({
     (url: string, signal?: AbortSignal) => Promise<LinkPreviewData | null>
   >(async () => null),
   openExternalUrl: vi.fn<(url: string) => Promise<void>>(async () => {}),
+  saveImageNative: vi.fn<
+    (url: string) => Promise<{
+      status: 'saved' | 'opened' | 'cancelled' | 'error';
+      filename?: string;
+      code?: string;
+      message?: string;
+    }>
+  >(async () => ({ status: 'saved', filename: 'photo.jpg' })),
+  isNativeApp: vi.fn<() => boolean>(() => false),
   bbsSnapshot: {
     status: 'disconnected' as const,
     statusText: '未登入',
@@ -67,8 +76,9 @@ vi.mock('../../native/pttNative', async () => {
   );
   return {
     ...actual,
-    isNativeApp: () => false,
+    isNativeApp: () => mocks.isNativeApp(),
     openExternalUrl: mocks.openExternalUrl,
+    saveImageNative: mocks.saveImageNative,
     shareArticleNative: vi.fn(async () => 'copied' as const),
   };
 });
@@ -926,6 +936,133 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
 
     rectSpy.mockRestore();
     Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia });
+    clearMediaWidgetCachesForTests();
+    lbView.unmount();
+  });
+
+  it('ImageLightbox downloads the active image with loading/saved/error states, slide-change guard, and disabled state on failure', async () => {
+    mocks.saveImageNative.mockReset();
+    mocks.isNativeApp.mockReturnValue(true);
+
+    let resolveSave!: (v: { status: 'saved' | 'error' | 'cancelled'; filename?: string; message?: string }) => void;
+    mocks.saveImageNative.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    const media = [
+      {
+        id: 'm1',
+        url: 'https://i.imgur.com/sample1.jpg',
+        originalUrl: 'https://i.imgur.com/sample1.jpg',
+        source: 'body' as const,
+      },
+      {
+        id: 'm2',
+        url: 'https://i.imgur.com/sample2.png',
+        originalUrl: 'https://i.imgur.com/sample2.png',
+        source: 'body' as const,
+      },
+    ];
+    const lbView = renderNode(
+      <ImageLightbox media={media} initialIndex={0} onClose={vi.fn()} />,
+    );
+    const getDownloadBtn = () =>
+      lbView.container.querySelector<HTMLButtonElement>('[data-testid="lightbox-download"]')!;
+
+    // Trigger download on slide 1
+    expect(getDownloadBtn().disabled).toBe(false);
+    act(() => {
+      getDownloadBtn().click();
+    });
+    expect(mocks.saveImageNative).toHaveBeenCalledWith('https://i.imgur.com/sample1.jpg');
+    expect(getDownloadBtn().disabled).toBe(true);
+    expect(getDownloadBtn().getAttribute('aria-label')).toBe('下載中');
+
+    await act(async () => {
+      resolveSave({ status: 'saved', filename: 'sample1.jpg' });
+      await Promise.resolve();
+    });
+    expect(getDownloadBtn().getAttribute('aria-label')).toBe('已儲存圖片');
+    expect(lbView.container.querySelector('[data-testid="lightbox-save-toast"]')?.textContent).toContain(
+      '已儲存至相簿',
+    );
+
+    // Switching slides immediately resets saved icon and ignores stale in-flight completion
+    let resolveStale!: (v: { status: 'error'; message: string }) => void;
+    mocks.saveImageNative.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
+    );
+    act(() => {
+      lbView.container.querySelector<HTMLButtonElement>('button[aria-label="切換至第 2 張圖片"]')!.click();
+    });
+    expect(getDownloadBtn().getAttribute('aria-label')).toBe('下載圖片');
+    act(() => {
+      getDownloadBtn().click();
+    });
+    act(() => {
+      lbView.container.querySelector<HTMLButtonElement>('button[aria-label="切換至第 1 張圖片"]')!.click();
+    });
+    await act(async () => {
+      resolveStale({ status: 'error', message: 'stale error should be ignored' });
+      await Promise.resolve();
+    });
+    expect(lbView.container.querySelector('[data-testid="lightbox-save-toast"]')?.textContent).not.toContain(
+      'stale error should be ignored',
+    );
+
+    // Error state surfaces permission message
+    mocks.saveImageNative.mockResolvedValueOnce({
+      status: 'error',
+      code: 'PERMISSION_DENIED',
+      message: '請至系統「設定」允許 MinPtt 儲存照片',
+    });
+    await act(async () => {
+      getDownloadBtn().click();
+      await Promise.resolve();
+    });
+    expect(lbView.container.querySelector('[data-testid="lightbox-save-toast"]')?.textContent).toContain(
+      '允許 MinPtt 儲存照片',
+    );
+
+    // Cancelled save does not display an error toast
+    mocks.saveImageNative.mockResolvedValueOnce({ status: 'cancelled' });
+    await act(async () => {
+      getDownloadBtn().click();
+      await Promise.resolve();
+    });
+    expect(getDownloadBtn().getAttribute('aria-label')).toBe('下載圖片');
+
+    // Download button disables when all image fallback candidates fail
+    const failView = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'mf',
+            url: 'https://example.com/missing.jpg',
+            originalUrl: 'https://example.com/missing.jpg',
+            source: 'body',
+          },
+        ]}
+        initialIndex={0}
+        onClose={vi.fn()}
+      />,
+    );
+    const failImg = failView.container.querySelector<HTMLImageElement>('img')!;
+    act(() => {
+      failImg.dispatchEvent(new Event('error'));
+    });
+    expect(
+      failView.container.querySelector<HTMLButtonElement>('[data-testid="lightbox-download"]')!.disabled,
+    ).toBe(true);
+
+    mocks.isNativeApp.mockReturnValue(false);
+    failView.unmount();
     clearMediaWidgetCachesForTests();
     lbView.unmount();
   });

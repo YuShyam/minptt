@@ -119,6 +119,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'listSavedAccounts',
       'openBrowser',
       'copyToClipboard',
+      'saveImage',
       'share',
       'getDeviceInfo',
       'wsConnect',
@@ -355,6 +356,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
       'public void listSavedAccounts',
       'public void openBrowser',
       'public void copyToClipboard',
+      'public void saveImage',
       'public void share',
       'public void getDeviceInfo',
       'public void wsConnect',
@@ -603,6 +605,7 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(infoPlist).toContain('<key>NSCameraUsageDescription</key>');
     expect(infoPlist).toContain('允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。');
     expect(infoPlist).toContain('<key>NSPhotoLibraryUsageDescription</key>');
+    expect(infoPlist).toContain('<key>NSPhotoLibraryAddUsageDescription</key>');
     expect(infoPlist).toContain('<key>ITSAppUsesNonExemptEncryption</key>');
     expect(infoPlist).toContain('<false/>');
     expect(infoPlist).toContain('<key>CFBundleLocalizations</key>');
@@ -858,5 +861,45 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     // Duplicate uploadImage requestId cancels prior in-flight task/call
     expect(iosPlugin).toContain('replacedTask?.cancel()');
     expect(androidPlugin).toContain('replacedCall.cancel()');
+  });
+
+  it('enforces saveImage SSRF, 20 MiB cap, MIME/magic-byte, Photos/MediaStore & zero-storage-permission contracts', () => {
+    const pttNativeTs = readFileSync(join(root, 'src/native/pttNative.ts'), 'utf8');
+    expect(pttNativeTs).toContain('saveImage?(options: { url: string; filename?: string })');
+    expect(pttNativeTs).toContain('export async function saveImageNative(');
+    expect(pttNativeTs).toContain("'PERMISSION_DENIED'");
+
+    const iosPlugin = readFileSync(join(root, 'ios/App/App/PttNativePlugin.swift'), 'utf8');
+    expect(iosPlugin).toContain('import Photos');
+    expect(iosPlugin).toContain('maxImageSaveBytes = 20 * 1024 * 1024');
+    expect(iosPlugin).toContain('private final class ImageDownloadSessionDelegate: NSObject, URLSessionDataDelegate');
+    expect(iosPlugin).toContain('imageDownloadSession.invalidateAndCancel()');
+    expect(iosPlugin).toContain('PHPhotoLibrary.requestAuthorization(for: .addOnly)');
+    expect(iosPlugin).toContain('PHAssetCreationRequest.forAsset()');
+    expect(iosPlugin).toContain('PERMISSION_DENIED');
+    expect(iosPlugin).toContain('sniffImageMime(');
+    expect(iosPlugin).toContain('validateLinkPreviewUrlAndDns(targetUrl)');
+
+    const androidPlugin = readFileSync(
+      join(root, 'android/app/src/main/java/dev/cmwang/minptt/PttNativePlugin.java'),
+      'utf8',
+    );
+    expect(androidPlugin).toContain('MAX_IMAGE_SAVE_BYTES = 20 * 1024 * 1024');
+    expect(androidPlugin).toContain('IMAGE_DOWNLOAD_CLIENT = LINK_PREVIEW_CLIENT.newBuilder()');
+    expect(androidPlugin).toContain('cancelAllActiveImageDownloads()');
+    expect(androidPlugin).toContain('MediaStore.Images.Media.IS_PENDING');
+    expect(androidPlugin).toContain('Environment.DIRECTORY_PICTURES + File.separator + "MinPtt"');
+    expect(androidPlugin).toContain('Intent.ACTION_CREATE_DOCUMENT');
+    expect(androidPlugin).toContain('@ActivityCallback');
+    expect(androidPlugin).toContain('handleSaveImageDocumentResult');
+    expect(androidPlugin).toContain('sniffImageMime(');
+    expect(androidPlugin).toContain('hasRawUserInfo(trimmedUrl)');
+    expect(androidPlugin).not.toContain('.apply()');
+
+    // Android manifest remains zero-storage-permission (uses MediaStore on API 29+ and ACTION_CREATE_DOCUMENT on API 24-28)
+    const manifest = readFileSync(join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    expect(manifest).not.toContain('WRITE_EXTERNAL_STORAGE');
+    expect(manifest).not.toContain('READ_EXTERNAL_STORAGE');
+    expect(manifest).not.toContain('READ_MEDIA_IMAGES');
   });
 });

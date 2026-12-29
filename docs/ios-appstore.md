@@ -11,7 +11,7 @@
 - **Privacy Manifest**：`ios/App/App/PrivacyInfo.xcprivacy` 已註冊於 Xcode target Resources，宣告 `NSPrivacyTracking = false` 與非關聯身分之產品互動／診斷資料。
 - **Info.plist 權限與語系**：
   - `ITSAppUsesNonExemptEncryption = false`
-  - `NSCameraUsageDescription` + `NSPhotoLibraryUsageDescription`
+  - `NSCameraUsageDescription` + `NSPhotoLibraryUsageDescription` + `NSPhotoLibraryAddUsageDescription`
   - `CFBundleLocalizations = ["zh-Hant", "en"]`
 - **UGC 安全機制（Guideline 1.2）**：
   - 預設關閉 18+ 看板（`over18Confirmed = false`）

@@ -35,6 +35,8 @@
 	<string>允許 MinPtt 使用相機拍攝照片，以便插入文章或推文。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>允許 MinPtt 存取您的照片圖庫，以便選擇圖片插入文章或推文。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>允許 MinPtt 將圖片儲存至您的照片圖庫。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

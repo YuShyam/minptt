@@ -40,7 +40,8 @@ MinPtt 以 **開源透明、憑證本機硬體加密、最小權限邊界** 為�
 - **絕不使用 `dangerouslySetInnerHTML`**：所有自 `www.ptt.cc` 取得的 HTML 皆經由 `DOMParser` 解析為純資料結構節點（文字、ANSI 色彩 token、`2ch` SVG 框線格、連結、圖片、YouTube 卡片），從結構上杜絕跨站腳本（XSS）注入風險。
 - **外連圖片隱私保護**：文章與推文圖片一律加上 `referrerPolicy="no-referrer"`，不向外部圖床洩漏來源頁面，同時避免防盜連破圖。
 - **上傳圖片中繼資料清除（Fail-Closed）**：透過發文框或推文列上傳圖片時，優先以本機 Canvas 重編碼清除 EXIF／GPS 等中繼資料；若 Canvas 不可用或解碼失敗，自動改以零依賴二進位清除器（`src/lib/imageMetadataStrip.ts`）移除 JPEG／PNG／WebP 敏感區段與尾端資料。GIF 圖片則驗證 `GIF87a`/`GIF89a` 魔術位元組並移除 Comment、Plain Text、XMP 等非動畫擴充與尾端資料（保留 `NETSCAPE2.0`／`ANIMEXTS1.0` 動圖資訊）。若解析失敗或格式不符即**直接拒絕上傳**，不會略過清除；並支援於上傳途中取消原生／網頁請求。
-- **最小化裝置權限（相機與剪貼簿）**：僅在使用者主動點選上傳圖片並選擇「拍照」時請求相機權限（iOS `NSCameraUsageDescription`）；複製推文或 `#AID` 僅透過原生 API 執行**單向寫入**剪貼簿，絕不讀取使用者既有的剪貼簿內容。
+- **圖片下載安全邊界**：在圖片檢視器點擊下載時，原生 `saveImage` 複用連結預覽的 SSRF 防護（僅允許 `http`/`https` 公開主機與 `80`/`443` 連接埠、禁止 `userinfo`、DNS 解析封鎖私網／迴路／中繼資料位址、最多 4 跳逐跳驗證重導向、完全停用 Cookie 與 `Referer`）、硬性限制單張大小 20 MB，並驗證圖片 `Content-Type`（`application/octet-stream` 或缺省時強制檢查魔術位元組，拒絕 HTML／SVG）。
+- **最小化裝置權限（相機、相簿與剪貼簿）**：僅在使用者主動點選上傳圖片並選擇「拍照」時請求相機權限（iOS `NSCameraUsageDescription`）；儲存圖片時 iOS 僅請求單向寫入權限（`NSPhotoLibraryAddUsageDescription`），Android 10+ 透過系統 `MediaStore`（Android 7–9 透過系統 `ACTION_CREATE_DOCUMENT` 對話框）寫入，不額外宣告儲存權限；複製推文或 `#AID` 僅透過原生 API 執行**單向寫入**剪貼簿，絕不讀取使用者既有的剪貼簿內容。
 
 ---
 

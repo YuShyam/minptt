@@ -1,0 +1,130 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  isNativePlatform: vi.fn(() => false),
+  getPlatform: vi.fn(() => 'web'),
+  saveImage: vi.fn<(opts: { url: string; filename?: string }) => Promise<{ saved?: boolean; filename?: string }>>(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => mocks.isNativePlatform(),
+    getPlatform: () => mocks.getPlatform(),
+  },
+  registerPlugin: () => ({
+    saveImage: (opts: { url: string; filename?: string }) => mocks.saveImage(opts),
+  }),
+}));
+
+import { deriveImageFilename, saveImageNative } from './pttNative';
+
+describe('deriveImageFilename & saveImageNative', () => {
+  const origFetch = globalThis.fetch;
+  const origOpen = window.open;
+  const origCreateObjectUrl = URL.createObjectURL;
+  const origRevokeObjectUrl = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    mocks.isNativePlatform.mockReset().mockReturnValue(false);
+    mocks.getPlatform.mockReset().mockReturnValue('web');
+    mocks.saveImage.mockReset();
+    window.open = vi.fn();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+    window.open = origOpen;
+    URL.createObjectURL = origCreateObjectUrl;
+    URL.revokeObjectURL = origRevokeObjectUrl;
+    vi.useRealTimers();
+  });
+
+  it('derives sanitized filenames from URL paths and ignores empty/invalid URLs', () => {
+    expect(deriveImageFilename('https://i.meee.com.tw/PQDtMES.jpg?w=1080')).toBe('PQDtMES.jpg');
+    expect(deriveImageFilename('https://example.com/a/b/my%20photo%20(1).png')).toBe('my_photo_1_.png');
+    expect(deriveImageFilename('https://example.com/')).toBeUndefined();
+    expect(deriveImageFilename('not-a-url')).toBeUndefined();
+  });
+
+  it('rejects non-http(s) URLs without touching native bridge or fetch', async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    expect(await saveImageNative('javascript:alert(1)')).toEqual({
+      status: 'error',
+      code: 'INVALID_URL',
+      message: '不支援的圖片網址',
+    });
+    expect(await saveImageNative('file:///etc/passwd')).toEqual({
+      status: 'error',
+      code: 'INVALID_URL',
+      message: '不支援的圖片網址',
+    });
+    expect(mocks.saveImage).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('delegates to PttNative.saveImage on native and maps cancellation and error codes', async () => {
+    mocks.isNativePlatform.mockReturnValue(true);
+    mocks.getPlatform.mockReturnValue('ios');
+
+    mocks.saveImage.mockResolvedValueOnce({ saved: true, filename: 'cat.gif' });
+    expect(await saveImageNative('https://i.imgur.com/cat.gif')).toEqual({
+      status: 'saved',
+      filename: 'cat.gif',
+    });
+    expect(mocks.saveImage).toHaveBeenCalledWith({
+      url: 'https://i.imgur.com/cat.gif',
+      filename: 'cat.gif',
+    });
+
+    mocks.saveImage.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' }));
+    expect(await saveImageNative('https://i.imgur.com/cat.gif')).toMatchObject({
+      status: 'error',
+      code: 'PERMISSION_DENIED',
+      message: '請至系統「設定」允許 MinPtt 儲存照片',
+    });
+
+    mocks.saveImage.mockRejectedValueOnce(Object.assign(new Error('big'), { code: 'IMAGE_TOO_LARGE' }));
+    expect(await saveImageNative('https://i.imgur.com/big.png')).toMatchObject({
+      status: 'error',
+      code: 'IMAGE_TOO_LARGE',
+      message: '圖片超過 20 MB 大小上限',
+    });
+
+    mocks.saveImage.mockRejectedValueOnce(Object.assign(new Error('cancel'), { code: 'REQUEST_CANCELLED' }));
+    expect(await saveImageNative('https://i.imgur.com/cat.gif')).toEqual({ status: 'cancelled' });
+  });
+
+  it('downloads via CORS blob on Web and falls back to window.open when blocked or non-image', async () => {
+    vi.useFakeTimers();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    URL.createObjectURL = vi.fn(() => 'blob:mock-1');
+    URL.revokeObjectURL = vi.fn();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg' },
+      }),
+    ) as unknown as typeof fetch;
+
+    const okRes = await saveImageNative('https://i.imgur.com/abc.webp');
+    expect(okRes).toEqual({ status: 'saved', filename: 'abc.jpg' });
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1000);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-1');
+    clickSpy.mockRestore();
+
+    // CORS-blocked fetch falls back to opening original URL in a new tab
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }) as unknown as typeof fetch;
+    const openedRes = await saveImageNative('https://i.meee.com.tw/blocked.jpg');
+    expect(openedRes.status).toBe('opened');
+    expect(window.open).toHaveBeenCalledWith(
+      'https://i.meee.com.tw/blocked.jpg',
+      '_blank',
+      'noopener,noreferrer',
+    );
+  });
+});

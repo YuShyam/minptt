@@ -221,10 +221,10 @@
           <h2>5. 裝置權限說明</h2>
           <ul>
             <li>
-              <strong>iOS 版本</strong>：預設不要求任何敏感權限。僅當您在發文或推文編輯器中主動點擊「插入圖片」並選擇拍照或挑選相片時，系統才會依需要請求相機（<code>NSCameraUsageDescription</code>）或照片圖庫（<code>NSPhotoLibraryUsageDescription</code>）存取權限。MinPtt 不請求麥克風、位置、聯絡人、藍牙或跨 App 追蹤權限。
+              <strong>iOS 版本</strong>：預設不要求任何敏感權限。僅當您在發文或推文編輯器中主動點擊「插入圖片」並選擇拍照或挑選相片時，系統才會依需要請求相機（<code>NSCameraUsageDescription</code>）或照片圖庫（<code>NSPhotoLibraryUsageDescription</code>）存取權限；僅當您在圖片檢視器中主動點擊「下載圖片」時，才會請求僅限新增的照片圖庫寫入權限（<code>NSPhotoLibraryAddUsageDescription</code>）。MinPtt 不請求麥克風、位置、聯絡人、藍牙或跨 App 追蹤權限。
             </li>
             <li>
-              <strong>Android 版本</strong>：僅宣告網路存取權限（<code>android.permission.INTERNET</code>），圖片挑選使用系統內建檔案選擇器，不要求額外敏感權限。
+              <strong>Android 版本</strong>：僅宣告網路存取權限（<code>android.permission.INTERNET</code>），圖片挑選使用系統內建檔案選擇器，圖片下載透過系統 <code>MediaStore</code>（舊版 Android 7–9 透過系統儲存檔案對話框）寫入，不要求額外儲存或相機權限。
             </li>
           </ul>
 
@@ -340,12 +340,16 @@
               <strong>iOS</strong>: No sensitive permissions are requested at launch. Camera
               (<code>NSCameraUsageDescription</code>) and Photo Library
               (<code>NSPhotoLibraryUsageDescription</code>) access are requested by iOS only if you
-              explicitly choose to take or select a photo to insert into a post or comment. MinPtt
-              never requests location, microphone, contacts, Bluetooth, or tracking permissions.
+              explicitly choose to take or select a photo to insert into a post or comment; add-only
+              Photo Library permission (<code>NSPhotoLibraryAddUsageDescription</code>) is requested
+              only when you tap Download in the image viewer. MinPtt never requests location,
+              microphone, contacts, Bluetooth, or tracking permissions.
             </li>
             <li>
               <strong>Android</strong>: Requests only <code>android.permission.INTERNET</code>; image
-              selection uses the system file picker without extra storage or camera permissions.
+              selection uses the system file picker and image downloads save via Android
+              <code>MediaStore</code> (or the system Save dialog on Android 7–9) without extra
+              storage or camera permissions.
             </li>
           </ul>
 

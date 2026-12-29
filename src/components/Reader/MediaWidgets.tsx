@@ -9,8 +9,10 @@ import {
   useState,
 } from 'react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Globe,
   Image as ImageIcon,
@@ -27,7 +29,7 @@ import {
   upgradeKnownHttpsImageUrl,
 } from '../../../shared/pttParserCore';
 import { fetchLinkPreview, getCachedLinkPreview } from '../../api/linkPreview';
-import { openExternalUrl } from '../../native/pttNative';
+import { isNativeApp, openExternalUrl, saveImageNative } from '../../native/pttNative';
 import { prefersReducedMotion } from '../../lib/motion';
 import {
   SHEET_DISMISS_OUT_MS,
@@ -773,6 +775,14 @@ export function ImageLightbox({
   const [isDismissing, setIsDismissing] = useState(false);
   const [isFadeDismissing, setIsFadeDismissing] = useState(false);
   const [enterDone, setEnterDone] = useState(false);
+  const [saveState, setSaveState] = useState<{
+    key: string;
+    status: 'idle' | 'saving' | 'saved';
+  }>({ key: '', status: 'idle' });
+  const [saveToast, setSaveToast] = useState<{
+    kind: 'ok' | 'info' | 'err';
+    message: string;
+  } | null>(null);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const stageElRef = useRef<HTMLDivElement | null>(null);
   stageElRef.current = stageEl;
@@ -782,6 +792,9 @@ export function ImageLightbox({
   onCloseRef.current = onClose;
   const suppressClickUntilRef = useRef(0);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveSeqRef = useRef(0);
+  const saveResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDismissingRef = useRef(false);
   const zoomed = zoomScale > 1.01;
   const zoomScaleRef = useRef(zoomScale);
@@ -858,6 +871,15 @@ export function ImageLightbox({
 
   useEffect(
     () => () => {
+      saveSeqRef.current += 1;
+      if (saveResetTimerRef.current !== null) {
+        clearTimeout(saveResetTimerRef.current);
+        saveResetTimerRef.current = null;
+      }
+      if (saveToastTimerRef.current !== null) {
+        clearTimeout(saveToastTimerRef.current);
+        saveToastTimerRef.current = null;
+      }
       cancelZoomAnimation();
       clearDismissTimer();
       isDismissingRef.current = false;
@@ -963,6 +985,11 @@ export function ImageLightbox({
   useEffect(() => {
     if (prevSlideKeyRef.current !== slideKey) {
       prevSlideKeyRef.current = slideKey;
+      saveSeqRef.current += 1;
+      if (saveResetTimerRef.current !== null) {
+        clearTimeout(saveResetTimerRef.current);
+        saveResetTimerRef.current = null;
+      }
       resetZoom();
       if (!isDismissingRef.current) {
         setIsDragging(false);
@@ -1790,6 +1817,20 @@ export function ImageLightbox({
     };
   }, [stageEl, goNext, goPrev, resetZoom, toggleZoom, cancelZoomAnimation, clearDismissTimer, closeImmediately, computeFittedBaseWidth]);
 
+  const showSaveToast = useCallback(
+    (kind: 'ok' | 'info' | 'err', message: string, durationMs: number) => {
+      if (saveToastTimerRef.current !== null) {
+        clearTimeout(saveToastTimerRef.current);
+      }
+      setSaveToast({ kind, message });
+      saveToastTimerRef.current = setTimeout(() => {
+        saveToastTimerRef.current = null;
+        setSaveToast(null);
+      }, durationMs);
+    },
+    [],
+  );
+
   if (!current) return null;
 
   const activeCurrentUrl =
@@ -1797,7 +1838,46 @@ export function ImageLightbox({
       ? currentCandidates[candidateIdx]
       : undefined;
   const safeCurrentOriginalUrl = safeHttpUrl(current.originalUrl);
+  const downloadTargetUrl = safeHttpUrl(activeCurrentUrl ?? '') ?? safeCurrentOriginalUrl;
   const effectiveImgFailed = imgFailed || !activeCurrentUrl;
+  const currentSaveStatus = saveState.key === slideKey ? saveState.status : 'idle';
+  const isSavingImage = currentSaveStatus === 'saving';
+  const isSavedImage = currentSaveStatus === 'saved';
+
+  const handleDownloadImage = async () => {
+    if (!downloadTargetUrl || effectiveImgFailed || isDismissingRef.current || isSavingImage) return;
+    const seq = ++saveSeqRef.current;
+    const keyForSave = slideKey;
+    if (saveResetTimerRef.current !== null) {
+      clearTimeout(saveResetTimerRef.current);
+      saveResetTimerRef.current = null;
+    }
+    setSaveState({ key: keyForSave, status: 'saving' });
+    const result = await saveImageNative(downloadTargetUrl);
+    if (saveSeqRef.current !== seq) return;
+    if (result.status === 'saved') {
+      setSaveState({ key: keyForSave, status: 'saved' });
+      showSaveToast('ok', isNativeApp() ? '已儲存至相簿' : '已開始下載圖片', 2200);
+      saveResetTimerRef.current = setTimeout(() => {
+        saveResetTimerRef.current = null;
+        if (saveSeqRef.current === seq) {
+          setSaveState((prev) =>
+            prev.key === keyForSave && prev.status === 'saved'
+              ? { key: keyForSave, status: 'idle' }
+              : prev,
+          );
+        }
+      }, 1800);
+    } else if (result.status === 'opened') {
+      setSaveState({ key: keyForSave, status: 'idle' });
+      showSaveToast('info', result.message || '已於新分頁開啟原圖', 2600);
+    } else if (result.status === 'cancelled') {
+      setSaveState({ key: keyForSave, status: 'idle' });
+    } else {
+      setSaveState({ key: keyForSave, status: 'idle' });
+      showSaveToast('err', result.message || '儲存圖片失敗，請稍後再試', 3000);
+    }
+  };
 
   const refHeight = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.6) : 480;
   const playEnter = !enterDone && !isDragging && !isSnappingBack && !isDismissing;
@@ -1881,6 +1961,31 @@ export function ImageLightbox({
           >
             {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
           </button>
+          {downloadTargetUrl && (
+            <button
+              type="button"
+              data-testid="lightbox-download"
+              disabled={effectiveImgFailed || isDismissing || isSavingImage}
+              onClick={() => {
+                void handleDownloadImage();
+              }}
+              aria-label={isSavingImage ? '下載中' : isSavedImage ? '已儲存圖片' : '下載圖片'}
+              className={`flex h-10 w-10 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 ${
+                isSavedImage
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
+                  : 'bg-white/10 hover:bg-white/20'
+              }`}
+              title={isSavingImage ? '下載中…' : isSavedImage ? '已儲存' : '下載圖片'}
+            >
+              {isSavingImage ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isSavedImage ? (
+                <Check className="h-4 w-4" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+            </button>
+          )}
           {safeCurrentOriginalUrl && (
             <a
               href={safeCurrentOriginalUrl}
@@ -2082,6 +2187,31 @@ export function ImageLightbox({
       </div>
 
       {/* Thumbnail Strip */}
+      {saveToast && !isDismissing && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="lightbox-save-toast"
+          className={`minptt-fade-in pointer-events-none fixed inset-x-4 z-20 flex justify-center ${
+            media.length > 1
+              ? 'bottom-[calc(env(safe-area-inset-bottom,0px)+5.25rem)]'
+              : 'bottom-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]'
+          }`}
+        >
+          <span
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-md ring-1 ${
+              saveToast.kind === 'ok'
+                ? 'bg-slate-900/92 text-emerald-200 ring-emerald-400/35'
+                : saveToast.kind === 'err'
+                  ? 'bg-slate-900/92 text-rose-200 ring-rose-400/40'
+                  : 'bg-slate-900/92 text-slate-100 ring-white/20'
+            }`}
+          >
+            {saveToast.kind === 'ok' && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+            <span className="truncate">{saveToast.message}</span>
+          </span>
+        </div>
+      )}
       {media.length > 1 && (
         <div
           data-testid="lightbox-thumb-strip"
