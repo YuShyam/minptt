@@ -85,12 +85,16 @@ jobs:
 
       - name: Accept Android SDK licenses & ensure SDK 36
         run: |
-          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager)"
+          if [ -d "${ANDROID_HOME}/platforms/android-36" ] && [ -d "${ANDROID_HOME}/build-tools/36.0.0" ]; then
+            echo "Android SDK 36 & build-tools 36.0.0 already present; skipping sdkmanager."
+          else
+            SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(command -v sdkmanager)"
+            fi
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install dependencies
         run: npm ci
@@ -297,6 +301,16 @@ jobs:
         with:
           node-version: "24"
           cache: "npm"
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ios/build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('package-lock.json', 'ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
 
       - name: Install dependencies
         run: npm ci
