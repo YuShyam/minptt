@@ -77,6 +77,7 @@ import { AppStoreProvider } from '../../store/useAppStore';
 import {
   AutoImage,
   ImageLightbox,
+  LIGHTBOX_ZOOM_MS,
   LinkPreviewCard,
   YouTubeCard,
   clearMediaWidgetCachesForTests,
@@ -828,6 +829,103 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
     expect(onClose).not.toHaveBeenCalled();
 
     nowSpy.mockRestore();
+    clearMediaWidgetCachesForTests();
+    lbView.unmount();
+  });
+
+  it('ImageLightbox smoothly animates button and double-click zoom via GPU FLIP and honors reduced motion', () => {
+    clearMediaWidgetCachesForTests();
+    const origMatchMedia = window.matchMedia;
+    let reduced = false;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion') ? reduced : false,
+      })),
+    });
+
+    const lbView = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'zf1',
+            url: 'https://example.com/zoom-flip.jpg',
+            originalUrl: 'https://example.com/zoom-flip.jpg',
+            source: 'body',
+          },
+        ]}
+        initialIndex={0}
+        onClose={vi.fn()}
+      />,
+    );
+    const stage = lbView.container.querySelector<HTMLElement>('[data-testid="lightbox-stage"]')!;
+    const img = stage.querySelector<HTMLImageElement>('img')!;
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 800 });
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 400 });
+    const rectSpy = vi.spyOn(img, 'getBoundingClientRect').mockImplementation(() => {
+      const zoomedNow = Number(img.getAttribute('data-zoom-scale') ?? '1') > 1.01;
+      const w = zoomedNow ? 400 : 200;
+      const h = zoomedNow ? 200 : 100;
+      const left = zoomedNow ? 0 : 100;
+      const top = zoomedNow ? 0 : 100;
+      return {
+        left,
+        top,
+        width: w,
+        height: h,
+        right: left + w,
+        bottom: top + h,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      };
+    });
+
+    act(() => {
+      img.dispatchEvent(new Event('load'));
+    });
+
+    const fireTransformEnd = () => {
+      const ev = new Event('transitionend', { bubbles: true }) as TransitionEvent;
+      Object.defineProperty(ev, 'propertyName', { value: 'transform' });
+      img.dispatchEvent(ev);
+    };
+
+    // Toolbar zoom-in starts GPU transform FLIP and cleans up on transitionend
+    act(() => {
+      lbView.container.querySelector<HTMLButtonElement>('button[aria-label="放大圖片"]')!.click();
+    });
+    expect(img.style.transition).toContain(`transform ${LIGHTBOX_ZOOM_MS}ms`);
+    expect(img.style.transformOrigin).toBe('50% 50%');
+    expect(img.style.transform).toBe('translate3d(0, 0, 0) scale(1, 1)');
+    expect(stage.className).toContain('overflow-auto');
+
+    act(fireTransformEnd);
+    expect(img.style.transition).toBe('');
+    expect(img.style.transform).toBe('');
+    expect(img.style.transformOrigin).toBe('');
+    expect(img.style.willChange).toBe('');
+
+    // Double-click zoom-out also transitions cleanly and keeps stage overflow-hidden while unzoomed
+    act(() => {
+      img.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 200, clientY: 100 }));
+    });
+    expect(img.style.transition).toContain(`transform ${LIGHTBOX_ZOOM_MS}ms`);
+    expect(stage.className).toContain('overflow-hidden');
+    act(fireTransformEnd);
+    expect(img.style.transition).toBe('');
+    expect(img.style.transform).toBe('');
+
+    // prefers-reduced-motion: skip transform animation
+    reduced = true;
+    act(() => {
+      lbView.container.querySelector<HTMLButtonElement>('button[aria-label="放大圖片"]')!.click();
+    });
+    expect(img.style.transition).toBe('');
+    expect(img.style.transform).toBe('');
+
+    rectSpy.mockRestore();
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia });
     clearMediaWidgetCachesForTests();
     lbView.unmount();
   });
