@@ -1543,8 +1543,8 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     )
       .replace('offset=296', 'offset=500')
       .replace(
-        'Hello body',
-        'Hello body<div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div><div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: gone</span><span class="push-ipdatetime"> 12/28 08:02</span></div>',
+        '<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>',
+        '<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>\n  <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div><div class="push"><span class="push-tag">推 </span><span class="push-userid">u2</span><span class="push-content">: gone</span><span class="push-ipdatetime"> 12/28 08:02</span></div>',
       );
     const html1 = SAMPLE_ARTICLE_HTML.replace(
       'data-offset="296"',
@@ -1552,8 +1552,8 @@ describe('Web Demo mode static snapshot routing (zero proxy, zero /api)', () => 
     )
       .replace('offset=296', 'offset=380')
       .replace(
-        'Hello body',
-        'Hello body<div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div>',
+        '<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>',
+        '<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>\n  <div class="push"><span class="push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: keep</span><span class="push-ipdatetime"> 12/28 08:01</span></div>',
       );
     let phase = 1;
     let htmlFetches = 0;

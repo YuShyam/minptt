@@ -497,4 +497,34 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
     expect(domArt.pushes[0].content).toBe('line 1\n:) line 2');
     expect(domArt.pushes[1]).toMatchObject({ userId: 'bob', content: 'ok' });
   });
+
+  it('matches server parser parity when signature/body contains push-formatted divs before `※ 發信站:` (incl. 0 real pushes, crossposts, and Nest comments)', () => {
+    const cases: Array<{ html: string; board: string; id: string; expectedUsers: string[] }> = [
+      {
+        board: 'Gossiping',
+        id: 'M.1798530555.A.1AA',
+        expectedUsers: ['real1'],
+        html: `<div id="main-content">正文\n--\n<div class="push"><span class="f1 hl push-tag">→ </span><span class="f3 hl push-userid">sig1</span><span class="f3 push-content">: 假推文 &gt;&gt;3</span><span class="push-ipdatetime">01/28 18:39\n</span></div><div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sig2</span><span class="f3 push-content">: 無換行</span><span class="push-ipdatetime">01/28 18:40</span></div>\n--\n<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1\n</span><span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/Gossiping/M.1798530555.A.1AA.html">https://www.ptt.cc/bbs/Gossiping/M.1798530555.A.1AA.html</a>\n</span><div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">real1</span><span class="f3 push-content">: 真一樓</span><span class="push-ipdatetime">  127.0.0.2 12/29 15:50\n</span></div></div>`,
+      },
+      {
+        board: 'Dst',
+        id: 'M.1798000002.A.BBB',
+        expectedUsers: ['srcUser', 'dstUser'],
+        html: `<div id="main-content">※ [本文轉錄自 Src 看板 #1xxxx ]\n--\n<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sig</span><span class="f3 push-content">: 簽名</span><span class="push-ipdatetime">01/01 00:00</span></div>\n--\n<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1</span>\n<span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/Src/M.1798000001.A.AAA.html">https://www.ptt.cc/bbs/Src/M.1798000001.A.AAA.html</a></span>\n<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">srcUser</span><span class="f3 push-content">: 原板</span><span class="push-ipdatetime">12/29 10:00</span></div>\n<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>\n<span class="f2">※ 轉錄者: fwd (127.0.0.2), 12/29/2026 10:05:00</span>\n<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">dstUser</span><span class="f3 push-content">: 轉錄板</span><span class="push-ipdatetime">12/29 10:06</span></div></div>`,
+      },
+      {
+        board: 'Test',
+        id: 'M.1798530555.A.1BB',
+        expectedUsers: ['nest1'],
+        html: `<div id="main-content">正文\n--\n<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sig</span><span class="f3 push-content">: 假推</span><span class="push-ipdatetime">01/01 00:00</span></div>\n--\n<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1</span>\n<div class="comment" data-comment-floor="1" data-comment-userid="nest1"><div class="comment-content">真留言</div><span class="comment-ipdatetime">12/29/2026 15:50</span></div></div>`,
+      },
+    ];
+    for (const c of cases) {
+      const domArt = parseArticleDom(c.html, c.board, c.id, true);
+      const srvArt = parseArticle(c.html, c.board, c.id, true);
+      expect(domArt).toEqual(srvArt);
+      expect(domArt.pushes.map((p) => p.userId)).toEqual(c.expectedUsers);
+      expect(domArt.pushes.every((p) => p.inlineReplies === undefined)).toBe(true);
+    }
+  });
 });

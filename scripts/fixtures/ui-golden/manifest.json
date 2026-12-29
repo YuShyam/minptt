@@ -228,6 +228,21 @@
         "deletedCount": 1,
         "prevPage": 6500
       }
+    },
+    {
+      "id": "html-signature-push-format",
+      "file": "html/signature-push-format.html",
+      "kind": "article",
+      "board": "Gossiping",
+      "articleId": "M.1798530555.A.1AA",
+      "over18Confirmed": true,
+      "purpose": "Trimmed/anonymized Gossiping/M.1798530555.A.1AA markup whose signature contains 4 ANSI push-formatted <div class=\"push\"> lines before `--` + `※ 發信站:`; must stay in signature body lines and NOT count as 1F..4F or emit a bogus `--` OP inline reply.",
+      "expected": {
+        "hasAnsiArt": false,
+        "commentMode": "legacy",
+        "pushCount": 3,
+        "score": 2
+      }
     }
   ]
 }

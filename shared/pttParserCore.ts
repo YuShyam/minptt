@@ -111,7 +111,144 @@ const ANSI_BOX_JUNCTION_REGEX = /[┬┴┼╦╩╬╤╥╧╨╪╫]/g;
 const HORIZONTAL_RULE_ONLY_REGEX = /^[\s─═\-_=~～*]+$/;
 const ANSI_BG_PADDING_REGEX = / {3,}|\t/;
 export const ANSI_BG_COLOR_REGEX = /\bb[1-7]\b/;
+const ANSI_F2_REGEX = /\bf2\b/;
 const CROSSPOST_META_REGEX = /^※\s*[A-Za-z0-9_]+:轉錄至看板\s/;
+
+export type PushOriginToken =
+  | 'origin'
+  | 'originUrl'
+  | 'selfUrl'
+  | 'forwarder'
+  | 'push'
+  | 'other';
+
+export function hasAnsiF2Class(colorClass?: string): boolean {
+  return Boolean(colorClass && ANSI_F2_REGEX.test(colorClass));
+}
+
+export function classifyOriginScanLine(
+  trimmedLine: string,
+  hasF2: boolean,
+  articleId: string,
+): PushOriginToken {
+  if (!hasF2) return 'other';
+  if (trimmedLine.startsWith('※ 發信站:')) return 'origin';
+  if (trimmedLine.startsWith('※ 轉錄者:')) return 'forwarder';
+  if (trimmedLine.startsWith('※ 文章網址:')) {
+    const cleanId = articleId.replace(/\.html$/i, '').trim().toLowerCase();
+    if (cleanId && trimmedLine.toLowerCase().includes(`/${cleanId}.html`)) {
+      return 'selfUrl';
+    }
+    return 'originUrl';
+  }
+  return 'other';
+}
+
+/**
+ * Given an ordered stream of non-blank line/push markers extracted from `#main-content`,
+ * returns the 0-based index of the official `f2` PTT origin marker separating body/signature
+ * from real pushes — or `-1` when no such marker exists (e.g. edited posts with stripped
+ * origin footer or minimal snippets).
+ *
+ * `www.ptt.cc` highlights any ANSI push-formatted line (including lines inside signature
+ * files or quoted body text) as `<div class="push">`; any `.push` appearing before the
+ * returned index belongs to the article body/signature rather than the push section.
+ *
+ * Priority:
+ * 1. Last `selfUrl` (`※ 文章網址:` referencing the current `articleId`).
+ * 2. Last non-crosspost `origin` (`※ 發信站:` not immediately followed by `※ 轉錄者:`),
+ *    so `Fw:` crossposts keep their source-board pushes while pasted older footers are skipped.
+ * 3. Last `originUrl` (`※ 文章網址:`) when `※ 發信站:` itself was removed.
+ */
+export function findPushOriginBoundaryIndex(tokens: readonly PushOriginToken[]): number {
+  let lastSelfUrl = -1;
+  let lastOrigin = -1;
+  let lastOriginUrl = -1;
+  let hasPush = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === 'push') {
+      hasPush = true;
+    } else if (tok === 'selfUrl') {
+      lastSelfUrl = i;
+    } else if (tok === 'originUrl') {
+      lastOriginUrl = i;
+    } else if (tok === 'origin' && tokens[i + 1] !== 'forwarder') {
+      lastOrigin = i;
+    }
+  }
+  if (!hasPush) return -1;
+  if (lastSelfUrl >= 0) return lastSelfUrl;
+  if (lastOrigin >= 0) return lastOrigin;
+  return lastOriginUrl;
+}
+
+export function createOriginLineScanner(articleId: string) {
+  const tokens: PushOriginToken[] = [];
+  let curText = '';
+  let curHasNonWs = false;
+  let curHasF2 = false;
+
+  const flush = () => {
+    if (curHasNonWs) {
+      tokens.push(classifyOriginScanLine(curText.trim(), curHasF2, articleId));
+      curText = '';
+      curHasNonWs = false;
+      curHasF2 = false;
+    } else if (curText.length > 0) {
+      curText = '';
+    }
+  };
+
+  const pushText = (raw: string, colorClass?: string) => {
+    if (!raw) return;
+    const normalized = raw.includes('\r') ? raw.replace(/\r/g, '') : raw;
+    if (!normalized.includes('\n')) {
+      if (!curHasNonWs && normalized.trim().length > 0) {
+        curHasNonWs = true;
+        curHasF2 = hasAnsiF2Class(colorClass);
+      }
+      curText += normalized;
+      return;
+    }
+    const parts = normalized.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) flush();
+      const part = parts[i];
+      if (!curHasNonWs && part.trim().length > 0) {
+        curHasNonWs = true;
+        curHasF2 = hasAnsiF2Class(colorClass);
+      }
+      curText += part;
+    }
+  };
+
+  const pushMarker = (token: 'push' | 'other'): number => {
+    flush();
+    const idx = tokens.length;
+    tokens.push(token);
+    return idx;
+  };
+
+  const finish = (): number => {
+    flush();
+    return findPushOriginBoundaryIndex(tokens);
+  };
+
+  return { flush, pushText, pushMarker, finish };
+}
+
+/**
+ * Inserts a single space when flattening a pre-origin `<div class="push">` into a body line
+ * whose `.push-ipdatetime` had its leading padding stripped (www.ptt.cc floats it right).
+ */
+export function ensureSpaceBeforeInlineToken(line: ArticleLine, nextText: string): void {
+  if (nextText.trim().length === 0 || /^\s/.test(nextText)) return;
+  const plain = getLinePlainText(line);
+  if (plain.length > 0 && !/\s$/.test(plain)) {
+    line.segments.push({ type: 'text', text: ' ' });
+  }
+}
 
 export function isSameUserId(a?: string | null, b?: string | null): boolean {
   const na = a?.trim().toLowerCase();

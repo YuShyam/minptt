@@ -19,7 +19,9 @@ import {
 import {
   cleanFallbackTitle,
   classifyUrl,
+  createOriginLineScanner,
   detectHasAnsiArt,
+  ensureSpaceBeforeInlineToken,
   extractPageNumberFromHref,
   filterAnsiClass,
   formatPttTimestamp,
@@ -57,6 +59,58 @@ function shouldSkipBodyElement(el: HTMLElement, tag: string): boolean {
 
 function isHtmlNestCommentElement(el: HTMLElement): boolean {
   return el.classList.contains('comment') || el.hasAttribute('data-comment-floor');
+}
+
+function findPreOriginPushElementsDom(
+  main: Element | null,
+  articleId: string,
+): Set<HTMLElement> | undefined {
+  if (!main || !main.querySelector('.push')) return undefined;
+  const scanner = createOriginLineScanner(articleId);
+  const pushRefs: Array<{ tokenIndex: number; node: HTMLElement }> = [];
+
+  const scan = (node: Node, inheritedColor?: string) => {
+    if (node.nodeType === 3) {
+      scanner.pushText(node.textContent || '', inheritedColor);
+      return;
+    }
+    if (node.nodeType === 1) {
+      const el = node as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+      if (el.classList.contains('push')) {
+        const tokenIndex = scanner.pushMarker('push');
+        pushRefs.push({ tokenIndex, node: el });
+        return;
+      }
+      if (isHtmlNestCommentElement(el)) {
+        scanner.pushMarker('other');
+        return;
+      }
+      if (shouldSkipBodyElement(el, tag)) {
+        if (tag === 'div' || tag === 'p') scanner.flush();
+        return;
+      }
+      if (tag === 'br') {
+        scanner.flush();
+        return;
+      }
+      const nextColor = mergeAnsiClass(inheritedColor, filterAnsiClass(el.getAttribute('class')));
+      el.childNodes.forEach((child) => scan(child, nextColor));
+    }
+  };
+
+  main.childNodes.forEach((child) => scan(child));
+  const boundaryIdx = scanner.finish();
+  if (boundaryIdx < 0) return undefined;
+
+  let preOrigin: Set<HTMLElement> | undefined;
+  for (const ref of pushRefs) {
+    if (ref.tokenIndex < boundaryIdx) {
+      if (!preOrigin) preOrigin = new Set();
+      preOrigin.add(ref.node);
+    }
+  }
+  return preOrigin;
 }
 
 interface RawCommentDraft {
@@ -579,6 +633,28 @@ export function parseArticleDom(
     });
   };
 
+  const preOriginPushes = findPreOriginPushElementsDom(main, cleanId);
+
+  const appendPreOriginPushAsBodyLine = (
+    el: HTMLElement,
+    targetLines: ArticleLine[],
+    inheritedColor?: string,
+  ) => {
+    if (targetLines[targetLines.length - 1].segments.length > 0) {
+      targetLines.push({ segments: [] });
+    }
+    const nextColor = mergeAnsiClass(inheritedColor, filterAnsiClass(el.getAttribute('class')));
+    el.childNodes.forEach((child) => {
+      if (child.nodeType === 1 && (child as HTMLElement).classList.contains('push-ipdatetime')) {
+        ensureSpaceBeforeInlineToken(targetLines[targetLines.length - 1], child.textContent || '');
+      }
+      walk(child, nextColor);
+    });
+    if (targetLines[targetLines.length - 1].segments.length > 0) {
+      targetLines.push({ segments: [] });
+    }
+  };
+
   const walk = (node: Node, inheritedColor?: string) => {
     const targetLines = hasSeenPush ? postPushBuffer : lines;
 
@@ -593,6 +669,10 @@ export function parseArticleDom(
         const rawTag = el.querySelector('.push-tag')?.textContent?.trim() || '';
         const userId = el.querySelector('.push-userid')?.textContent?.trim() || '';
         if (!userId) return;
+        if (preOriginPushes?.has(el)) {
+          appendPreOriginPushAsBodyLine(el, targetLines, inheritedColor);
+          return;
+        }
         if (hasSeenPush) {
           flushPostPushBuffer();
         } else {

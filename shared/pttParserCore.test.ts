@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyOriginScanLine,
   classifyUrl,
   cleanFallbackTitle,
+  createOriginLineScanner,
   detectHasAnsiArt,
+  ensureSpaceBeforeInlineToken,
+  findPushOriginBoundaryIndex,
   getImageFallbackCandidates,
   isOver18Html,
   tokenizeTextWithUrls,
@@ -405,5 +409,83 @@ describe('detectHasAnsiArt (conservative auto board mode)', () => {
         ),
       ),
     ).toBe(true);
+  });
+});
+
+describe('push origin boundary scanner', () => {
+  it('classifies only f2-styled origin/url/forwarder lines and matches selfUrl by exact article id', () => {
+    expect(classifyOriginScanLine('※ 發信站: 批踢踢實業坊(ptt.cc)', false, 'M.1.A.001')).toBe('other');
+    expect(classifyOriginScanLine('※ 發信站: 批踢踢實業坊(ptt.cc)', true, 'M.1.A.001')).toBe('origin');
+    expect(classifyOriginScanLine('※ 轉錄者: fwd (1.2.3.4)', true, 'M.1.A.001')).toBe('forwarder');
+    expect(
+      classifyOriginScanLine(
+        '※ 文章網址: https://www.ptt.cc/bbs/Gossiping/M.1.A.001.html',
+        true,
+        'M.1.A.001.html',
+      ),
+    ).toBe('selfUrl');
+    expect(
+      classifyOriginScanLine(
+        '※ 文章網址: https://www.ptt.cc/bbs/Gossiping/M.1.A.0012.html',
+        true,
+        'M.1.A.001',
+      ),
+    ).toBe('originUrl');
+    expect(
+      classifyOriginScanLine(
+        '※ 文章網址: https://www.ptt.cc/bbs/Gossiping/M.1.A.001.html',
+        false,
+        'M.1.A.001',
+      ),
+    ).toBe('other');
+  });
+
+  it('prefers selfUrl over later f2 origin jokes, skips crosspost origin+forwarder pairs, and falls back to originUrl or -1', () => {
+    expect(findPushOriginBoundaryIndex(['origin', 'selfUrl'])).toBe(-1);
+    expect(findPushOriginBoundaryIndex(['push', 'other'])).toBe(-1);
+    // selfUrl beats a later f2 origin injected after real pushes
+    expect(findPushOriginBoundaryIndex(['push', 'origin', 'selfUrl', 'push', 'origin', 'push'])).toBe(2);
+    // crosspost origin immediately followed by forwarder is skipped in favor of earlier source origin
+    expect(
+      findPushOriginBoundaryIndex([
+        'push',
+        'origin',
+        'originUrl',
+        'push',
+        'origin',
+        'forwarder',
+        'push',
+      ]),
+    ).toBe(1);
+    // falls back to originUrl when ※ 發信站: was removed
+    expect(findPushOriginBoundaryIndex(['push', 'originUrl', 'push'])).toBe(1);
+    // falls back to -1 when only a crosspost origin+forwarder exists
+    expect(findPushOriginBoundaryIndex(['push', 'origin', 'forwarder', 'push'])).toBe(-1);
+  });
+
+  it('tracks line starts across CRLF/chunks and inserts a single space only when needed', () => {
+    const scanner = createOriginLineScanner('M.9.A.123');
+    scanner.pushText('正文\r\n  ');
+    const sigPush = scanner.pushMarker('push');
+    scanner.pushText('inline ');
+    scanner.pushText('※ 發信站: 批踢踢實業坊(ptt.cc)\r\n', 'f2');
+    scanner.pushText('※ 發信站: 批踢踢實業坊(ptt.cc)\r\n', 'f2');
+    scanner.pushText('※ 文章網址: ', 'f2');
+    scanner.pushText('https://www.ptt.cc/bbs/Test/M.9.A.123.html\n');
+    const realPush = scanner.pushMarker('push');
+    const boundary = scanner.finish();
+    expect(sigPush).toBeLessThan(boundary);
+    expect(realPush).toBeGreaterThan(boundary);
+
+    const line: ArticleLine = { segments: [{ type: 'text', text: ': 內容' }] };
+    ensureSpaceBeforeInlineToken(line, '01/28 18:39\n');
+    expect(line.segments).toHaveLength(2);
+    expect(line.segments[1]).toEqual({ type: 'text', text: ' ' });
+    ensureSpaceBeforeInlineToken(line, '01/28 18:40');
+    expect(line.segments).toHaveLength(2);
+
+    const alreadySpaced: ArticleLine = { segments: [{ type: 'text', text: ': 內容' }] };
+    ensureSpaceBeforeInlineToken(alreadySpaced, ' 01/28 18:39');
+    expect(alreadySpaced.segments).toHaveLength(1);
   });
 });

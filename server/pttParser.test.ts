@@ -807,4 +807,110 @@ N. Jokic       C 36:21  8-13   0-3   6-9  +6  6  8 14 14  22  41
       ipDatetime: '12/27 12:00',
     });
   });
+
+  it('keeps push-formatted <div class="push"> lines inside signature/body before `※ 發信站:` out of pushes and inlineReplies', () => {
+    const html = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">newsop</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[新聞] 測試</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Tue Dec 29 15:49:13 2026</span></div>
+正文
+--
+<span class="f4 b7"> 作者 </span><span class="b4"> orig (甲) </span>
+<div class="push"><span class="f1 hl push-tag">→ </span><span class="f3 hl push-userid">sig1</span><span class="f3 push-content">: 簽名檔第一行 &gt;&gt;9</span><span class="push-ipdatetime">01/28 18:39
+</span></div><div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sig2</span><span class="f3 push-content">: 簽名檔第二行</span><span class="push-ipdatetime"> 01/28 18:48</span></div>
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1 (臺灣)
+</span><span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/Gossiping/M.1798530555.A.1AA.html">https://www.ptt.cc/bbs/Gossiping/M.1798530555.A.1AA.html</a>
+</span><div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">real1</span><span class="f3 push-content">: 真一樓</span><span class="push-ipdatetime">  127.0.0.2 12/29 15:50
+</span></div><div class="push"><span class="f1 hl push-tag">噓 </span><span class="f3 hl push-userid">real2</span><span class="f3 push-content">: 真二樓</span><span class="push-ipdatetime">  127.0.0.3 12/29 15:51
+</span></div></div>
+    `;
+    const art = parseArticle(html, 'Gossiping', 'M.1798530555.A.1AA', true);
+    expect(art.pushes.map((p) => `${p.floor}F:${p.userId}`)).toEqual(['1F:real1', '2F:real2']);
+    expect(art.stats).toEqual({ total: 2, push: 1, boo: 1, arrow: 0, score: 0 });
+    expect(art.pushes.every((p) => p.inlineReplies === undefined)).toBe(true);
+    expect(art.hasAnsiArt).toBe(false);
+
+    const sigLines = art.lines
+      .filter((l) => l.isSignature)
+      .map((l) => l.segments.map((s) => (s.type === 'text' ? s.text : '')).join(''));
+    // Space inserted before `01/28 18:39` when stripped; existing space preserved on sig2.
+    expect(sigLines).toContain('→ sig1: 簽名檔第一行 >>9 01/28 18:39');
+    expect(sigLines).toContain('推 sig2: 簽名檔第二行 01/28 18:48');
+    // Body/signature `>>9` must NOT be parsed as a clickable floorRef.
+    expect(art.lines.flatMap((l) => l.segments).some((s) => s.type === 'floorRef')).toBe(false);
+    // ANSI classes remain intact on flattened signature push lines.
+    const sig1Line = art.lines.find((l) =>
+      l.segments.some((s) => s.type === 'text' && s.text.includes('sig1')),
+    );
+    expect(sig1Line?.segments).toContainEqual({ type: 'text', text: '→ ', colorClass: 'f1 hl' });
+    expect(sig1Line?.segments).toContainEqual({ type: 'text', text: 'sig1', colorClass: 'f3 hl' });
+    // Origin meta lines stay in lines[] with isMeta=true and no stray `--` leaked into pushes.
+    expect(art.lines.filter((l) => l.isMeta)).toHaveLength(2);
+  });
+
+  it('handles 0 real pushes, crosspost footers, pasted older origin blocks, and plain-text inline origin jokes', () => {
+    // 1. Only signature fake pushes + 0 real pushes -> pushes is empty
+    const zeroRealHtml = `
+      <div id="main-content">
+正文
+--
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sigOnly</span><span class="f3 push-content">: 假推文</span><span class="push-ipdatetime">01/28 18:39</span></div>
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1</span>
+      </div>
+    `;
+    const zeroReal = parseArticle(zeroRealHtml, 'Test', 'M.1798530000.A.001', true);
+    expect(zeroReal.pushes).toEqual([]);
+    expect(zeroReal.stats.total).toBe(0);
+
+    // 2. Crosspost (`Fw:`): keeps source-board pushes before `※ 發信站:` + `※ 轉錄者:` while skipping signature push
+    const crosspostHtml = `
+      <div id="main-content">
+※ [本文轉錄自 Src 看板 #1xxxx ]
+正文
+--
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">sigFake</span><span class="f3 push-content">: 簽名檔</span><span class="push-ipdatetime">01/01 00:00</span></div>
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1</span>
+<span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/Src/M.1798000001.A.AAA.html">https://www.ptt.cc/bbs/Src/M.1798000001.A.AAA.html</a></span>
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">srcUser</span><span class="f3 push-content">: 原板推文</span><span class="push-ipdatetime">12/29 10:00</span></div>
+
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+<span class="f2">※ 轉錄者: fwdUser (127.0.0.2), 12/29/2026 10:05:00</span>
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">dstUser</span><span class="f3 push-content">: 轉錄板推文</span><span class="push-ipdatetime">12/29 10:06</span></div>
+      </div>
+    `;
+    const crosspost = parseArticle(crosspostHtml, 'Dst', 'M.1798000002.A.BBB', true);
+    expect(crosspost.pushes.map((p) => p.userId)).toEqual(['srcUser', 'dstUser']);
+
+    // 3. Pasted older `※ 發信站:` + fake push in body, plus plain-text joke `※ 發信站:` inside inline OP reply
+    const pastedAndJokeHtml = `
+      <div id="main-content">
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.9</span>
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">quotedOld</span><span class="f3 push-content">: 舊文推文</span><span class="push-ipdatetime">01/01 00:00</span></div>
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 127.0.0.1</span>
+<span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/Test/M.1798530555.A.1AA.html">https://www.ptt.cc/bbs/Test/M.1798530555.A.1AA.html</a></span>
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">real1</span><span class="f3 push-content">: 一樓</span><span class="push-ipdatetime">12/29 12:00</span></div>
+※ 發信站: 這是純文字搞笑行不是發信站
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">real2</span><span class="f3 push-content">: 二樓</span><span class="push-ipdatetime">12/29 12:01</span></div>
+      </div>
+    `;
+    const pasted = parseArticle(pastedAndJokeHtml, 'Test', 'M.1798530555.A.1AA', true);
+    expect(pasted.pushes.map((p) => p.userId)).toEqual(['real1', 'real2']);
+
+    // 4. Stripped origin footer (no `※ 發信站:` / `※ 文章網址:`) preserves all pushes
+    const noOriginHtml = `
+      <div id="main-content">
+正文
+<span class="f2">※ 編輯: op (127.0.0.1), 12/29/2026 12:00:00</span>
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">kept1</span><span class="f3 push-content">: 保留</span><span class="push-ipdatetime">12/29 12:01</span></div>
+      </div>
+    `;
+    expect(parseArticle(noOriginHtml, 'Test', 'M.1798530000.A.002', true).pushes.map((p) => p.userId)).toEqual([
+      'kept1',
+    ]);
+  });
 });
