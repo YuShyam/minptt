@@ -42,7 +42,7 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
-import { triggerIconPop } from '../../lib/motion';
+import { prefersReducedMotion, triggerIconPop } from '../../lib/motion';
 import {
   BOARD_PUSH_THRESHOLD_PRESETS,
   DEFAULT_BOARD_PUSH_THRESHOLD,
@@ -479,7 +479,7 @@ const ArticleRow = React.memo(function ArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`group no-touch-callout flex w-full select-none items-start text-left transition ${
+      className={`group no-touch-callout flex w-full select-none items-start text-left transition-[background-color,opacity] ${
         isUltra
           ? 'gap-1.5 px-2.5 py-1'
           : `gap-2 px-3 ${isHotFeed ? 'min-h-[4.875rem] py-2' : isCompact ? 'py-2' : 'py-3'}`
@@ -697,10 +697,101 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
 }: HotGroupedSectionProps) {
   const fontScale = getArticleFontScale(fontSize);
   const isUltra = listDensity === 'ultra';
-  const shownArticles = isExpanded
-    ? group.articles
-    : group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT);
   const remainingCount = group.articles.length - HOT_GROUP_INITIAL_LIMIT;
+  const initialArticles =
+    remainingCount > 0 ? group.articles.slice(0, HOT_GROUP_INITIAL_LIMIT) : group.articles;
+  const extraArticles =
+    remainingCount > 0 ? group.articles.slice(HOT_GROUP_INITIAL_LIMIT) : [];
+  const extraWrapRef = useRef<HTMLDivElement | null>(null);
+  const extraInnerRef = useRef<HTMLDivElement | null>(null);
+  const prevExpandedRef = useRef(isExpanded);
+
+  useLayoutEffect(() => {
+    const wasExpanded = prevExpandedRef.current;
+    prevExpandedRef.current = isExpanded;
+    if (!isExpanded || wasExpanded || remainingCount <= 0 || prefersReducedMotion()) return;
+    const wrap = extraWrapRef.current;
+    const inner = extraInnerRef.current;
+    if (!wrap || !inner) return;
+
+    const targetHeight = inner.scrollHeight;
+    if (targetHeight <= 0) return;
+
+    const durationMs = Math.min(260, Math.max(190, Math.round(170 + targetHeight * 0.12)));
+    const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    wrap.style.overflow = 'hidden';
+    wrap.style.height = '0px';
+    wrap.style.opacity = '0';
+    wrap.style.transition = 'none';
+    inner.style.transform = 'translate3d(0, -6px, 0)';
+    inner.style.transition = 'none';
+
+    wrap.getBoundingClientRect();
+
+    wrap.style.transition = `height ${durationMs}ms ${easing}, opacity ${Math.min(180, durationMs)}ms ease-out`;
+    wrap.style.height = `${targetHeight}px`;
+    wrap.style.opacity = '1';
+    inner.style.transition = `transform ${durationMs}ms ${easing}`;
+    inner.style.transform = 'translate3d(0, 0, 0)';
+
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      wrap.removeEventListener('transitionend', onEnd);
+      wrap.removeEventListener('transitioncancel', onEnd);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      wrap.style.overflow = '';
+      wrap.style.height = '';
+      wrap.style.opacity = '';
+      wrap.style.transition = '';
+      inner.style.transform = '';
+      inner.style.transition = '';
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === wrap && ev.propertyName === 'height') {
+        cleanup();
+      }
+    };
+    wrap.addEventListener('transitionend', onEnd);
+    wrap.addEventListener('transitioncancel', onEnd);
+    timer = setTimeout(cleanup, durationMs + 60);
+    return cleanup;
+  }, [isExpanded, remainingCount]);
+
+  const renderGroupRow = (art: ArticleSummary, disableContentVisibility = false) => {
+    const rowKey = `${art.board}:${art.id}`;
+    const selected = selectedArticleKey === rowKey;
+    const read = isRead(art.board, art.id);
+    const bookmarked = isBookmarked(art.board, art.id);
+    const thumbKey = getThumbCacheKey(art.board, art.id);
+    const thumbUrl = autoLoadImages && !brokenThumbs[thumbKey] ? hotThumbs[thumbKey] : undefined;
+
+    return (
+      <ArticleRow
+        key={rowKey}
+        article={art}
+        selected={selected}
+        read={read}
+        bookmarked={bookmarked}
+        isHotFeed={true}
+        showBoardBadge={false}
+        disableContentVisibility={disableContentVisibility}
+        listDensity={listDensity}
+        fontSize={fontSize}
+        thumbKey={thumbKey}
+        thumbUrl={thumbUrl}
+        onSelect={onSelect}
+        onOpenActions={onOpenActions}
+        onLongPressTouchEnd={onLongPressTouchEnd}
+        onThumbError={onThumbError}
+      />
+    );
+  };
 
   return (
     <section
@@ -736,48 +827,32 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
       </div>
 
       <div className="divide-y divide-[var(--border-subtle)]/50">
-        {shownArticles.map((art) => {
-          const rowKey = `${art.board}:${art.id}`;
-          const selected = selectedArticleKey === rowKey;
-          const read = isRead(art.board, art.id);
-          const bookmarked = isBookmarked(art.board, art.id);
-          const thumbKey = getThumbCacheKey(art.board, art.id);
-          const thumbUrl =
-            autoLoadImages && !brokenThumbs[thumbKey] ? hotThumbs[thumbKey] : undefined;
-
-          return (
-            <ArticleRow
-              key={rowKey}
-              article={art}
-              selected={selected}
-              read={read}
-              bookmarked={bookmarked}
-              isHotFeed={true}
-              showBoardBadge={false}
-              listDensity={listDensity}
-              fontSize={fontSize}
-              thumbKey={thumbKey}
-              thumbUrl={thumbUrl}
-              onSelect={onSelect}
-              onOpenActions={onOpenActions}
-              onLongPressTouchEnd={onLongPressTouchEnd}
-              onThumbError={onThumbError}
-            />
-          );
-        })}
+        {initialArticles.map((art) => renderGroupRow(art))}
       </div>
+
+      {isExpanded && remainingCount > 0 && (
+        <div ref={extraWrapRef} data-testid={`hot-board-extra-${group.board}`}>
+          <div
+            ref={extraInnerRef}
+            className="divide-y divide-[var(--border-subtle)]/50 border-t border-[var(--border-subtle)]/50"
+          >
+            {extraArticles.map((art) => renderGroupRow(art, true))}
+          </div>
+        </div>
+      )}
 
       {remainingCount > 0 && (
         <button
           type="button"
+          aria-expanded={isExpanded}
           onClick={() => onToggleExpand(group.key)}
-          className={`flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 font-medium text-[var(--text-secondary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+          className={`flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/25 px-3 font-medium text-[var(--text-secondary)] transition-[background-color,color] active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
             isUltra ? 'min-h-[2rem] py-1' : 'min-h-[2.5rem] py-2'
           } ${fontScale.groupToggle}`}
         >
           <span>{isExpanded ? '收合' : `展開更多（還有 ${remainingCount} 篇）`}</span>
           <ChevronDown
-            className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+            className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
               isExpanded ? 'rotate-180' : ''
             }`}
           />
@@ -822,7 +897,7 @@ const PinnedArticleRow = React.memo(function PinnedArticleRow({
         WebkitUserSelect: 'none',
         userSelect: 'none',
       }}
-      className={`no-touch-callout flex w-full select-none items-center text-left transition hover:bg-[var(--bg-hover)] ${
+      className={`no-touch-callout flex w-full select-none items-center text-left transition-[background-color] hover:bg-[var(--bg-hover)] ${
         isUltra ? 'gap-2 px-2.5 py-1' : `gap-2.5 px-3.5 ${fontScale.pinnedPadding}`
       } ${selected ? 'bg-[var(--bg-active)]' : ''}`}
     >

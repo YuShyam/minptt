@@ -107,8 +107,9 @@ const PTT_MONTHS = [
 
 const ANSI_BLOCK_ART_REGEX = /[█▉▊▋▌▍▎▏▄▀▆▇▅▃▂▁▓▒░◢◣◤◥]/g;
 const ANSI_BOX_STRUCTURE_REGEX = /[╭╮╰╯┌┐└┘├┤┬┴┼│║╔╗╚╝╠╣╦╩╬╞╟╡╢╤╥╧╨╪╫]/g;
-const ANSI_ALL_ART_REGEX =
-  /[█▉▊▋▌▍▎▏▄▀▆▇▅▃▂▁▓▒░◢◣◤◥╭╮╰╯┌┐└┘├┤┬┴┼│─═║╔╗╚╝╠╣╦╩╬╞╟╡╢╤╥╧╨╪╫]/g;
+const ANSI_BOX_JUNCTION_REGEX = /[┬┴┼╦╩╬╤╥╧╨╪╫]/g;
+const HORIZONTAL_RULE_ONLY_REGEX = /^[\s─═\-_=~～*]+$/;
+const ANSI_BG_PADDING_REGEX = / {3,}|\t/;
 export const ANSI_BG_COLOR_REGEX = /\bb[1-7]\b/;
 const CROSSPOST_META_REGEX = /^※\s*[A-Za-z0-9_]+:轉錄至看板\s/;
 
@@ -234,63 +235,174 @@ export function getDisplayColumns(text: string): number {
 export function detectHasAnsiArt(lines: ArticleLine[]): boolean {
   let blockChars = 0;
   let blockLines = 0;
-  let boxStructureChars = 0;
-  let boxStructureLines = 0;
-  let totalArtChars = 0;
-  let artLines = 0;
-  let bgColorLines = 0;
-  let wideTableLines = 0;
+  let curBlockRun = 0;
+  let maxBlockRun = 0;
+
+  let boxTableChars = 0;
+  let boxTableLines = 0;
+  let boxJunctions = 0;
+
+  let bgLayoutLines = 0;
+
+  let tableRunLen = 0;
+  let tableRunWide45 = 0;
+  let tableRunCols4 = 0;
+  let tableRunWidePad = 0;
+  let tableRunMaxCols = 0;
+  let hasWideTable = false;
+
+  let nonBlankBodyLines = 0;
+  let structuredLines = 0;
+  let bodyImageCount = 0;
+
+  const flushTableRun = () => {
+    if (
+      (tableRunLen >= 4 &&
+        tableRunWide45 >= 4 &&
+        (tableRunCols4 >= 4 || (tableRunLen >= 6 && tableRunWidePad >= 4))) ||
+      (tableRunLen >= 8 && tableRunCols4 >= 8 && tableRunMaxCols >= 44)
+    ) {
+      hasWideTable = true;
+    }
+    tableRunLen = 0;
+    tableRunWide45 = 0;
+    tableRunCols4 = 0;
+    tableRunWidePad = 0;
+    tableRunMaxCols = 0;
+  };
 
   for (const line of lines) {
     if (line.isMeta || line.isSignature) continue;
-    if (
-      line.segments.some(
-        (seg) => seg.type === 'text' && seg.colorClass && ANSI_BG_COLOR_REGEX.test(seg.colorClass),
-      )
-    ) {
-      bgColorLines++;
-      if (bgColorLines >= 3) return true;
+
+    let hasBgLayout = false;
+    let hasImageSeg = false;
+    let hasUrlSeg = false;
+    let bgSegCount = 0;
+    let bgColors: Set<string> | null = null;
+    for (const seg of line.segments) {
+      if (seg.type === 'image') {
+        hasImageSeg = true;
+        hasUrlSeg = true;
+        continue;
+      }
+      if (seg.type === 'link' || seg.type === 'youtube') {
+        hasUrlSeg = true;
+        continue;
+      }
+      if (seg.type === 'text' && seg.colorClass && ANSI_BG_COLOR_REGEX.test(seg.colorClass)) {
+        bgSegCount++;
+        if (
+          (seg.text.length >= 2 && seg.text.trim().length === 0) ||
+          ANSI_BG_PADDING_REGEX.test(seg.text)
+        ) {
+          hasBgLayout = true;
+        }
+        if (!bgColors) bgColors = new Set();
+        bgColors.add(seg.colorClass);
+      }
     }
+    if (!hasBgLayout && bgSegCount >= 3 && (bgColors?.size ?? 0) >= 2) {
+      hasBgLayout = true;
+    }
+    if (hasImageSeg) bodyImageCount++;
 
     const plain = getLinePlainText(line);
     const trimmed = plain.trim();
-    if (!trimmed) continue;
+
+    if (hasBgLayout) {
+      bgLayoutLines++;
+    }
+
+    if (!trimmed) {
+      if (hasBgLayout) {
+        nonBlankBodyLines++;
+        structuredLines++;
+      }
+      continue;
+    }
+
+    nonBlankBodyLines++;
+    let lineStructured = hasBgLayout;
+
+    // Pure horizontal rule lines (e.g. ──────────) are never ANSI art; allow them inside table runs.
+    if (HORIZONTAL_RULE_ONLY_REGEX.test(trimmed)) {
+      if (lineStructured) structuredLines++;
+      continue;
+    }
 
     const blockCount = plain.match(ANSI_BLOCK_ART_REGEX)?.length ?? 0;
     if (blockCount > 0) {
       blockChars += blockCount;
       blockLines++;
-      if (blockChars >= 8 || blockLines >= 2) return true;
+      curBlockRun++;
+      if (curBlockRun > maxBlockRun) maxBlockRun = curBlockRun;
+      lineStructured = true;
+    } else {
+      curBlockRun = 0;
     }
 
+    const cols = getDisplayColumns(plain.trimEnd());
+
+    // Multi-column box-drawing tables only (>= 3 structural chars & width >= 32),
+    // excluding 1-column decorative frames and pasted PTT `Q` AID info boxes.
     const boxCount = plain.match(ANSI_BOX_STRUCTURE_REGEX)?.length ?? 0;
-    if (boxCount > 0) {
-      boxStructureChars += boxCount;
-      boxStructureLines++;
-      if (boxStructureChars >= 6 || boxStructureLines >= 3) return true;
+    if (boxCount >= 3 && cols >= 32) {
+      boxTableChars += boxCount;
+      boxTableLines++;
+      boxJunctions += plain.match(ANSI_BOX_JUNCTION_REGEX)?.length ?? 0;
+      lineStructured = true;
     }
 
-    const allArtCount = plain.match(ANSI_ALL_ART_REGEX)?.length ?? 0;
-    if (allArtCount >= 2) {
-      totalArtChars += allArtCount;
-      artLines++;
-      if (totalArtChars >= 10 && artLines >= 3) return true;
-    }
-
-    // Wide aligned table / boxscore lines (>= 45 display cols with >= 3 aligned columns)
-    if (!line.isQuote && !/^https?:\/\//i.test(trimmed)) {
-      const cols = getDisplayColumns(plain.trimEnd());
-      if (cols >= 45) {
-        const columns = trimmed.split(/ {2,}|\t+/).filter(Boolean);
-        if (columns.length >= 3) {
-          wideTableLines++;
-          if (wideTableLines >= 4) return true;
-        }
+    // Contiguous wide aligned plain-text table / boxscore runs (excluding quotes and URL lines).
+    let isTableRow = false;
+    if (!line.isQuote && !hasUrlSeg && cols >= 30 && !/^https?:\/\//i.test(trimmed)) {
+      const columns = trimmed.split(/ {2,}|\t+/).filter(Boolean);
+      if (columns.length >= 3) {
+        isTableRow = true;
+        tableRunLen++;
+        if (cols >= 45) tableRunWide45++;
+        if (columns.length >= 4) tableRunCols4++;
+        if (ANSI_BG_PADDING_REGEX.test(trimmed)) tableRunWidePad++;
+        if (cols > tableRunMaxCols) tableRunMaxCols = cols;
+        if (cols >= 45 || columns.length >= 4) lineStructured = true;
       }
+    }
+    if (!isTableRow) {
+      flushTableRun();
+    }
+
+    if (lineStructured) {
+      structuredLines++;
     }
   }
 
-  return false;
+  flushTableRun();
+
+  const hasBlockArt = blockChars >= 20 && blockLines >= 3 && maxBlockRun >= 3;
+  const hasBoxTable = boxTableLines >= 4 && boxJunctions >= 2 && boxTableChars >= 12;
+  const hasBgCanvas = bgLayoutLines >= 5;
+
+  if (!hasBlockArt && !hasBoxTable && !hasBgCanvas && !hasWideTable) {
+    return false;
+  }
+
+  // Keep image-heavy articles (e.g. photo unboxings with one small spec table) in Reading Mode
+  // so inline images remain visible; readers can still tap the header 看板 toggle when needed.
+  if (
+    bodyImageCount >= 6 &&
+    blockChars < 40 &&
+    nonBlankBodyLines > 0 &&
+    structuredLines / nonBlankBodyLines < 0.35
+  ) {
+    return false;
+  }
+
+  // Avoid shrinking long prose essays/rules into 80-col Board Mode for one tiny embedded table.
+  if (structuredLines < 8 && nonBlankBodyLines >= 80 && blockChars < 40 && bgLayoutLines < 8) {
+    return false;
+  }
+
+  return true;
 }
 
 export function isFooterMetaLine(trimmed: string): boolean {

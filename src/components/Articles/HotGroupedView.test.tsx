@@ -622,6 +622,18 @@ describe('Hot Articles Grouped-by-Board View', () => {
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #5');
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #6');
 
+    // Initial 4 rows stay in their own container and avoid Tailwind's broad `transition`
+    // (which in v4 transitions border-color from white currentColor on :not(:last-child) divide-y)
+    const extraWrap = techSection.querySelector<HTMLElement>('[data-testid="hot-board-extra-Tech_Job"]')!;
+    expect(extraWrap).not.toBeNull();
+    const row4 = techSection.querySelector<HTMLElement>('[data-article-key$=":M.4"]')
+      ?? Array.from(techSection.querySelectorAll<HTMLElement>('[data-article-key]'))[3];
+    const row5 = extraWrap.querySelector<HTMLElement>('[data-article-key]')!;
+    expect(row4.className).toContain('transition-[background-color,opacity]');
+    expect(row4.className.split(/\s+/)).not.toContain('transition');
+    expect(extraWrap.contains(row4)).toBe(false);
+    expect(row5.style.contentVisibility).toBe('');
+
     // Button toggles to 收合
     const collapseBtn = Array.from(techSection.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === '收合',

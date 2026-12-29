@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyUrl,
   cleanFallbackTitle,
+  detectHasAnsiArt,
   getImageFallbackCandidates,
   isOver18Html,
   tokenizeTextWithUrls,
   upgradeKnownHttpsImageUrl,
 } from './pttParserCore';
+import type { ArticleLine } from './types';
 
 describe('upgradeKnownHttpsImageUrl', () => {
   it('upgrades http:// to https:// for known HTTPS-capable image hosts', () => {
@@ -281,5 +283,127 @@ describe('Issue #27 P2 parser core hardening', () => {
     expect(
       isOver18Html('<div id="main-content"><a href="https://www.ptt.cc/ask/over18">說明</a></div>'),
     ).toBe(false);
+  });
+});
+
+describe('detectHasAnsiArt (conservative auto board mode)', () => {
+  const txt = (text: string, colorClass?: string): ArticleLine => ({
+    segments: [{ type: 'text', text, ...(colorClass ? { colorClass } : {}) }],
+  });
+  const img = (url: string): ArticleLine => ({
+    segments: [{ type: 'image', url, originalUrl: url }],
+  });
+
+  it('returns false for prose news articles with multi-line ANSI background highlights', () => {
+    const lines: ArticleLine[] = [
+      txt('1.媒體來源：民視新聞網'),
+      img('https://i.meee.com.tw/a.jpg'),
+      {
+        segments: [
+          { type: 'text', text: '面對警方偵訊與外界質疑，男子還原當下心境。' },
+          { type: 'text', text: '他表', colorClass: 'b4 hl' },
+        ],
+      },
+      txt('示，事發時看見店員在女兒座位旁進行壓縮垃圾的動作，第一時間已先出言提醒；沒想到', 'b4 hl'),
+      {
+        segments: [
+          { type: 'text', text: '對方疑似沒聽清楚，只簡短回了一字「蛤？」，隨即又二度動手壓垃圾', colorClass: 'b4 hl' },
+          { type: 'text', text: '。' },
+          { type: 'text', text: '正是這短短一個', colorClass: 'b1 hl' },
+        ],
+      },
+      txt('字的回應與後續動作，瞬間點燃怒火，讓他理智斷線、當場失控，直接拿起手邊的檸', 'b1 hl'),
+      txt('檬紅茶朝店員身上潑灑。', 'b1 hl'),
+    ];
+    expect(detectHasAnsiArt(lines)).toBe(false);
+  });
+
+  it('returns false for pure horizontal dividers, 1-line block kaomoji, scattered redactions, and pasted Q AID boxes', () => {
+    expect(
+      detectHasAnsiArt([
+        txt('第一段內文'),
+        txt('────────────────────'),
+        txt('第二段內文'),
+        txt('════════════════════'),
+        txt('第三段內文'),
+        txt('────────────────────'),
+      ]),
+    ).toBe(false);
+
+    expect(
+      detectHasAnsiArt([
+        txt('◢▆▅▄▃ 崩╰(〒皿〒)╯潰 ▃▄▅▆◣'),
+        txt('我是███，昨天去███買東西'),
+        txt('今天又去███'),
+      ]),
+    ).toBe(false);
+
+    expect(
+      detectHasAnsiArt([
+        txt('┌─────────────────────────────────────┐'),
+        txt('│ 文章代碼(AID): #1hCUOfn_ (LoL) [ptt.cc] [公告] 活動 │'),
+        txt('│ 文章網址: https://www.ptt.cc/bbs/LoL/M.1.A.html │'),
+        txt('└──────────────────────── [再按 Q 切換價格列表] ─┘'),
+      ]),
+    ).toBe(false);
+
+    // Scattered double-spaced prose must not trigger wide table detection
+    expect(
+      detectHasAnsiArt([
+        txt('台積電今日開高走低  尾盤小幅拉回  整體量能溫和放大'),
+        txt('普通一行'),
+        txt('外資連三日買超  投信同步加碼  自營商偏向觀望'),
+        txt('普通一行'),
+        txt('短線支撐看月線  上方壓力在前高  投資人留意震盪'),
+        txt('普通一行'),
+        txt('以上僅供參考  盈虧請自負  記得設好停損停利'),
+      ]),
+    ).toBe(false);
+  });
+
+  it('returns false for photo-heavy unboxing articles with only one small embedded box table', () => {
+    const lines: ArticleLine[] = [
+      ...Array.from({ length: 12 }, (_, i) => img(`https://example.com/${i}.jpg`)),
+      ...Array.from({ length: 40 }, (_, i) => txt(`開箱心得段落第 ${i + 1} 行，描述外觀與線材細節。`)),
+      txt('┌─────┬─────┬─────┐'),
+      txt('│ 電壓項目 │ 目前電壓 │ 最高電壓 │'),
+      txt('├─────┼─────┼─────┤'),
+      txt('│ +12V     │ 11.808V  │ 11.952V  │'),
+      txt('└─────┴─────┴─────┘'),
+    ];
+    expect(detectHasAnsiArt(lines)).toBe(false);
+  });
+
+  it('returns true for genuine ANSI block art, padded background banners, and multi-column tables', () => {
+    expect(
+      detectHasAnsiArt([
+        txt('█▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄█'),
+        txt('  ◣ ◣ ◣ ▄ ▅▃ ▂▃▁ ▂▃▁ ▄ ◢ ◢ ◢'),
+        txt('▆▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▆'),
+      ]),
+    ).toBe(true);
+
+    expect(
+      detectHasAnsiArt([
+        txt('  TEAM A        112   ', 'b4 hl'),
+        txt('  TEAM B        104   ', 'b1 hl'),
+        txt('  Q1   Q2   Q3   Q4   ', 'b2 hl'),
+        txt('  28   30   25   29   ', 'b5 hl'),
+        txt('  24   27   26   27   ', 'b6 hl'),
+      ]),
+    ).toBe(true);
+
+    // 8+ consecutive 4-column stock rows with max width >= 44
+    expect(
+      detectHasAnsiArt(
+        Array.from({ length: 10 }, (_, i) =>
+          txt(
+            i === 5
+              ? '6       00981A  主動統一台股增長        6,870'
+              : `${i + 1}       289${i}    中信金  17,294`,
+          ),
+        ),
+      ),
+    ).toBe(true);
   });
 });
