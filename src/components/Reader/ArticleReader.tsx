@@ -1685,7 +1685,10 @@ const PushRow = React.memo(function PushRow({
               <div
                 data-testid="floor-ref-preview"
                 onClick={(e) => e.stopPropagation()}
-                className="mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
+                onContextMenu={(e) => e.stopPropagation()}
+                className={`mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${
+                  mergedWithNext ? 'mb-1' : ''
+                }`}
               >
                 <div className="flex items-center gap-1.5">
                   <span
@@ -5020,8 +5023,16 @@ export function ArticleReader({
 
   const floorPreviewTargetPush = useMemo(() => {
     if (!floorPreview) return null;
-    return mergedPushes.find((item) => item.floor === floorPreview.targetFloor) ?? null;
-  }, [floorPreview, mergedPushes]);
+    const found = mergedPushes.find((item) => item.floor === floorPreview.targetFloor);
+    if (!found) return null;
+    if (
+      blockedSet.has(found.userId.toLowerCase()) ||
+      hiddenPushKeySet.has(`${articleKey}:${found.floor}`)
+    ) {
+      return null;
+    }
+    return found;
+  }, [floorPreview, mergedPushes, blockedSet, hiddenPushKeySet, articleKey]);
 
   const handleJumpToFloor = useCallback(
     (floor: number, options?: { fromFloor?: number }) => {
@@ -5960,7 +5971,7 @@ export function ArticleReader({
                 data-testid="reader-toggle-master-pane"
                 aria-pressed={masterPaneCollapsed}
                 onClick={onToggleMasterPane}
-                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:flex"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 title={masterPaneCollapsed ? '展開文章列表' : '收合文章列表（專注閱讀）'}
                 aria-label={masterPaneCollapsed ? '展開文章列表' : '收合文章列表'}
               >
@@ -7106,7 +7117,7 @@ export function ArticleReader({
                       type="button"
                       data-testid="floor-return-btn"
                       onClick={handleReturnFromFloorJump}
-                      className="inline-flex min-h-[2.25rem] items-center gap-1.5 pl-3 pr-2 py-1.5 transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                      className="inline-flex min-h-[2.25rem] items-center gap-1.5 whitespace-nowrap pl-3 pr-2 py-1.5 transition active:scale-95 hover:bg-[var(--bg-hover)]"
                     >
                       <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
                       <span>返回 {floorJumpStack[floorJumpStack.length - 1]}F</span>
@@ -7130,7 +7141,7 @@ export function ArticleReader({
                     type="button"
                     data-testid="live-paused-new-pushes-pill"
                     onClick={handleResumeLiveFollow}
-                    className="pointer-events-auto inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
+                    className="pointer-events-auto inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
                   >
                     <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />

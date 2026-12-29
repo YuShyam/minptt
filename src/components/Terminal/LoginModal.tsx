@@ -722,21 +722,26 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                             </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleQuickLogin(acc, 'switch')}
-                              className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                            >
-                              {isSwitchingAcc ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  切換中…
-                                </>
-                              ) : (
-                                '切換'
-                              )}
-                            </button>
+                            {confirmingRemoveUser !== acc && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setConfirmingRemoveUser(null);
+                                  void handleQuickLogin(acc, 'switch');
+                                }}
+                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                              >
+                                {isSwitchingAcc ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    切換中…
+                                  </>
+                                ) : (
+                                  '切換'
+                                )}
+                              </button>
+                            )}
                             {confirmingRemoveUser === acc ? (
                               <div className="flex shrink-0 items-center gap-1">
                                 <button
@@ -843,21 +848,26 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                             {acc}
                           </span>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleQuickLogin(acc, 'switch')}
-                              className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                            >
-                              {isSwitchingAcc ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  切換中…
-                                </>
-                              ) : (
-                                '切換'
-                              )}
-                            </button>
+                            {confirmingRemoveUser !== acc && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setConfirmingRemoveUser(null);
+                                  void handleQuickLogin(acc, 'switch');
+                                }}
+                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                              >
+                                {isSwitchingAcc ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    切換中…
+                                  </>
+                                ) : (
+                                  '切換'
+                                )}
+                              </button>
+                            )}
                             {confirmingRemoveUser === acc ? (
                               <div className="flex shrink-0 items-center gap-1">
                                 <button
@@ -978,9 +988,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                           >
                             <button
                               type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleQuickLogin(acc, 'login')}
-                              className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition active:scale-[0.99] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                              disabled={isBusy || confirmingRemoveUser === acc}
+                              onClick={() => {
+                                setConfirmingRemoveUser(null);
+                                void handleQuickLogin(acc, 'login');
+                              }}
+                              className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition active:scale-[0.99] hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:hover:bg-transparent ${isBusy ? 'opacity-50' : ''}`}
                             >
                               <div className="flex min-w-0 flex-1 items-center gap-2">
                                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
@@ -990,19 +1003,21 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                                   {acc}
                                 </span>
                               </div>
-                              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)]">
-                                {isLoggingInAcc ? (
-                                  <>
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                    登入中…
-                                  </>
-                                ) : (
-                                  <>
-                                    <LogIn className="h-3 w-3" />
-                                    登入
-                                  </>
-                                )}
-                              </span>
+                              {confirmingRemoveUser !== acc && (
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)]">
+                                  {isLoggingInAcc ? (
+                                    <>
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      登入中…
+                                    </>
+                                  ) : (
+                                    <>
+                                      <LogIn className="h-3 w-3" />
+                                      登入
+                                    </>
+                                  )}
+                                </span>
+                              )}
                             </button>
                             {confirmingRemoveUser === acc ? (
                               <div className="flex shrink-0 items-center gap-1">

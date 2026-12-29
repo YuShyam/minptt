@@ -1275,6 +1275,8 @@ function MinPttAppShell() {
   );
   const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(initialLaunch.boardDrillOpen);
   const [masterPaneCollapsed, setMasterPaneCollapsed] = useState(false);
+  const masterPaneCollapsedRef = useRef(false);
+  masterPaneCollapsedRef.current = masterPaneCollapsed;
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
@@ -3375,9 +3377,12 @@ function MinPttAppShell() {
 
   const handleSearchInBoard = useCallback(
     (query: string, targetBoard?: string) => {
-      if (targetBoard && targetBoard.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
-        resetBoardFeedState(targetBoard);
-        setSelectedBoard(targetBoard);
+      setMasterPaneCollapsed(false);
+      if (targetBoard) {
+        if (targetBoard.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
+          resetBoardFeedState(targetBoard);
+          setSelectedBoard(targetBoard);
+        }
         if (targetBoard === HOT_ARTICLES_BOARD) {
           setActiveSection('hot');
           setBoardDrillOpen(false);
@@ -4217,6 +4222,7 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
+    const wasCollapsed = masterPaneCollapsedRef.current;
     setMasterPaneCollapsed(false);
     const needsDeferredLoad =
       selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current;
@@ -4228,7 +4234,7 @@ function MinPttAppShell() {
     if (activeSection === 'hot' && selectedBoard === HOT_ARTICLES_BOARD) {
       if (!isDesktopViewportRef.current && mobileViewRef.current === 'reader') {
         setMobileView('list');
-      } else if (!needsDeferredLoad) {
+      } else if (!needsDeferredLoad && !wasCollapsed) {
         setListScrollTopTick((n) => n + 1);
       }
     } else if (selectedBoard !== HOT_ARTICLES_BOARD) {
@@ -4280,11 +4286,16 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
+          const wasCollapsed = masterPaneCollapsedRef.current;
           setMasterPaneCollapsed(false);
           if (activeSection === 'boards' && !boardDrillOpen) {
-            boardsContainerRef.current
-              ?.querySelector('.overflow-y-auto')
-              ?.scrollTo({ top: 0, behavior: 'smooth' });
+            if (!wasCollapsed) {
+              boardsContainerRef.current
+                ?.querySelector('.overflow-y-auto')
+                ?.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          } else if (activeSection === 'boards' && wasCollapsed) {
+            // Un-collapse back to the active drilled board instead of throwing away board context
           } else {
             setActiveSection('boards');
             setBoardDrillOpen(false);
@@ -4711,7 +4722,7 @@ function MinPttAppShell() {
             showArticleReader
               ? isPeekingArticleList
                 ? `${isTrailingRail ? 'pl-safe ' : ''}swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
-                : `${isTrailingRail ? (!isDesktopViewport ? 'pl-safe ' : '') : 'pr-safe '}block h-full w-full min-w-0 flex-1`
+                : `${isTrailingRail ? (!isDesktopViewport || isMasterPaneCollapsed ? 'pl-safe ' : '') : 'pr-safe '}block h-full w-full min-w-0 flex-1`
               : 'hidden h-full min-w-0 flex-1'
           }
         >

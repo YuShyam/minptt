@@ -560,24 +560,29 @@ export function SettingsPanel({
                               </span>
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={accountOpBusy}
-                                onClick={() => void handleLoginSavedAccount(acc)}
-                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                              >
-                                {isLoggingInAcc ? (
-                                  <>
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                    登入中…
-                                  </>
-                                ) : (
-                                  <>
-                                    <LogIn className="h-3 w-3" />
-                                    登入
-                                  </>
-                                )}
-                              </button>
+                              {confirmingRemoveAccount !== acc && (
+                                <button
+                                  type="button"
+                                  disabled={accountOpBusy}
+                                  onClick={() => {
+                                    setConfirmingRemoveAccount(null);
+                                    void handleLoginSavedAccount(acc);
+                                  }}
+                                  className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                                >
+                                  {isLoggingInAcc ? (
+                                    <>
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      登入中…
+                                    </>
+                                  ) : (
+                                    <>
+                                      <LogIn className="h-3 w-3" />
+                                      登入
+                                    </>
+                                  )}
+                                </button>
+                              )}
                               {confirmingRemoveAccount === acc ? (
                                 <div className="flex shrink-0 items-center gap-1">
                                   <button
@@ -662,21 +667,26 @@ export function SettingsPanel({
                                   </span>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={accountOpBusy}
-                                    onClick={() => void handleSwitchAccount(acc)}
-                                    className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                                  >
-                                    {isSwitchingAcc ? (
-                                      <>
-                                        <Loader2 className="h-3 w-3 animate-spin" />
-                                        切換中…
-                                      </>
-                                    ) : (
-                                      '切換'
-                                    )}
-                                  </button>
+                                  {confirmingRemoveAccount !== acc && (
+                                    <button
+                                      type="button"
+                                      disabled={accountOpBusy}
+                                      onClick={() => {
+                                        setConfirmingRemoveAccount(null);
+                                        void handleSwitchAccount(acc);
+                                      }}
+                                      className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
+                                    >
+                                      {isSwitchingAcc ? (
+                                        <>
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                          切換中…
+                                        </>
+                                      ) : (
+                                        '切換'
+                                      )}
+                                    </button>
+                                  )}
                                   {confirmingRemoveAccount === acc ? (
                                     <div className="flex shrink-0 items-center gap-1">
                                       <button
