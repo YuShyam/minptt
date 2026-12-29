@@ -29,11 +29,16 @@ import {
   type TrackedThreadSource,
 } from './trackedThreads';
 
-export const TRACKED_GLOBAL_COOLDOWN_MS = 3 * 60 * 1000;
-export const TRACKED_THREAD_COOLDOWN_MS = 2 * 60 * 1000;
-export const TRACKED_CHECK_CONCURRENCY = 2;
-export const TRACKED_MAX_AUTO_CHECK = 25;
-export const TRACKED_MAX_MANUAL_CHECK = 50;
+export const TRACKED_GLOBAL_COOLDOWN_MS = 10 * 60 * 1000;
+export const TRACKED_THREAD_COOLDOWN_MS = 5 * 60 * 1000;
+export const TRACKED_AUTO_CONCURRENCY = 1;
+export const TRACKED_MANUAL_CONCURRENCY = 2;
+export const TRACKED_CHECK_CONCURRENCY = TRACKED_MANUAL_CONCURRENCY;
+export const TRACKED_MAX_AUTO_CHECK = 10;
+export const TRACKED_MAX_MANUAL_CHECK = 30;
+export const TRACKED_AUTO_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const TRACKED_AUTO_YIELD_MS = 150;
+export const TRACKED_RESUME_DELAY_MS = 2_500;
 
 export interface TrackedThreadsSnapshot {
   threads: readonly TrackedThread[];
@@ -61,6 +66,8 @@ export interface CheckTrackedOptions {
   activeArticleKey?: string | null;
   signal?: AbortSignal;
   now?: number;
+  /** Inter-item yield delay (ms) during auto checks; defaults to `TRACKED_AUTO_YIELD_MS` (0 when `force`). */
+  yieldMs?: number;
   /** Test seam for deterministic HTTPS check verification without hitting the network. */
   deps?: {
     fetchDetail: typeof fetchArticleDetail;
@@ -68,6 +75,7 @@ export interface CheckTrackedOptions {
     hasPollingSession: (board: string, articleId: string) => boolean;
     isNative: () => boolean;
     isDemo: () => boolean;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   };
 }
 
@@ -95,8 +103,24 @@ function normalizeActiveKey(raw?: string | null): string | null {
   return getTrackedThreadKey(raw.slice(0, sep), raw.slice(sep + 1));
 }
 
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 class TrackedThreadsStore {
   private hydrated = false;
+  private epoch = 0;
   private byOwner: Record<string, TrackedThread[]> = {};
   private checkingOwners = new Set<string>();
   private lastGlobalCheckByOwner = new Map<string, number>();
@@ -465,6 +489,9 @@ class TrackedThreadsStore {
       if (t.requiresOver18 && !opts.over18Confirmed) continue;
       const key = getTrackedThreadKey(t.board, t.articleId);
       if (activeKey && key === activeKey) continue;
+      if (!force && !t.pinned && now - t.updatedAt > TRACKED_AUTO_ACTIVE_WINDOW_MS) {
+        continue;
+      }
       if (!force && t.lastCheckedAt > 0 && now - t.lastCheckedAt < TRACKED_THREAD_COOLDOWN_MS) {
         continue;
       }
@@ -476,6 +503,10 @@ class TrackedThreadsStore {
     }
 
     const ownerUserLower = ownerKeyToUsernameLower(ownerKey);
+    const runEpoch = this.epoch;
+    const yieldMs = opts.yieldMs !== undefined ? opts.yieldMs : force ? 0 : TRACKED_AUTO_YIELD_MS;
+    const sleepFn = deps.sleep ?? abortableSleep;
+    let dirty = false;
     this.checkingOwners.add(ownerKey);
     this.emit(ownerKey);
 
@@ -488,6 +519,7 @@ class TrackedThreadsStore {
         key: string,
         updater: (cur: TrackedThread) => TrackedThread,
       ): void => {
+        if (this.epoch !== runEpoch) return;
         const curList = this.byOwner[ownerKey];
         if (!curList) return;
         const idx = curList.findIndex((t) => getTrackedThreadKey(t.board, t.articleId) === key);
@@ -495,13 +527,32 @@ class TrackedThreadsStore {
         const cur = curList[idx];
         const next = updater(cur);
         if (next === cur) return;
-        this.commitOwner(ownerKey, curList.map((t, i) => (i === idx ? next : t)), opts.now ?? Date.now());
+        const stamp = opts.now ?? Date.now();
+        const sorted = sortTrackedThreads(
+          pruneTrackedThreads(
+            curList.map((t, i) => (i === idx ? next : t)),
+            stamp,
+          ),
+        );
+        if (sorted.length === 0) {
+          delete this.byOwner[ownerKey];
+        } else {
+          this.byOwner[ownerKey] = sorted;
+        }
+        this.snapshotCache.delete(ownerKey);
+        dirty = true;
       };
 
       const worker = async () => {
+        let processedInWorker = 0;
         while (cursor < candidates.length) {
-          if (opts.signal?.aborted) return;
+          if (opts.signal?.aborted || this.epoch !== runEpoch) return;
+          if (processedInWorker > 0 && yieldMs > 0) {
+            await sleepFn(yieldMs, opts.signal);
+            if (opts.signal?.aborted || this.epoch !== runEpoch) return;
+          }
           const target = candidates[cursor++];
+          processedInWorker++;
           const key = getTrackedThreadKey(target.board, target.articleId);
           const stamp = opts.now ?? Date.now();
           try {
@@ -566,13 +617,18 @@ class TrackedThreadsStore {
         }
       };
 
-      const workerCount = Math.min(TRACKED_CHECK_CONCURRENCY, candidates.length);
+      const maxConcurrency = force ? TRACKED_MANUAL_CONCURRENCY : TRACKED_AUTO_CONCURRENCY;
+      const workerCount = Math.min(maxConcurrency, candidates.length);
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
-      if (checkedCount > 0) {
+      if (checkedCount > 0 && this.epoch === runEpoch) {
         this.lastGlobalCheckByOwner.set(ownerKey, opts.now ?? Date.now());
       }
       return { checkedCount, updatedCount, skippedByCooldown: false };
     })().finally(() => {
+      if (this.epoch !== runEpoch) return;
+      if (dirty) {
+        savePersistedTrackedMap(this.byOwner, opts.now ?? Date.now());
+      }
       this.checkingOwners.delete(ownerKey);
       this.inFlightByOwner.delete(ownerKey);
       this.emit(ownerKey);
@@ -583,6 +639,7 @@ class TrackedThreadsStore {
   }
 
   resetForTests(): void {
+    this.epoch++;
     this.hydrated = false;
     this.byOwner = {};
     this.checkingOwners.clear();

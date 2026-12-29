@@ -14,8 +14,12 @@ import {
   TRACKED_THREADS_STORAGE_KEY,
 } from './trackedThreads';
 import {
-  TRACKED_CHECK_CONCURRENCY,
+  TRACKED_AUTO_ACTIVE_WINDOW_MS,
+  TRACKED_AUTO_CONCURRENCY,
+  TRACKED_AUTO_YIELD_MS,
   TRACKED_GLOBAL_COOLDOWN_MS,
+  TRACKED_MANUAL_CONCURRENCY,
+  TRACKED_MAX_AUTO_CHECK,
   TRACKED_THREAD_COOLDOWN_MS,
   trackedThreadsStore,
 } from './trackedThreadsStore';
@@ -390,12 +394,17 @@ describe('trackedThreadsStore lifecycle & throttled HTTPS checker', () => {
       ]);
     });
 
+    const sleepSpy = vi.fn(async () => {});
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+    setItemSpy.mockClear();
+
     const deps = {
       fetchDetail: fetchMock,
       pollOnce: pollMock,
       hasPollingSession: (_b: string, id: string) => id === 'M.1.A.001',
       isNative: () => true,
       isDemo: () => false,
+      sleep: sleepSpy,
     };
 
     const res = await trackedThreadsStore.checkForUpdates('alice', {
@@ -405,7 +414,10 @@ describe('trackedThreadsStore lifecycle & throttled HTTPS checker', () => {
       deps,
     });
     expect(res.checkedCount).toBe(3); // M.1 (poll), M.2 (404), M.4 (over18); M.3 skipped
-    expect(maxInFlight).toBeLessThanOrEqual(TRACKED_CHECK_CONCURRENCY);
+    expect(maxInFlight).toBe(TRACKED_AUTO_CONCURRENCY); // auto check runs sequentially (1)
+    expect(sleepSpy).toHaveBeenCalledTimes(2); // yields between 3 items (not before 1st or after last)
+    expect(sleepSpy).toHaveBeenCalledWith(TRACKED_AUTO_YIELD_MS, undefined);
+    expect(setItemSpy).toHaveBeenCalledTimes(1); // single batched localStorage flush
     expect(pollMock).toHaveBeenCalledTimes(1);
 
     const t1 = trackedThreadsStore.getThread('alice', 'Test', 'M.1.A.001')!;
@@ -453,5 +465,91 @@ describe('trackedThreadsStore lifecycle & throttled HTTPS checker', () => {
     expect(synced.unreadCount).toBe(0);
     expect(synced.hasReplyToMe).toBe(false);
     expect(synced.firstReplyFloor).toBeNull();
+  });
+
+  it('caps auto checks at 10 active (<=7d or pinned) threads and allows concurrency=2 + >7d on manual force refresh', async () => {
+    const now = 1_800_000_000_000;
+    // 12 fresh non-pinned threads
+    for (let i = 1; i <= 12; i++) {
+      trackedThreadsStore.upsert('alice', {
+        board: 'Test',
+        articleId: `M.${100 + i}.A.001`,
+        title: `Fresh ${i}`,
+        author: 'op',
+        source: 'manual',
+        now: now - i * 60_000,
+      });
+    }
+    // 1 stale (>7d) pinned thread -> MUST still be auto-checked
+    trackedThreadsStore.upsert('alice', {
+      board: 'Test',
+      articleId: 'M.201.A.001',
+      title: 'Stale pinned',
+      author: 'op',
+      source: 'manual',
+      now: now - TRACKED_AUTO_ACTIVE_WINDOW_MS - 60_000,
+    });
+    trackedThreadsStore.togglePinned('alice', 'Test', 'M.201.A.001', now);
+    // 1 stale (>7d) non-pinned thread -> skipped on auto, checked on manual force
+    trackedThreadsStore.upsert('alice', {
+      board: 'Test',
+      articleId: 'M.202.A.001',
+      title: 'Stale unpinned',
+      author: 'op',
+      source: 'manual',
+      now: now - TRACKED_AUTO_ACTIVE_WINDOW_MS - 120_000,
+    });
+
+    const checkedIds: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const sleepSpy = vi.fn(async () => {});
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+    setItemSpy.mockClear();
+
+    const deps = {
+      fetchDetail: vi.fn(async ({ board, articleId }: { board: string; articleId: string }) => {
+        checkedIds.push(articleId);
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 10));
+        inFlight--;
+        return makeDetail(board, articleId, []);
+      }),
+      pollOnce: vi.fn(async () => ({ status: 'idle' as const })),
+      hasPollingSession: () => false,
+      isNative: () => true,
+      isDemo: () => false,
+      sleep: sleepSpy,
+    };
+
+    const autoRes = await trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      now,
+      deps,
+    });
+    expect(autoRes.checkedCount).toBe(TRACKED_MAX_AUTO_CHECK);
+    expect(maxInFlight).toBe(TRACKED_AUTO_CONCURRENCY);
+    expect(checkedIds).toContain('M.201.A.001'); // pinned stale included
+    expect(checkedIds).not.toContain('M.202.A.001'); // unpinned stale excluded
+    expect(sleepSpy).toHaveBeenCalledTimes(TRACKED_MAX_AUTO_CHECK - 1);
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+
+    // Manual force refresh bypasses cooldown, 7d window, and 10-item cap, and uses concurrency=2 with 0 yields
+    checkedIds.length = 0;
+    maxInFlight = 0;
+    sleepSpy.mockClear();
+    setItemSpy.mockClear();
+    const forceRes = await trackedThreadsStore.checkForUpdates('alice', {
+      over18Confirmed: true,
+      force: true,
+      now: now + 1000,
+      deps,
+    });
+    expect(forceRes.checkedCount).toBe(14);
+    expect(checkedIds).toContain('M.202.A.001');
+    expect(maxInFlight).toBe(TRACKED_MANUAL_CONCURRENCY);
+    expect(sleepSpy).not.toHaveBeenCalled();
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
   });
 });

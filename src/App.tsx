@@ -80,7 +80,11 @@ import {
 import type { MailComposePrefill, MailSubTab } from './components/Mail/MailPanel';
 import type { OpenTrackedArticleHandler } from './components/Mail/TrackedThreadsView';
 import { getTrackedOwnerKey, type ArticleInitialJump } from './lib/trackedThreads';
-import { trackedThreadsStore, useTrackedThreads } from './lib/trackedThreadsStore';
+import {
+  TRACKED_RESUME_DELAY_MS,
+  trackedThreadsStore,
+  useTrackedThreads,
+} from './lib/trackedThreadsStore';
 import type {
   ArticlePreviewMeta,
   OptimisticPushEntry,
@@ -1310,6 +1314,8 @@ function MinPttAppShell() {
   autoTrackPostsRef.current = settings.autoTrackPosts;
   const autoTrackPushesRef = useRef(settings.autoTrackPushes);
   autoTrackPushesRef.current = settings.autoTrackPushes;
+  const notifyTrackedUpdatesRef = useRef(settings.notifyTrackedUpdates);
+  notifyTrackedUpdatesRef.current = settings.notifyTrackedUpdates;
   const [globalToast, setGlobalToast] = useState<{
     kind: 'ok' | 'err' | 'info';
     text: string;
@@ -3852,16 +3858,46 @@ function MinPttAppShell() {
       .catch(() => {});
 
     let stateHandle: { remove: () => Promise<void> } | null = null;
+    let resumeTrackedTimer: ReturnType<typeof setTimeout> | null = null;
+    let resumeTrackedAbort: AbortController | null = null;
+    const cancelResumeTrackedCheck = () => {
+      if (resumeTrackedTimer !== null) {
+        clearTimeout(resumeTrackedTimer);
+        resumeTrackedTimer = null;
+      }
+      if (resumeTrackedAbort) {
+        resumeTrackedAbort.abort();
+        resumeTrackedAbort = null;
+      }
+    };
     CapApp.addListener('appStateChange', ({ isActive }) => {
       clearExitBackArm();
       if (isActive) {
         void pttBbsSession.handleAppResume();
         void trackHeartbeat();
-        const curSel = selectedArticleRef.current;
-        void trackedThreadsStore.checkForUpdates(trackedOwnerKeyRef.current, {
-          over18Confirmed: over18ConfirmedRef.current,
-          activeArticleKey: curSel ? `${curSel.board}:${curSel.id}` : null,
-        });
+        cancelResumeTrackedCheck();
+        if (!demoMode && notifyTrackedUpdatesRef.current) {
+          resumeTrackedTimer = setTimeout(() => {
+            resumeTrackedTimer = null;
+            if (!active || !notifyTrackedUpdatesRef.current) return;
+            const ac = new AbortController();
+            resumeTrackedAbort = ac;
+            const curSel = selectedArticleRef.current;
+            void trackedThreadsStore
+              .checkForUpdates(trackedOwnerKeyRef.current, {
+                over18Confirmed: over18ConfirmedRef.current,
+                activeArticleKey: curSel ? `${curSel.board}:${curSel.id}` : null,
+                signal: ac.signal,
+              })
+              .finally(() => {
+                if (resumeTrackedAbort === ac) {
+                  resumeTrackedAbort = null;
+                }
+              });
+          }, TRACKED_RESUME_DELAY_MS);
+        }
+      } else {
+        cancelResumeTrackedCheck();
       }
     })
       .then((h) => {
@@ -3874,6 +3910,7 @@ function MinPttAppShell() {
       .catch(() => {});
     return () => {
       active = false;
+      cancelResumeTrackedCheck();
       stateHandle?.remove().catch(() => {});
     };
   }, [clearPttFavorites, clearExitBackArm]);
