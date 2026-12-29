@@ -55,7 +55,7 @@
 1. 前往 GitHub → Actions → **Mobile App (Android APK & iOS Build)** → **Run workflow**
 2. 勾選 **`appstore_release = true`**
 3. 若要直接送進 TestFlight，一併勾選 **`appstore_upload = true`**
-4. Workflow 會於 `macos-26`（Xcode 26 / iOS 26 SDK）執行 `npm run build:mobile:appstore`，自動雲端簽章打包 `minptt-<ver>-<build>-appstore.ipa` 並上傳。
+4. Workflow 會於 `xcode-27`（Xcode 27 / iOS 27 SDK）執行 `npm run build:mobile:appstore`，自動雲端簽章打包 `minptt-<ver>-<build>-appstore.ipa` 並上傳。
 
 ### 方式 B：本機 Xcode 26 Archive 上傳
 
