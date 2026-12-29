@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Flame,
@@ -27,6 +27,7 @@ import {
 import { App as CapApp } from '@capacitor/app';
 import { isNativeApp } from './native/pttNative';
 import { dispatchBackButton } from './lib/backButton';
+import { clearCssAnimation, prefersReducedMotion, replayCssAnimation } from './lib/motion';
 import { trackHeartbeat } from './lib/analytics';
 import { pttBbsSession } from './bbs/session';
 import {
@@ -1412,6 +1413,29 @@ function MinPttAppShell() {
   const readerScrimRef = useRef<HTMLDivElement | null>(null);
   const [boardSwipePhase, setBoardSwipePhase] = useState<SwipeBackPhase>('idle');
   const [readerSwipePhase, setReaderSwipePhase] = useState<SwipeBackPhase>('idle');
+  const [navTransition, setNavTransition] = useState<'idle' | 'board-push' | 'board-pop' | 'reader-push'>('idle');
+  const navTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearNavTransition = useCallback(() => {
+    if (navTransitionTimerRef.current !== null) {
+      clearTimeout(navTransitionTimerRef.current);
+      navTransitionTimerRef.current = null;
+    }
+    setNavTransition('idle');
+  }, []);
+  const startNavTransition = useCallback(
+    (next: 'board-push' | 'board-pop' | 'reader-push', durationMs: number) => {
+      if (navTransitionTimerRef.current !== null) {
+        clearTimeout(navTransitionTimerRef.current);
+      }
+      setNavTransition(next);
+      navTransitionTimerRef.current = setTimeout(() => {
+        navTransitionTimerRef.current = null;
+        setNavTransition('idle');
+      }, durationMs);
+    },
+    [],
+  );
+  useEffect(() => clearNavTransition, [clearNavTransition]);
   const boardSwipeBackHost = useMemo<SwipeBackHost>(
     () => ({
       getSurface: () => articleListPaneRef.current,
@@ -3767,13 +3791,36 @@ function MinPttAppShell() {
     (activeSection === 'hot' || boardDrillOpen) &&
     (isDesktopViewport || mobileView === 'list');
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
+  const isReaderPushing =
+    !isDesktopViewport &&
+    readerSwipePhase === 'idle' &&
+    navTransition === 'reader-push' &&
+    isBrowsing &&
+    mobileView === 'reader';
+  const isBoardPushing =
+    !isDesktopViewport &&
+    boardSwipePhase === 'idle' &&
+    navTransition === 'board-push' &&
+    activeSection === 'boards' &&
+    boardDrillOpen &&
+    mobileView === 'list';
+  const isBoardPopping =
+    !isDesktopViewport &&
+    boardSwipePhase === 'idle' &&
+    navTransition === 'board-pop' &&
+    activeSection === 'boards' &&
+    !boardDrillOpen &&
+    mobileView === 'list';
   const isReaderPeeking =
-    !isDesktopViewport && readerSwipePhase !== 'idle' && isBrowsing && mobileView === 'reader';
+    !isDesktopViewport &&
+    (readerSwipePhase !== 'idle' || isReaderPushing) &&
+    isBrowsing &&
+    mobileView === 'reader';
   const isPeekingBoardsFromReader =
     isReaderPeeking && activeSection === 'boards' && !boardDrillOpen;
   const isPeekingBoards =
     (!isDesktopViewport &&
-      boardSwipePhase !== 'idle' &&
+      (boardSwipePhase !== 'idle' || isBoardPushing) &&
       activeSection === 'boards' &&
       boardDrillOpen &&
       mobileView === 'list') ||
@@ -3783,11 +3830,123 @@ function MinPttAppShell() {
   // from bookmarks/history after folding) so interactive swipe-back reveals it on frame 0.
   const mountBoardsPane =
     showBoardsPane ||
+    isPeekingBoards ||
     (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list') ||
     (!isDesktopViewport && activeSection === 'boards' && !boardDrillOpen && mobileView === 'reader');
   const showMobileBottomNav =
     shellLayout.navPlacement === 'bottom' &&
     (!(isBrowsing && mobileView === 'reader') || isReaderPeeking);
+  const prevNavRef = useRef<{
+    isDesktopViewport: boolean;
+    activeSection: typeof activeSection;
+    boardDrillOpen: boolean;
+    mobileView: typeof mobileView;
+    isMasterPaneCollapsed: boolean;
+    boardSwipePhase: SwipeBackPhase;
+    readerSwipePhase: SwipeBackPhase;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const prev = prevNavRef.current;
+    prevNavRef.current = {
+      isDesktopViewport,
+      activeSection,
+      boardDrillOpen,
+      mobileView,
+      isMasterPaneCollapsed,
+      boardSwipePhase,
+      readerSwipePhase,
+    };
+    if (!prev) return;
+
+    const swipeActive = boardSwipePhase !== 'idle' || readerSwipePhase !== 'idle';
+    if (isDesktopViewport || swipeActive) {
+      clearNavTransition();
+      if (swipeActive) {
+        clearCssAnimation(boardsContainerRef.current, 'minptt-page-pop-reveal');
+        clearCssAnimation(articleListPaneRef.current, 'minptt-page-pop-reveal');
+        clearCssAnimation(boardsContainerRef.current, 'minptt-section-in');
+        clearCssAnimation(articleListPaneRef.current, 'minptt-section-in');
+      }
+    }
+
+    if (
+      prev.isDesktopViewport &&
+      isDesktopViewport &&
+      prev.isMasterPaneCollapsed &&
+      !isMasterPaneCollapsed &&
+      prev.activeSection === activeSection
+    ) {
+      replayCssAnimation(
+        showBoardsPane ? boardsContainerRef.current : articleListPaneRef.current,
+        'minptt-sidebar-in',
+      );
+    }
+
+    const wasBrowsing = prev.activeSection === 'hot' || prev.activeSection === 'boards';
+    const isNowBrowsing = activeSection === 'hot' || activeSection === 'boards';
+
+    if (prev.activeSection !== activeSection) {
+      clearNavTransition();
+      if (isNowBrowsing && !swipeActive && (isDesktopViewport || mobileView === 'list')) {
+        replayCssAnimation(
+          showBoardsPane ? boardsContainerRef.current : articleListPaneRef.current,
+          'minptt-section-in',
+        );
+      }
+      return;
+    }
+
+    if (!isDesktopViewport && !prev.isDesktopViewport && wasBrowsing && isNowBrowsing && !swipeActive) {
+      if (prev.mobileView === 'list' && mobileView === 'reader') {
+        if (!prefersReducedMotion()) {
+          startNavTransition('reader-push', 230);
+        }
+        return;
+      }
+      if (prev.mobileView === 'reader' && mobileView === 'list') {
+        clearNavTransition();
+        if (prev.readerSwipePhase === 'idle') {
+          replayCssAnimation(
+            activeSection === 'boards' && !boardDrillOpen
+              ? boardsContainerRef.current
+              : articleListPaneRef.current,
+            'minptt-page-pop-reveal',
+          );
+        }
+        return;
+      }
+      if (
+        activeSection === 'boards' &&
+        prev.mobileView === 'list' &&
+        mobileView === 'list' &&
+        prev.boardDrillOpen !== boardDrillOpen
+      ) {
+        if (boardDrillOpen) {
+          if (!prefersReducedMotion()) {
+            startNavTransition('board-push', 230);
+          }
+        } else if (prev.boardSwipePhase === 'idle') {
+          if (!prefersReducedMotion()) {
+            startNavTransition('board-pop', 200);
+          }
+        } else {
+          clearNavTransition();
+        }
+      }
+    }
+  }, [
+    isDesktopViewport,
+    activeSection,
+    boardDrillOpen,
+    mobileView,
+    isMasterPaneCollapsed,
+    boardSwipePhase,
+    readerSwipePhase,
+    showBoardsPane,
+    clearNavTransition,
+    startNavTransition,
+  ]);
   const isSelectedArticleLoaded = Boolean(
     selectedArticle &&
       articleDetail &&
@@ -4605,7 +4764,7 @@ function MinPttAppShell() {
         {/* Panes Stage (isolated relative stacking context so swipe-back never overlaps side rails) */}
         <div
           className={`${
-            isPeekingArticleList && !shellLayout.hasSideRail
+            isReaderPeeking && !shellLayout.hasSideRail
               ? 'overflow-visible'
               : 'relative overflow-hidden'
           } flex min-h-0 min-w-0 flex-1`}
@@ -4614,7 +4773,7 @@ function MinPttAppShell() {
         {/* Single Inline Mail Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'mail' && (
           <div
-            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} minptt-section-in flex min-h-0 flex-1 flex-col overflow-hidden`}
           >
             <ErrorBoundary
               variant="panel"
@@ -4637,7 +4796,7 @@ function MinPttAppShell() {
         {/* Single Inline Settings Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'settings' && (
           <div
-            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`}
+            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} minptt-section-in flex min-h-0 flex-1 flex-col overflow-hidden`}
           >
             <ErrorBoundary variant="panel" title="設定畫面載入失敗" resetKey="settings-panel">
               <Suspense fallback={<LazyPanelFallback />}>
@@ -4673,10 +4832,10 @@ function MinPttAppShell() {
                   }flex min-h-0 flex-col overflow-hidden border-[var(--border-subtle)] ${
                     isDesktopViewport
                       ? `${masterPaneWidthClass} shrink-0 border-r`
-                      : 'w-full flex-1'
+                      : `w-full flex-1${isBoardPopping ? ' minptt-underlay-pop' : ''}`
                   }`
                 : isPeekingBoards
-                  ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}pointer-events-none absolute inset-0 z-0 flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]`
+                  ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}pointer-events-none ${isPeekingBoardsFromReader ? 'relative z-0 flex-1' : 'absolute inset-0 z-0'} flex min-h-0 w-full flex-col overflow-hidden bg-[var(--bg-app)]${isBoardPushing || (isReaderPushing && isPeekingBoardsFromReader) ? ' minptt-underlay-push' : ''}`
                   : 'hidden'
             }
           >
@@ -4695,13 +4854,15 @@ function MinPttAppShell() {
             </ErrorBoundary>
           </aside>
         )}
-        {isPeekingBoards && !isPeekingBoardsFromReader && (
+        {((isPeekingBoards && !isPeekingBoardsFromReader) || isBoardPopping) && (
           <div
             ref={boardsScrimRef}
             data-testid="boards-swipe-scrim"
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-10 bg-black"
-            style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+            className={`pointer-events-none absolute inset-0 z-10 bg-black ${
+              isBoardPushing ? 'minptt-scrim-in' : isBoardPopping ? 'minptt-scrim-out' : ''
+            }`}
+            style={boardSwipePhase !== 'idle' ? { opacity: SWIPE_BACK_SCRIM_MAX_OPACITY } : undefined}
           />
         )}
 
@@ -4727,11 +4888,13 @@ function MinPttAppShell() {
               ? isDesktopViewport
                 ? `block ${masterPaneWidthClass}`
                 : isPeekingBoards
-                  ? 'swipe-back-surface-active absolute inset-0 z-20 block w-full bg-[var(--bg-app)]'
+                  ? `swipe-back-surface-active ${isBoardPushing ? 'minptt-page-push-in ' : ''}absolute inset-0 z-20 block w-full bg-[var(--bg-app)]`
                   : 'block w-full'
               : isPeekingArticleList
-                ? 'pointer-events-none relative z-0 block w-full bg-[var(--bg-app)]'
-                : 'hidden'
+                ? `pointer-events-none relative z-0 block w-full bg-[var(--bg-app)]${isReaderPushing ? ' minptt-underlay-push' : ''}`
+                : isBoardPopping
+                  ? 'pointer-events-none swipe-back-surface-active minptt-page-pop-out absolute inset-0 z-20 block w-full bg-[var(--bg-app)]'
+                  : 'hidden'
           }`}
         >
           <ErrorBoundary
@@ -4760,7 +4923,7 @@ function MinPttAppShell() {
             hotBoards={hotBoards}
             hasPendingHotUpdate={isHotFeed && pendingHotUpdate !== null}
             isVisible={showArticleList}
-            isPeeking={isPeekingArticleList}
+            isPeeking={isPeekingArticleList || isBoardPopping}
             canSwipeBackToBoards={
               !isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list'
             }
@@ -4818,7 +4981,7 @@ function MinPttAppShell() {
           className={
             showArticleReader
               ? isReaderPeeking
-                ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}swipe-back-surface-active absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
+                ? `${isTrailingRail ? 'pl-safe ' : isLeftRail ? 'pr-safe ' : 'pl-safe pr-safe '}swipe-back-surface-active ${isReaderPushing ? 'minptt-page-push-in ' : ''}absolute inset-0 z-30 block h-full w-full min-w-0 bg-[var(--bg-app)]`
                 : `${
                     isDesktopViewport
                       ? isTrailingRail
@@ -4952,8 +5115,10 @@ function MinPttAppShell() {
             ref={readerScrimRef}
             data-testid="reader-swipe-scrim"
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-20 bg-black"
-            style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+            className={`pointer-events-none absolute inset-0 z-20 bg-black ${
+              isReaderPushing ? 'minptt-scrim-in' : ''
+            }`}
+            style={readerSwipePhase !== 'idle' ? { opacity: SWIPE_BACK_SCRIM_MAX_OPACITY } : undefined}
           />
         )}
         </div>
@@ -4967,8 +5132,10 @@ function MinPttAppShell() {
           ref={readerScrimRef}
           data-testid="reader-swipe-scrim"
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-20 bg-black"
-          style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+          className={`pointer-events-none absolute inset-0 z-20 bg-black ${
+            isReaderPushing ? 'minptt-scrim-in' : ''
+          }`}
+          style={readerSwipePhase !== 'idle' ? { opacity: SWIPE_BACK_SCRIM_MAX_OPACITY } : undefined}
         />
       )}
 

@@ -35,6 +35,7 @@ import { fetchBoardPage } from '../../api/pttApi';
 import { getDirectoryBoard, searchAllBoards } from '../../data/pttBoardDirectory';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
+import { triggerIconPop } from '../../lib/motion';
 import {
   useAppStore,
   useFavoriteSyncState,
@@ -1424,13 +1425,23 @@ export function BoardsPanel({
 
         {/* Segmented Tabs */}
         <div className="px-3 pt-2.5">
-          <div className="grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium @max-[20rem]:text-[0.6875rem]">
+          <div className="relative grid grid-cols-4 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium @max-[20rem]:text-[0.6875rem]">
+            <span
+              aria-hidden="true"
+              className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/4)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
+              style={{
+                transform: `translate3d(${
+                  Math.max(0, (['favorites', 'hot', 'bookmarks', 'history'] as const).indexOf(tab)) *
+                  100
+                }%, 0, 0)`,
+              }}
+            />
             <button
               type="button"
               onClick={() => setTab('favorites')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
+              className={`relative z-10 flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition-colors @max-[20rem]:gap-0.5 ${
                 tab === 'favorites'
-                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  ? 'font-semibold text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -1440,9 +1451,9 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('hot')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
+              className={`relative z-10 flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition-colors @max-[20rem]:gap-0.5 ${
                 tab === 'hot'
-                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  ? 'font-semibold text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -1452,9 +1463,9 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('bookmarks')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
+              className={`relative z-10 flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition-colors @max-[20rem]:gap-0.5 ${
                 tab === 'bookmarks'
-                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  ? 'font-semibold text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -1464,9 +1475,9 @@ export function BoardsPanel({
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition @max-[20rem]:gap-0.5 ${
+              className={`relative z-10 flex min-h-[2.25rem] items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 transition-colors @max-[20rem]:gap-0.5 ${
                 tab === 'history'
-                  ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  ? 'font-semibold text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -1670,7 +1681,10 @@ export function BoardsPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleFavorite(activeLiveProbe.board)}
+                      onClick={(e) => {
+                        if (!isFavorite(activeLiveProbe.board)) triggerIconPop(e.currentTarget);
+                        toggleFavorite(activeLiveProbe.board);
+                      }}
                       title={isFavorite(activeLiveProbe.board) ? '取消最愛' : '加入最愛'}
                       aria-label={isFavorite(activeLiveProbe.board) ? '取消最愛' : '加入最愛'}
                       className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
@@ -1784,7 +1798,10 @@ export function BoardsPanel({
                           )}
                           <button
                             type="button"
-                            onClick={() => toggleFavorite(board.name)}
+                            onClick={(e) => {
+                              if (!fav) triggerIconPop(e.currentTarget);
+                              toggleFavorite(board.name);
+                            }}
                             title={fav ? '取消最愛' : '加入最愛'}
                             aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
                             className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
@@ -1867,7 +1884,10 @@ export function BoardsPanel({
                           )}
                           <button
                             type="button"
-                            onClick={() => toggleFavorite(board.name)}
+                            onClick={(e) => {
+                              if (!fav) triggerIconPop(e.currentTarget);
+                              toggleFavorite(board.name);
+                            }}
                             title={fav ? '取消最愛' : '加入最愛'}
                             aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
                             className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${
@@ -2728,7 +2748,10 @@ export function BoardsPanel({
                       </span>
                       <button
                         type="button"
-                        onClick={() => toggleFavorite(board.name)}
+                        onClick={(e) => {
+                          if (!fav) triggerIconPop(e.currentTarget);
+                          toggleFavorite(board.name);
+                        }}
                         title={fav ? '取消最愛' : '加入最愛'}
                         aria-label={fav ? `取消最愛 ${board.name}` : `加入最愛 ${board.name}`}
                         className={`flex h-10 w-10 items-center justify-center rounded-lg transition active:scale-95 md:h-8 md:w-8 ${

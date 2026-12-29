@@ -25,6 +25,7 @@ import {
   isDemoMode,
 } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
+import { clearCssAnimation, prefersReducedMotion, replayCssAnimation } from '../../lib/motion';
 import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import {
   SWIPE_BACK_SCRIM_MAX_OPACITY,
@@ -463,6 +464,29 @@ export function MailPanel({
   const mailScrimRef = useRef<HTMLDivElement | null>(null);
   const inboxScrollTopRef = useRef(0);
   const [mailSwipePhase, setMailSwipePhase] = useState<SwipeBackPhase>('idle');
+  const [mailTransition, setMailTransition] = useState<'idle' | 'push'>('idle');
+  const mailTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearMailTransition = useCallback(() => {
+    if (mailTransitionTimerRef.current !== null) {
+      clearTimeout(mailTransitionTimerRef.current);
+      mailTransitionTimerRef.current = null;
+    }
+    setMailTransition('idle');
+  }, []);
+  const startMailPushTransition = useCallback(() => {
+    if (mailTransitionTimerRef.current !== null) {
+      clearTimeout(mailTransitionTimerRef.current);
+    }
+    setMailTransition('push');
+    mailTransitionTimerRef.current = setTimeout(() => {
+      mailTransitionTimerRef.current = null;
+      setMailTransition('idle');
+    }, 230);
+  }, []);
+  useEffect(() => clearMailTransition, [clearMailTransition]);
+  const prevMailNavRef = useRef<{ hasSelectedMail: boolean; mailSwipePhase: SwipeBackPhase } | null>(
+    null,
+  );
   const mailSwipeBackHost = useMemo<SwipeBackHost>(
     () => ({
       getSurface: () => readerElRef.current,
@@ -523,6 +547,8 @@ export function MailPanel({
     composeOpenRef.current = false;
     composeDraftRef.current = { to: '', subject: '', body: '', initialTo: '', initialSubject: '' };
     disarmGhostClickGuard();
+    clearMailTransition();
+    prevMailNavRef.current = { hasSelectedMail: false, mailSwipePhase: 'idle' };
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
@@ -557,7 +583,7 @@ export function MailPanel({
     setSending(false);
     setComposeError(null);
     setToast(null);
-  }, [disarmGhostClickGuard]);
+  }, [disarmGhostClickGuard, clearMailTransition]);
 
   useEffect(() => {
     onUnreadCountChange?.(unreadCount);
@@ -928,7 +954,35 @@ export function MailPanel({
     clearSelectionState,
   ]);
 
-  const isPeekingInbox = Boolean(selectedMail) && mailSwipePhase !== 'idle';
+  const hasSelectedMail = Boolean(selectedMail);
+  const isMailPushing = hasSelectedMail && mailSwipePhase === 'idle' && mailTransition === 'push';
+  const isPeekingInbox = hasSelectedMail && (mailSwipePhase !== 'idle' || isMailPushing);
+
+  useLayoutEffect(() => {
+    const prev = prevMailNavRef.current;
+    prevMailNavRef.current = { hasSelectedMail, mailSwipePhase };
+    if (!prev) return;
+
+    if (mailSwipePhase !== 'idle') {
+      clearMailTransition();
+      clearCssAnimation(inboxPaneRef.current, 'minptt-page-pop-reveal');
+      return;
+    }
+
+    if (!prev.hasSelectedMail && hasSelectedMail) {
+      if (!prefersReducedMotion()) {
+        startMailPushTransition();
+      }
+      return;
+    }
+
+    if (prev.hasSelectedMail && !hasSelectedMail) {
+      clearMailTransition();
+      if (prev.mailSwipePhase === 'idle') {
+        replayCssAnimation(inboxPaneRef.current, 'minptt-page-pop-reveal');
+      }
+    }
+  }, [hasSelectedMail, mailSwipePhase, clearMailTransition, startMailPushTransition]);
 
   useLayoutEffect(() => {
     if ((selectedMail && !isPeekingInbox) || !listScrollEl) return;
@@ -1363,7 +1417,7 @@ export function MailPanel({
       {toast && (
         <div
           role="status"
-          className="pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+3.75rem)] z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-emerald-500/30 bg-[var(--bg-surface)]/95 px-4 py-1.5 text-center text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md"
+          className="minptt-fade-in pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+3.75rem)] z-[60] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-emerald-500/30 bg-[var(--bg-surface)]/95 px-4 py-1.5 text-center text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md"
         >
           <span className="inline-flex items-center gap-1.5">
             <Check className="h-3.5 w-3.5 shrink-0" />
@@ -1378,7 +1432,7 @@ export function MailPanel({
           ref={setReaderEl}
           className={
             isPeekingInbox
-              ? 'swipe-back-surface-active absolute inset-0 z-20 flex min-h-0 flex-col overflow-hidden bg-[var(--bg-app)]'
+              ? `swipe-back-surface-active ${isMailPushing ? 'minptt-page-push-in ' : ''}absolute inset-0 z-20 flex min-h-0 flex-col overflow-hidden bg-[var(--bg-app)]`
               : 'relative flex min-h-0 flex-1 h-full flex-col overflow-hidden bg-[var(--bg-app)]'
           }
         >
@@ -1539,8 +1593,10 @@ export function MailPanel({
         <div
           ref={mailScrimRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 bg-black"
-          style={{ opacity: SWIPE_BACK_SCRIM_MAX_OPACITY }}
+          className={`pointer-events-none absolute inset-0 z-10 bg-black ${
+            isMailPushing ? 'minptt-scrim-in' : ''
+          }`}
+          style={mailSwipePhase !== 'idle' ? { opacity: SWIPE_BACK_SCRIM_MAX_OPACITY } : undefined}
         />
       )}
 
@@ -1551,7 +1607,7 @@ export function MailPanel({
         className={
           selectedMail
             ? isPeekingInbox
-              ? 'pointer-events-none absolute inset-0 z-0 flex min-h-0 flex-col bg-[var(--bg-app)]'
+              ? `pointer-events-none absolute inset-0 z-0 flex min-h-0 flex-col bg-[var(--bg-app)]${isMailPushing ? ' minptt-underlay-push' : ''}`
               : 'hidden'
             : 'flex min-h-0 flex-1 flex-col'
         }

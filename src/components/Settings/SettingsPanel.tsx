@@ -621,7 +621,7 @@ export function SettingsPanel({
                                 </button>
                               )}
                               {confirmingRemoveAccount === acc ? (
-                                <div className="flex shrink-0 items-center gap-1">
+                                <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
                                   <button
                                     type="button"
                                     disabled={accountOpBusy}
@@ -725,7 +725,7 @@ export function SettingsPanel({
                                     </button>
                                   )}
                                   {confirmingRemoveAccount === acc ? (
-                                    <div className="flex shrink-0 items-center gap-1">
+                                    <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
                                       <button
                                         type="button"
                                         disabled={accountOpBusy}
@@ -1744,7 +1744,7 @@ export function SettingsPanel({
               </div>
             </div>
             {confirmingClearHistory ? (
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="minptt-confirm-in flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   data-testid="cancel-clear-history"
@@ -1880,28 +1880,34 @@ export function SettingsPanel({
               >
                 <span>查看收集項目與隱私說明</span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                  className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
                     analyticsDetailsOpen ? 'rotate-180' : ''
                   }`}
                 />
               </button>
 
-              {analyticsDetailsOpen && (
-                <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3.5 py-3 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                  <p>
-                    <span className="font-semibold text-[var(--text-secondary)]">僅收集：</span>
-                    App 版本號、作業系統平台、隨機本機安裝識別碼、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼。
-                  </p>
-                  <p>
-                    <span className="font-semibold text-[var(--text-secondary)]">絕不收集：</span>
-                    你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容；不含廣告、商業追蹤 SDK，也不使用任何 Cookie。
-                  </p>
-                  <p>
-                    <span className="font-semibold text-[var(--text-secondary)]">透明可控：</span>
-                    關閉上方開關後立即停止傳送任何統計事件，所有統計實作皆開源於 GitHub 供檢視。
-                  </p>
+              <div
+                data-open={analyticsDetailsOpen ? 'true' : 'false'}
+                aria-hidden={!analyticsDetailsOpen || undefined}
+                className="minptt-collapse-grid"
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3.5 py-3 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                    <p>
+                      <span className="font-semibold text-[var(--text-secondary)]">僅收集：</span>
+                      App 版本號、作業系統平台、隨機本機安裝識別碼、每日／每月活躍計數，以及登入、推文、發文與信箱操作的粗略成功／失敗代碼。
+                    </p>
+                    <p>
+                      <span className="font-semibold text-[var(--text-secondary)]">絕不收集：</span>
+                      你的 PTT 帳號、密碼、瀏覽看板、文章編號、推文或信件內容；不含廣告、商業追蹤 SDK，也不使用任何 Cookie。
+                    </p>
+                    <p>
+                      <span className="font-semibold text-[var(--text-secondary)]">透明可控：</span>
+                      關閉上方開關後立即停止傳送任何統計事件，所有統計實作皆開源於 GitHub 供檢視。
+                    </p>
+                  </div>
                 </div>
-              )}
+              </div>
             </div>
           </div>
 

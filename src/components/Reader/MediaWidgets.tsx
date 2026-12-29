@@ -28,6 +28,7 @@ import {
 } from '../../../shared/pttParserCore';
 import { fetchLinkPreview, getCachedLinkPreview } from '../../api/linkPreview';
 import { openExternalUrl } from '../../native/pttNative';
+import { prefersReducedMotion } from '../../lib/motion';
 import {
   SHEET_DISMISS_OUT_MS,
   SHEET_SNAP_BACK_MS,
@@ -40,6 +41,7 @@ import {
 
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const MAX_MEDIA_CACHE_ENTRIES = 300;
+export const LIGHTBOX_FADE_OUT_MS = 140;
 const LIGHTBOX_MIN_SCALE = 1;
 const LIGHTBOX_MAX_SCALE = 4;
 const DOUBLE_TAP_MAX_DELAY_MS = 300;
@@ -780,6 +782,8 @@ export function ImageLightbox({
   const [isDragging, setIsDragging] = useState(false);
   const [isSnappingBack, setIsSnappingBack] = useState(false);
   const [isDismissing, setIsDismissing] = useState(false);
+  const [isFadeDismissing, setIsFadeDismissing] = useState(false);
+  const [enterDone, setEnterDone] = useState(false);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const stageElRef = useRef<HTMLDivElement | null>(null);
   stageElRef.current = stageEl;
@@ -817,9 +821,32 @@ export function ImageLightbox({
     clearDismissTimer();
     isDismissingRef.current = false;
     setIsDismissing(false);
+    setIsFadeDismissing(false);
     setDragOffset({ x: 0, y: 0 });
     onCloseRef.current();
   }, [clearDismissTimer]);
+
+  const closeAnimated = useCallback(() => {
+    if (isDismissingRef.current || prefersReducedMotion()) {
+      closeImmediately();
+      return;
+    }
+    clearDismissTimer();
+    isDismissingRef.current = true;
+    setEnterDone(true);
+    setIsFadeDismissing(true);
+    setIsDismissing(true);
+    dismissTimerRef.current = setTimeout(() => {
+      dismissTimerRef.current = null;
+      closeImmediately();
+    }, LIGHTBOX_FADE_OUT_MS);
+  }, [clearDismissTimer, closeImmediately]);
+
+  useEffect(() => {
+    if (isDragging || isDismissing) {
+      setEnterDone(true);
+    }
+  }, [isDragging, isDismissing]);
 
   useEffect(
     () => () => {
@@ -1645,6 +1672,8 @@ export function ImageLightbox({
   const effectiveImgFailed = imgFailed || !activeCurrentUrl;
 
   const refHeight = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.6) : 480;
+  const playEnter = !enterDone && !isDragging && !isSnappingBack && !isDismissing;
+  const dismissDurationMs = isFadeDismissing ? LIGHTBOX_FADE_OUT_MS : SHEET_DISMISS_OUT_MS;
   const backdropOpacity = isDismissing
     ? 0
     : isDragging && dragOffset.y > 0
@@ -1661,24 +1690,27 @@ export function ImageLightbox({
     >
       <div
         aria-hidden="true"
+        onAnimationEnd={() => setEnterDone(true)}
         style={{
           opacity: backdropOpacity,
           transition: isDragging
             ? 'none'
             : isDismissing
-              ? `opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
+              ? `opacity ${dismissDurationMs}ms ease-out`
               : `opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
         }}
-        className="pointer-events-none absolute inset-0 bg-black/95 backdrop-blur-sm"
+        className={`${playEnter ? 'minptt-fade-in ' : ''}pointer-events-none absolute inset-0 bg-black/95 backdrop-blur-sm`}
       />
 
       {/* Top Bar */}
       <div
         style={{
           opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
-          transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+          transition: isDragging
+            ? 'none'
+            : `opacity ${isDismissing ? dismissDurationMs : 160}ms ease-out`,
         }}
-        className="relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 pl-[calc(env(safe-area-inset-left,0px)+1rem)] pr-[calc(env(safe-area-inset-right,0px)+1rem)] pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5"
+        className={`${playEnter ? 'minptt-fade-in ' : ''}relative z-10 flex shrink-0 items-center justify-between border-b border-white/10 pl-[calc(env(safe-area-inset-left,0px)+1rem)] pr-[calc(env(safe-area-inset-right,0px)+1rem)] pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5`}
       >
         <div className="flex min-w-0 items-center pr-2 text-xs">
           <span className="font-mono-num shrink-0 font-bold text-emerald-400">
@@ -1740,7 +1772,7 @@ export function ImageLightbox({
           )}
           <button
             type="button"
-            onClick={closeImmediately}
+            onClick={closeAnimated}
             aria-label="關閉圖片檢視器"
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 transition active:scale-95 hover:bg-white/20"
             title="關閉 (Esc)"
@@ -1770,9 +1802,11 @@ export function ImageLightbox({
             style={{
               opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
               pointerEvents: isDismissing ? 'none' : undefined,
-              transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+              transition: isDragging
+                ? 'none'
+                : `opacity ${isDismissing ? dismissDurationMs : 160}ms ease-out`,
             }}
-            className="absolute left-[calc(env(safe-area-inset-left,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className={`${playEnter ? 'minptt-fade-in ' : ''}absolute left-[calc(env(safe-area-inset-left,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex`}
           >
             <ChevronLeft className="h-6 w-6" />
           </button>
@@ -1788,14 +1822,25 @@ export function ImageLightbox({
               !isDismissingRef.current &&
               Date.now() >= suppressClickUntilRef.current
             ) {
-              closeImmediately();
+              closeAnimated();
             }
           }}
           style={{ touchAction: zoomed ? 'pan-x pan-y' : 'none' }}
-          className="relative flex h-full w-full overflow-auto overscroll-contain p-4"
+          className={`${playEnter ? 'minptt-lightbox-in ' : ''}relative flex h-full w-full overflow-auto overscroll-contain p-4`}
         >
           {effectiveImgFailed ? (
-            <div className="m-auto flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-5 text-center">
+            <div
+              style={
+                isFadeDismissing
+                  ? {
+                      opacity: 0,
+                      transform: 'scale(0.96)',
+                      transition: `transform ${LIGHTBOX_FADE_OUT_MS}ms ${SHEET_SNAP_EASING}, opacity ${LIGHTBOX_FADE_OUT_MS}ms ease-out`,
+                    }
+                  : undefined
+              }
+              className="m-auto flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-5 text-center"
+            >
               <ImageIcon className="h-8 w-8 text-slate-400" />
               <p className="text-sm font-semibold text-white">圖片無法載入</p>
               {safeCurrentOriginalUrl && (
@@ -1858,7 +1903,9 @@ export function ImageLightbox({
                       : undefined),
                   ...(isDragging || isSnappingBack || isDismissing
                     ? {
-                        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                        transform: isFadeDismissing
+                          ? 'scale(0.96)'
+                          : `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
                         opacity: isDismissing
                           ? 0
                           : !imgLoaded
@@ -1869,7 +1916,7 @@ export function ImageLightbox({
                         transition: isDragging
                           ? 'none'
                           : isDismissing
-                            ? `transform ${SHEET_DISMISS_OUT_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
+                            ? `transform ${dismissDurationMs}ms ${SHEET_SNAP_EASING}, opacity ${dismissDurationMs}ms ease-out`
                             : `transform ${SHEET_SNAP_BACK_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
                         willChange: 'transform',
                       }
@@ -1895,9 +1942,11 @@ export function ImageLightbox({
             style={{
               opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
               pointerEvents: isDismissing ? 'none' : undefined,
-              transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+              transition: isDragging
+                ? 'none'
+                : `opacity ${isDismissing ? dismissDurationMs : 160}ms ease-out`,
             }}
-            className="absolute right-[calc(env(safe-area-inset-right,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex"
+            className={`${playEnter ? 'minptt-fade-in ' : ''}absolute right-[calc(env(safe-area-inset-right,0px)+0.75rem)] top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 sm:flex`}
           >
             <ChevronRight className="h-6 w-6" />
           </button>
@@ -1911,9 +1960,11 @@ export function ImageLightbox({
           style={{
             opacity: isDismissing ? 0 : dragOffset.y > 0 ? Math.max(0, 1 - dragOffset.y / 140) : 1,
             pointerEvents: isDismissing ? 'none' : undefined,
-            transition: isDragging ? 'none' : 'opacity 160ms ease-out',
+            transition: isDragging
+              ? 'none'
+              : `opacity ${isDismissing ? dismissDurationMs : 160}ms ease-out`,
           }}
-          className="pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10"
+          className={`${playEnter ? 'minptt-fade-in ' : ''}pb-safe relative z-10 shrink-0 overflow-x-auto overscroll-x-contain border-t border-white/10`}
         >
           <div className="mx-auto flex w-max items-center gap-2 pl-[calc(env(safe-area-inset-left,0px)+1rem)] pr-[calc(env(safe-area-inset-right,0px)+1rem)] py-2.5">
             {media.map((m, idx) => (

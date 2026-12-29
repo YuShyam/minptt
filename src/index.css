@@ -779,14 +779,282 @@
   box-shadow: var(--swipe-edge-shadow);
 }
 
+/* Batch 1 + 2 GPU-composited transitions (transform / opacity only; zero lingering layers) */
+@keyframes minptt-page-push-in {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-underlay-push {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-16%, 0, 0);
+  }
+}
+
+@keyframes minptt-page-pop-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes minptt-underlay-pop {
+  from {
+    transform: translate3d(-16%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-page-pop-reveal {
+  from {
+    opacity: 0.55;
+    transform: translate3d(-16%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.28;
+  }
+}
+
+@keyframes minptt-scrim-out {
+  from {
+    opacity: 0.28;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes minptt-section-in {
+  from {
+    opacity: 0.35;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-sidebar-in {
+  from {
+    opacity: 0.25;
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-lightbox-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes minptt-preview-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes minptt-pill-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes minptt-confirm-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes minptt-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes minptt-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.minptt-page-push-in {
+  animation: minptt-page-push-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.minptt-underlay-push {
+  animation: minptt-underlay-push 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.minptt-page-pop-out {
+  animation: minptt-page-pop-out 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.minptt-underlay-pop {
+  animation: minptt-underlay-pop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+.minptt-page-pop-reveal {
+  animation: minptt-page-pop-reveal 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  will-change: transform;
+}
+
+.minptt-scrim-in {
+  animation: minptt-scrim-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+.minptt-scrim-out {
+  animation: minptt-scrim-out 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+.minptt-section-in {
+  animation: minptt-section-in 150ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-sidebar-in {
+  animation: minptt-sidebar-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-lightbox-in {
+  animation: minptt-lightbox-in 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-preview-in {
+  animation: minptt-preview-in 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-pill-in {
+  animation: minptt-pill-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-confirm-in {
+  animation: minptt-confirm-in 130ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-popover-in {
+  animation: minptt-popover-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Placed after unlayered .minptt-sheet-up so desktop popover pop overrides mobile sheet-up in Tailwind v4 */
+@media (min-width: 640px) {
+  .minptt-popover-desktop {
+    animation: minptt-popover-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+}
+
+.minptt-pop {
+  animation: minptt-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.minptt-segment-indicator {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.minptt-collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease-out;
+}
+
+.minptt-collapse-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .minptt-sheet-up,
   .minptt-fade-in,
   .minptt-indeterminate,
   .minptt-status-enter,
   .animate-tab-slide-left,
-  .animate-tab-slide-right {
+  .animate-tab-slide-right,
+  .minptt-page-push-in,
+  .minptt-underlay-push,
+  .minptt-page-pop-out,
+  .minptt-underlay-pop,
+  .minptt-page-pop-reveal,
+  .minptt-scrim-in,
+  .minptt-scrim-out,
+  .minptt-section-in,
+  .minptt-sidebar-in,
+  .minptt-lightbox-in,
+  .minptt-preview-in,
+  .minptt-pill-in,
+  .minptt-confirm-in,
+  .minptt-popover-in,
+  .minptt-popover-desktop,
+  .minptt-pop {
     animation: none;
+  }
+
+  .minptt-segment-indicator,
+  .minptt-collapse-grid {
+    transition: none;
   }
 
   .minptt-skeleton::after {

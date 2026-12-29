@@ -192,6 +192,7 @@ import { ArticleReader } from './Reader/ArticleReader';
 import {
   AutoImage,
   ImageLightbox,
+  LIGHTBOX_FADE_OUT_MS,
   isValidYouTubeVideoId,
   safeHttpUrl,
   YouTubeCard,
@@ -741,11 +742,15 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     swipeDown(stage, 48, 50);
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Stage backdrop click also closes when not zoomed
+    // Stage backdrop click also closes cleanly after the subtle fade-out when not zoomed
     onClose.mockReset();
     act(() => {
       vi.advanceTimersByTime(400);
       stage.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(LIGHTBOX_FADE_OUT_MS + 10);
     });
     expect(onClose).toHaveBeenCalledTimes(1);
 

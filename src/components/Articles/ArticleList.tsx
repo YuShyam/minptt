@@ -6,7 +6,6 @@ import {
   Bookmark,
   CheckCheck,
   ChevronDown,
-  ChevronRight,
   CornerDownRight,
   EyeOff,
   Flag,
@@ -43,6 +42,7 @@ import { formatRelativeAge } from '../../../shared/hotRank';
 import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHydrator';
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
+import { triggerIconPop } from '../../lib/motion';
 import {
   BOARD_PUSH_THRESHOLD_PRESETS,
   DEFAULT_BOARD_PUSH_THRESHOLD,
@@ -2564,8 +2564,17 @@ export function ArticleList({
             <div
               role="group"
               aria-label="時間範圍篩選"
-              className="order-2 flex shrink-0 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium @max-[21.5rem]:order-3 @max-[21.5rem]:grid @max-[21.5rem]:w-full @max-[21.5rem]:grid-cols-3"
+              className="relative order-2 inline-grid shrink-0 grid-cols-3 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium @max-[21.5rem]:order-3 @max-[21.5rem]:grid @max-[21.5rem]:w-full"
             >
+              <span
+                aria-hidden="true"
+                className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-0.25rem)/3)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
+                style={{
+                  transform: `translate3d(${
+                    (hotTimeWindow === '6h' ? 0 : hotTimeWindow === '24h' ? 1 : 2) * 100
+                  }%, 0, 0)`,
+                }}
+              />
               {(
                 [
                   { id: '6h', label: '6h' },
@@ -2577,9 +2586,9 @@ export function ArticleList({
                   key={w.id}
                   type="button"
                   onClick={() => setHotTimeWindow(w.id)}
-                  className={`min-h-[2rem] min-w-[2.125rem] whitespace-nowrap rounded-lg px-2 py-1.5 transition ${
+                  className={`relative z-10 flex min-h-[2rem] min-w-[2.125rem] items-center justify-center whitespace-nowrap rounded-lg px-2 py-1.5 transition-colors ${
                     hotTimeWindow === w.id
-                      ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                      ? 'font-semibold text-[var(--accent-strong)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -2604,7 +2613,10 @@ export function ArticleList({
             {!isHotFeed && (
               <button
                 type="button"
-                onClick={() => toggleFavorite(board)}
+                onClick={(e) => {
+                  if (!fav) triggerIconPop(e.currentTarget);
+                  toggleFavorite(board);
+                }}
                 title={fav ? '從最愛移除' : '加入最愛'}
                 aria-label={fav ? '從最愛移除' : '加入最愛'}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
@@ -2686,8 +2698,15 @@ export function ArticleList({
               role="group"
               aria-label="熱門文章排版"
               data-testid="hot-layout-toggle"
-              className="inline-flex shrink-0 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium @max-[20.5rem]:text-[0.71875rem]"
+              className="relative inline-grid shrink-0 grid-cols-2 items-center rounded-full bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium @max-[20.5rem]:text-[0.71875rem]"
             >
+              <span
+                aria-hidden="true"
+                className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-0.25rem)/2)] rounded-full bg-[var(--bg-segment-active)] shadow-xs"
+                style={{
+                  transform: `translate3d(${(settings.hotFeedLayout === 'mixed' ? 1 : 0) * 100}%, 0, 0)`,
+                }}
+              />
               {(
                 [
                   { id: 'by-board', label: '分區' },
@@ -2701,9 +2720,9 @@ export function ArticleList({
                     type="button"
                     aria-pressed={active}
                     onClick={() => updateSettings({ hotFeedLayout: opt.id })}
-                    className={`min-h-[1.875rem] whitespace-nowrap rounded-full px-2.5 py-1 transition @max-[20.5rem]:px-2 ${
+                    className={`relative z-10 flex min-h-[1.875rem] items-center justify-center whitespace-nowrap rounded-full px-2.5 py-1 transition-colors @max-[20.5rem]:px-2 ${
                       active
-                        ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                        ? 'font-semibold text-[var(--accent-strong)]'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
@@ -2717,7 +2736,7 @@ export function ArticleList({
 
         {/* Collapsible Native PTT Search Bar (or Instant Local Filter in Hot Feed) */}
         {searchOpen && (
-          <form onSubmit={handleSubmitSearch} className="border-t border-[var(--border-subtle)] px-3 py-2">
+          <form onSubmit={handleSubmitSearch} className="minptt-preview-in border-t border-[var(--border-subtle)] px-3 py-2">
             <div className="flex items-center gap-1.5">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -3153,14 +3172,14 @@ export function ArticleList({
                 <Pin className="h-3.5 w-3.5 text-amber-400" />
                 置底公告（{visiblePinnedArticles.length}）
               </span>
-              {showPinned ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                  showPinned ? 'rotate-180' : ''
+                }`}
+              />
             </button>
             {showPinned && (
-              <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+              <div className="minptt-preview-in divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                 {visiblePinnedArticles.map((art) => (
                   <PinnedArticleRow
                     key={`${art.board}:${art.id}`}
@@ -3349,14 +3368,14 @@ export function ArticleList({
                 <Pin className="h-3.5 w-3.5 text-amber-400" />
                 置底公告（{visiblePinnedArticles.length}）
               </span>
-              {showPinned ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                  showPinned ? 'rotate-180' : ''
+                }`}
+              />
             </button>
             {showPinned && (
-              <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+              <div className="minptt-preview-in divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                 {visiblePinnedArticles.map((art) => (
                   <PinnedArticleRow
                     key={`${art.board}:${art.id}`}

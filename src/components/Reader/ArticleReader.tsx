@@ -89,6 +89,7 @@ import {
 } from '../../lib/demoMode';
 import { copyTextNative, openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
+import { triggerIconPop } from '../../lib/motion';
 import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import { LoadingProgressBar, ProgressiveLoadingCard } from '../Layout/LoadingState';
 import {
@@ -1779,7 +1780,7 @@ const PushRow = React.memo(function PushRow({
                 data-no-long-press="true"
                 onClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => e.stopPropagation()}
-                className={`mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${
+                className={`minptt-preview-in mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${
                   mergedWithNext ? 'mb-1' : ''
                 }`}
               >
@@ -1902,7 +1903,7 @@ const PushRow = React.memo(function PushRow({
                 data-no-long-press="true"
                 onClick={(e) => e.stopPropagation()}
                 onContextMenu={(e) => e.stopPropagation()}
-                className="mt-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
+                className="minptt-preview-in mt-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
               >
                 <div className="flex items-center gap-1.5">
                   <span
@@ -6375,7 +6376,10 @@ export function ArticleReader({
             <div className="relative flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => handleToggleBookmark()}
+                onClick={(e) => {
+                  if (!bookmarked) triggerIconPop(e.currentTarget);
+                  handleToggleBookmark();
+                }}
                 title={bookmarked ? '取消收藏' : '收藏文章'}
                 aria-label={bookmarked ? '取消收藏' : '收藏文章'}
                 className={`flex h-9 w-9 items-center justify-center rounded-xl transition active:scale-95 hover:bg-[var(--bg-hover)] ${
@@ -6827,7 +6831,18 @@ export function ArticleReader({
                           data-testid="rating-upvote-btn"
                           aria-pressed={activeRating.myVote === 1}
                           disabled={ratingBusy}
-                          onClick={() => void handleRateArticle(1)}
+                          onClick={(e) => {
+                            if (
+                              !ratingBusy &&
+                              article?.aid &&
+                              !isDemoMode() &&
+                              isReaderSignedIn &&
+                              activeRating.myVote !== 1
+                            ) {
+                              triggerIconPop(e.currentTarget);
+                            }
+                            void handleRateArticle(1);
+                          }}
                           className={`inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-55 ${
                             activeRating.myVote === 1
                               ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
@@ -6843,7 +6858,18 @@ export function ArticleReader({
                           data-testid="rating-downvote-btn"
                           aria-pressed={activeRating.myVote === -1}
                           disabled={ratingBusy}
-                          onClick={() => void handleRateArticle(-1)}
+                          onClick={(e) => {
+                            if (
+                              !ratingBusy &&
+                              article?.aid &&
+                              !isDemoMode() &&
+                              isReaderSignedIn &&
+                              activeRating.myVote !== -1
+                            ) {
+                              triggerIconPop(e.currentTarget);
+                            }
+                            void handleRateArticle(-1);
+                          }}
                           className={`inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-55 ${
                             activeRating.myVote === -1
                               ? 'bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/45'
@@ -7454,7 +7480,7 @@ export function ArticleReader({
                 {floorJumpStack.length > 0 && (
                   <div
                     data-testid="floor-return-pill"
-                    className="pointer-events-auto inline-flex min-h-[2.25rem] items-center overflow-hidden rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md"
+                    className="minptt-pill-in pointer-events-auto inline-flex min-h-[2.25rem] items-center overflow-hidden rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md"
                   >
                     <button
                       type="button"
@@ -7484,7 +7510,7 @@ export function ArticleReader({
                     type="button"
                     data-testid="live-paused-new-pushes-pill"
                     onClick={handleResumeLiveFollow}
-                    className="pointer-events-auto inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
+                    className="minptt-pill-in pointer-events-auto inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
                   >
                     <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -7554,7 +7580,7 @@ export function ArticleReader({
             ref={moreMenuSwipe.sheetRef}
             style={moreMenuSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:w-64 sm:max-w-none sm:rounded-2xl sm:border sm:p-1.5"
+            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:w-64 sm:max-w-none sm:origin-top-right sm:rounded-2xl sm:border sm:p-1.5"
           >
             <div
               {...moreMenuSwipe.handleProps}
@@ -7858,7 +7884,7 @@ export function ArticleReader({
           role="dialog"
           aria-modal="true"
           aria-label="作者快捷選單"
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))]"
           onClick={closeAuthorMenu}
         >
           <div
@@ -7870,7 +7896,7 @@ export function ArticleReader({
             ref={authorMenuSwipe.sheetRef}
             style={authorMenuSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[min(85dvh,100%)] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:origin-center sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...authorMenuSwipe.handleProps}

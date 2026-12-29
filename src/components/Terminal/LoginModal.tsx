@@ -763,7 +763,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                               </button>
                             )}
                             {confirmingRemoveUser === acc ? (
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -889,7 +889,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                               </button>
                             )}
                             {confirmingRemoveUser === acc ? (
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1043,7 +1043,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                               )}
                             </button>
                             {confirmingRemoveUser === acc ? (
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
                                 <button
                                   type="button"
                                   disabled={isBusy}
