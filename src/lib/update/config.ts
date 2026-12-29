@@ -56,14 +56,6 @@ export function setUpdateConfigOverrideForTests(override: UpdateConfigTestOverri
   testOverride = override;
 }
 
-function readMetaEnv(): Record<string, unknown> | undefined {
-  try {
-    return (import.meta as { env?: Record<string, unknown> }).env;
-  } catch {
-    return undefined;
-  }
-}
-
 function normalizeChannel(raw: unknown): DistributionChannel | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.trim().toLowerCase();
@@ -77,7 +69,8 @@ function readEnvSelfUpdateFlag(): string | boolean | undefined {
   if (testOverride && 'envFlag' in testOverride) {
     return testOverride.envFlag ?? undefined;
   }
-  const raw = readMetaEnv()?.VITE_ENABLE_SELF_UPDATE;
+  // Read `import.meta.env.VITE_*` directly so Vite can constant-fold & dead-code eliminate store builds.
+  const raw = import.meta.env?.VITE_ENABLE_SELF_UPDATE;
   if (typeof raw === 'boolean' || typeof raw === 'string') {
     return raw;
   }
@@ -133,7 +126,7 @@ export function resolveDistributionChannel(
       ? envChannel
       : testOverride && 'channel' in testOverride
         ? testOverride.channel
-        : readMetaEnv()?.VITE_DISTRIBUTION_CHANNEL;
+        : import.meta.env?.VITE_DISTRIBUTION_CHANNEL;
 
   const parsed = normalizeChannel(candidate);
   if (parsed) return parsed;
@@ -152,9 +145,9 @@ export function resolveDistributionChannel(
  * - Always returns `false` in Demo mode (`isDemoMode()`).
  * - Always returns `false` for `'playstore'`, `'appstore'`, and unrecognized/disabled channels.
  * - Always returns `false` when `VITE_ENABLE_SELF_UPDATE` is `'false'` or `'0'`.
- * - Returns `true` by default for `'sideload'` and `'web'` (matching miband-pulse so
- *   both sideloaded mobile apps and self-hosted web instances receive update alerts,
- *   while hosted PWAs can opt out via `VITE_ENABLE_SELF_UPDATE=false`).
+ * - Returns `true` by default for `'sideload'` and `'web'` so both sideloaded
+ *   mobile apps and self-hosted web instances receive update alerts, while hosted
+ *   PWAs can opt out via `VITE_ENABLE_SELF_UPDATE=false`.
  */
 export function isSelfUpdateEnabled(
   channel?: DistributionChannel,
@@ -190,7 +183,7 @@ export function getCurrentAppVersion(): string {
   if (testOverride?.currentVersion) {
     return testOverride.currentVersion.trim().replace(/^[vV]/, '');
   }
-  const raw = readMetaEnv()?.VITE_APP_VERSION;
+  const raw = import.meta.env?.VITE_APP_VERSION;
   if (typeof raw === 'string' && raw.trim()) {
     return raw.trim().replace(/^[vV]/, '');
   }

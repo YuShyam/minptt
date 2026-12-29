@@ -13,7 +13,7 @@ installKeyboardInsetSync();
 // Register PWA Service Worker only on Web (not inside Capacitor native WebView or Demo builds)
 if (import.meta.env.PROD && !isNativeApp() && !isDemoMode() && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
   });
 }
 

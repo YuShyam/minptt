@@ -73,10 +73,12 @@ import {
   wrapCommentForNest,
 } from '../../../shared/nestComments';
 import { shortenUrlsInText, uploadImageFile } from '../../api/mediaTools';
+import { isAbortError } from '../../api/http';
 import { invalidateArticleCache } from '../../api/pttApi';
 import { formatUtc8PushTime } from '../../../shared/polling';
 import { useAppStore, type ReaderDockSide } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import {
   pttBbsSession,
   type PushArticleResult,
@@ -149,6 +151,12 @@ const PUSH_DRAFT_STORAGE_KEY = 'minptt_push_drafts_v1';
 const MAX_PUSH_DRAFTS = 30;
 const READER_TOAST_DURATION_MS = 3000;
 
+function makePushDraftKey(owner: string, articleKey: string): string {
+  if (!articleKey) return '';
+  const normOwner = owner.trim().toLowerCase() || '_anon';
+  return `${normOwner}::${articleKey}`;
+}
+
 function readPushDraft(articleKey: string): string {
   if (!articleKey) return '';
   try {
@@ -206,12 +214,6 @@ function writePushDraft(articleKey: string, text: string): void {
 
 const READER_URL_TOKEN_RE =
   /https?:\/\/[^\s<>"'\u3000\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]+/gi;
-
-function isAbortError(err: unknown): boolean {
-  return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
-}
-
-export const copyTextToClipboard = copyTextNative;
 
 function stripTrailingUrlPunct(raw: string): string {
   let url = raw;
@@ -2012,6 +2014,7 @@ interface QuickPushBarProps {
 
 interface PendingPushContext {
   articleKey: string;
+  draftKey: string;
   board: string;
   articleId: string;
   content: string;
@@ -2052,8 +2055,13 @@ const QuickPushBar = React.memo(
     ref,
   ) {
     const bbs = useBbsSession();
+    const draftOwner = (bbs.effectiveUsername || bbs.username || bbs.savedUsername || '').trim().toLowerCase() || '_anon';
+    const draftKey = makePushDraftKey(draftOwner, articleKey);
+    const activeDraftKeyRef = useRef(draftKey);
+    activeDraftKeyRef.current = draftKey;
+    const prevDraftKeyRef = useRef(draftKey);
     const [pushType, setPushType] = useState<PushType>('push');
-    const [pushText, setPushText] = useState(() => readPushDraft(articleKey));
+    const [pushText, setPushText] = useState(() => readPushDraft(draftKey));
     const [isComposerFocused, setIsComposerFocused] = useState(false);
     const [pushing, setPushing] = useState(false);
     const pushingRef = useRef(false);
@@ -2062,7 +2070,6 @@ const QuickPushBar = React.memo(
     onPushingChangeRef.current = onPushingChange;
     const onPushCommittedRef = useRef(onPushCommitted);
     onPushCommittedRef.current = onPushCommitted;
-    const prevArticleKeyRef = useRef(articleKey);
     const [pushProgress, setPushProgress] = useState<QuickPushProgressState | null>(null);
     const [pushFeedback, setPushFeedback] = useState<{
       kind: 'ok' | 'info' | 'err';
@@ -2198,9 +2205,9 @@ const QuickPushBar = React.memo(
       [syncTextareaHeight, updatePushText],
     );
 
-    const flushPendingOrDraft = useCallback((targetKey: string) => {
+    const flushPendingOrDraft = useCallback((targetDraftKey: string) => {
       const ctx = pendingPushRef.current;
-      if (pushingRef.current && ctx && !ctx.settled && ctx.articleKey === targetKey) {
+      if (pushingRef.current && ctx && !ctx.settled && ctx.draftKey === targetDraftKey) {
         if (!ctx.isNest && ctx.sentCount > ctx.committedCount) {
           const deltaChunks = ctx.chunks.slice(ctx.committedCount, ctx.sentCount);
           const isFirstChunk = ctx.committedCount === 0;
@@ -2221,9 +2228,9 @@ const QuickPushBar = React.memo(
           !ctx.isNest && ctx.sentCount > 0
             ? ctx.chunks.slice(ctx.sentCount).join('\n')
             : ctx.content;
-        writePushDraft(ctx.articleKey, remaining);
+        writePushDraft(ctx.draftKey, remaining);
       } else if (!pushingRef.current) {
-        writePushDraft(targetKey, pushTextRef.current);
+        writePushDraft(targetDraftKey, pushTextRef.current);
       }
     }, []);
 
@@ -2238,25 +2245,25 @@ const QuickPushBar = React.memo(
 
     useEffect(() => {
       if (pushingRef.current) return;
-      const key = articleKey;
+      const key = draftKey;
       const text = pushText;
       if (!text.trim()) {
         writePushDraft(key, '');
         return;
       }
       const timer = setTimeout(() => {
-        if (!pushingRef.current && activeArticleKeyRef.current === key) {
+        if (!pushingRef.current && activeDraftKeyRef.current === key) {
           writePushDraft(key, text);
         }
       }, 250);
       return () => clearTimeout(timer);
-    }, [articleKey, pushText]);
+    }, [draftKey, pushText]);
 
     useEffect(() => {
       mountedRef.current = true;
       return () => {
         mountedRef.current = false;
-        flushPendingOrDraft(activeArticleKeyRef.current);
+        flushPendingOrDraft(activeDraftKeyRef.current);
         pushingRef.current = false;
         onPushingChangeRef.current?.(false);
         pushAbortRef.current?.abort();
@@ -2269,42 +2276,27 @@ const QuickPushBar = React.memo(
       };
     }, [clearFeedbackTimer, flushPendingOrDraft]);
 
+    // Reload owner-scoped draft when switching accounts on the same article
+    // (article switches remount QuickPushBar via `key={articleKey}`).
     useEffect(() => {
-      if (prevArticleKeyRef.current === articleKey) return;
-      flushPendingOrDraft(prevArticleKeyRef.current);
-      prevArticleKeyRef.current = articleKey;
-      pushingRef.current = false;
-      onPushingChangeRef.current?.(false);
-      pushAbortRef.current?.abort();
-      pushAbortRef.current = null;
-      mediaAbortRef.current?.abort();
-      mediaAbortRef.current = null;
-      shortenAbortRef.current?.abort();
-      shortenAbortRef.current = null;
-      clearFeedbackTimer();
-      const restoredDraft = readPushDraft(articleKey);
-      updatePushText(restoredDraft);
-      lastSelectionRef.current = null;
-      pendingCaretRef.current = null;
-      setIsComposerFocused(false);
-      setPushFeedback(null);
-      setPushProgress(null);
-      setPushing(false);
-      setUploadingImage(false);
-      setShorteningUrls(false);
-      pushInputRef.current?.blur();
-    }, [articleKey, clearFeedbackTimer, flushPendingOrDraft, updatePushText]);
+      if (prevDraftKeyRef.current === draftKey) return;
+      if (!pushingRef.current) {
+        writePushDraft(prevDraftKeyRef.current, pushTextRef.current);
+        updatePushText(readPushDraft(draftKey));
+      }
+      prevDraftKeyRef.current = draftKey;
+    }, [draftKey, updatePushText]);
 
     useEffect(() => {
-      return subscribeSettledPushDraft(articleKey, (submittedText) => {
-        if (!mountedRef.current || activeArticleKeyRef.current !== articleKey) return;
+      return subscribeSettledPushDraft(draftKey, (submittedText) => {
+        if (!mountedRef.current || activeDraftKeyRef.current !== draftKey) return;
         if (!pushingRef.current && pushTextRef.current.trim() === submittedText) {
           updatePushText('');
           lastSelectionRef.current = null;
           pendingCaretRef.current = null;
         }
       });
-    }, [articleKey, updatePushText]);
+    }, [draftKey, updatePushText]);
 
     useEffect(() => {
       if (!isVisible) {
@@ -2333,14 +2325,7 @@ const QuickPushBar = React.memo(
       }
     }, [pushText, expanded, isVisible, readerWidthClass, isNestMode, syncTextareaHeight]);
 
-    const accountState = bbs.isAuthenticated
-      ? 'connected'
-      : (bbs.accountState ??
-        (bbs.hasSavedCredentials
-          ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-            ? 'reconnecting'
-            : 'offline_ready'
-          : 'logged_out'));
+    const accountState = resolveBbsAccountState(bbs);
     const isSignedIn = accountState !== 'logged_out';
     const displayUser = bbs.effectiveUsername || bbs.username;
     const byteLimit = 34;
@@ -2637,6 +2622,7 @@ const QuickPushBar = React.memo(
       onPushingChangeRef.current?.(true);
       const classicChunks = isNestMode ? [content] : splitPushText(content, byteLimit);
       const submitArticleKey = articleKey;
+      const submitDraftKey = draftKey;
       const submitBoard = board;
       const submitArticleId = articleId;
       const chosenType: PushType = isNestMode ? 'arrow' : pushType;
@@ -2666,6 +2652,7 @@ const QuickPushBar = React.memo(
       const initialMeta = resolveCommitMeta();
       const submitCtx: PendingPushContext = {
         articleKey: submitArticleKey,
+        draftKey: submitDraftKey,
         board: submitBoard,
         articleId: submitArticleId,
         content,
@@ -2732,7 +2719,7 @@ const QuickPushBar = React.memo(
         )) as number | Partial<PushArticleResult> | void;
 
         submitCtx.settled = true;
-        writePushDraft(submitArticleKey, '');
+        writePushDraft(submitDraftKey, '');
 
         const structured: Partial<PushArticleResult> | null =
           reportedPushResult ?? (rawRes && typeof rawRes === 'object' ? rawRes : null);
@@ -2788,7 +2775,7 @@ const QuickPushBar = React.memo(
           });
         }
         submitCtx.committedCount = finalChunks.length;
-        notifySettledPushDraft(submitArticleKey, content);
+        notifySettledPushDraft(submitDraftKey, content);
 
         if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
         updatePushText('');
@@ -2830,7 +2817,7 @@ const QuickPushBar = React.memo(
               });
             }
           }
-          writePushDraft(submitArticleKey, err.remainingText);
+          writePushDraft(submitDraftKey, err.remainingText);
           if (!mountedRef.current || activeArticleKeyRef.current !== submitArticleKey) return;
           updatePushText(err.remainingText);
           const nextCaret = err.remainingText.length;
@@ -2864,7 +2851,7 @@ const QuickPushBar = React.memo(
               !isNestMode && submitCtx.sentCount > 0
                 ? classicChunks.slice(submitCtx.sentCount).join('\n')
                 : content;
-            writePushDraft(submitArticleKey, remaining);
+            writePushDraft(submitDraftKey, remaining);
             return;
           }
           showPushFeedback(
@@ -3328,7 +3315,7 @@ const QuickPushBar = React.memo(
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       updatePushText('');
-                      writePushDraft(articleKey, '');
+                      writePushDraft(draftKey, '');
                       lastSelectionRef.current = null;
                       pendingCaretRef.current = 0;
                       pushInputRef.current?.focus();
@@ -3556,14 +3543,7 @@ export function ArticleReader({
 }: ArticleReaderProps) {
   const bbs = useBbsSession();
   const isBbsConnected = Boolean(bbs.isAuthenticated || bbs.status === 'logged_in');
-  const readerAccountState = isBbsConnected
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const readerAccountState = isBbsConnected ? 'connected' : resolveBbsAccountState(bbs);
   const isReaderSignedIn = readerAccountState !== 'logged_out';
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const readerRootElRef = useRef<HTMLDivElement | null>(null);
@@ -4819,7 +4799,7 @@ export function ArticleReader({
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [liveMode, article?.id, article?.board, isVisible, hasExternalLivePoller]);
+  }, [liveMode, article?.id, article?.board, isCurrentArticleHidden, isVisible, hasExternalLivePoller]);
 
   // When Live mode is active, auto-follow newly arriving pushes while pinned (or show resume pill when user scrolled up)
   useEffect(() => {
@@ -5281,7 +5261,7 @@ export function ArticleReader({
   const handleCopyPush = useCallback(async (target: PushUserSheetTarget) => {
     if (target.pushContent === undefined) return;
     const formatted = `${target.pushTag ? `${target.pushTag} ` : ''}${target.userId}: ${target.pushContent}`;
-    const copied = await copyTextToClipboard(formatted);
+    const copied = await copyTextNative(formatted);
     if (copied) {
       onNotifyRef.current?.('ok', '已複製推文');
     } else if (mountedRef.current) {
@@ -5294,7 +5274,7 @@ export function ArticleReader({
     const formatted = items
       .map((item) => `${item.tag ? `${item.tag} ` : ''}${item.userId}: ${extractCommentPlainText(item)}`)
       .join('\n');
-    const copied = await copyTextToClipboard(formatted);
+    const copied = await copyTextNative(formatted);
     if (copied) {
       onNotifyRef.current?.('ok', `已複製整段推文（${items.length} 則）`);
     } else if (mountedRef.current) {
@@ -5513,7 +5493,7 @@ export function ArticleReader({
     if (!article?.aid) return;
     const key = articleKey;
     const formatted = `${article.aid} (${article.board})`;
-    const copied = await copyTextToClipboard(formatted);
+    const copied = await copyTextNative(formatted);
     if (!mountedRef.current || trackedArticleKeyRef.current !== key) return;
     if (!copied) {
       setCopyFallbackText(formatted);
@@ -7257,7 +7237,7 @@ export function ArticleReader({
                             groupTag={mergeMeta.groupTag}
                             groupVoteCount={mergeMeta.groupVoteCount}
                             isFirstNew={isFirstNew}
-                            newCount={newPushCount}
+                            newCount={isFirstNew ? newPushCount : 0}
                             isNew={isNew}
                             isHighlighted={highlightedFloor === p.floor}
                             isUserHighlighted={rowHighlighted}
@@ -8014,7 +7994,7 @@ export function ArticleReader({
           role="dialog"
           aria-modal="true"
           aria-label={`${pushUserSheet.userId} 操作選單`}
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
           onClick={closePushUserSheet}
         >
           <div
@@ -8026,7 +8006,7 @@ export function ArticleReader({
             ref={pushUserSwipe.sheetRef}
             style={pushUserSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...pushUserSwipe.handleProps}
@@ -8291,7 +8271,7 @@ export function ArticleReader({
           aria-modal="true"
           aria-label="評分明細"
           data-testid="rating-details-modal"
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
           onClick={closeRatingDetails}
         >
           <div
@@ -8303,7 +8283,7 @@ export function ArticleReader({
             ref={ratingDetailsSwipe.sheetRef}
             style={ratingDetailsSwipe.sheetStyle}
             onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
           >
             <div
               {...ratingDetailsSwipe.handleProps}

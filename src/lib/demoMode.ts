@@ -22,14 +22,6 @@ export function setDemoModeOverrideForTests(override: DemoModeTestOverride | nul
   testOverride = override;
 }
 
-function readMetaEnv(): Record<string, unknown> | undefined {
-  try {
-    return (import.meta as { env?: Record<string, unknown> }).env;
-  } catch {
-    return undefined;
-  }
-}
-
 function parseBoolEnv(raw: unknown): boolean {
   if (raw === true) return true;
   if (typeof raw === 'string') {
@@ -43,7 +35,8 @@ export function isDemoMode(): boolean {
   if (testOverride && typeof testOverride.demoMode === 'boolean') {
     return testOverride.demoMode;
   }
-  return parseBoolEnv(readMetaEnv()?.VITE_DEMO_MODE);
+  // Read `import.meta.env.VITE_*` directly so Vite can constant-fold & dead-code eliminate in prod builds.
+  return parseBoolEnv(import.meta.env?.VITE_DEMO_MODE);
 }
 
 export function getDemoChannel(): DemoChannel | null {
@@ -51,13 +44,13 @@ export function getDemoChannel(): DemoChannel | null {
   const raw =
     testOverride && 'channel' in testOverride
       ? testOverride.channel
-      : readMetaEnv()?.VITE_DEMO_CHANNEL;
+      : import.meta.env?.VITE_DEMO_CHANNEL;
   if (typeof raw === 'string') {
     const normalized = raw.trim().toLowerCase();
     if (normalized === 'nightly') return 'nightly';
     if (normalized === 'stable') return 'stable';
   }
-  if (parseBoolEnv(readMetaEnv()?.VITE_NIGHTLY_BUILD)) {
+  if (parseBoolEnv(import.meta.env?.VITE_NIGHTLY_BUILD)) {
     return 'nightly';
   }
   return 'stable';
@@ -71,7 +64,7 @@ export function getDemoSnapshotUrl(): string {
   const rawBase =
     testOverride && typeof testOverride.baseUrl === 'string'
       ? testOverride.baseUrl
-      : readMetaEnv()?.BASE_URL;
+      : import.meta.env?.BASE_URL;
   const base = typeof rawBase === 'string' && rawBase.trim() ? rawBase.trim() : '/';
   const normalizedBase = base.endsWith('/') ? base : `${base}/`;
   return `${normalizedBase}demo-snapshot.json`;
@@ -79,7 +72,7 @@ export function getDemoSnapshotUrl(): string {
 
 /**
  * Formats an ISO timestamp (from `demo-snapshot.json`'s `generatedAt`) as `MM/DD HH:mm`
- * in Asia/Taipei (UTC+8) when available, falling back cleanly to local time.
+ * in fixed UTC+8 (Asia/Taipei, no DST).
  */
 export function formatSnapshotTimestamp(iso: string | null | undefined): string | null {
   if (!iso) return null;

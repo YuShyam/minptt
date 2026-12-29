@@ -85,8 +85,3 @@ export interface UseAppUpdateResult {
   dismissUpdate: () => void;
   openDownload: (target?: 'download' | 'release') => Promise<void>;
 }
-
-export type SettingsAppUpdateProps = Pick<
-  UseAppUpdateResult,
-  'enabled' | 'status' | 'update' | 'currentVersion' | 'checkNow' | 'openDownload'
->;

@@ -173,20 +173,8 @@ function useAboveViewportScrollAnchor(anchorKey: string) {
  * allows only `http:` or `https:` URLs so crafted schemes (`javascript:`, `data:`, etc.)
  * can never be rendered into raw anchor/image attributes.
  */
-export function safeHttpUrl(raw: string | null | undefined): string | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href;
-    }
-  } catch {
-    // invalid URL
-  }
-  return undefined;
-}
+import { safeHttpUrl } from '../../lib/safeUrl';
+export { safeHttpUrl };
 
 export function isValidYouTubeVideoId(videoId: string | null | undefined): boolean {
   return typeof videoId === 'string' && YOUTUBE_VIDEO_ID_RE.test(videoId);

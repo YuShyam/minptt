@@ -46,6 +46,7 @@ import {
   type StartupPage,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 import {
@@ -180,14 +181,7 @@ export function SettingsPanel({
     setConfirmingClearHistory(false);
   }, [open]);
 
-  const topLevelAccountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const topLevelAccountState = resolveBbsAccountState(bbs);
   const savedAccountsKey = (bbs.savedAccounts ?? []).join('\0');
 
   useEffect(() => {
@@ -370,14 +364,7 @@ export function SettingsPanel({
           </h3>
           {(() => {
             const demoMode = isDemoMode();
-            const accountState = bbs.isAuthenticated
-              ? 'connected'
-              : (bbs.accountState ??
-                (bbs.hasSavedCredentials
-                  ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-                    ? 'reconnecting'
-                    : 'offline_ready'
-                  : 'logged_out'));
+            const accountState = resolveBbsAccountState(bbs);
             const displayUser = bbs.effectiveUsername || bbs.username || 'PTT 帳號';
             const isConnected = !demoMode && accountState === 'connected';
             const isReconnecting = !demoMode && accountState === 'reconnecting';

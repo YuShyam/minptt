@@ -131,14 +131,6 @@ export function buildObtainiumAppConfig({ nightly = false, repo = DEFAULT_REPO }
   };
 }
 
-export function buildObtainiumRedirectUrl(options = {}) {
-  const appConfig = buildObtainiumAppConfig(options);
-  const inner = `obtainium://app/${encodeURIComponent(JSON.stringify(appConfig))}`;
-  // Also encode parentheses so Markdown `[text](url)` links never break prematurely
-  const encoded = encodeURIComponent(inner).replace(/\(/g, '%28').replace(/\)/g, '%29');
-  return `https://apps.obtainium.imranr.dev/redirect?r=${encoded}`;
-}
-
 export function buildObtainiumExportJson(options = {}) {
   return {
     apps: [buildObtainiumAppConfig(options)],

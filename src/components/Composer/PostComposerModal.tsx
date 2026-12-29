@@ -21,6 +21,7 @@ import { fetchArticleDetail } from '../../api/pttApi';
 import { isAnonymousRequiredError, isEditPartialError, pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { extractEditableBody } from '../../lib/articleEditUtils';
 import { useBackHandler } from '../../lib/backButton';
@@ -193,14 +194,7 @@ export function PostComposerModal({
   const bbs = useBbsSession();
   const { settings } = useAppStore();
   const keyboardOpen = useKeyboardOpen();
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const accountState = resolveBbsAccountState(bbs);
   const draftOwner = normalizeDraftOwner(
     bbs.isAuthenticated
       ? bbs.username

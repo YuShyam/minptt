@@ -233,15 +233,6 @@ export function extractFaqItems(singleLocaleHtml) {
   return items;
 }
 
-export function buildHreflangTags() {
-  return [
-    `    <link rel="alternate" hreflang="zh-Hant" href="${SITE_BASE_URL}/zh-tw/" />`,
-    `    <link rel="alternate" hreflang="zh-TW" href="${SITE_BASE_URL}/zh-tw/" />`,
-    `    <link rel="alternate" hreflang="en" href="${SITE_BASE_URL}/en/" />`,
-    `    <link rel="alternate" hreflang="x-default" href="${SITE_BASE_URL}/" />`,
-  ].join('\n');
-}
-
 export function buildJsonLdObject({ lang = 'zh-TW', version, pageUrl, faqItems = [] }) {
   const meta = LOCALE_SEO[lang] ?? LOCALE_SEO['zh-TW'];
   const cleanVersion =

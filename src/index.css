@@ -254,7 +254,7 @@
   [data-theme="light"] :where(.bg-sky-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #e0f2fe;
   }
-  [data-theme="light"] :where(.bg-fuchsia-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-fuchsia-500\/10, .bg-fuchsia-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fae8ff;
   }
   [data-theme="light"] :where(.bg-slate-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
@@ -292,7 +292,7 @@
   [data-theme="light"] :where(.border-emerald-500\/45):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     border-color: #34d399;
   }
-  [data-theme="light"] :where(.border-fuchsia-500\/25):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.border-fuchsia-500\/20, .border-fuchsia-500\/25):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     border-color: #f0abfc;
   }
   [data-theme="light"] :where(.segment-active) {
@@ -790,7 +790,7 @@
   box-shadow: var(--swipe-edge-shadow);
 }
 
-/* Batch 1 + 2 GPU-composited transitions (transform / opacity only; zero lingering layers) */
+/* GPU-composited transitions (transform / opacity only; zero lingering layers) */
 @keyframes minptt-page-push-in {
   from {
     transform: translate3d(100%, 0, 0);
@@ -922,17 +922,6 @@
   }
 }
 
-@keyframes minptt-popover-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
 @keyframes minptt-pop {
   0% {
     transform: scale(1);
@@ -1004,14 +993,10 @@
   animation: minptt-confirm-in 130ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-.minptt-popover-in {
-  animation: minptt-popover-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-}
-
 /* Placed after unlayered .minptt-sheet-up so desktop popover pop overrides mobile sheet-up in Tailwind v4 */
 @media (min-width: 640px) {
   .minptt-popover-desktop {
-    animation: minptt-popover-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: minptt-confirm-in 140ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 
@@ -1057,7 +1042,6 @@
   .minptt-preview-in,
   .minptt-pill-in,
   .minptt-confirm-in,
-  .minptt-popover-in,
   .minptt-popover-desktop,
   .minptt-pop {
     animation: none;

@@ -12,16 +12,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { findChrome } from './lib/cdp.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(ROOT, 'docs/screenshots/playstore');
-const CHROME_CANDIDATES = [
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  'google-chrome',
-  'chromium',
-].filter(Boolean);
-const CHROME = CHROME_CANDIDATES.find((c) => c.includes('/') && existsSync(c)) || CHROME_CANDIDATES[0];
+const CHROME = findChrome();
+if (!CHROME) {
+  console.error('No Chrome/Chromium binary found. Install Chromium/Chrome or set CHROME_PATH.');
+  process.exit(1);
+}
 
 const svgSource = readFileSync(join(ROOT, 'public/favicon.svg'), 'utf8');
 const fullBleedSvg = svgSource.replace(/rx="116"/g, 'rx="0"');

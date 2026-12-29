@@ -54,6 +54,7 @@ import {
   type ListDensity,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
 import { shareArticleNative } from '../../native/pttNative';
@@ -1007,14 +1008,7 @@ function ArticleActionSheet({
   }, [isVisible, deletingArticle, safeClose]);
 
   const authorClean = art.author.trim();
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const accountState = resolveBbsAccountState(bbs);
   const effectiveUser = bbs.effectiveUsername || bbs.username || null;
   const isSignedIn = accountState !== 'logged_out';
   const currentUserLower =

@@ -18,6 +18,7 @@ import {
 import type { MailDetail, MailSummary } from '../../../shared/types';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { openExternalUrl } from '../../native/pttNative';
 import {
   DEMO_APP_DOWNLOAD_URL,
@@ -37,7 +38,7 @@ import {
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
-import { safeHttpUrl } from '../Reader/MediaWidgets';
+import { safeHttpUrl } from '../../lib/safeUrl';
 
 export interface MailComposePrefill {
   to: string;
@@ -395,14 +396,7 @@ export function MailPanel({
   onConsumePrefill,
 }: MailPanelProps) {
   const bbs = useBbsSession();
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const accountState = resolveBbsAccountState(bbs);
   const isAuthenticated = bbs.isAuthenticated;
   const isSignedIn = accountState !== 'logged_out';
   const isReconnecting = accountState === 'reconnecting';
@@ -613,9 +607,7 @@ export function MailPanel({
       const preserveOlder = Boolean(opts?.preserveOlder);
       const pages = Math.max(1, Math.min(5, opts?.pages ?? 1));
       const snap = pttBbsSession.getSnapshot();
-      const snapState = snap.isAuthenticated
-        ? 'connected'
-        : (snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
+      const snapState = resolveBbsAccountState(snap);
       if (snapState === 'logged_out') return;
 
       const cached = pttBbsSession.getCachedMailList();
@@ -2129,7 +2121,11 @@ export function MailPanel({
             )}
 
             {confirmDiscardMail && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300">
+              <div
+                role="alertdialog"
+                aria-label="放棄信件草稿確認"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300"
+              >
                 <span className="font-medium">尚有未寄出的信件內容，確定要放棄嗎？</span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button

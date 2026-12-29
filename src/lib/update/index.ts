@@ -1,6 +1,5 @@
 export type {
   DistributionChannel,
-  SettingsAppUpdateProps,
   UpdateCheckContext,
   UpdateConfig,
   UpdateInfo,
@@ -45,18 +44,15 @@ export {
 
 export {
   clearDismissedVersion,
-  clearSnoozedUpdate,
   clearUpdateStorage,
   getDismissedVersion,
   getLastCheckedAt,
   getSnoozedUpdate,
   isVersionDismissed,
-  isVersionSnoozed,
   isWithinCheckCooldown,
   readCachedUpdate,
   setDismissedVersion,
   setLastCheckedAt,
-  snoozeUpdateVersion,
   type CachedUpdateEntry,
   type SnoozedUpdateRecord,
 } from './storage';

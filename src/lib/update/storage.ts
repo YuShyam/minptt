@@ -175,8 +175,6 @@ export function isVersionDismissed(version: string, nowMs = Date.now()): boolean
   return false;
 }
 
-export const isVersionSnoozed = isVersionDismissed;
-
 export function setDismissedVersion(
   version: string,
   nowMs = Date.now(),
@@ -196,13 +194,9 @@ export function setDismissedVersion(
   return record;
 }
 
-export const snoozeUpdateVersion = setDismissedVersion;
-
 export function clearDismissedVersion(): void {
   safeRemoveStorage(UPDATE_DISMISSED_VERSION_KEY);
 }
-
-export const clearSnoozedUpdate = clearDismissedVersion;
 
 function isValidCachedUpdateInfo(value: unknown): value is UpdateInfo {
   if (!value || typeof value !== 'object') return false;

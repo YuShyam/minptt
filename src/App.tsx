@@ -63,6 +63,7 @@ import {
   type StartupPage,
 } from './store/useAppStore';
 import { useBbsSession } from './hooks/useBbsSession';
+import { resolveBbsAccountState } from './lib/bbsAccountState';
 import {
   SWIPE_BACK_SCRIM_MAX_OPACITY,
   type SwipeBackHost,
@@ -316,7 +317,7 @@ export function resolveAnchoredAccountUsername(snap: {
   savedUsername?: string | null;
 }): string | null {
   if (snap.isAuthenticated) return snap.username || null;
-  const state = snap.accountState ?? (snap.hasSavedCredentials ? 'offline_ready' : 'logged_out');
+  const state = resolveBbsAccountState(snap);
   return state === 'logged_out' ? null : snap.savedUsername || null;
 }
 
@@ -1281,14 +1282,7 @@ function MinPttAppShell() {
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
   const [unreadMailCount, setUnreadMailCount] = useState(0);
   const [composerTarget, setComposerTarget] = useState<PostComposerTarget | null>(null);
-  const bbsAccountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const bbsAccountState = resolveBbsAccountState(bbs);
   const anchoredAccountUser = resolveAnchoredAccountUsername({
     isAuthenticated: bbs.isAuthenticated,
     accountState: bbsAccountState,
@@ -3519,12 +3513,8 @@ function MinPttAppShell() {
 
   const refreshFavorites = useCallback(
     async (opts: { force?: boolean; userInitiated?: boolean } = {}): Promise<boolean> => {
-      const resolveState = (s: ReturnType<typeof pttBbsSession.getSnapshot>) =>
-        s.isAuthenticated
-          ? 'connected'
-          : (s.accountState ?? (s.hasSavedCredentials ? 'offline_ready' : 'logged_out'));
       const snap = pttBbsSession.getSnapshot();
-      const snapState = resolveState(snap);
+      const snapState = resolveBbsAccountState(snap);
       if (snapState === 'logged_out') return false;
       const expectedLower = (snap.effectiveUsername || snap.username || '').trim().toLowerCase();
       const notify = Boolean(opts.userInitiated);
@@ -3535,7 +3525,7 @@ function MinPttAppShell() {
         if (snapState === 'reconnecting') {
           const settled = await new Promise<ReturnType<typeof pttBbsSession.getSnapshot>>((resolve) => {
             const current = pttBbsSession.getSnapshot();
-            if (resolveState(current) !== 'reconnecting') {
+            if (resolveBbsAccountState(current) !== 'reconnecting') {
               resolve(current);
               return;
             }
@@ -3544,14 +3534,14 @@ function MinPttAppShell() {
               resolve(pttBbsSession.getSnapshot());
             }, 15_000);
             const unsub = pttBbsSession.subscribe((next) => {
-              if (resolveState(next) !== 'reconnecting') {
+              if (resolveBbsAccountState(next) !== 'reconnecting') {
                 clearTimeout(timer);
                 unsub();
                 resolve(next);
               }
             });
           });
-          const settledState = resolveState(settled);
+          const settledState = resolveBbsAccountState(settled);
           if (settledState === 'logged_out') return false;
           if (settledState !== 'connected') {
             if (notify) {
@@ -5060,9 +5050,6 @@ function MinPttAppShell() {
                     );
                     if (!entry) return undefined;
                     if (Date.now() - entry.updatedAt > RECENTLY_RATED_TTL_MS) {
-                      recentlyRatedRef.current.delete(
-                        `${userLower}:${articleDetail.board.toLowerCase()}:${articleDetail.id}`,
-                      );
                       return undefined;
                     }
                     return entry.myVote;

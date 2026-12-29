@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
 import { getNativePlatform, isNativeApp, openExternalUrl } from '../../native/pttNative';
@@ -75,14 +76,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const sawUnauthedAfterSubmitRef = useRef(false);
   const didAutoCloseRef = useRef(false);
 
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const accountState = resolveBbsAccountState(bbs);
 
   const savedAccountsKey = (bbs.savedAccounts ?? []).join('\0');
 

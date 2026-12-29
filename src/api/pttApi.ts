@@ -1132,6 +1132,7 @@ export async function pollArticlePushesOnce(params: {
       ? rawSincePushCount
       : undefined;
 
+  const clampedTimeoutMs = Math.max(1_000, Math.min(timeoutMs, 28_000));
   if (isNativeApp()) {
     const sessionKey = getNativePollingKey(board, cleanId);
     const session = getNativePollingSession(sessionKey);
@@ -1175,7 +1176,7 @@ export async function pollArticlePushesOnce(params: {
       const created: CoalescedPollEntry<NativeArticlePollingSession, PollArticlePushesResult> = {
         session,
         controller,
-        timeoutMs,
+        timeoutMs: clampedTimeoutMs,
         waiters: 0,
         promise: Promise.resolve({ status: 'idle' }),
       };
@@ -1187,7 +1188,7 @@ export async function pollArticlePushesOnce(params: {
         session,
         over18,
         longPoll,
-        timeoutMs,
+        timeoutMs: clampedTimeoutMs,
         signal: controller.signal,
       }).finally(() => {
         if (inFlightNativePolls.get(flightKey) === created) {
@@ -1197,7 +1198,7 @@ export async function pollArticlePushesOnce(params: {
       entry = created;
     }
 
-    const upstream = await awaitCoalescedPoll(entry, timeoutMs, signal, { status: 'timeout' });
+    const upstream = await awaitCoalescedPoll(entry, clampedTimeoutMs, signal, { status: 'timeout' });
 
     if (sincePushCount === undefined) {
       return upstream;
@@ -1232,13 +1233,16 @@ export async function pollArticlePushesOnce(params: {
     if (upstream.status === 'updated' && (upstream.basePushCount ?? 0) > sincePushCount) {
       return { status: 'refetch' };
     }
+    if (latest && !latest.hydratedDetail && latest.offset > latest.htmlOffset) {
+      return { status: 'refetch' };
+    }
     return upstream;
   }
 
   const qs = new URLSearchParams();
   qs.set('over18', over18 ? '1' : '0');
   if (longPoll) qs.set('long', '1');
-  qs.set('waitMs', String(Math.max(1_000, Math.min(timeoutMs, 28_000))));
+  qs.set('waitMs', String(clampedTimeoutMs));
   if (sincePushCount !== undefined) {
     qs.set('sincePushCount', String(sincePushCount));
   }

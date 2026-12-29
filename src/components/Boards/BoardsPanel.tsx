@@ -42,6 +42,7 @@ import {
   type FontSizeScale,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { usePullToRefresh } from '../../hooks/useMobileGestures';
 import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
@@ -477,14 +478,7 @@ export function BoardsPanel({
   const boardRowPadding = isUltraDensity ? 'py-1.5' : fontScale.rowPadding;
   const boardItemPadding = isUltraDensity ? 'py-1.5' : fontScale.itemPadding;
   const bbs = useBbsSession();
-  const accountState = bbs.isAuthenticated
-    ? 'connected'
-    : (bbs.accountState ??
-      (bbs.hasSavedCredentials
-        ? bbs.status === 'connecting' || bbs.status === 'logging_in'
-          ? 'reconnecting'
-          : 'offline_ready'
-        : 'logged_out'));
+  const accountState = resolveBbsAccountState(bbs);
   const isSignedIn = accountState !== 'logged_out';
   const canManageSeparators = isSignedIn && isPttFavorites && !isDemoMode();
   const separatorBusy =

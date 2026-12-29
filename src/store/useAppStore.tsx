@@ -960,7 +960,7 @@ function loadState(): PersistedState {
     if (typeof rawSettings.fontScale === 'number' && Number.isFinite(rawSettings.fontScale)) {
       resolvedFontScale = clampFontScale(rawSettings.fontScale);
       const derivedFontSize = scaleToLegacyFontSize(resolvedFontScale);
-      resolvedFontSize = rawLegacyFontSize === derivedFontSize ? rawLegacyFontSize : derivedFontSize;
+      resolvedFontSize = derivedFontSize;
     } else if (rawLegacyFontSize !== null) {
       resolvedFontScale = legacyFontSizeToScale(rawLegacyFontSize);
       resolvedFontSize = rawLegacyFontSize;
