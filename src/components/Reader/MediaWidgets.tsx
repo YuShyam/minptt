@@ -296,7 +296,7 @@ export function AutoImage({
   }
 
   return (
-    <div ref={setWrapperEl} className={`my-2 ${compact ? 'max-w-sm' : 'max-w-full'}`}>
+    <div ref={setWrapperEl} className={`my-2 w-full ${compact ? 'sm:max-w-md' : 'max-w-full'}`}>
       <button
         type="button"
         onClick={() => onOpenLightbox(activeImgUrl)}
@@ -305,11 +305,13 @@ export function AutoImage({
             ? { aspectRatio: `${cachedAspect}` }
             : undefined
         }
-        className={`group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left ${
+        className={`group relative block max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left ${
+          compact ? 'mx-auto sm:mx-0' : 'mx-auto'
+        } ${
           !loaded
             ? compact
-              ? 'min-h-[8rem] max-h-56 w-60 max-w-full'
-              : 'min-h-[10rem] max-h-[520px] w-72 max-w-full'
+              ? 'min-h-[8rem] max-h-[min(55dvh,24rem)] w-full max-w-[18rem]'
+              : 'min-h-[10rem] max-h-[min(75dvh,44rem)] w-full max-w-[22rem]'
             : ''
         }`}
       >
@@ -348,14 +350,26 @@ export function AutoImage({
           }}
           className={`block h-auto object-contain transition-opacity duration-200 group-hover:brightness-105 ${
             loaded ? 'opacity-100' : 'opacity-0'
-          } ${compact ? 'max-h-56 max-w-full' : 'max-h-[520px] max-w-full'}`}
+          } ${
+            compact
+              ? 'max-h-[min(55dvh,24rem)] max-w-full'
+              : 'max-h-[min(75dvh,44rem)] max-w-full'
+          }`}
         />
       </button>
     </div>
   );
 }
 
-export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) {
+export function YouTubeCard({
+  videoId,
+  url,
+  compact = false,
+}: {
+  videoId: string;
+  url: string;
+  compact?: boolean;
+}) {
   const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const validVideoId = isValidYouTubeVideoId(videoId);
   const safeUrl = safeHttpUrl(url);
@@ -388,7 +402,11 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
 
   if (playing) {
     return (
-      <div className="my-2.5 aspect-video w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black">
+      <div
+        className={`my-2.5 aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black ${
+          compact ? 'mx-auto max-w-md sm:mx-0' : 'mx-auto max-w-xl'
+        }`}
+      >
         <iframe
           src={`https://www.youtube.com/embed/${videoId}?autoplay=1`}
           title="YouTube video"
@@ -401,7 +419,11 @@ export function YouTubeCard({ videoId, url }: { videoId: string; url: string }) 
   }
 
   return (
-    <div className="my-2.5 max-w-md overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+    <div
+      className={`my-2.5 w-full max-w-md overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
+        compact ? 'mx-auto sm:mx-0' : 'mx-auto'
+      }`}
+    >
       <button
         type="button"
         onClick={() => setPlayingVideoId(videoId)}

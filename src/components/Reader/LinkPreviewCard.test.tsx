@@ -78,6 +78,7 @@ import {
   AutoImage,
   ImageLightbox,
   LinkPreviewCard,
+  YouTubeCard,
   clearMediaWidgetCachesForTests,
 } from './MediaWidgets';
 import { ArticleReader, collectArticleLinkPreviews } from './ArticleReader';
@@ -477,6 +478,60 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
     expect(onOpenLightbox).toHaveBeenCalledWith('https://example.com/pic.jpg');
 
     view.unmount();
+  });
+
+  it('centers AutoImage and YouTubeCard in article body and uses responsive centering with expanded caps in compact pushes', () => {
+    const bodyImg = renderNode(
+      <AutoImage
+        url="https://i.imgur.com/body-tall.jpg"
+        originalUrl="https://i.imgur.com/body-tall.jpg"
+        autoLoad={true}
+        onOpenLightbox={() => {}}
+      />,
+    );
+    const bodyBtn = bodyImg.container.querySelector('button')!;
+    const bodyEl = bodyImg.container.querySelector('img')!;
+    expect(bodyBtn.className).toContain('mx-auto');
+    expect(bodyBtn.className).not.toContain('sm:mx-0');
+    expect(bodyBtn.className).toContain('min-h-[10rem]');
+    expect(bodyEl.className).toContain('max-h-[min(75dvh,44rem)]');
+    expect(bodyEl.className).toContain('object-contain');
+    bodyImg.unmount();
+
+    const pushImg = renderNode(
+      <AutoImage
+        url="https://i.imgur.com/push-tall.jpg"
+        originalUrl="https://i.imgur.com/push-tall.jpg"
+        autoLoad={true}
+        onOpenLightbox={() => {}}
+        compact={true}
+      />,
+    );
+    const pushWrapper = pushImg.container.firstElementChild as HTMLElement;
+    const pushBtn = pushImg.container.querySelector('button')!;
+    const pushEl = pushImg.container.querySelector('img')!;
+    expect(pushWrapper.className).toContain('sm:max-w-md');
+    expect(pushBtn.className).toContain('mx-auto');
+    expect(pushBtn.className).toContain('sm:mx-0');
+    expect(pushEl.className).toContain('max-h-[min(55dvh,24rem)]');
+    expect(pushEl.className).toContain('object-contain');
+    pushImg.unmount();
+
+    const bodyYt = renderNode(
+      <YouTubeCard videoId="dQw4w9WgXcQ" url="https://youtu.be/dQw4w9WgXcQ" />,
+    );
+    const bodyYtWrap = bodyYt.container.firstElementChild as HTMLElement;
+    expect(bodyYtWrap.className).toContain('mx-auto');
+    expect(bodyYtWrap.className).not.toContain('sm:mx-0');
+    bodyYt.unmount();
+
+    const pushYt = renderNode(
+      <YouTubeCard videoId="dQw4w9WgXcQ" url="https://youtu.be/dQw4w9WgXcQ" compact={true} />,
+    );
+    const pushYtWrap = pushYt.container.firstElementChild as HTMLElement;
+    expect(pushYtWrap.className).toContain('mx-auto');
+    expect(pushYtWrap.className).toContain('sm:mx-0');
+    pushYt.unmount();
   });
 
   it('ImageLightbox tries https:// first and iterates fallback candidates before showing failure state', () => {

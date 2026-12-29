@@ -874,7 +874,7 @@ function renderRichSegments(
       );
     }
     if (seg.type === 'youtube') {
-      return <YouTubeCard key={idx} videoId={seg.videoId} url={seg.url} />;
+      return <YouTubeCard key={idx} videoId={seg.videoId} url={seg.url} compact={compactImages} />;
     }
     return null;
   });
