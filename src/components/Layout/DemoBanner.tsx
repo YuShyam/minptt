@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Download, ExternalLink, FlaskConical, Sparkles, X } from 'lucide-react';
+import { Download, ExternalLink, FlaskConical, Sparkles, Star, X } from 'lucide-react';
+import { GITHUB_REPO_URL } from '../../lib/legalLinks';
 import {
   DEMO_APP_DOWNLOAD_URL,
   DEMO_SITE_URL,
@@ -92,6 +93,17 @@ export function DemoBanner() {
           >
             <Download className="h-3 w-3 shrink-0" />
             <span>下載 App</span>
+          </a>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="demo-banner-github-star"
+            aria-label="到 GitHub 給 MinPtt 按星星"
+            className="hidden min-h-[1.75rem] items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[0.6875rem] font-semibold text-amber-300 transition active:scale-95 hover:bg-amber-500/20 sm:inline-flex"
+          >
+            <Star className="h-3 w-3 shrink-0 fill-current" />
+            <span>GitHub</span>
           </a>
           <a
             href={DEMO_SITE_URL}

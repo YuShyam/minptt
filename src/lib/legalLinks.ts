@@ -1,3 +1,4 @@
+export const GITHUB_REPO_URL = 'https://github.com/chiehmin/minptt';
 export const PRIVACY_POLICY_URL = 'https://cmwang.dev/minptt/privacy.html';
 export const TERMS_OF_USE_URL = 'https://cmwang.dev/minptt/terms.html';
 export const SUPPORT_URL = 'https://cmwang.dev/minptt/support.html';

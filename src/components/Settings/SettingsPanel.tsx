@@ -22,6 +22,7 @@ import {
   Server,
   ShieldCheck,
   Sparkles,
+  Star,
   Sun,
   Trash2,
   Type,
@@ -73,6 +74,7 @@ import {
   SIGNATURE_SEPARATOR,
 } from '../../lib/deviceSignature';
 import {
+  GITHUB_REPO_URL,
   PRIVACY_POLICY_URL,
   SUPPORT_URL,
   TERMS_OF_USE_URL,
@@ -1905,6 +1907,27 @@ export function SettingsPanel({
                     </div>
                   </div>
                 )}
+
+                {/* Row 3: Sideload-only GitHub Star CTA (omitted on Play Store / App Store builds) */}
+                <button
+                  type="button"
+                  data-testid="settings-github-star-link"
+                  onClick={() => void openExternalUrl(GITHUB_REPO_URL)}
+                  className="flex min-h-[2.75rem] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition active:bg-[var(--bg-hover)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Star className="h-4 w-4 shrink-0 fill-current text-amber-400" />
+                    <span className="min-w-0">
+                      <span className="block text-[0.8125rem] font-medium text-[var(--text-primary)]">
+                        到 GitHub 按星星支持
+                      </span>
+                      <span className="block text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                        開源免費無廣告，歡迎收藏並追蹤更新
+                      </span>
+                    </span>
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                </button>
               </div>
             </section>
           );
@@ -1928,12 +1951,12 @@ export function SettingsPanel({
             </a>
             {' · '}
             <a
-              href="https://github.com/chiehmin/minptt"
+              href={GITHUB_REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                void openExternalUrl('https://github.com/chiehmin/minptt');
+                void openExternalUrl(GITHUB_REPO_URL);
               }}
               className="font-medium text-[var(--text-secondary)] underline-offset-2 transition hover:text-[var(--accent-strong)] hover:underline"
             >

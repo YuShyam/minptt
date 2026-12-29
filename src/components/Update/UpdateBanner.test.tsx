@@ -135,6 +135,7 @@ function mount(ui: React.ReactElement) {
 
 describe('UpdateBanner', () => {
   beforeEach(() => {
+    mocks.openExternalUrl.mockClear();
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: createMemoryStorage(),
@@ -402,6 +403,7 @@ describe('UpdateBanner', () => {
 
 describe('SettingsPanel conditional 檢查更新 row', () => {
   beforeEach(() => {
+    mocks.openExternalUrl.mockClear();
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: createMemoryStorage(),
@@ -434,6 +436,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
     try {
       expect(mountedDisabled.container.textContent).not.toContain('檢查更新');
       expect(mountedDisabled.container.textContent).not.toContain('關於 MinPtt');
+      expect(mountedDisabled.container.querySelector('[data-testid="settings-github-star-link"]')).toBeNull();
       expect(mountedDisabled.container.textContent).toContain('MinPtt · v');
     } finally {
       mountedDisabled.unmount();
@@ -442,6 +445,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
     const mountedOmitted = renderSettings(undefined);
     try {
       expect(mountedOmitted.container.textContent).not.toContain('檢查更新');
+      expect(mountedOmitted.container.querySelector('[data-testid="settings-github-star-link"]')).toBeNull();
     } finally {
       mountedOmitted.unmount();
     }
@@ -464,6 +468,14 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
       // 1. idle
       expect(mounted.container.textContent).toContain('關於 MinPtt');
       expect(mounted.container.textContent).toContain('檢查更新');
+      const starBtn = mounted.container.querySelector(
+        '[data-testid="settings-github-star-link"]',
+      ) as HTMLButtonElement | null;
+      expect(starBtn).not.toBeNull();
+      act(() => {
+        starBtn!.click();
+      });
+      expect(mocks.openExternalUrl).toHaveBeenCalledWith('https://github.com/chiehmin/minptt');
       const checkBtn = Array.from(mounted.container.querySelectorAll('button')).find(
         (b) => b.textContent?.trim() === '檢查更新',
       )!;
