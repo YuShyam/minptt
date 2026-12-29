@@ -1040,6 +1040,14 @@ describe('Hot Articles Grouped-by-Board View', () => {
         .querySelector('[data-testid="settings-highlight-same-ip-pushes"]')
         ?.getAttribute('aria-checked'),
     ).toBe('true');
+    const previewMeta = rehydrated.container.querySelector('[data-testid="settings-preview-list-meta"]')!;
+    expect(previewMeta).not.toBeNull();
+    expect(previewMeta.className).toContain('flex');
+    const previewSpans = previewMeta.querySelectorAll('span');
+    expect(previewSpans[0]?.textContent).toBe('MinPtt');
+    expect(previewSpans[1]?.textContent).toBe('12/28');
+    expect(previewSpans[1]?.className).toContain('ml-auto');
+    expect(previewSpans[1]?.className).toContain('text-right');
     rehydrated.unmount();
   });
 

@@ -612,23 +612,67 @@ const ArticleRow = React.memo(function ArticleRow({
             </span>
           )}
           <span className="truncate font-medium text-[var(--text-secondary)]">{art.author}</span>
-          <span aria-hidden="true" className="shrink-0 opacity-50">
-            ·
-          </span>
-          <span className="font-mono-num shrink-0">
-            {hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date}
-          </span>
-          {bookmarked && (
-            <Bookmark
-              aria-label="已收藏"
-              className="h-3 w-3 shrink-0 fill-current text-amber-400"
-            />
-          )}
-          {art.aid && !thumbUrl && !(isHotFeed && !showBoardBadge) && (
-            <span className="font-mono-num ml-auto hidden text-[var(--text-muted)] group-hover:inline sm:inline">
-              {art.aid}
-            </span>
-          )}
+          {(() => {
+            const dateLabel = hotItem?.createdAt ? formatRelativeAge(hotItem.createdAt) : art.date;
+            const showAid = Boolean(art.aid && !thumbUrl && !(isHotFeed && !showBoardBadge));
+            // Board rows without thumbnails align date flush right (Issue #70); if board
+            // thumbnails are added later, gate this on a list-level flag so rows stay aligned.
+            if (!isHotFeed) {
+              return (
+                <>
+                  {bookmarked && (
+                    <Bookmark
+                      aria-label="已收藏"
+                      className="h-3 w-3 shrink-0 fill-current text-amber-400"
+                    />
+                  )}
+                  {(showAid || dateLabel) && (
+                    <span
+                      data-testid="article-row-meta-trail"
+                      className={`ml-auto inline-flex shrink-0 items-center ${
+                        isUltra ? 'gap-1.5' : 'gap-2'
+                      }`}
+                    >
+                      {showAid && (
+                        <span className="font-mono-num hidden text-[var(--text-muted)] group-hover:inline sm:inline">
+                          {art.aid}
+                        </span>
+                      )}
+                      {dateLabel && (
+                        <span
+                          data-testid="article-row-date"
+                          className="font-mono-num shrink-0 text-right"
+                        >
+                          {dateLabel}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </>
+              );
+            }
+            return (
+              <>
+                <span aria-hidden="true" className="shrink-0 opacity-50">
+                  ·
+                </span>
+                <span data-testid="article-row-date" className="font-mono-num shrink-0">
+                  {dateLabel}
+                </span>
+                {bookmarked && (
+                  <Bookmark
+                    aria-label="已收藏"
+                    className="h-3 w-3 shrink-0 fill-current text-amber-400"
+                  />
+                )}
+                {showAid && (
+                  <span className="font-mono-num ml-auto hidden text-[var(--text-muted)] group-hover:inline sm:inline">
+                    {art.aid}
+                  </span>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
 
@@ -3232,10 +3276,15 @@ export function ArticleList({
                       style={{ width: titleWidth }}
                       className="minptt-skeleton h-4 rounded"
                     />
-                    <div
-                      style={{ width: metaWidth }}
-                      className="minptt-skeleton h-3 rounded"
-                    />
+                    <div className="flex items-center gap-2">
+                      <div
+                        style={{ width: metaWidth }}
+                        className="minptt-skeleton h-3 rounded"
+                      />
+                      {!isHotFeed && (
+                        <div className="minptt-skeleton ml-auto h-3 w-9 shrink-0 rounded" />
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

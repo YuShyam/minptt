@@ -923,4 +923,79 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
 
     view.unmount();
   });
+
+  it('right-aligns dates with AID inside a shared ml-auto wrapper on board rows while keeping hot-feed dates inline (Issue #70)', () => {
+    const base = makeDefaultProps().articles[0];
+    window.localStorage.setItem(
+      'minptt_state_v1',
+      JSON.stringify({
+        bookmarks: [
+          {
+            id: 'M.1.A.1',
+            board: 'MobileComm',
+            title: '[情報] 已收藏文章',
+            author: 'Kay731',
+            date: '12/29',
+            savedAt: Date.now(),
+          },
+        ],
+      }),
+    );
+    const articles: ArticleSummary[] = [
+      { ...base, id: 'M.1.A.1', board: 'MobileComm', title: '[情報] 已收藏文章', category: '情報', author: 'Kay731', date: '12/29', aid: '#1hC7IIek', pushRaw: '31', pushScore: 31 },
+      { ...base, id: 'M.1.A.2', board: 'MobileComm', title: '(本文已被移除) <mod>', category: null, author: '-', date: '12/29', aid: '', isDeleted: true, pushRaw: '', pushScore: 0 },
+      { ...base, id: 'M.1.A.3', board: 'MobileComm', title: '[閒聊] 無日期無AID', category: '閒聊', author: 'alice', date: '', aid: '', pushRaw: '1', pushScore: 1 },
+    ];
+    const boardView = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: 'MobileComm', articles })} />,
+    );
+
+    const r1 = boardView.container.querySelector('[data-article-key="MobileComm:M.1.A.1"]')!;
+    const trail1 = r1.querySelector('[data-testid="article-row-meta-trail"]')!;
+    expect(trail1).not.toBeNull();
+    expect(trail1.className).toContain('ml-auto');
+    expect(trail1.className).toContain('shrink-0');
+    expect(trail1.textContent).toBe('#1hC7IIek12/29');
+    const aidSpan = trail1.querySelector('span')!;
+    expect(aidSpan.className).toContain('hidden');
+    expect(aidSpan.className).not.toContain('ml-auto');
+    const date1 = trail1.querySelector('[data-testid="article-row-date"]')!;
+    expect(date1.textContent).toBe('12/29');
+    expect(date1.className).toContain('text-right');
+    // Bookmark icon stays outside the right-aligned trail next to the author
+    const bmIcon = r1.querySelector('[aria-label="已收藏"]')!;
+    expect(bmIcon).not.toBeNull();
+    expect(trail1.contains(bmIcon)).toBe(false);
+    // No middot separator on board rows
+    expect(r1.querySelector('span[aria-hidden="true"]')).toBeNull();
+
+    // Deleted row still aligns date flush right without AID
+    const r2 = boardView.container.querySelector('[data-article-key="MobileComm:M.1.A.2"]')!;
+    const trail2 = r2.querySelector('[data-testid="article-row-meta-trail"]')!;
+    expect(trail2.className).toContain('ml-auto');
+    expect(trail2.textContent).toBe('12/29');
+
+    // Empty date and empty AID omit the trailing wrapper
+    const r3 = boardView.container.querySelector('[data-article-key="MobileComm:M.1.A.3"]')!;
+    expect(r3.querySelector('[data-testid="article-row-meta-trail"]')).toBeNull();
+    boardView.unmount();
+
+    // Hot feed keeps inline `·` separator and omits the right-aligned trail wrapper
+    const hotView = renderWithStore(
+      <ArticleList
+        {...makeDefaultProps({
+          board: '__hot__',
+          isHotFeed: true,
+          articles: [
+            { ...articles[0], id: 'M.1.A.1' },
+          ],
+        })}
+      />,
+    );
+    const hr1 = hotView.container.querySelector('[data-article-key="MobileComm:M.1.A.1"]')!;
+    expect(hr1.querySelector('[data-testid="article-row-meta-trail"]')).toBeNull();
+    expect(hr1.querySelector('span[aria-hidden="true"]')?.textContent?.trim()).toBe('·');
+    expect(hr1.querySelector('[data-testid="article-row-date"]')?.textContent).toBe('12/29');
+    hotView.unmount();
+  });
 });

@@ -1028,9 +1028,10 @@ export function SettingsPanel({
               </div>
               <div
                 data-testid="settings-preview-list-meta"
-                className="font-mono-num mt-0.5 text-[length:calc(0.71875rem*var(--list-font-scale,1))] text-[var(--text-muted)]"
+                className="mt-0.5 flex items-center gap-1.5 text-[length:calc(0.71875rem*var(--list-font-scale,1))] text-[var(--text-muted)]"
               >
-                12/28 · MinPtt
+                <span className="truncate font-medium text-[var(--text-secondary)]">MinPtt</span>
+                <span className="font-mono-num ml-auto shrink-0 text-right">12/28</span>
               </div>
             </div>
             <div className="border-t border-[var(--border-subtle)] pt-2">
