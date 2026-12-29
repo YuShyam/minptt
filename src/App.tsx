@@ -77,7 +77,10 @@ import {
   findOriginFooterStartIndex,
   getArticleLinePlainText,
 } from './lib/articleEditUtils';
-import type { MailComposePrefill } from './components/Mail/MailPanel';
+import type { MailComposePrefill, MailSubTab } from './components/Mail/MailPanel';
+import type { OpenTrackedArticleHandler } from './components/Mail/TrackedThreadsView';
+import { getTrackedOwnerKey, type ArticleInitialJump } from './lib/trackedThreads';
+import { trackedThreadsStore, useTrackedThreads } from './lib/trackedThreadsStore';
 import type {
   ArticlePreviewMeta,
   OptimisticPushEntry,
@@ -1290,6 +1293,23 @@ function MinPttAppShell() {
     bbsAccountState === 'logged_out'
       ? 'logged_out'
       : (anchoredAccountUser || '').trim().toLowerCase() || 'guest';
+  const trackedOwnerKey = getTrackedOwnerKey(
+    bbsAccountState === 'logged_out' ? null : anchoredAccountUser,
+  );
+  const trackedSnap = useTrackedThreads(trackedOwnerKey);
+  const [mailInitialTab, setMailInitialTab] = useState<MailSubTab>('inbox');
+  const lastMailTabRef = useRef<MailSubTab>('inbox');
+  const [pendingArticleJump, setPendingArticleJump] = useState<ArticleInitialJump | null>(null);
+  const articleJumpNonceRef = useRef(0);
+  const returnToMailTrackedRef = useRef(false);
+  const trackedOwnerKeyRef = useRef(trackedOwnerKey);
+  trackedOwnerKeyRef.current = trackedOwnerKey;
+  const over18ConfirmedRef = useRef(settings.over18Confirmed);
+  over18ConfirmedRef.current = settings.over18Confirmed;
+  const autoTrackPostsRef = useRef(settings.autoTrackPosts);
+  autoTrackPostsRef.current = settings.autoTrackPosts;
+  const autoTrackPushesRef = useRef(settings.autoTrackPushes);
+  autoTrackPushesRef.current = settings.autoTrackPushes;
   const [globalToast, setGlobalToast] = useState<{
     kind: 'ok' | 'err' | 'info';
     text: string;
@@ -2313,6 +2333,43 @@ function MinPttAppShell() {
         const reconciled = applyRecentlyPushedArticle(cleanCur, nextRecord, now);
         return reconciled.applied ? reconciled.detail : cur;
       });
+
+      if (!demoMode && autoTrackPushesRef.current && isValidArticleId(articleId)) {
+        const meta =
+          (curMatches && curSnap
+            ? {
+                title: curSnap.title,
+                author: curSnap.authorId || curSnap.author,
+                date: curSnap.date,
+              }
+            : null) ??
+          articleMetaMapRef.current.get(key) ??
+          articlesRef.current.find(
+            (a) => a.board.toLowerCase() === boardLower && a.id === articleId,
+          );
+        const base =
+          normalizedEntries.length > 0
+            ? normalizedEntries[0].baseCount
+            : (maxBaseCount ?? 0);
+        const committedFloors = normalizedEntries.map((_, idx) => base + idx + 1);
+        const currentMaxFloor = Math.max(
+          maxBaseCount ?? 0,
+          base + normalizedEntries.length,
+        );
+        trackedThreadsStore.recordOwnPush(
+          trackedOwnerKeyRef.current,
+          {
+            board,
+            articleId,
+            title: meta?.title || '(無標題)',
+            author: meta?.author || '',
+            date: meta?.date || '',
+            committedFloors,
+            currentMaxFloor,
+          },
+          now,
+        );
+      }
     },
     [commitRemainingRecentlyPushed, getFreshRecentlyPushed],
   );
@@ -3048,6 +3105,8 @@ function MinPttAppShell() {
       );
       setArticleError(null);
       setArticleRequiresOver18(false);
+      returnToMailTrackedRef.current = false;
+      setPendingArticleJump(null);
       setSelectedArticle({ board: article.board, id: article.id });
       setMobileView('reader');
     },
@@ -3158,6 +3217,7 @@ function MinPttAppShell() {
         deleteReloadTimersRef.current.push(timer);
       }
 
+      trackedThreadsStore.markDeleted(trackedOwnerKeyRef.current, board, articleId);
       showGlobalToast('已刪除文章', 'ok');
     },
     [bbs.username, clearArticleSelection, clearDeleteReloadTimers, loadBoard, showGlobalToast],
@@ -3173,6 +3233,15 @@ function MinPttAppShell() {
           author: optimisticSummary.author,
           date: optimisticSummary.date,
         });
+        if (!demoMode && autoTrackPostsRef.current) {
+          trackedThreadsStore.recordOwnPost(trackedOwnerKeyRef.current, {
+            board: optimisticSummary.board,
+            articleId: optimisticSummary.id,
+            title: optimisticSummary.title,
+            author: optimisticSummary.author,
+            date: optimisticSummary.date,
+          });
+        }
       }
 
       const nowMs = Date.now();
@@ -3402,6 +3471,42 @@ function MinPttAppShell() {
     },
     [resetBoardFeedState],
   );
+
+  const handleOpenTrackedArticle = useCallback<OpenTrackedArticleHandler>(
+    (board, articleId, meta, jump) => {
+      rememberArticleMeta(board, articleId, meta);
+      if (jump) {
+        const nonce = ++articleJumpNonceRef.current;
+        setPendingArticleJump({ board, articleId, ...jump, nonce });
+      } else {
+        setPendingArticleJump(null);
+      }
+      returnToMailTrackedRef.current = true;
+      handleSelectBookmark(board, articleId);
+    },
+    [rememberArticleMeta, handleSelectBookmark],
+  );
+
+  const handleConsumeInitialJump = useCallback((nonce: number) => {
+    setPendingArticleJump((cur) => (cur && cur.nonce === nonce ? null : cur));
+  }, []);
+
+  const handleReaderBack = useCallback(() => {
+    if (returnToMailTrackedRef.current && !isDesktopViewportRef.current) {
+      returnToMailTrackedRef.current = false;
+      setMailInitialTab('tracked');
+      lastMailTabRef.current = 'tracked';
+      setActiveSection('mail');
+      setMobileView('list');
+      clearArticleSelection();
+      return;
+    }
+    returnToMailTrackedRef.current = false;
+    setMobileView('list');
+    if (!isDesktopViewportRef.current) {
+      clearArticleSelection();
+    }
+  }, [clearArticleSelection]);
 
   const handleConfirmOver18 = useCallback(() => {
     setRequiresOver18(false);
@@ -3752,6 +3857,11 @@ function MinPttAppShell() {
       if (isActive) {
         void pttBbsSession.handleAppResume();
         void trackHeartbeat();
+        const curSel = selectedArticleRef.current;
+        void trackedThreadsStore.checkForUpdates(trackedOwnerKeyRef.current, {
+          over18Confirmed: over18ConfirmedRef.current,
+          activeArticleKey: curSel ? `${curSel.board}:${curSel.id}` : null,
+        });
       }
     })
       .then((h) => {
@@ -4254,8 +4364,7 @@ function MinPttAppShell() {
     }
     if (mobileView === 'reader') {
       clearExitBackArm();
-      clearArticleSelection();
-      setMobileView('list');
+      handleReaderBack();
     } else if (activeSection === 'boards') {
       if (boardDrillOpen) {
         clearExitBackArm();
@@ -4454,6 +4563,7 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
+    returnToMailTrackedRef.current = false;
     const wasCollapsed = isMasterPaneCollapsedRef.current;
     setMasterPaneCollapsed(false);
     const needsDeferredLoad =
@@ -4518,6 +4628,7 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
+          returnToMailTrackedRef.current = false;
           const wasCollapsed = isMasterPaneCollapsedRef.current;
           setMasterPaneCollapsed(false);
           if (activeSection === 'boards' && !boardDrillOpen) {
@@ -4542,10 +4653,41 @@ function MinPttAppShell() {
         label: '信箱',
         icon: Mail,
         active: activeSection === 'mail',
-        dotClassName: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
-        dotLabel: unreadMailCount > 0 ? '有未讀站內信' : undefined,
+        dotClassName: (() => {
+          const trackedBadge =
+            settings.notifyTrackedUpdates && !demoMode ? trackedSnap.badge : null;
+          const hasTracked = Boolean(trackedBadge && trackedBadge.unreadThreadCount > 0);
+          if (unreadMailCount > 0 || (hasTracked && trackedBadge?.hasReplyToMe)) {
+            return 'bg-rose-400';
+          }
+          if (hasTracked) return 'bg-[var(--accent-strong)]';
+          return undefined;
+        })(),
+        dotLabel: (() => {
+          const hasTracked = Boolean(
+            settings.notifyTrackedUpdates &&
+              !demoMode &&
+              trackedSnap.badge.unreadThreadCount > 0,
+          );
+          if (unreadMailCount > 0 && hasTracked) return '有未讀站內信與追蹤新推文';
+          if (unreadMailCount > 0) return '有未讀站內信';
+          if (hasTracked) return '追蹤的文章有新推文';
+          return undefined;
+        })(),
         onClick: () => {
+          returnToMailTrackedRef.current = false;
           setMasterPaneCollapsed(false);
+          if (activeSection !== 'mail') {
+            const hasTrackedUnread = Boolean(
+              settings.notifyTrackedUpdates &&
+                !demoMode &&
+                trackedSnap.badge.unreadThreadCount > 0,
+            );
+            const nextTab: MailSubTab =
+              unreadMailCount > 0 ? 'inbox' : hasTrackedUnread ? 'tracked' : lastMailTabRef.current;
+            setMailInitialTab(nextTab);
+            lastMailTabRef.current = nextTab;
+          }
           setActiveSection('mail');
         },
       },
@@ -4559,12 +4701,21 @@ function MinPttAppShell() {
           : undefined,
         dotLabel: hasSettingsUpdateBadge ? '有新版本可更新' : undefined,
         onClick: () => {
+          returnToMailTrackedRef.current = false;
           setMasterPaneCollapsed(false);
           setActiveSection('settings');
         },
       },
     ],
-    [activeSection, boardDrillOpen, unreadMailCount, hasSettingsUpdateBadge, handleSelectHotNav],
+    [
+      activeSection,
+      boardDrillOpen,
+      unreadMailCount,
+      settings.notifyTrackedUpdates,
+      trackedSnap.badge,
+      hasSettingsUpdateBadge,
+      handleSelectHotNav,
+    ],
   );
 
   const accountStatusLabel = demoMode
@@ -4785,6 +4936,13 @@ function MinPttAppShell() {
                   onUnreadCountChange={setUnreadMailCount}
                   composePrefill={mailPrefill}
                   onConsumePrefill={handleConsumeMailPrefill}
+                  initialTab={mailInitialTab}
+                  onTabChange={(tab) => {
+                    lastMailTabRef.current = tab;
+                  }}
+                  over18Confirmed={settings.over18Confirmed}
+                  activeArticleKey={showArticleReader ? selectedArticleKey : null}
+                  onOpenTrackedArticle={handleOpenTrackedArticle}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -5033,12 +5191,9 @@ function MinPttAppShell() {
                   onToggleMasterPane={() => setMasterPaneCollapsed((v) => !v)}
                   isVisible={showArticleReader}
                   swipeBackHost={readerSwipeBackHost}
-                  onBack={() => {
-                    setMobileView('list');
-                    if (!isDesktopViewport) {
-                      clearArticleSelection();
-                    }
-                  }}
+                  onBack={handleReaderBack}
+                  initialJump={pendingArticleJump}
+                  onConsumeInitialJump={handleConsumeInitialJump}
                   onRefresh={handleRefreshSelectedArticle}
                   onBbsTailSync={handleCurrentArticleBbsTailSync}
                   onLiveModeChange={setLiveModeActive}

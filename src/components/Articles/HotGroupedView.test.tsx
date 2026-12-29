@@ -1048,6 +1048,20 @@ describe('Hot Articles Grouped-by-Board View', () => {
     expect(previewSpans[1]?.textContent).toBe('12/28');
     expect(previewSpans[1]?.className).toContain('ml-auto');
     expect(previewSpans[1]?.className).toContain('text-right');
+    // Thread tracking toggles (#61) default ON and toggle cleanly
+    for (const tid of [
+      'settings-auto-track-posts',
+      'settings-auto-track-pushes',
+      'settings-notify-tracked-updates',
+    ]) {
+      const btn = rehydrated.container.querySelector<HTMLButtonElement>(`[data-testid="${tid}"]`)!;
+      expect(btn).not.toBeNull();
+      expect(btn.getAttribute('aria-checked')).toBe('true');
+      act(() => {
+        btn.click();
+      });
+      expect(btn.getAttribute('aria-checked')).toBe('false');
+    }
     rehydrated.unmount();
   });
 

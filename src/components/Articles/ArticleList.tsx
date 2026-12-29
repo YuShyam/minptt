@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowUp,
   Ban,
+  Bell,
+  BellOff,
   Bookmark,
   CheckCheck,
   ChevronDown,
@@ -58,6 +60,8 @@ import { BottomSheet } from '../UI/BottomSheet';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
+import { getTrackedOwnerKey } from '../../lib/trackedThreads';
+import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import { shareArticleNative } from '../../native/pttNative';
 import {
   usePullToRefresh,
@@ -1070,7 +1074,16 @@ function ArticleActionSheet({
   onNotify,
   onClose,
 }: ArticleActionSheetProps) {
+  const { getLastReadFloor } = useAppStore();
   const bbs = useBbsSession();
+  const actionAccountState = resolveBbsAccountState(bbs);
+  const trackedOwnerKey = getTrackedOwnerKey(
+    actionAccountState === 'logged_out' ? null : bbs.effectiveUsername || bbs.username,
+  );
+  useTrackedThreads(trackedOwnerKey);
+  const isArticleTracked =
+    !art.id.startsWith('optimistic-') &&
+    trackedThreadsStore.isTracked(trackedOwnerKey, art.board, art.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingArticle, setDeletingArticle] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -1223,6 +1236,43 @@ function ArticleActionSheet({
                 }`}
               />
               {bookmarked ? '取消收藏' : '收藏文章'}
+            </button>
+          )}
+
+          {!art.id.startsWith('optimistic-') && !art.isDeleted && (
+            <button
+              type="button"
+              data-testid="article-action-toggle-track"
+              disabled={deletingArticle}
+              onClick={() => {
+                const seenFloor = getLastReadFloor(art.board, art.id);
+                const res = trackedThreadsStore.toggleManual(trackedOwnerKey, {
+                  board: art.board,
+                  articleId: art.id,
+                  title: art.title,
+                  author: art.author,
+                  date: art.date,
+                  lastSeenFloor: seenFloor,
+                  latestKnownFloor: seenFloor,
+                });
+                safeClose();
+                if (res.thread || !res.tracked) {
+                  onNotify('ok', res.tracked ? '已加入推文追蹤' : '已取消追蹤');
+                }
+              }}
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              {isArticleTracked ? (
+                <>
+                  <BellOff className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  取消追蹤推文
+                </>
+              ) : (
+                <>
+                  <Bell className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  追蹤推文
+                </>
+              )}
             </button>
           )}
 

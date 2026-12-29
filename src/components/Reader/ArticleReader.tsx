@@ -14,6 +14,8 @@ import {
   ArrowUp,
   Ban,
   BarChart3,
+  Bell,
+  BellOff,
   Bookmark,
   Check,
   ChevronDown,
@@ -80,6 +82,15 @@ import { formatUtc8PushTime } from '../../../shared/polling';
 import { useAppStore, type ReaderDockSide } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
+import {
+  extractMaxPushFloor,
+  getLastMyFloor,
+  getTrackedOwnerKey,
+  getTrackedThreadKey,
+  reconcileMyFloorsWithDetail,
+  type ArticleInitialJump,
+} from '../../lib/trackedThreads';
+import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import {
   pttBbsSession,
   type PushArticleResult,
@@ -467,6 +478,8 @@ interface ArticleReaderProps {
   onArticleDeleted?: (board: string, articleId: string) => void;
   onNotify?: (kind: 'ok' | 'err', message: string) => void;
   onOpenLogin: () => void;
+  initialJump?: ArticleInitialJump | null;
+  onConsumeInitialJump?: (nonce: number) => void;
 }
 
 function ansiClassToCss(colorClass?: string): string {
@@ -3447,11 +3460,38 @@ export function ArticleReader({
   onArticleDeleted,
   onNotify,
   onOpenLogin,
+  initialJump = null,
+  onConsumeInitialJump,
 }: ArticleReaderProps) {
   const bbs = useBbsSession();
   const isBbsConnected = Boolean(bbs.isAuthenticated || bbs.status === 'logged_in');
   const readerAccountState = isBbsConnected ? 'connected' : resolveBbsAccountState(bbs);
   const isReaderSignedIn = readerAccountState !== 'logged_out';
+  const trackedUserLower =
+    readerAccountState !== 'logged_out'
+      ? (bbs.effectiveUsername || bbs.username || '').trim().toLowerCase()
+      : '';
+  const trackedOwnerKey = getTrackedOwnerKey(trackedUserLower);
+  const trackedSnap = useTrackedThreads(trackedOwnerKey);
+  const currentTrackedThread = useMemo(() => {
+    if (!article) return undefined;
+    const targetKey = getTrackedThreadKey(article.board, article.id);
+    return trackedSnap.threads.find(
+      (t) => getTrackedThreadKey(t.board, t.articleId) === targetKey,
+    );
+  }, [article, trackedSnap.threads]);
+  const myLastFloor = useMemo(() => {
+    if (!article || article.pushes.length === 0) return null;
+    if (trackedUserLower && !isDemoMode()) {
+      for (let i = article.pushes.length - 1; i >= 0; i--) {
+        const p = article.pushes[i];
+        if (!p.isDeleted && !p.isRemoved && p.userId.toLowerCase() === trackedUserLower) {
+          return p.floor;
+        }
+      }
+    }
+    return currentTrackedThread ? getLastMyFloor(currentTrackedThread) : null;
+  }, [article, trackedUserLower, currentTrackedThread]);
   const [readerRootEl, setReaderRootEl] = useState<HTMLDivElement | null>(null);
   const readerRootElRef = useRef<HTMLDivElement | null>(null);
   readerRootElRef.current = readerRootEl;
@@ -4586,7 +4626,18 @@ export function ArticleReader({
       setLivePausedNewCount(0);
       bottomRefreshPendingRef.current = null;
       prevLivePushCountRef.current = { articleKey: key, count: article.pushes.length };
-      const prevSeen = getLastReadFloor(article.board, article.id);
+      const matchingUnreadBaseline =
+        initialJump &&
+        initialJump.kind === 'unread' &&
+        initialJump.baselineFloor !== undefined &&
+        getTrackedThreadKey(initialJump.board, initialJump.articleId) ===
+          getTrackedThreadKey(article.board, article.id)
+          ? initialJump.baselineFloor
+          : null;
+      const prevSeen =
+        matchingUnreadBaseline !== null
+          ? matchingUnreadBaseline
+          : getLastReadFloor(article.board, article.id);
       setLightboxIdx(null);
       setCopiedAid(false);
       setSharedToast(false);
@@ -4647,8 +4698,14 @@ export function ArticleReader({
       }
       setLastReadFloor(article.board, article.id, maxFloor);
     }
+    if (isVisible && !article.requiresOver18) {
+      trackedThreadsStore.syncOpenedArticle(trackedOwnerKey, article);
+    }
   }, [
     article,
+    isVisible,
+    trackedOwnerKey,
+    initialJump,
     scrollEl,
     getLastReadFloor,
     setLastReadFloor,
@@ -5510,6 +5567,61 @@ export function ArticleReader({
       fallbackScrollIntoView: { block: 'start' },
     });
   }, [baselineFloor, clearScrollToBottomTimers, scrollToAnchoredElement]);
+
+  const consumedJumpNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialJump || !article || !isVisible) return;
+    if (consumedJumpNonceRef.current === initialJump.nonce) return;
+    if (
+      getTrackedThreadKey(initialJump.board, initialJump.articleId) !==
+      getTrackedThreadKey(article.board, article.id)
+    ) {
+      return;
+    }
+    consumedJumpNonceRef.current = initialJump.nonce;
+    onConsumeInitialJump?.(initialJump.nonce);
+    if (initialJump.kind === 'unread') {
+      const base = initialJump.baselineFloor ?? 0;
+      if (base > 0 && article.pushes.some((p) => p.floor > base)) {
+        setBaselineFloor(base);
+        setPushFilter('all');
+        setFilterUserId(null);
+        setFilterIp(null);
+        setVisiblePushLimit((cur) => Math.max(cur, base + 100));
+        scrollToAnchoredElement({
+          elementId: 'minptt-new-pushes-divider',
+          articleKey,
+          align: 'top',
+          topPaddingPx: SCROLL_ANCHOR_TOP_PADDING_PX,
+          maxSettleMs: SCROLL_ANCHOR_MAX_SETTLE_MS,
+          fallbackScrollIntoView: { block: 'start' },
+        });
+      } else if (article.pushes.length > 0) {
+        handleJumpToFloor(article.pushes[0].floor);
+      }
+      return;
+    }
+    if (initialJump.kind === 'floor' && initialJump.floor !== undefined && initialJump.floor > 0) {
+      const targetFloor = initialJump.floor;
+      const exact = article.pushes.find((p) => p.floor === targetFloor);
+      if (exact) {
+        handleJumpToFloor(targetFloor);
+      } else if (article.pushes.length > 0) {
+        const nearest =
+          article.pushes.find((p) => p.floor > targetFloor) ??
+          article.pushes[article.pushes.length - 1];
+        handleJumpToFloor(nearest.floor);
+      }
+    }
+  }, [
+    initialJump,
+    article,
+    articleKey,
+    isVisible,
+    onConsumeInitialJump,
+    handleJumpToFloor,
+    scrollToAnchoredElement,
+  ]);
 
   const handleResumeLiveFollow = useCallback(() => {
     if (!articleRef.current) return;
@@ -7589,6 +7701,64 @@ export function ArticleReader({
                 >
                   <Reply className="h-4 w-4 shrink-0" />
                   回覆此篇文章
+                </button>
+              )}
+              {!article.id.startsWith('optimistic-') && (
+                <button
+                  type="button"
+                  data-testid="reader-more-toggle-track"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    const maxFloor = extractMaxPushFloor(article.pushes);
+                    const myFloors = reconcileMyFloorsWithDetail(
+                      [],
+                      article.pushes,
+                      trackedUserLower,
+                    );
+                    const res = trackedThreadsStore.toggleManual(trackedOwnerKey, {
+                      board: article.board,
+                      articleId: article.id,
+                      title: article.title,
+                      author: articleOwnerId || article.author,
+                      date: article.date,
+                      lastSeenFloor: maxFloor,
+                      latestKnownFloor: maxFloor,
+                      myFloors,
+                    });
+                    closeMoreMenu();
+                    if (res.thread || !res.tracked) {
+                      notifyReader('ok', res.tracked ? '已加入推文追蹤' : '已取消追蹤');
+                    }
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  {currentTrackedThread ? (
+                    <>
+                      <BellOff className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                      取消追蹤推文
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                      追蹤推文
+                    </>
+                  )}
+                </button>
+              )}
+              {myLastFloor !== null && (
+                <button
+                  type="button"
+                  data-testid="reader-more-jump-my-last"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    const floor = myLastFloor;
+                    closeMoreMenu();
+                    handleJumpToFloor(floor);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  <MessageSquare className="h-4 w-4 shrink-0 text-sky-400" />
+                  跳至我的最後留言 ({myLastFloor}F)
                 </button>
               )}
               <button

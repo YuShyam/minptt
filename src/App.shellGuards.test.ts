@@ -147,6 +147,7 @@ vi.mock('./api/pttApi', () => ({
     mocks.invalidateArticleCache(board, articleId, opts),
   invalidateBoardCache: (board: string) => mocks.invalidateBoardCache(board),
   pollArticlePushesOnce: (params: unknown) => mocks.pollArticlePushesOnce(params),
+  hasNativePollingSession: () => false,
   syncCachedArticleDetail: (...args: unknown[]) => mocks.syncCachedArticleDetail(...args),
 }));
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Ban,
+  Bell,
   Check,
   ChevronDown,
   Database,
@@ -1370,6 +1371,79 @@ export function SettingsPanel({
                 );
               })}
             </div>
+          </div>
+        </section>
+
+        {/* Thread Push Tracking Settings (Issue #61) */}
+        <section className="space-y-2.5">
+          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <Bell className="h-3.5 w-3.5" />
+            推文追蹤
+          </h3>
+          <p className="-mt-1 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+            追蹤清單僅存於裝置本機，於開啟追蹤頁或返回 App 時透過公開網頁檢查更新，不經由伺服器也不會自動登入 BBS。
+          </p>
+
+          <div
+            onClick={() => updateSettings({ autoTrackPosts: !settings.autoTrackPosts })}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                自動追蹤發表的文章
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                在本機成功發文或回文後，自動加入「信箱 → 追蹤」清單
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={settings.autoTrackPosts}
+              ariaLabel="自動追蹤發表的文章"
+              testId="settings-auto-track-posts"
+              onChange={(next) => updateSettings({ autoTrackPosts: next })}
+            />
+          </div>
+
+          <div
+            onClick={() => updateSettings({ autoTrackPushes: !settings.autoTrackPushes })}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                自動追蹤推文的文章
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                推文或留言後自動加入追蹤，並記錄自己的樓層以便偵測回覆與快速跳轉
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={settings.autoTrackPushes}
+              ariaLabel="自動追蹤推文的文章"
+              testId="settings-auto-track-pushes"
+              onChange={(next) => updateSettings({ autoTrackPushes: next })}
+            />
+          </div>
+
+          <div
+            onClick={() =>
+              updateSettings({ notifyTrackedUpdates: !settings.notifyTrackedUpdates })
+            }
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                新推文提示紅點
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                追蹤中的文章有新推文或回覆你時，在「信箱」頁籤顯示提示圓點（仍可針對單篇靜音）
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={settings.notifyTrackedUpdates}
+              ariaLabel="新推文提示紅點"
+              testId="settings-notify-tracked-updates"
+              onChange={(next) => updateSettings({ notifyTrackedUpdates: next })}
+            />
           </div>
         </section>
 

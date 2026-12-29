@@ -1627,4 +1627,47 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
 
     view.unmount();
   });
+
+  it('keeps 追蹤 sub-tab strictly HTTPS-only (never calls reconnectNow while on 追蹤 and stays accessible when logged out) (#61)', async () => {
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      status: 'disconnected',
+      accountState: 'offline_ready',
+      isAuthenticated: false,
+      username: 'alice',
+      savedUsername: 'alice',
+      effectiveUsername: 'alice',
+      lastError: null,
+    };
+    mocks.cachedMails = [];
+    mocks.reconnectNow.mockClear();
+
+    const view = renderMailPanel(
+      <MailPanel onOpenLogin={vi.fn()} initialTab="tracked" over18Confirmed={false} />,
+    );
+    expect(view.container.querySelector('[data-testid="tracked-threads-empty"]')).not.toBeNull();
+    expect(mocks.reconnectNow).not.toHaveBeenCalled();
+
+    // Switching back to 站內信 wakes BBS on demand once (empty inbox)
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-subtab-inbox"]')!.click();
+    });
+    expect(mocks.reconnectNow).toHaveBeenCalledTimes(1);
+
+    // Logged out: 追蹤 tab still renders without login wall
+    mocks.bbsSnapshot = {
+      ...mocks.bbsSnapshot,
+      accountState: 'logged_out',
+      username: null,
+      savedUsername: null,
+      effectiveUsername: null,
+    };
+    view.rerender(<MailPanel onOpenLogin={vi.fn()} over18Confirmed={false} />);
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="mail-subtab-tracked"]')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="tracked-threads-empty"]')).not.toBeNull();
+    expect(view.container.textContent).toContain('本機公開網頁追蹤');
+    view.unmount();
+  });
 });

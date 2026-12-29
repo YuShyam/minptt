@@ -193,6 +193,8 @@ vi.mock('./api/pttApi', () => ({
   fetchMissingFavoriteHotBoards: vi.fn(async () => null),
   fetchBoardPage: (...args: unknown[]) => appMocks.fetchBoardPage(...args),
   fetchArticleDetail: (...args: unknown[]) => appMocks.fetchArticleDetail(...args),
+  hasNativePollingSession: () => false,
+  pollArticlePushesOnce: vi.fn(async () => ({ status: 'idle' as const })),
 }));
 
 vi.mock('./lib/hotThumbnailHydrator', () => ({

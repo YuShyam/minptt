@@ -1,0 +1,604 @@
+import { useSyncExternalStore } from 'react';
+import type { ArticleDetail } from '../../shared/types';
+import { isValidArticleId, isValidBoardName } from '../../shared/aid';
+import {
+  fetchArticleDetail,
+  hasNativePollingSession,
+  pollArticlePushesOnce,
+  type PollArticlePushesResult,
+} from '../api/pttApi';
+import { isAbortError } from '../api/http';
+import { isDemoMode } from './demoMode';
+import { isNativeApp } from '../native/pttNative';
+import {
+  applyDeltaToTrackedThread,
+  applyDetailToTrackedThread,
+  countBadgeUnreadThreads,
+  getTrackedThreadKey,
+  isArticleNotFoundError,
+  loadPersistedTrackedMap,
+  mergeTrackedSource,
+  normalizeMyFloors,
+  normalizeTrackedArticleId,
+  pruneTrackedThreads,
+  savePersistedTrackedMap,
+  sortTrackedThreads,
+  TRACKED_GUEST_OWNER_KEY,
+  type TrackedThread,
+  type TrackedThreadsBadgeSummary,
+  type TrackedThreadSource,
+} from './trackedThreads';
+
+export const TRACKED_GLOBAL_COOLDOWN_MS = 3 * 60 * 1000;
+export const TRACKED_THREAD_COOLDOWN_MS = 2 * 60 * 1000;
+export const TRACKED_CHECK_CONCURRENCY = 2;
+export const TRACKED_MAX_AUTO_CHECK = 25;
+export const TRACKED_MAX_MANUAL_CHECK = 50;
+
+export interface TrackedThreadsSnapshot {
+  threads: readonly TrackedThread[];
+  checking: boolean;
+  lastCheckedAt: number;
+  badge: TrackedThreadsBadgeSummary;
+}
+
+export interface UpsertTrackedInput {
+  board: string;
+  articleId: string;
+  title: string;
+  author: string;
+  date?: string;
+  source: TrackedThreadSource;
+  lastSeenFloor?: number;
+  latestKnownFloor?: number;
+  myFloors?: readonly number[];
+  now?: number;
+}
+
+export interface CheckTrackedOptions {
+  over18Confirmed: boolean;
+  force?: boolean;
+  activeArticleKey?: string | null;
+  signal?: AbortSignal;
+  now?: number;
+  /** Test seam for deterministic HTTPS check verification without hitting the network. */
+  deps?: {
+    fetchDetail: typeof fetchArticleDetail;
+    pollOnce: (params: Parameters<typeof pollArticlePushesOnce>[0]) => Promise<PollArticlePushesResult>;
+    hasPollingSession: (board: string, articleId: string) => boolean;
+    isNative: () => boolean;
+    isDemo: () => boolean;
+  };
+}
+
+export interface CheckTrackedResult {
+  checkedCount: number;
+  updatedCount: number;
+  skippedByCooldown: boolean;
+}
+
+const EMPTY_THREADS: readonly TrackedThread[] = Object.freeze([]);
+const EMPTY_BADGE: TrackedThreadsBadgeSummary = Object.freeze({
+  totalUnreadPushes: 0,
+  unreadThreadCount: 0,
+  hasReplyToMe: false,
+});
+
+function ownerKeyToUsernameLower(ownerKey: string): string {
+  return ownerKey && ownerKey !== TRACKED_GUEST_OWNER_KEY ? ownerKey.trim().toLowerCase() : '';
+}
+
+function normalizeActiveKey(raw?: string | null): string | null {
+  if (!raw) return null;
+  const sep = raw.indexOf(':');
+  if (sep <= 0) return null;
+  return getTrackedThreadKey(raw.slice(0, sep), raw.slice(sep + 1));
+}
+
+class TrackedThreadsStore {
+  private hydrated = false;
+  private byOwner: Record<string, TrackedThread[]> = {};
+  private checkingOwners = new Set<string>();
+  private lastGlobalCheckByOwner = new Map<string, number>();
+  private inFlightByOwner = new Map<string, Promise<CheckTrackedResult>>();
+  private snapshotCache = new Map<string, TrackedThreadsSnapshot>();
+  private listeners = new Set<() => void>();
+
+  private ensureHydrated(): void {
+    if (this.hydrated) return;
+    this.hydrated = true;
+    this.byOwner = loadPersistedTrackedMap();
+  }
+
+  private emit(ownerKey?: string): void {
+    if (ownerKey) {
+      this.snapshotCache.delete(ownerKey);
+    } else {
+      this.snapshotCache.clear();
+    }
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private commitOwner(ownerKey: string, nextList: TrackedThread[], now: number): void {
+    const sorted = sortTrackedThreads(pruneTrackedThreads(nextList, now));
+    if (sorted.length === 0) {
+      delete this.byOwner[ownerKey];
+    } else {
+      this.byOwner[ownerKey] = sorted;
+    }
+    savePersistedTrackedMap(this.byOwner, now);
+    this.emit(ownerKey);
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot(ownerKey: string): TrackedThreadsSnapshot {
+    this.ensureHydrated();
+    const cached = this.snapshotCache.get(ownerKey);
+    if (cached) return cached;
+    const threads = this.byOwner[ownerKey] ?? EMPTY_THREADS;
+    const snap: TrackedThreadsSnapshot = {
+      threads,
+      checking: this.checkingOwners.has(ownerKey),
+      lastCheckedAt: this.lastGlobalCheckByOwner.get(ownerKey) ?? 0,
+      badge: threads.length > 0 ? countBadgeUnreadThreads(threads) : EMPTY_BADGE,
+    };
+    this.snapshotCache.set(ownerKey, snap);
+    return snap;
+  }
+
+  getThread(ownerKey: string, board: string, articleId: string): TrackedThread | undefined {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list || list.length === 0) return undefined;
+    const key = getTrackedThreadKey(board, articleId);
+    return list.find((t) => getTrackedThreadKey(t.board, t.articleId) === key);
+  }
+
+  isTracked(ownerKey: string, board: string, articleId: string): boolean {
+    return this.getThread(ownerKey, board, articleId) !== undefined;
+  }
+
+  upsert(ownerKey: string, input: UpsertTrackedInput): TrackedThread | null {
+    this.ensureHydrated();
+    const board = input.board.trim();
+    const articleId = normalizeTrackedArticleId(input.articleId);
+    if (!board || !isValidBoardName(board) || !articleId || !isValidArticleId(articleId)) {
+      return null;
+    }
+    const now = input.now ?? Date.now();
+    const key = getTrackedThreadKey(board, articleId);
+    const list = this.byOwner[ownerKey] ?? [];
+    const idx = list.findIndex((t) => getTrackedThreadKey(t.board, t.articleId) === key);
+    const prev = idx >= 0 ? list[idx] : undefined;
+
+    const incomingSeen =
+      input.lastSeenFloor !== undefined && Number.isFinite(input.lastSeenFloor)
+        ? Math.max(0, Math.floor(input.lastSeenFloor))
+        : 0;
+    const incomingKnown =
+      input.latestKnownFloor !== undefined && Number.isFinite(input.latestKnownFloor)
+        ? Math.max(incomingSeen, Math.floor(input.latestKnownFloor))
+        : incomingSeen;
+
+    const lastSeenFloor = prev ? Math.max(prev.lastSeenFloor, incomingSeen) : incomingSeen;
+    const latestKnownFloor = prev
+      ? Math.max(prev.latestKnownFloor, incomingKnown, lastSeenFloor)
+      : incomingKnown;
+    const unreadCount = Math.max(0, latestKnownFloor - lastSeenFloor);
+    const myFloors = normalizeMyFloors([
+      ...(prev?.myFloors ?? []),
+      ...(input.myFloors ?? []),
+    ]);
+
+    const next: TrackedThread = {
+      board: prev?.board || board,
+      articleId: prev?.articleId || articleId,
+      title: input.title.trim() || prev?.title || '(無標題)',
+      author: input.author.trim() || prev?.author || '',
+      date: input.date?.trim() || prev?.date || '',
+      source: prev ? mergeTrackedSource(prev.source, input.source) : input.source,
+      lastSeenFloor,
+      latestKnownFloor,
+      unreadCount,
+      myFloors,
+      hasReplyToMe: unreadCount > 0 ? Boolean(prev?.hasReplyToMe) : false,
+      firstReplyFloor: unreadCount > 0 ? (prev?.firstReplyFloor ?? null) : null,
+      hasOpReply: unreadCount > 0 ? Boolean(prev?.hasOpReply) : false,
+      firstOpReplyFloor: unreadCount > 0 ? (prev?.firstOpReplyFloor ?? null) : null,
+      ...(prev?.requiresOver18 ? { requiresOver18: true } : {}),
+      ...(prev?.pinned ? { pinned: true } : {}),
+      ...(prev?.muted ? { muted: true } : {}),
+      ...(prev?.deleted ? { deleted: true } : {}),
+      createdAt: prev?.createdAt ?? now,
+      updatedAt: now,
+      lastCheckedAt: prev?.lastCheckedAt ?? 0,
+    };
+
+    const nextList = idx >= 0 ? list.map((t, i) => (i === idx ? next : t)) : [next, ...list];
+    this.commitOwner(ownerKey, nextList, now);
+    return next;
+  }
+
+  remove(ownerKey: string, board: string, articleId: string, now = Date.now()): boolean {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list || list.length === 0) return false;
+    const key = getTrackedThreadKey(board, articleId);
+    const filtered = list.filter((t) => getTrackedThreadKey(t.board, t.articleId) !== key);
+    if (filtered.length === list.length) return false;
+    this.commitOwner(ownerKey, filtered, now);
+    return true;
+  }
+
+  toggleManual(
+    ownerKey: string,
+    input: Omit<UpsertTrackedInput, 'source'>,
+  ): { tracked: boolean; thread: TrackedThread | null } {
+    if (this.isTracked(ownerKey, input.board, input.articleId)) {
+      this.remove(ownerKey, input.board, input.articleId, input.now);
+      return { tracked: false, thread: null };
+    }
+    const thread = this.upsert(ownerKey, { ...input, source: 'manual' });
+    return { tracked: Boolean(thread), thread };
+  }
+
+  recordOwnPost(
+    ownerKey: string,
+    input: { board: string; articleId: string; title: string; author: string; date?: string },
+    now = Date.now(),
+  ): TrackedThread | null {
+    return this.upsert(ownerKey, {
+      ...input,
+      source: 'auto_post',
+      lastSeenFloor: 0,
+      latestKnownFloor: 0,
+      now,
+    });
+  }
+
+  recordOwnPush(
+    ownerKey: string,
+    input: {
+      board: string;
+      articleId: string;
+      title: string;
+      author: string;
+      date?: string;
+      committedFloors: readonly number[];
+      currentMaxFloor: number;
+    },
+    now = Date.now(),
+  ): TrackedThread | null {
+    return this.upsert(ownerKey, {
+      board: input.board,
+      articleId: input.articleId,
+      title: input.title,
+      author: input.author,
+      date: input.date,
+      source: 'auto_push',
+      lastSeenFloor: input.currentMaxFloor,
+      latestKnownFloor: input.currentMaxFloor,
+      myFloors: input.committedFloors,
+      now,
+    });
+  }
+
+  /**
+   * Synchronizes an already-tracked article when opened or refreshed in `ArticleReader`:
+   * reconciles `myFloors` against authoritative pushes, updates title/author, and clears unreads.
+   */
+  syncOpenedArticle(ownerKey: string, detail: ArticleDetail, now = Date.now()): boolean {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list || list.length === 0) return false;
+    const key = getTrackedThreadKey(detail.board, detail.id);
+    const idx = list.findIndex((t) => getTrackedThreadKey(t.board, t.articleId) === key);
+    if (idx < 0) return false;
+    const prev = list[idx];
+    const next = applyDetailToTrackedThread(prev, detail, ownerKeyToUsernameLower(ownerKey), {
+      markRead: true,
+      now,
+    });
+    if (
+      prev.lastSeenFloor === next.lastSeenFloor &&
+      prev.latestKnownFloor === next.latestKnownFloor &&
+      prev.unreadCount === next.unreadCount &&
+      prev.title === next.title &&
+      prev.author === next.author &&
+      prev.hasReplyToMe === next.hasReplyToMe &&
+      prev.hasOpReply === next.hasOpReply &&
+      Boolean(prev.deleted) === Boolean(next.deleted) &&
+      Boolean(prev.requiresOver18) === Boolean(next.requiresOver18) &&
+      prev.myFloors.length === next.myFloors.length &&
+      prev.myFloors.every((f, i) => f === next.myFloors[i])
+    ) {
+      return false;
+    }
+    this.commitOwner(ownerKey, list.map((t, i) => (i === idx ? next : t)), now);
+    return true;
+  }
+
+  markRead(ownerKey: string, board: string, articleId: string, now = Date.now()): void {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list) return;
+    const key = getTrackedThreadKey(board, articleId);
+    let changed = false;
+    const nextList = list.map((t) => {
+      if (getTrackedThreadKey(t.board, t.articleId) !== key) return t;
+      if (t.unreadCount === 0 && !t.hasReplyToMe && !t.hasOpReply) return t;
+      changed = true;
+      return {
+        ...t,
+        lastSeenFloor: Math.max(t.lastSeenFloor, t.latestKnownFloor),
+        unreadCount: 0,
+        hasReplyToMe: false,
+        firstReplyFloor: null,
+        hasOpReply: false,
+        firstOpReplyFloor: null,
+      };
+    });
+    if (changed) this.commitOwner(ownerKey, nextList, now);
+  }
+
+  markAllRead(ownerKey: string, now = Date.now()): void {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list || list.length === 0) return;
+    let changed = false;
+    const nextList = list.map((t) => {
+      if (t.unreadCount === 0 && !t.hasReplyToMe && !t.hasOpReply) return t;
+      changed = true;
+      return {
+        ...t,
+        lastSeenFloor: Math.max(t.lastSeenFloor, t.latestKnownFloor),
+        unreadCount: 0,
+        hasReplyToMe: false,
+        firstReplyFloor: null,
+        hasOpReply: false,
+        firstOpReplyFloor: null,
+      };
+    });
+    if (changed) this.commitOwner(ownerKey, nextList, now);
+  }
+
+  togglePinned(ownerKey: string, board: string, articleId: string, now = Date.now()): void {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list) return;
+    const key = getTrackedThreadKey(board, articleId);
+    let changed = false;
+    const nextList = list.map((t) => {
+      if (getTrackedThreadKey(t.board, t.articleId) !== key) return t;
+      changed = true;
+      if (t.pinned) {
+        const { pinned: _removed, ...rest } = t;
+        return rest;
+      }
+      return { ...t, pinned: true };
+    });
+    if (changed) this.commitOwner(ownerKey, nextList, now);
+  }
+
+  toggleMuted(ownerKey: string, board: string, articleId: string, now = Date.now()): void {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list) return;
+    const key = getTrackedThreadKey(board, articleId);
+    let changed = false;
+    const nextList = list.map((t) => {
+      if (getTrackedThreadKey(t.board, t.articleId) !== key) return t;
+      changed = true;
+      if (t.muted) {
+        const { muted: _removed, ...rest } = t;
+        return rest;
+      }
+      return { ...t, muted: true };
+    });
+    if (changed) this.commitOwner(ownerKey, nextList, now);
+  }
+
+  markDeleted(ownerKey: string, board: string, articleId: string, now = Date.now()): void {
+    this.ensureHydrated();
+    const list = this.byOwner[ownerKey];
+    if (!list) return;
+    const key = getTrackedThreadKey(board, articleId);
+    let changed = false;
+    const nextList = list.map((t) => {
+      if (getTrackedThreadKey(t.board, t.articleId) !== key) return t;
+      if (t.deleted) return t;
+      changed = true;
+      return {
+        ...t,
+        deleted: true,
+        lastCheckedAt: now,
+      };
+    });
+    if (changed) this.commitOwner(ownerKey, nextList, now);
+  }
+
+  async checkForUpdates(
+    ownerKey: string,
+    opts: CheckTrackedOptions,
+  ): Promise<CheckTrackedResult> {
+    this.ensureHydrated();
+    const deps = opts.deps ?? {
+      fetchDetail: fetchArticleDetail,
+      pollOnce: pollArticlePushesOnce,
+      hasPollingSession: hasNativePollingSession,
+      isNative: isNativeApp,
+      isDemo: isDemoMode,
+    };
+    if (!deps.isNative() && deps.isDemo()) {
+      return { checkedCount: 0, updatedCount: 0, skippedByCooldown: false };
+    }
+    const existing = this.inFlightByOwner.get(ownerKey);
+    if (existing) return existing;
+
+    const list = this.byOwner[ownerKey];
+    if (!list || list.length === 0) {
+      return { checkedCount: 0, updatedCount: 0, skippedByCooldown: false };
+    }
+
+    const now = opts.now ?? Date.now();
+    const force = Boolean(opts.force);
+    const lastGlobal = this.lastGlobalCheckByOwner.get(ownerKey) ?? 0;
+    if (!force && lastGlobal > 0 && now - lastGlobal < TRACKED_GLOBAL_COOLDOWN_MS) {
+      return { checkedCount: 0, updatedCount: 0, skippedByCooldown: true };
+    }
+
+    const activeKey = normalizeActiveKey(opts.activeArticleKey);
+    const limit = force ? TRACKED_MAX_MANUAL_CHECK : TRACKED_MAX_AUTO_CHECK;
+    const ordered = sortTrackedThreads(list);
+    const candidates: TrackedThread[] = [];
+    for (const t of ordered) {
+      if (candidates.length >= limit) break;
+      if (t.deleted) continue;
+      if (t.requiresOver18 && !opts.over18Confirmed) continue;
+      const key = getTrackedThreadKey(t.board, t.articleId);
+      if (activeKey && key === activeKey) continue;
+      if (!force && t.lastCheckedAt > 0 && now - t.lastCheckedAt < TRACKED_THREAD_COOLDOWN_MS) {
+        continue;
+      }
+      candidates.push(t);
+    }
+
+    if (candidates.length === 0) {
+      return { checkedCount: 0, updatedCount: 0, skippedByCooldown: !force };
+    }
+
+    const ownerUserLower = ownerKeyToUsernameLower(ownerKey);
+    this.checkingOwners.add(ownerKey);
+    this.emit(ownerKey);
+
+    const run = (async (): Promise<CheckTrackedResult> => {
+      let cursor = 0;
+      let checkedCount = 0;
+      let updatedCount = 0;
+
+      const updateOne = (
+        key: string,
+        updater: (cur: TrackedThread) => TrackedThread,
+      ): void => {
+        const curList = this.byOwner[ownerKey];
+        if (!curList) return;
+        const idx = curList.findIndex((t) => getTrackedThreadKey(t.board, t.articleId) === key);
+        if (idx < 0) return;
+        const cur = curList[idx];
+        const next = updater(cur);
+        if (next === cur) return;
+        this.commitOwner(ownerKey, curList.map((t, i) => (i === idx ? next : t)), opts.now ?? Date.now());
+      };
+
+      const worker = async () => {
+        while (cursor < candidates.length) {
+          if (opts.signal?.aborted) return;
+          const target = candidates[cursor++];
+          const key = getTrackedThreadKey(target.board, target.articleId);
+          const stamp = opts.now ?? Date.now();
+          try {
+            let handledByPoll = false;
+            if (deps.isNative() && deps.hasPollingSession(target.board, target.articleId)) {
+              const latestSnapshot = this.getThread(ownerKey, target.board, target.articleId);
+              if (!latestSnapshot || latestSnapshot.deleted) continue;
+              const pollRes = await deps.pollOnce({
+                board: target.board,
+                articleId: target.articleId,
+                over18: opts.over18Confirmed,
+                longPoll: false,
+                sincePushCount: latestSnapshot.latestKnownFloor,
+                signal: opts.signal,
+              });
+              if (pollRes && (pollRes.status === 'idle' || pollRes.status === 'timeout')) {
+                checkedCount++;
+                handledByPoll = true;
+                updateOne(key, (cur) => ({ ...cur, lastCheckedAt: stamp }));
+              } else if (pollRes && pollRes.status === 'updated') {
+                checkedCount++;
+                handledByPoll = true;
+                const deltaPushes = pollRes.pushes ?? [];
+                const totalPushes = pollRes.totalPushes ?? latestSnapshot.latestKnownFloor + deltaPushes.length;
+                if (deltaPushes.length > 0 || totalPushes > latestSnapshot.latestKnownFloor) {
+                  updatedCount++;
+                }
+                updateOne(key, (cur) =>
+                  applyDeltaToTrackedThread(cur, deltaPushes, totalPushes, ownerUserLower, stamp),
+                );
+              }
+            }
+            if (handledByPoll) continue;
+
+            const detail = await deps.fetchDetail({
+              board: target.board,
+              articleId: target.articleId,
+              over18: opts.over18Confirmed,
+              refresh: force,
+              signal: opts.signal,
+            });
+            checkedCount++;
+            updateOne(key, (cur) => {
+              const next = applyDetailToTrackedThread(cur, detail, ownerUserLower, {
+                markRead: false,
+                now: stamp,
+              });
+              if (next.latestKnownFloor > cur.latestKnownFloor) {
+                updatedCount++;
+              }
+              return next;
+            });
+          } catch (err) {
+            if (isAbortError(err)) return;
+            checkedCount++;
+            if (isArticleNotFoundError(err)) {
+              updateOne(key, (cur) => ({ ...cur, deleted: true, lastCheckedAt: stamp }));
+            } else {
+              updateOne(key, (cur) => ({ ...cur, lastCheckedAt: stamp }));
+            }
+          }
+        }
+      };
+
+      const workerCount = Math.min(TRACKED_CHECK_CONCURRENCY, candidates.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (checkedCount > 0) {
+        this.lastGlobalCheckByOwner.set(ownerKey, opts.now ?? Date.now());
+      }
+      return { checkedCount, updatedCount, skippedByCooldown: false };
+    })().finally(() => {
+      this.checkingOwners.delete(ownerKey);
+      this.inFlightByOwner.delete(ownerKey);
+      this.emit(ownerKey);
+    });
+
+    this.inFlightByOwner.set(ownerKey, run);
+    return run;
+  }
+
+  resetForTests(): void {
+    this.hydrated = false;
+    this.byOwner = {};
+    this.checkingOwners.clear();
+    this.lastGlobalCheckByOwner.clear();
+    this.inFlightByOwner.clear();
+    this.snapshotCache.clear();
+    this.emit();
+  }
+}
+
+export const trackedThreadsStore = new TrackedThreadsStore();
+
+export function useTrackedThreads(ownerKey: string): TrackedThreadsSnapshot {
+  return useSyncExternalStore(
+    trackedThreadsStore.subscribe,
+    () => trackedThreadsStore.getSnapshot(ownerKey),
+    () => trackedThreadsStore.getSnapshot(ownerKey),
+  );
+}

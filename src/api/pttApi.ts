@@ -190,6 +190,13 @@ function evictNativeArticleEntry(board: string, cleanId: string, evictHotFeed: b
   }
 }
 
+export function hasNativePollingSession(board: string, articleId: string): boolean {
+  if (!isNativeApp()) return false;
+  const cleanId = articleId.replace(/\.html$/i, '').trim();
+  if (!isValidBoardName(board) || !isValidArticleId(cleanId)) return false;
+  return Boolean(getNativePollingSession(getNativePollingKey(board, cleanId)));
+}
+
 export function clearPttApiCacheForTests(): void {
   nativeCache.clear();
   nativeCacheKeys.clear();

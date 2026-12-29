@@ -131,6 +131,9 @@ export interface AppSettings {
   autoLoadImages: boolean;
   mergeConsecutivePushes: boolean;
   highlightSameIpPushes: boolean;
+  autoTrackPosts: boolean;
+  autoTrackPushes: boolean;
+  notifyTrackedUpdates: boolean;
   compactList: boolean;
   reverseArticleList: boolean;
   over18Confirmed: boolean;
@@ -685,6 +688,9 @@ const DEFAULT_STATE: PersistedState = {
     autoLoadImages: true,
     mergeConsecutivePushes: true,
     highlightSameIpPushes: false,
+    autoTrackPosts: true,
+    autoTrackPushes: true,
+    notifyTrackedUpdates: true,
     compactList: false,
     reverseArticleList: false,
     over18Confirmed: false,
@@ -1071,6 +1077,18 @@ function loadState(): PersistedState {
           typeof rawSettings.highlightSameIpPushes === 'boolean'
             ? rawSettings.highlightSameIpPushes
             : DEFAULT_STATE.settings.highlightSameIpPushes,
+        autoTrackPosts:
+          typeof rawSettings.autoTrackPosts === 'boolean'
+            ? rawSettings.autoTrackPosts
+            : DEFAULT_STATE.settings.autoTrackPosts,
+        autoTrackPushes:
+          typeof rawSettings.autoTrackPushes === 'boolean'
+            ? rawSettings.autoTrackPushes
+            : DEFAULT_STATE.settings.autoTrackPushes,
+        notifyTrackedUpdates:
+          typeof rawSettings.notifyTrackedUpdates === 'boolean'
+            ? rawSettings.notifyTrackedUpdates
+            : DEFAULT_STATE.settings.notifyTrackedUpdates,
         compactList: resolvedCompactList,
         reverseArticleList:
           typeof rawSettings.reverseArticleList === 'boolean'
@@ -2939,6 +2957,15 @@ export function AppStoreProvider({
       }
       if (patch.highlightSameIpPushes !== undefined) {
         next.highlightSameIpPushes = Boolean(patch.highlightSameIpPushes);
+      }
+      if (patch.autoTrackPosts !== undefined) {
+        next.autoTrackPosts = Boolean(patch.autoTrackPosts);
+      }
+      if (patch.autoTrackPushes !== undefined) {
+        next.autoTrackPushes = Boolean(patch.autoTrackPushes);
+      }
+      if (patch.notifyTrackedUpdates !== undefined) {
+        next.notifyTrackedUpdates = Boolean(patch.notifyTrackedUpdates);
       }
       if (patch.boardPushThresholds !== undefined) {
         next.boardPushThresholds = sanitizeBoardPushThresholds(patch.boardPushThresholds);

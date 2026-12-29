@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Check,
+  CheckCheck,
   CheckSquare,
   Download,
   Loader2,
@@ -39,6 +41,13 @@ import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 import { safeHttpUrl } from '../../lib/safeUrl';
+import { isNativeApp } from '../../native/pttNative';
+import { useHorizontalSwipe } from '../../hooks/useHorizontalSwipe';
+import { getTrackedOwnerKey } from '../../lib/trackedThreads';
+import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
+import { TrackedThreadsView, type OpenTrackedArticleHandler } from './TrackedThreadsView';
+
+export type MailSubTab = 'inbox' | 'tracked';
 
 export interface MailComposePrefill {
   to: string;
@@ -52,6 +61,11 @@ interface MailPanelProps {
   onClose?: () => void;
   composePrefill?: MailComposePrefill | null;
   onConsumePrefill?: () => void;
+  initialTab?: MailSubTab;
+  onTabChange?: (tab: MailSubTab) => void;
+  over18Confirmed?: boolean;
+  activeArticleKey?: string | null;
+  onOpenTrackedArticle?: OpenTrackedArticleHandler;
 }
 
 const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'()[\]{}]+)/gi;
@@ -388,6 +402,11 @@ export function MailPanel({
   onClose,
   composePrefill = null,
   onConsumePrefill,
+  initialTab = 'inbox',
+  onTabChange,
+  over18Confirmed = false,
+  activeArticleKey = null,
+  onOpenTrackedArticle,
 }: MailPanelProps) {
   const bbs = useBbsSession();
   const accountState = resolveBbsAccountState(bbs);
@@ -401,6 +420,22 @@ export function MailPanel({
       ? null
       : ((bbs.isAuthenticated ? bbs.username : bbs.savedUsername) || '').trim().toLowerCase() ||
         null;
+  const trackedOwnerKey = getTrackedOwnerKey(currentOwner);
+  const trackedSnap = useTrackedThreads(trackedOwnerKey);
+  const [activeTab, setActiveTabState] = useState<MailSubTab>(initialTab);
+  const [trackedScrollEl, setTrackedScrollEl] = useState<HTMLDivElement | null>(null);
+  const setActiveTab = useCallback(
+    (next: MailSubTab) => {
+      setActiveTabState(next);
+      onTabChange?.(next);
+    },
+    [onTabChange],
+  );
+  const isTrackedTab = activeTab === 'tracked';
+  const trackedAnyUnreadCount = useMemo(
+    () => trackedSnap.threads.filter((t) => !t.deleted && t.unreadCount > 0).length,
+    [trackedSnap.threads],
+  );
 
   // Hydrate immediately from session cache so tab switch is 0ms with zero flash!
   const [mails, setMails] = useState<MailSummary[]>(() =>
@@ -727,6 +762,11 @@ export function MailPanel({
       }
     }
 
+    // Never wake BBS or fetch inbox while the user is parked on the HTTPS-only 追蹤 tab.
+    if (isTrackedTab) {
+      return;
+    }
+
     if (accountState === 'connected') {
       didInitialEmptyConnectRef.current = true;
       const cached = pttBbsSession.getCachedMailList();
@@ -749,7 +789,7 @@ export function MailPanel({
         }
       }
     }
-  }, [accountState, currentOwner, bbs.lastError, awaitingInteractiveAuth, loadInbox, resetAllMailState]);
+  }, [accountState, currentOwner, bbs.lastError, awaitingInteractiveAuth, loadInbox, resetAllMailState, isTrackedTab]);
 
   const setComposeFields = useCallback(
     (fields: { to: string; subject: string; body: string; initialTo: string; initialSubject: string }) => {
@@ -831,18 +871,28 @@ export function MailPanel({
     if (!batchDeletingRef.current) {
       clearSelectionState();
     }
+    setActiveTab('inbox');
     setSelectedMail(null);
     setMailDetail(null);
     setLoadingDetail(false);
     openComposeWithPrefill(composePrefill);
     onConsumePrefill?.();
-  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin, clearSelectionState, openComposeWithPrefill]);
+  }, [composePrefill, isSignedIn, onConsumePrefill, onOpenLogin, clearSelectionState, openComposeWithPrefill, setActiveTab]);
 
   const ptr = usePullToRefresh({
     target: listScrollEl,
     onRefresh: () => loadInbox(true),
     refreshing: loadingList,
-    enabled: isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
+    enabled: !isTrackedTab && isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
+  });
+
+  useHorizontalSwipe({
+    target: isTrackedTab ? trackedScrollEl : listScrollEl,
+    onSwipeLeft: () => setActiveTab('tracked'),
+    onSwipeRight: () => setActiveTab('inbox'),
+    canSwipeLeft: activeTab === 'inbox',
+    canSwipeRight: activeTab === 'tracked',
+    enabled: !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
 
   const forceCloseReader = useCallback(() => {
@@ -1656,71 +1706,133 @@ export function MailPanel({
             ) : (
               <>
                 <div className="flex min-w-0 items-center gap-2">
-                  <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
+                  {isTrackedTab ? (
+                    <Bell className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
+                  ) : (
+                    <Mail className="h-4.5 w-4.5 shrink-0 text-[var(--accent-strong)]" />
+                  )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <h1 className="truncate text-base font-bold">PTT 信箱</h1>
-                      {unreadCount > 0 && (
+                      <h1 className="truncate text-base font-bold">
+                        {isTrackedTab ? '推文追蹤' : 'PTT 信箱'}
+                      </h1>
+                      {!isTrackedTab && unreadCount > 0 && (
                         <span className="font-mono-num rounded-full bg-rose-500/18 px-2 py-0.5 text-[0.65625rem] font-bold text-rose-400">
                           {unreadCount} 未讀
                         </span>
                       )}
+                      {isTrackedTab && trackedSnap.badge.unreadThreadCount > 0 && (
+                        <span
+                          className={`font-mono-num rounded-full px-2 py-0.5 text-[0.65625rem] font-bold ${
+                            trackedSnap.badge.hasReplyToMe
+                              ? 'bg-rose-500/18 text-rose-400'
+                              : 'bg-[var(--accent-soft)] text-[var(--accent-strong)]'
+                          }`}
+                        >
+                          {trackedSnap.badge.unreadThreadCount} 未讀
+                        </span>
+                      )}
                     </div>
-                    {isSignedIn && displayUsername && (
+                    {isTrackedTab ? (
                       <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
-                        {displayUsername}
-                        {isReconnecting
-                          ? ' · 自動重連中…'
-                          : isOfflineReady
-                            ? bbs.lastError
-                              ? ' · 已離線'
-                              : ' · 待命中'
-                            : ''}
+                        {isSignedIn && displayUsername ? `${displayUsername} · 本機追蹤` : '本機公開網頁追蹤'}
                       </p>
+                    ) : (
+                      isSignedIn &&
+                      displayUsername && (
+                        <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">
+                          {displayUsername}
+                          {isReconnecting
+                            ? ' · 自動重連中…'
+                            : isOfflineReady
+                              ? bbs.lastError
+                                ? ' · 已離線'
+                                : ' · 待命中'
+                              : ''}
+                        </p>
+                      )
                     )}
                   </div>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {isSignedIn && (
+                  {isTrackedTab ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={handleOpenNewCompose}
-                        title="寫新信"
-                        className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
-                      >
-                        <PenSquare className="h-3.5 w-3.5" />
-                        寫信
-                      </button>
-                      {mails.length > 0 && (
+                      {trackedAnyUnreadCount > 0 && (
                         <button
                           type="button"
-                          data-testid="mail-select-mode-btn"
-                          disabled={loadingList || isReconnecting}
+                          data-testid="tracked-mark-all-read-btn"
                           onClick={() => {
-                            setSelectionMode(true);
-                            setSelectedMailIndices(new Set());
-                            setConfirmBatchDelete(false);
+                            trackedThreadsStore.markAllRead(trackedOwnerKey);
+                            showToast('已全部標為已讀');
                           }}
-                          title="批次選取信件"
-                          aria-label="批次選取信件"
-                          className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                          className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition active:scale-95 hover:text-[var(--text-primary)]"
                         >
-                          <CheckSquare className="h-4 w-4" />
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          <span>全部已讀</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void loadInbox(true)}
-                        disabled={loadingList || isReconnecting}
-                        title="重新整理信箱"
-                        aria-label="重新整理信箱"
-                        className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
-                      >
-                        <RefreshCw className={`h-4 w-4 ${loadingList || isReconnecting ? 'animate-spin' : ''}`} />
-                      </button>
+                      {trackedSnap.threads.length > 0 && (isNativeApp() || !isDemoMode()) && (
+                        <button
+                          type="button"
+                          data-testid="tracked-refresh-btn"
+                          onClick={() =>
+                            void trackedThreadsStore.checkForUpdates(trackedOwnerKey, {
+                              over18Confirmed,
+                              force: true,
+                              activeArticleKey,
+                            })
+                          }
+                          disabled={trackedSnap.checking}
+                          title="檢查追蹤文章更新"
+                          aria-label="檢查追蹤文章更新"
+                          className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
+                        >
+                          <RefreshCw className={`h-4 w-4 ${trackedSnap.checking ? 'animate-spin' : ''}`} />
+                        </button>
+                      )}
                     </>
+                  ) : (
+                    isSignedIn && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleOpenNewCompose}
+                          title="寫新信"
+                          className="inline-flex h-9 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95"
+                        >
+                          <PenSquare className="h-3.5 w-3.5" />
+                          寫信
+                        </button>
+                        {mails.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid="mail-select-mode-btn"
+                            disabled={loadingList || isReconnecting}
+                            onClick={() => {
+                              setSelectionMode(true);
+                              setSelectedMailIndices(new Set());
+                              setConfirmBatchDelete(false);
+                            }}
+                            title="批次選取信件"
+                            aria-label="批次選取信件"
+                            className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            <CheckSquare className="h-4 w-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void loadInbox(true)}
+                          disabled={loadingList || isReconnecting}
+                          title="重新整理信箱"
+                          aria-label="重新整理信箱"
+                          className="hidden h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] sm:flex"
+                        >
+                          <RefreshCw className={`h-4 w-4 ${loadingList || isReconnecting ? 'animate-spin' : ''}`} />
+                        </button>
+                      </>
+                    )
                   )}
                   {onClose && (
                     <button
@@ -1739,6 +1851,71 @@ export function MailPanel({
               </>
             )}
             </div>
+            {!selectionMode && (
+              <div className="mx-auto w-full max-w-4xl pb-2.5">
+                <div
+                  role="tablist"
+                  aria-label="信箱與推文追蹤"
+                  className="relative grid grid-cols-2 rounded-xl bg-[var(--bg-segment-track)] p-1 text-xs font-medium sm:max-w-xs"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
+                    style={{
+                      transform: `translate3d(${isTrackedTab ? '100%' : '0%'}, 0, 0)`,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="mail-subtab-inbox"
+                    aria-selected={!isTrackedTab}
+                    onClick={() => setActiveTab('inbox')}
+                    className={`relative z-10 inline-flex min-h-[2rem] items-center justify-center gap-1.5 rounded-lg px-2 py-1 transition-colors ${
+                      !isTrackedTab
+                        ? 'font-semibold text-[var(--accent-strong)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span>站內信</span>
+                    {unreadCount > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-rose-400"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="mail-subtab-tracked"
+                    aria-selected={isTrackedTab}
+                    onClick={() => setActiveTab('tracked')}
+                    className={`relative z-10 inline-flex min-h-[2rem] items-center justify-center gap-1.5 rounded-lg px-2 py-1 transition-colors ${
+                      isTrackedTab
+                        ? 'font-semibold text-[var(--accent-strong)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span>追蹤</span>
+                    {trackedSnap.badge.unreadThreadCount > 0 && (
+                      <span
+                        data-testid="mail-subtab-tracked-badge"
+                        className={`font-mono-num inline-flex min-w-[1.125rem] items-center justify-center rounded-full px-1 py-0.5 text-[0.625rem] font-bold leading-none ${
+                          trackedSnap.badge.hasReplyToMe
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        }`}
+                      >
+                        {trackedSnap.badge.unreadThreadCount > 99
+                          ? '99+'
+                          : trackedSnap.badge.unreadThreadCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {selectionMode && batchDeleting && (
@@ -1815,7 +1992,16 @@ export function MailPanel({
             </div>
           )}
 
-          {!isSignedIn ? (
+          {isTrackedTab ? (
+            <TrackedThreadsView
+              ownerKey={trackedOwnerKey}
+              over18Confirmed={over18Confirmed}
+              activeArticleKey={activeArticleKey}
+              onOpenArticle={onOpenTrackedArticle ?? (() => {})}
+              onNotify={(_kind, msg) => showToast(msg)}
+              onScrollElChange={setTrackedScrollEl}
+            />
+          ) : !isSignedIn ? (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="w-full max-w-xs rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center shadow-lg">
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
