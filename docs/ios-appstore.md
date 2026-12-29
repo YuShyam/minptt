@@ -50,14 +50,23 @@
 
 ## 3. 建置與上傳至 TestFlight / App Store Connect
 
-### 方式 A：GitHub Actions 一鍵雲端建置與上傳（推薦）
+### 方式 A：每次 `main` 推送自動上傳 Nightly 至 TestFlight（推薦）
+
+獨立 workflow **Upload Nightly iOS Build to TestFlight**（`.github/workflows/testflight-nightly.yml`）會在 **Mobile App (Android APK & iOS Build)** 於 `main` 分支的 `push` 執行成功後自動觸發：
+
+1. **總開關**：透過 GitHub → Settings → Secrets and variables → Actions → **Variables** 的 `AUTO_TESTFLIGHT_NIGHTLY = true` 控制（移除或改為其他值即可暫停自動上傳；仍可隨時手動 `workflow_dispatch`）。
+2. **版號規則（避免與已上架正式版衝突）**：自動將 `CFBundleShortVersionString` 設為 `package.json` 的**下一個 patch 版號**（例如 `0.4.10` → `0.4.11`），`CFBundleVersion` 沿用上游 `mobile.yml` 的 `run_number`（手動觸發時為 `<mobile_run>.<tf_run>`），App 內設定頁則顯示 `0.4.11-nightly+<build>.<sha>` 方便辨識 commit。
+3. **排隊覆蓋**：採用獨立 `concurrency`（`cancel-in-progress: true`），短時間連推多筆 commit 時會自動取消舊排隊、只上傳最新一筆，且不阻塞 Android APK／無簽章 IPA 的 Nightly 發布。
+4. **內部自動分發**：於 App Store Connect → TestFlight → 內部測試群組開啟 **Enable automatic distribution**，Apple 處理完成（約 5–15 分鐘）後即自動推播更新。
+
+### 方式 B：GitHub Actions 手動建置正式版／App Store 送審 IPA
 
 1. 前往 GitHub → Actions → **Mobile App (Android APK & iOS Build)** → **Run workflow**
 2. 勾選 **`appstore_release = true`**
 3. 若要直接送進 TestFlight，一併勾選 **`appstore_upload = true`**
 4. Workflow 會於 `xcode-27`（Xcode 27 / iOS 27 SDK）執行 `npm run build:mobile:appstore`，自動雲端簽章打包 `minptt-<ver>-<build>-appstore.ipa` 並上傳。
 
-### 方式 B：本機 Xcode 27 Archive 上傳
+### 方式 C：本機 Xcode 27 Archive 上傳
 
 ```bash
 npm run build:mobile:appstore

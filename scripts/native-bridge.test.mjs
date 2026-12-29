@@ -654,6 +654,17 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(mobileWorkflow).toContain('name: minptt-android-aab');
     expect(mobileWorkflow).toContain('Download Play Store AAB artifact');
 
+    // Automated nightly TestFlight workflow contract (gated to trusted main pushes + repo variable)
+    const tfWorkflow = readFileSync(
+      join(root, '.github/workflows/testflight-nightly.yml'),
+      'utf8',
+    );
+    expect(tfWorkflow).toContain('cancel-in-progress: true');
+    expect(tfWorkflow).toContain("vars.AUTO_TESTFLIGHT_NIGHTLY == 'true'");
+    expect(tfWorkflow).toContain('github.event.workflow_run.head_repository.full_name == github.repository');
+    expect(tfWorkflow).toContain('npm run build:mobile:appstore');
+    expect(tfWorkflow).toContain('AuthKey_*.p8');
+
     // Demo snapshot partial-failure guard & verification contract (NAT-2)
     const demoGen = readFileSync(join(root, 'scripts/generate-demo-snapshot.mjs'), 'utf8');
     expect(demoGen).toContain('if (!isValidSnapshotData({ hotBoards, hotArticles, boards, articles }))');
