@@ -42,7 +42,7 @@ import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostCl
 import { PullToRefreshIndicator } from '../Layout/PullToRefreshIndicator';
 import { safeHttpUrl } from '../../lib/safeUrl';
 import { isNativeApp } from '../../native/pttNative';
-import { useHorizontalSwipe } from '../../hooks/useHorizontalSwipe';
+import { useHorizontalSwipe, useTabSlideAnimation } from '../../hooks/useHorizontalSwipe';
 import { resolveTrackedOwnerKey } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
 import { TrackedThreadsView, type OpenTrackedArticleHandler } from './TrackedThreadsView';
@@ -925,7 +925,7 @@ export function MailPanel({
       isVisible && !isTrackedTab && isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
 
-  useHorizontalSwipe({
+  const tabSwipe = useHorizontalSwipe({
     target: swipeContainerEl,
     onSwipeLeft: () => setActiveTab('tracked'),
     onSwipeRight: () => setActiveTab('inbox'),
@@ -933,6 +933,15 @@ export function MailPanel({
     canSwipeRight: activeTab === 'tracked',
     enabled: isVisible && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
+  const tabSlide = useTabSlideAnimation(isTrackedTab ? 1 : 0, isVisible && !selectionMode);
+  const tabSlideElRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = tabSlideElRef.current;
+    if (!el || tabSlide.slideKey === 0 || !tabSlide.className) return;
+    clearCssAnimation(el, 'animate-tab-slide-left');
+    clearCssAnimation(el, 'animate-tab-slide-right');
+    replayCssAnimation(el, tabSlide.className);
+  }, [tabSlide.slideKey, tabSlide.className]);
 
   const forceCloseReader = useCallback(() => {
     detailReqSeqRef.current++;
@@ -2031,6 +2040,17 @@ export function MailPanel({
             data-testid="mail-panel-content"
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
+          <div
+            data-testid="mail-swipe-drag-container"
+            data-swipe-drag-container="true"
+            style={tabSwipe.swipeStyle}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+          <div
+            ref={tabSlideElRef}
+            data-mail-tab-slide={tabSlide.direction ?? 'none'}
+            className="flex min-h-0 flex-1 flex-col"
+          >
           {isTrackedTab ? (
             <TrackedThreadsView
               ownerKey={trackedOwnerKey}
@@ -2248,6 +2268,8 @@ export function MailPanel({
               </div>
             </div>
           )}
+          </div>
+          </div>
           </div>
       </div>
 

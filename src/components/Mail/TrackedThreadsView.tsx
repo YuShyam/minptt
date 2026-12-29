@@ -519,7 +519,7 @@ export function TrackedThreadsView({
             savedScrollTopRef.current = e.currentTarget.scrollTop;
           }
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain"
       >
         <PullToRefreshIndicator
           pullDistance={ptr.pullDistance}

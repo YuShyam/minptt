@@ -1674,7 +1674,9 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
       view.container.querySelector<HTMLButtonElement>('[data-testid="mail-subtab-inbox"]')!.click();
     });
     const contentEl = view.container.querySelector<HTMLDivElement>('[data-testid="mail-panel-content"]')!;
+    const dragEl = view.container.querySelector<HTMLDivElement>('[data-testid="mail-swipe-drag-container"]')!;
     expect(contentEl).not.toBeNull();
+    expect(dragEl).not.toBeNull();
     await act(async () => {
       const start = new Event('touchstart', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
       Object.defineProperty(start, 'touches', { value: [{ clientX: 280, clientY: 200 }] });
@@ -1682,6 +1684,10 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
       const move = new Event('touchmove', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
       Object.defineProperty(move, 'touches', { value: [{ clientX: 140, clientY: 204 }] });
       contentEl.dispatchEvent(move);
+    });
+    // Live finger-follow drag offset is applied while dragging (matches BoardsPanel / ArticleList)
+    expect(dragEl.style.transform).toContain('translate3d(-');
+    await act(async () => {
       const end = new Event('touchend', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
       Object.defineProperty(end, 'touches', { value: [] });
       Object.defineProperty(end, 'changedTouches', { value: [{ clientX: 140, clientY: 204 }] });
@@ -1690,6 +1696,51 @@ describe('MailPanel reply, composePrefill handoff, iOS keyboard inset, and error
     expect(
       view.container
         .querySelector<HTMLButtonElement>('[data-testid="mail-subtab-tracked"]')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+
+    // Swiping left on 追蹤 (right boundary) applies damped rubber-band feedback instead of staying frozen
+    await act(async () => {
+      const start = new Event('touchstart', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(start, 'touches', { value: [{ clientX: 280, clientY: 200 }] });
+      contentEl.dispatchEvent(start);
+      const move = new Event('touchmove', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(move, 'touches', { value: [{ clientX: 200, clientY: 202 }] });
+      contentEl.dispatchEvent(move);
+    });
+    expect(dragEl.style.transform).toBe('translate3d(-20px, 0, 0)');
+    await act(async () => {
+      const end = new Event('touchend', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(end, 'touches', { value: [] });
+      Object.defineProperty(end, 'changedTouches', { value: [{ clientX: 200, clientY: 202 }] });
+      contentEl.dispatchEvent(end);
+    });
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="mail-subtab-tracked"]')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+
+    // Swiping right on 追蹤 follows finger right and switches back to 站內信
+    await act(async () => {
+      const start = new Event('touchstart', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(start, 'touches', { value: [{ clientX: 100, clientY: 200 }] });
+      contentEl.dispatchEvent(start);
+      const move = new Event('touchmove', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(move, 'touches', { value: [{ clientX: 240, clientY: 202 }] });
+      contentEl.dispatchEvent(move);
+    });
+    expect(dragEl.style.transform).toContain('translate3d(');
+    expect(dragEl.style.transform).not.toContain('-');
+    await act(async () => {
+      const end = new Event('touchend', { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(end, 'touches', { value: [] });
+      Object.defineProperty(end, 'changedTouches', { value: [{ clientX: 240, clientY: 202 }] });
+      contentEl.dispatchEvent(end);
+    });
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="mail-subtab-inbox"]')
         ?.getAttribute('aria-selected'),
     ).toBe('true');
     view.unmount();
