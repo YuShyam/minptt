@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArticleSummary, BoardInfo, MailSummary } from '../shared/types';
 import { clearAllBackHandlers, registerBackHandler } from './lib/backButton';
+import { trackedThreadsStore } from './lib/trackedThreadsStore';
 
 const appMocks = vi.hoisted(() => ({
   isNative: false,
@@ -1162,6 +1163,187 @@ describe('Unified responsive 4-tab App navigation shell', () => {
       document.documentElement.removeAttribute('data-platform');
       document.documentElement.removeAttribute('data-ios-h-size-class');
       document.documentElement.removeAttribute('data-ios-vertical-bar-edge');
+    }
+  });
+
+  it('Mobile (390px): keeps MailPanel mounted as the push/swipe-back underlay when opening a tracked article without fetching the target board', async () => {
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '#/_hot');
+    mockViewport(390);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    appMocks.isNative = true;
+    trackedThreadsStore.resetForTests();
+    const checkSpy = vi
+      .spyOn(trackedThreadsStore, 'checkForUpdates')
+      .mockResolvedValue({ checkedCount: 0, updatedCount: 0, skippedByCooldown: true });
+    const now = Date.now();
+    trackedThreadsStore.upsert('myuser', {
+      board: 'Test',
+      articleId: 'M.1798500001.A.123',
+      title: '[測試] 34g',
+      author: 'starahsu',
+      source: 'auto_push',
+      lastSeenFloor: 2,
+      latestKnownFloor: 2,
+      now,
+    });
+    const { container, unmount } = await renderApp();
+    try {
+      const bottomNav = container.querySelector('[data-testid="mobile-bottom-nav"]') as HTMLElement;
+      expect(bottomNav).not.toBeNull();
+      const mailNavBtn = Array.from(bottomNav.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('信箱'),
+      )!;
+      await act(async () => {
+        mailNavBtn.click();
+        await Promise.resolve();
+      });
+
+      const trackedTab = (await waitForSelector(
+        container,
+        '[data-testid="mail-subtab-tracked"]',
+      )) as HTMLButtonElement;
+      expect(trackedTab).not.toBeNull();
+      await act(async () => {
+        trackedTab.click();
+        await Promise.resolve();
+      });
+
+      const row = (await waitForSelector(
+        container,
+        '[data-testid="tracked-row-test:M.1798500001.A.123"]',
+      )) as HTMLElement;
+      expect(row).not.toBeNull();
+
+      // Simulate scrolling down inside 追蹤 before opening an article (WebKit resets scrollTop on display:none)
+      const trackedScroll = container.querySelector(
+        '[data-testid="tracked-threads-scroll"]',
+      ) as HTMLElement;
+      trackedScroll.scrollTop = 180;
+      act(() => {
+        trackedScroll.dispatchEvent(new Event('scroll'));
+      });
+
+      const mailPane = container.querySelector('[data-testid="mail-pane"]') as HTMLElement;
+      expect(mailPane).not.toBeNull();
+      appMocks.fetchBoardPage.mockClear();
+
+      // Open tracked article -> stays inside 信箱, reader pushes over MailPanel, zero board fetch for Test
+      await act(async () => {
+        row.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await waitForSelector(container, '[aria-label="返回列表"]');
+      // Wait for push transition timer (230ms) to finish settling so MailPanel enters hidden state
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 260));
+      });
+
+      const readerPane = container.querySelector('[data-testid="article-reader-pane"]') as HTMLElement;
+      const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+      expect(readerPane.classList.contains('hidden')).toBe(false);
+      expect(listPane.classList.contains('hidden')).toBe(true);
+      expect(container.querySelector('[data-testid="boards-pane"]')).toBeNull();
+      expect(container.querySelector('[data-testid="mail-pane"]')).toBe(mailPane);
+      expect(mailPane.getAttribute('aria-hidden')).toBe('true');
+      expect(appMocks.fetchBoardPage).not.toHaveBeenCalled();
+      expect(appMocks.fetchArticleDetail).toHaveBeenCalledWith(
+        expect.objectContaining({ board: 'Test', articleId: 'M.1798500001.A.123' }),
+      );
+
+      // Simulate WebKit resetting scrollTop to 0 while MailPanel was display:none
+      trackedScroll.scrollTop = 0;
+
+      // Start interactive swipe-back on ArticleReader -> MailPanel (not ArticleList) peeks as underlay
+      vi.spyOn(readerPane, 'getBoundingClientRect').mockReturnValue({
+        width: 390,
+        height: 844,
+        top: 0,
+        left: 0,
+        right: 390,
+        bottom: 844,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      const makeTouch = (type: string, x: number, y: number) => {
+        const list =
+          type === 'touchend' ? [] : [{ clientX: x, clientY: y, identifier: 1, target: readerPane }];
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+        Object.defineProperty(ev, 'touches', { value: list });
+        Object.defineProperty(ev, 'changedTouches', {
+          value: [{ clientX: x, clientY: y, identifier: 1, target: readerPane }],
+        });
+        return ev;
+      };
+      const swipeTarget = readerPane.firstElementChild as HTMLElement;
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          swipeTarget.dispatchEvent(makeTouch('touchstart', 40, 240));
+          vi.advanceTimersByTime(16);
+          swipeTarget.dispatchEvent(makeTouch('touchmove', 58, 240));
+          vi.advanceTimersByTime(200);
+          swipeTarget.dispatchEvent(makeTouch('touchmove', 258, 240));
+        });
+
+        expect(mailPane.classList.contains('hidden')).toBe(false);
+        expect(mailPane.className).toContain('pointer-events-none');
+        expect(mailPane.style.transform).toContain('translate3d(');
+        expect(trackedScroll.scrollTop).toBe(180);
+        expect(listPane.classList.contains('hidden')).toBe(true);
+        expect(container.querySelector('[data-testid="reader-swipe-scrim"]')).not.toBeNull();
+        const peekingNav = container.querySelector('[data-testid="mobile-bottom-nav"]')!;
+        const activeMailBtn = Array.from(peekingNav.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('信箱'),
+        );
+        expect(activeMailBtn?.getAttribute('aria-current')).toBe('page');
+
+        // Release past commit threshold -> settles cleanly back to MailPanel 追蹤 tab with transforms cleared
+        act(() => {
+          vi.advanceTimersByTime(16);
+          swipeTarget.dispatchEvent(makeTouch('touchend', 258, 240));
+          vi.advanceTimersByTime(400);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(readerPane.classList.contains('hidden')).toBe(true);
+      expect(container.querySelector('[data-testid="mail-pane"]')).toBe(mailPane);
+      expect(mailPane.classList.contains('hidden')).toBe(false);
+      expect(mailPane.style.transform).toBe('');
+      expect(trackedScroll.scrollTop).toBe(180);
+      expect(
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="mail-subtab-tracked"]')
+          ?.getAttribute('aria-selected'),
+      ).toBe('true');
+
+      // Re-open and press Android hardware backButton -> also returns directly to 追蹤 without exiting
+      await act(async () => {
+        (
+          container.querySelector('[data-testid="tracked-row-test:M.1798500001.A.123"]') as HTMLElement
+        ).click();
+        await Promise.resolve();
+      });
+      await waitForSelector(container, '[aria-label="返回列表"]');
+      expect(readerPane.classList.contains('hidden')).toBe(false);
+      expect(appMocks.backButtonListeners.size).toBeGreaterThan(0);
+      await act(async () => {
+        for (const cb of appMocks.backButtonListeners) cb();
+        await Promise.resolve();
+      });
+      expect(readerPane.classList.contains('hidden')).toBe(true);
+      expect(mailPane.classList.contains('hidden')).toBe(false);
+      expect(appMocks.fetchBoardPage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      checkSpy.mockRestore();
+      trackedThreadsStore.resetForTests();
+      unmount();
     }
   });
 });

@@ -65,6 +65,9 @@ interface MailPanelProps {
   onTabChange?: (tab: MailSubTab) => void;
   over18Confirmed?: boolean;
   activeArticleKey?: string | null;
+  isVisible?: boolean;
+  /** True while revealed underneath a sliding ArticleReader during interactive swipe-back/push. */
+  isPeeking?: boolean;
   onOpenTrackedArticle?: OpenTrackedArticleHandler;
 }
 
@@ -406,6 +409,8 @@ export function MailPanel({
   onTabChange,
   over18Confirmed = false,
   activeArticleKey = null,
+  isVisible = true,
+  isPeeking = false,
   onOpenTrackedArticle,
 }: MailPanelProps) {
   const bbs = useBbsSession();
@@ -916,7 +921,8 @@ export function MailPanel({
     target: listScrollEl,
     onRefresh: () => loadInbox(true),
     refreshing: loadingList,
-    enabled: !isTrackedTab && isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
+    enabled:
+      isVisible && !isTrackedTab && isSignedIn && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
 
   useHorizontalSwipe({
@@ -925,7 +931,7 @@ export function MailPanel({
     onSwipeRight: () => setActiveTab('inbox'),
     canSwipeLeft: activeTab === 'inbox',
     canSwipeRight: activeTab === 'tracked',
-    enabled: !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
+    enabled: isVisible && !selectedMail && !composeOpen && !selectionMode && !batchDeleting,
   });
 
   const forceCloseReader = useCallback(() => {
@@ -987,7 +993,7 @@ export function MailPanel({
   });
 
   useEffect(() => {
-    if (!composeOpen && !selectedMail && !selectionMode) return;
+    if (!isVisible || (!composeOpen && !selectedMail && !selectionMode)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (composeOpen) {
@@ -1011,6 +1017,7 @@ export function MailPanel({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    isVisible,
     composeOpen,
     confirmDiscardMail,
     selectedMail,
@@ -1069,11 +1076,11 @@ export function MailPanel({
   });
 
   // Android back-button sub-views in priority order (compose > delete confirm > selection > mail detail)
-  useBackHandler(Boolean(selectedMail), () => {
+  useBackHandler(isVisible && Boolean(selectedMail), () => {
     if (deleting) return;
     handleCloseReader();
   });
-  useBackHandler(selectionMode && !selectedMail && !composeOpen, () => {
+  useBackHandler(isVisible && selectionMode && !selectedMail && !composeOpen, () => {
     if (batchDeletingRef.current) {
       batchDeleteCancelledRef.current = true;
       setBatchDeleteStopping(true);
@@ -1085,11 +1092,11 @@ export function MailPanel({
       clearSelectionState();
     }
   });
-  useBackHandler(confirmDelete, () => {
+  useBackHandler(isVisible && confirmDelete, () => {
     if (deleting) return;
     setConfirmDelete(false);
   });
-  useBackHandler(composeOpen, () => {
+  useBackHandler(isVisible && composeOpen, () => {
     if (sending) return;
     if (confirmDiscardMail) {
       setConfirmDiscardMail(false);
@@ -2029,6 +2036,8 @@ export function MailPanel({
               ownerKey={trackedOwnerKey}
               over18Confirmed={over18Confirmed}
               activeArticleKey={activeArticleKey}
+              isVisible={isVisible}
+              isPeeking={isPeeking}
               onOpenArticle={onOpenTrackedArticle ?? (() => {})}
               onNotify={handleTrackedNotify}
             />

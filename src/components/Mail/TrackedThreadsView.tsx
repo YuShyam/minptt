@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -44,6 +44,9 @@ interface TrackedThreadsViewProps {
   ownerKey: string;
   over18Confirmed: boolean;
   activeArticleKey?: string | null;
+  isVisible?: boolean;
+  /** True while revealed underneath a sliding ArticleReader during interactive swipe-back/push. */
+  isPeeking?: boolean;
   onOpenArticle: OpenTrackedArticleHandler;
   onNotify?: (kind: 'ok' | 'err', message: string) => void;
   onScrollElChange?: (el: HTMLDivElement | null) => void;
@@ -347,6 +350,8 @@ export function TrackedThreadsView({
   ownerKey,
   over18Confirmed,
   activeArticleKey = null,
+  isVisible = true,
+  isPeeking = false,
   onOpenArticle,
   onNotify,
   onScrollElChange,
@@ -355,6 +360,7 @@ export function TrackedThreadsView({
   const [filter, setFilter] = useState<TrackedFilter>('all');
   const [actionThreadKey, setActionThreadKey] = useState<string | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef(0);
   const manualRefreshAbortRef = useRef<AbortController | null>(null);
   const demoReadOnly = !isNativeApp() && isDemoMode();
   const ghostGuard = useGhostClickGuard();
@@ -379,10 +385,10 @@ export function TrackedThreadsView({
     enabled: Boolean(actionThread),
     onClose: closeActions,
   });
-  useBackHandler(Boolean(actionThread), closeActions);
+  useBackHandler(isVisible && Boolean(actionThread), closeActions);
 
   useEffect(() => {
-    if (!actionThread) return;
+    if (!isVisible || !actionThread) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -391,7 +397,15 @@ export function TrackedThreadsView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [actionThread, closeActions]);
+  }, [isVisible, actionThread, closeActions]);
+
+  // Restore scrollTop after returning from `display: none` (WebKit resets scrollTop to 0 when hidden).
+  useLayoutEffect(() => {
+    if ((!isVisible && !isPeeking) || !scrollEl) return;
+    if (savedScrollTopRef.current > 0) {
+      scrollEl.scrollTop = savedScrollTopRef.current;
+    }
+  }, [isVisible, isPeeking, scrollEl]);
 
   useEffect(() => {
     return () => {
@@ -403,7 +417,7 @@ export function TrackedThreadsView({
   // Throttled auto-check when opening/viewing the tracked tab (respects 10m global / 5m thread cooldowns).
   const hasThreads = threads.length > 0;
   useEffect(() => {
-    if (demoReadOnly || !hasThreads) return;
+    if (demoReadOnly || !hasThreads || !isVisible) return;
     const ac = new AbortController();
     void trackedThreadsStore.checkForUpdates(ownerKey, {
       over18Confirmed,
@@ -411,7 +425,7 @@ export function TrackedThreadsView({
       signal: ac.signal,
     });
     return () => ac.abort();
-  }, [ownerKey, over18Confirmed, demoReadOnly, activeArticleKey, hasThreads]);
+  }, [ownerKey, over18Confirmed, demoReadOnly, activeArticleKey, hasThreads, isVisible]);
 
   const handleForceRefresh = useCallback(async () => {
     if (demoReadOnly) {
@@ -440,7 +454,7 @@ export function TrackedThreadsView({
     target: scrollEl,
     onRefresh: handleForceRefresh,
     refreshing: checkingManual,
-    enabled: !demoReadOnly && threads.length > 0 && !actionThread,
+    enabled: isVisible && !demoReadOnly && threads.length > 0 && !actionThread,
   });
 
   const handleOpenThread = useCallback(
@@ -500,6 +514,11 @@ export function TrackedThreadsView({
       <div
         ref={handleScrollRef}
         data-testid="tracked-threads-scroll"
+        onScroll={(e) => {
+          if (isVisible) {
+            savedScrollTopRef.current = e.currentTarget.scrollTop;
+          }
+        }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
       >
         <PullToRefreshIndicator

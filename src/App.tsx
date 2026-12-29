@@ -1307,7 +1307,6 @@ function MinPttAppShell() {
   const lastMailTabRef = useRef<MailSubTab>('inbox');
   const [pendingArticleJump, setPendingArticleJump] = useState<ArticleInitialJump | null>(null);
   const articleJumpNonceRef = useRef(0);
-  const returnToMailTrackedRef = useRef(false);
   const trackedOwnerKeyRef = useRef(trackedOwnerKey);
   trackedOwnerKeyRef.current = trackedOwnerKey;
   const over18ConfirmedRef = useRef(settings.over18Confirmed);
@@ -1425,6 +1424,7 @@ function MinPttAppShell() {
   >(null);
   const skipNextBoardEffectRef = useRef(false);
   const feedScrollTopRef = useRef(0);
+  const mailContainerRef = useRef<HTMLDivElement | null>(null);
   const boardsContainerRef = useRef<HTMLElement | null>(null);
   const articleListPaneRef = useRef<HTMLElement | null>(null);
   const articleReaderPaneRef = useRef<HTMLElement | null>(null);
@@ -1468,9 +1468,11 @@ function MinPttAppShell() {
     () => ({
       getSurface: () => articleReaderPaneRef.current,
       getUnderlay: () =>
-        activeSectionRef.current === 'boards' && !boardDrillOpenRef.current
-          ? boardsContainerRef.current
-          : articleListPaneRef.current,
+        activeSectionRef.current === 'mail'
+          ? mailContainerRef.current
+          : activeSectionRef.current === 'boards' && !boardDrillOpenRef.current
+            ? boardsContainerRef.current
+            : articleListPaneRef.current,
       getScrim: () => readerScrimRef.current,
       onPhaseChange: setReaderSwipePhase,
     }),
@@ -1731,7 +1733,7 @@ function MinPttAppShell() {
         : '#/_hot';
     } else {
       nextHash = selectedArticle
-        ? `#/${encodeURIComponent(selectedBoard)}/${encodeURIComponent(selectedArticle.id)}`
+        ? `#/${encodeURIComponent(selectedArticle.board)}/${encodeURIComponent(selectedArticle.id)}`
         : `#/${encodeURIComponent(selectedBoard)}`;
     }
     if (window.location.hash !== nextHash) {
@@ -3129,7 +3131,6 @@ function MinPttAppShell() {
       );
       setArticleError(null);
       setArticleRequiresOver18(false);
-      returnToMailTrackedRef.current = false;
       setPendingArticleJump(null);
       setSelectedArticle({ board: article.board, id: article.id });
       setMobileView('reader');
@@ -3527,7 +3528,34 @@ function MinPttAppShell() {
       } else {
         setPendingArticleJump(null);
       }
-      returnToMailTrackedRef.current = true;
+      if (!isDesktopViewportRef.current) {
+        // Stay inside `activeSection === 'mail'` on mobile so MailPanel (追蹤 tab) remains mounted
+        // directly underneath as the live push/swipe-back underlay with zero board fetch or flash.
+        if (
+          !selectedArticleRef.current ||
+          selectedArticleRef.current.board.toLowerCase() !== board.toLowerCase() ||
+          selectedArticleRef.current.id !== articleId
+        ) {
+          setLiveModeActive(false);
+        }
+        setArticleDetail((prev) =>
+          !detailLacksTarget &&
+          !(sameLoadedDetail && hasUnreadBeyondLoaded) &&
+          prev &&
+          prev.board.toLowerCase() === board.toLowerCase() &&
+          prev.id === articleId
+            ? prev
+            : null,
+        );
+        setArticleError(null);
+        setArticleRequiresOver18(false);
+        setMailInitialTab('tracked');
+        lastMailTabRef.current = 'tracked';
+        setSelectedArticle({ board, id: articleId });
+        setActiveSection('mail');
+        setMobileView('reader');
+        return;
+      }
       handleSelectBookmark(board, articleId);
       if (detailLacksTarget || (sameLoadedDetail && hasUnreadBeyondLoaded)) {
         // Clear stale in-memory snapshot (e.g. desktop pane still holding pre-unread detail)
@@ -3547,16 +3575,6 @@ function MinPttAppShell() {
   }, []);
 
   const handleReaderBack = useCallback(() => {
-    if (returnToMailTrackedRef.current && !isDesktopViewportRef.current) {
-      returnToMailTrackedRef.current = false;
-      setMailInitialTab('tracked');
-      lastMailTabRef.current = 'tracked';
-      setActiveSection('mail');
-      setMobileView('list');
-      clearArticleSelection();
-      return;
-    }
-    returnToMailTrackedRef.current = false;
     setMobileView('list');
     if (!isDesktopViewportRef.current) {
       clearArticleSelection();
@@ -3617,10 +3635,14 @@ function MinPttAppShell() {
         openLoginModal('default');
         return;
       }
+      if (!isDesktopViewportRef.current) {
+        setMobileView('list');
+        clearArticleSelection();
+      }
       setMailPrefill({ to: userId, subject: subjectHint, nonce: Date.now() });
       setActiveSection('mail');
     },
-    [demoMode, openLoginModal],
+    [demoMode, openLoginModal, clearArticleSelection],
   );
 
   const handleConsumeMailPrefill = useCallback(() => {
@@ -3968,6 +3990,13 @@ function MinPttAppShell() {
 
   // Unified workspace visibility flags across Phone (< md) and Foldable/Tablet/Desktop (>= md 2-pane)
   const isBrowsing = activeSection === 'hot' || activeSection === 'boards';
+  const isMailMobileReader =
+    !isDesktopViewport &&
+    activeSection === 'mail' &&
+    mobileView === 'reader' &&
+    selectedArticle !== null;
+  const isMobileReader = !isDesktopViewport && mobileView === 'reader' && (isBrowsing || isMailMobileReader);
+  const showMailPane = activeSection === 'mail' && !isMailMobileReader;
   const isMasterPaneCollapsed =
     isDesktopViewport &&
     masterPaneCollapsed &&
@@ -3986,13 +4015,12 @@ function MinPttAppShell() {
     !isMasterPaneCollapsed &&
     (activeSection === 'hot' || boardDrillOpen) &&
     (isDesktopViewport || mobileView === 'list');
-  const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
+  const showArticleReader = (isBrowsing && isDesktopViewport) || isMobileReader;
   const isReaderPushing =
     !isDesktopViewport &&
     readerSwipePhase === 'idle' &&
     navTransition === 'reader-push' &&
-    isBrowsing &&
-    mobileView === 'reader';
+    isMobileReader;
   const isBoardPushing =
     !isDesktopViewport &&
     boardSwipePhase === 'idle' &&
@@ -4008,10 +4036,8 @@ function MinPttAppShell() {
     !boardDrillOpen &&
     mobileView === 'list';
   const isReaderPeeking =
-    !isDesktopViewport &&
-    (readerSwipePhase !== 'idle' || isReaderPushing) &&
-    isBrowsing &&
-    mobileView === 'reader';
+    !isDesktopViewport && (readerSwipePhase !== 'idle' || isReaderPushing) && isMobileReader;
+  const isPeekingMailFromReader = isReaderPeeking && isMailMobileReader;
   const isPeekingBoardsFromReader =
     isReaderPeeking && activeSection === 'boards' && !boardDrillOpen;
   const isPeekingBoards =
@@ -4021,7 +4047,8 @@ function MinPttAppShell() {
       boardDrillOpen &&
       mobileView === 'list') ||
     isPeekingBoardsFromReader;
-  const isPeekingArticleList = isReaderPeeking && !isPeekingBoardsFromReader;
+  const isPeekingArticleList =
+    isReaderPeeking && !isPeekingBoardsFromReader && !isPeekingMailFromReader;
   // Keep BoardsPanel mounted (hidden) on mobile while drilled into a board (or reading directly
   // from bookmarks/history after folding) so interactive swipe-back reveals it on frame 0.
   const mountBoardsPane =
@@ -4030,8 +4057,15 @@ function MinPttAppShell() {
     (!isDesktopViewport && activeSection === 'boards' && boardDrillOpen && mobileView === 'list') ||
     (!isDesktopViewport && activeSection === 'boards' && !boardDrillOpen && mobileView === 'reader');
   const showMobileBottomNav =
-    shellLayout.navPlacement === 'bottom' &&
-    (!(isBrowsing && mobileView === 'reader') || isReaderPeeking);
+    shellLayout.navPlacement === 'bottom' && (!isMobileReader || isReaderPeeking);
+
+  // If the user unfolds a foldable into 2-pane mode while reading a tracked article inside 信箱,
+  // hand the open article off to the 2-pane board+reader workspace so it stays visible.
+  useEffect(() => {
+    if (isDesktopViewport && activeSection === 'mail' && mobileView === 'reader' && selectedArticle) {
+      handleSelectBookmark(selectedArticle.board, selectedArticle.id);
+    }
+  }, [isDesktopViewport, activeSection, mobileView, selectedArticle, handleSelectBookmark]);
   const prevNavRef = useRef<{
     isDesktopViewport: boolean;
     activeSection: typeof activeSection;
@@ -4059,8 +4093,10 @@ function MinPttAppShell() {
     if (isDesktopViewport || swipeActive) {
       clearNavTransition();
       if (swipeActive) {
+        clearCssAnimation(mailContainerRef.current, 'minptt-page-pop-reveal');
         clearCssAnimation(boardsContainerRef.current, 'minptt-page-pop-reveal');
         clearCssAnimation(articleListPaneRef.current, 'minptt-page-pop-reveal');
+        clearCssAnimation(mailContainerRef.current, 'minptt-section-in');
         clearCssAnimation(boardsContainerRef.current, 'minptt-section-in');
         clearCssAnimation(articleListPaneRef.current, 'minptt-section-in');
       }
@@ -4081,6 +4117,8 @@ function MinPttAppShell() {
 
     const wasBrowsing = prev.activeSection === 'hot' || prev.activeSection === 'boards';
     const isNowBrowsing = activeSection === 'hot' || activeSection === 'boards';
+    const wasReaderSection = wasBrowsing || prev.activeSection === 'mail';
+    const isNowReaderSection = isNowBrowsing || activeSection === 'mail';
 
     if (prev.activeSection !== activeSection) {
       clearNavTransition();
@@ -4089,11 +4127,19 @@ function MinPttAppShell() {
           showBoardsPane ? boardsContainerRef.current : articleListPaneRef.current,
           'minptt-section-in',
         );
+      } else if (activeSection === 'mail' && !swipeActive && showMailPane) {
+        replayCssAnimation(mailContainerRef.current, 'minptt-section-in');
       }
       return;
     }
 
-    if (!isDesktopViewport && !prev.isDesktopViewport && wasBrowsing && isNowBrowsing && !swipeActive) {
+    if (
+      !isDesktopViewport &&
+      !prev.isDesktopViewport &&
+      wasReaderSection &&
+      isNowReaderSection &&
+      !swipeActive
+    ) {
       if (prev.mobileView === 'list' && mobileView === 'reader') {
         if (!prefersReducedMotion()) {
           startNavTransition('reader-push', 230);
@@ -4104,9 +4150,11 @@ function MinPttAppShell() {
         clearNavTransition();
         if (prev.readerSwipePhase === 'idle') {
           replayCssAnimation(
-            activeSection === 'boards' && !boardDrillOpen
-              ? boardsContainerRef.current
-              : articleListPaneRef.current,
+            activeSection === 'mail'
+              ? mailContainerRef.current
+              : activeSection === 'boards' && !boardDrillOpen
+                ? boardsContainerRef.current
+                : articleListPaneRef.current,
             'minptt-page-pop-reveal',
           );
         }
@@ -4140,6 +4188,7 @@ function MinPttAppShell() {
     boardSwipePhase,
     readerSwipePhase,
     showBoardsPane,
+    showMailPane,
     clearNavTransition,
     startNavTransition,
   ]);
@@ -4401,6 +4450,11 @@ function MinPttAppShell() {
     };
 
     const isBoardsRoot = settings.startupPage !== 'hot';
+    if (activeSection === 'mail' && !isDesktopViewportRef.current && mobileView === 'reader') {
+      clearExitBackArm();
+      handleReaderBack();
+      return;
+    }
     if (activeSection === 'mail' || activeSection === 'settings') {
       clearExitBackArm();
       if (selectedBoard === HOT_ARTICLES_BOARD) {
@@ -4651,7 +4705,6 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
-    returnToMailTrackedRef.current = false;
     const wasCollapsed = isMasterPaneCollapsedRef.current;
     setMasterPaneCollapsed(false);
     const needsDeferredLoad =
@@ -4716,7 +4769,6 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
-          returnToMailTrackedRef.current = false;
           const wasCollapsed = isMasterPaneCollapsedRef.current;
           setMasterPaneCollapsed(false);
           if (activeSection === 'boards' && !boardDrillOpen) {
@@ -4763,8 +4815,13 @@ function MinPttAppShell() {
           return undefined;
         })(),
         onClick: () => {
-          returnToMailTrackedRef.current = false;
           setMasterPaneCollapsed(false);
+          if (!isDesktopViewportRef.current && mobileViewRef.current === 'reader') {
+            setMobileView('list');
+            clearArticleSelection();
+          } else {
+            setMobileView('list');
+          }
           if (activeSection !== 'mail') {
             const hasTrackedUnread = Boolean(
               settings.notifyTrackedUpdates &&
@@ -4789,7 +4846,14 @@ function MinPttAppShell() {
           : undefined,
         dotLabel: hasSettingsUpdateBadge ? '有新版本可更新' : undefined,
         onClick: () => {
-          returnToMailTrackedRef.current = false;
+          if (
+            !isDesktopViewportRef.current &&
+            activeSection === 'mail' &&
+            mobileViewRef.current === 'reader'
+          ) {
+            setMobileView('list');
+            clearArticleSelection();
+          }
           setMasterPaneCollapsed(false);
           setActiveSection('settings');
         },
@@ -4803,6 +4867,7 @@ function MinPttAppShell() {
       trackedSnap.badge,
       hasSettingsUpdateBadge,
       handleSelectHotNav,
+      clearArticleSelection,
     ],
   );
 
@@ -5010,7 +5075,16 @@ function MinPttAppShell() {
         {/* Single Inline Mail Workspace (shared across Phone, Foldable, Tablet & Desktop) */}
         {activeSection === 'mail' && (
           <div
-            className={`${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} minptt-section-in flex min-h-0 flex-1 flex-col overflow-hidden`}
+            ref={mailContainerRef}
+            data-testid="mail-pane"
+            aria-hidden={!showMailPane ? true : undefined}
+            className={
+              showMailPane
+                ? `${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} flex min-h-0 flex-1 flex-col overflow-hidden`
+                : isPeekingMailFromReader
+                  ? `${isTrailingRail ? 'pl-safe' : isLeftRail ? 'pr-safe' : 'pl-safe pr-safe'} pointer-events-none relative z-0 flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--bg-app)]${isReaderPushing ? ' minptt-underlay-push' : ''}`
+                  : 'hidden'
+            }
           >
             <ErrorBoundary
               variant="panel"
@@ -5028,6 +5102,8 @@ function MinPttAppShell() {
                   onTabChange={handleMailTabChange}
                   over18Confirmed={settings.over18Confirmed}
                   activeArticleKey={showArticleReader ? selectedArticleKey : null}
+                  isVisible={showMailPane}
+                  isPeeking={isPeekingMailFromReader}
                   onOpenTrackedArticle={handleOpenTrackedArticle}
                 />
               </Suspense>
@@ -5244,14 +5320,7 @@ function MinPttAppShell() {
             variant="panel"
             title="文章內容顯示失敗"
             resetKey={selectedArticleKey ?? 'empty'}
-            onBack={
-              !isDesktopViewport && isBrowsing && mobileView === 'reader'
-                ? () => {
-                    setMobileView('list');
-                    clearArticleSelection();
-                  }
-                : undefined
-            }
+            onBack={isMobileReader ? handleReaderBack : undefined}
             onReset={() => {
               setArticleDetail(null);
               setArticleError(null);
@@ -5269,7 +5338,7 @@ function MinPttAppShell() {
                   error={articleError}
                   requiresOver18={articleRequiresOver18}
                   onConfirmOver18={handleConfirmOver18}
-                  showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
+                  showBackButton={isMobileReader}
                   canToggleMasterPane={
                     isDesktopViewport && isBrowsing && Boolean(selectedArticle || articleDetail)
                   }
@@ -5415,7 +5484,7 @@ function MinPttAppShell() {
           enabled={appUpdate.enabled}
           update={appUpdate.update}
           dismissed={appUpdate.dismissed}
-          yieldOnMobile={(isBrowsing && mobileView === 'reader') || activeSection === 'settings'}
+          yieldOnMobile={isMobileReader || activeSection === 'settings'}
           navPlacement={shellLayout.navPlacement}
           isNativeVerticalBar={isNativeVerticalBar}
           isSlimSideRail={shellLayout.isSlimSideRail}
