@@ -8,17 +8,17 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  LogIn,
   LogOut,
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  Trash2,
   User,
   X,
 } from 'lucide-react';
 import { pttBbsSession } from '../../bbs/session';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { ToggleSwitch } from '../UI/ToggleSwitch';
+import { SavedAccountsRows } from '../UI/SavedAccountsRows';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { useBackHandler } from '../../lib/backButton';
@@ -718,86 +718,18 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
                     切換其他已儲存帳號
                   </div>
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {otherSavedAccounts.map((acc) => {
-                      const isSwitchingAcc = quickLoginUser === acc;
-                      const isRemovingAcc = removingUser === acc;
-                      return (
-                        <div
-                          key={acc}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-2">
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
-                              <User className="h-3.5 w-3.5" />
-                            </span>
-                            <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
-                              {acc}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {confirmingRemoveUser !== acc && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setConfirmingRemoveUser(null);
-                                  void handleQuickLogin(acc, 'switch');
-                                }}
-                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                              >
-                                {isSwitchingAcc ? (
-                                  <>
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                    切換中…
-                                  </>
-                                ) : (
-                                  '切換'
-                                )}
-                              </button>
-                            )}
-                            {confirmingRemoveUser === acc ? (
-                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`cancel-remove-account-${acc}`}
-                                  onClick={() => setConfirmingRemoveUser(null)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`confirm-remove-account-${acc}`}
-                                  aria-label={`確認移除帳號 ${acc}`}
-                                  onClick={() => void handleRemoveSavedAccount(acc)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-                                >
-                                  確定移除
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                aria-label={`移除帳號 ${acc}`}
-                                onClick={() => setConfirmingRemoveUser(acc)}
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                              >
-                                {isRemovingAcc ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <SavedAccountsRows
+                    accounts={otherSavedAccounts}
+                    mode="switch"
+                    busy={isBusy}
+                    activeActionUser={quickLoginUser}
+                    removingUser={removingUser}
+                    confirmingRemoveUser={confirmingRemoveUser}
+                    onSelect={(acc) => void handleQuickLogin(acc, 'switch')}
+                    onRequestRemove={setConfirmingRemoveUser}
+                    onCancelRemove={() => setConfirmingRemoveUser(null)}
+                    onConfirmRemove={(acc) => void handleRemoveSavedAccount(acc)}
+                  />
                 </div>
               )}
 
@@ -849,81 +781,19 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                   <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
                     切換其他已儲存帳號
                   </div>
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {otherSavedAccounts.map((acc) => {
-                      const isSwitchingAcc = quickLoginUser === acc;
-                      const isRemovingAcc = removingUser === acc;
-                      return (
-                        <div
-                          key={acc}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                        >
-                          <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
-                            {acc}
-                          </span>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {confirmingRemoveUser !== acc && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setConfirmingRemoveUser(null);
-                                  void handleQuickLogin(acc, 'switch');
-                                }}
-                                className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                              >
-                                {isSwitchingAcc ? (
-                                  <>
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                    切換中…
-                                  </>
-                                ) : (
-                                  '切換'
-                                )}
-                              </button>
-                            )}
-                            {confirmingRemoveUser === acc ? (
-                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`cancel-remove-account-${acc}`}
-                                  onClick={() => setConfirmingRemoveUser(null)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`confirm-remove-account-${acc}`}
-                                  aria-label={`確認移除帳號 ${acc}`}
-                                  onClick={() => void handleRemoveSavedAccount(acc)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-                                >
-                                  確定移除
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                aria-label={`移除帳號 ${acc}`}
-                                onClick={() => setConfirmingRemoveUser(acc)}
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                              >
-                                {isRemovingAcc ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <SavedAccountsRows
+                    accounts={otherSavedAccounts}
+                    mode="switch"
+                    showAvatar={false}
+                    busy={isBusy}
+                    activeActionUser={quickLoginUser}
+                    removingUser={removingUser}
+                    confirmingRemoveUser={confirmingRemoveUser}
+                    onSelect={(acc) => void handleQuickLogin(acc, 'switch')}
+                    onRequestRemove={setConfirmingRemoveUser}
+                    onCancelRemove={() => setConfirmingRemoveUser(null)}
+                    onConfirmRemove={(acc) => void handleRemoveSavedAccount(acc)}
+                  />
                 </div>
               )}
               <div className="space-y-2">
@@ -994,89 +864,18 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                     <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
                       已儲存的帳號（一鍵登入）
                     </div>
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                      {savedAccounts.map((acc) => {
-                        const isLoggingInAcc = quickLoginUser === acc;
-                        const isRemovingAcc = removingUser === acc;
-                        return (
-                          <div
-                            key={acc}
-                            className="flex items-center justify-between gap-2 px-3 py-2"
-                          >
-                            <button
-                              type="button"
-                              disabled={isBusy || confirmingRemoveUser === acc}
-                              onClick={() => {
-                                setConfirmingRemoveUser(null);
-                                void handleQuickLogin(acc, 'login');
-                              }}
-                              className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left transition active:scale-[0.99] hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:hover:bg-transparent ${isBusy ? 'opacity-50' : ''}`}
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-2">
-                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
-                                  <User className="h-3.5 w-3.5" />
-                                </span>
-                                <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
-                                  {acc}
-                                </span>
-                              </div>
-                              {confirmingRemoveUser !== acc && (
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-bold text-[var(--accent-fg)]">
-                                  {isLoggingInAcc ? (
-                                    <>
-                                      <Loader2 className="h-3 w-3 animate-spin" />
-                                      登入中…
-                                    </>
-                                  ) : (
-                                    <>
-                                      <LogIn className="h-3 w-3" />
-                                      登入
-                                    </>
-                                  )}
-                                </span>
-                              )}
-                            </button>
-                            {confirmingRemoveUser === acc ? (
-                              <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`cancel-remove-account-${acc}`}
-                                  onClick={() => setConfirmingRemoveUser(null)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  data-testid={`confirm-remove-account-${acc}`}
-                                  aria-label={`確認移除帳號 ${acc}`}
-                                  onClick={() => void handleRemoveSavedAccount(acc)}
-                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-                                >
-                                  確定移除
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                aria-label={`移除帳號 ${acc}`}
-                                onClick={() => setConfirmingRemoveUser(acc)}
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                              >
-                                {isRemovingAcc ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <SavedAccountsRows
+                      accounts={savedAccounts}
+                      mode="login-row"
+                      busy={isBusy}
+                      activeActionUser={quickLoginUser}
+                      removingUser={removingUser}
+                      confirmingRemoveUser={confirmingRemoveUser}
+                      onSelect={(acc) => void handleQuickLogin(acc, 'login')}
+                      onRequestRemove={setConfirmingRemoveUser}
+                      onCancelRemove={() => setConfirmingRemoveUser(null)}
+                      onConfirmRemove={(acc) => void handleRemoveSavedAccount(acc)}
+                    />
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -1165,26 +964,12 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                         切回背景自動重連，免重複輸入密碼
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={remember}
-                      aria-label="記住帳密並自動登入"
+                    <ToggleSwitch
+                      checked={remember}
+                      ariaLabel="記住帳密並自動登入"
                       disabled={isBusy}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isBusy) setRemember((v) => !v);
-                      }}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                        remember ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                          remember ? 'translate-x-6' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
+                      onChange={setRemember}
+                    />
                   </div>
                 )}
 

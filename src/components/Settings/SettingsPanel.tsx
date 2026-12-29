@@ -46,6 +46,8 @@ import {
   type StartupPage,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { ToggleSwitch } from '../UI/ToggleSwitch';
+import { SavedAccountsRows } from '../UI/SavedAccountsRows';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
@@ -566,89 +568,19 @@ export function SettingsPanel({
                     <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
                       已儲存的帳號
                     </div>
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                      {savedAccounts.map((acc) => {
-                        const isLoggingInAcc = accountActionUser === acc;
-                        const isRemovingAcc = removingAccountUser === acc;
-                        return (
-                          <div
-                            key={acc}
-                            className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
-                                <User className="h-3.5 w-3.5" />
-                              </span>
-                              <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
-                                {acc}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {confirmingRemoveAccount !== acc && (
-                                <button
-                                  type="button"
-                                  disabled={accountOpBusy}
-                                  onClick={() => {
-                                    setConfirmingRemoveAccount(null);
-                                    void handleLoginSavedAccount(acc);
-                                  }}
-                                  className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                                >
-                                  {isLoggingInAcc ? (
-                                    <>
-                                      <Loader2 className="h-3 w-3 animate-spin" />
-                                      登入中…
-                                    </>
-                                  ) : (
-                                    <>
-                                      <LogIn className="h-3 w-3" />
-                                      登入
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                              {confirmingRemoveAccount === acc ? (
-                                <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={accountOpBusy}
-                                    data-testid={`cancel-remove-account-${acc}`}
-                                    onClick={() => setConfirmingRemoveAccount(null)}
-                                    className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                  >
-                                    取消
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={accountOpBusy}
-                                    data-testid={`confirm-remove-account-${acc}`}
-                                    aria-label={`確認移除帳號 ${acc}`}
-                                    onClick={() => void handleRemoveSavedAccount(acc)}
-                                    className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-                                  >
-                                    確定移除
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={accountOpBusy}
-                                  aria-label={`移除帳號 ${acc}`}
-                                  onClick={() => setConfirmingRemoveAccount(acc)}
-                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
-                                >
-                                  {isRemovingAcc ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <SavedAccountsRows
+                      accounts={savedAccounts}
+                      mode="login"
+                      busy={accountOpBusy}
+                      activeActionUser={accountActionUser}
+                      removingUser={removingAccountUser}
+                      confirmingRemoveUser={confirmingRemoveAccount}
+                      onSelect={(acc) => void handleLoginSavedAccount(acc)}
+                      onRequestRemove={setConfirmingRemoveAccount}
+                      onCancelRemove={() => setConfirmingRemoveAccount(null)}
+                      onConfirmRemove={(acc) => void handleRemoveSavedAccount(acc)}
+                      touchRemoveTarget
+                    />
                     <div className="border-t border-[var(--border-subtle)] p-2">
                       <button
                         type="button"
@@ -673,86 +605,19 @@ export function SettingsPanel({
                         <div className="border-b border-[var(--border-subtle)] px-3.5 py-2 text-[0.6875rem] font-semibold text-[var(--text-muted)]">
                           切換帳號
                         </div>
-                        <div className="divide-y divide-[var(--border-subtle)]">
-                          {otherSavedAccounts.map((acc) => {
-                            const isSwitchingAcc = accountActionUser === acc;
-                            const isRemovingAcc = removingAccountUser === acc;
-                            return (
-                              <div
-                                key={acc}
-                                className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                              >
-                                <div className="flex min-w-0 flex-1 items-center gap-2">
-                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-app)] text-[var(--text-secondary)]">
-                                    <User className="h-3.5 w-3.5" />
-                                  </span>
-                                  <span className="truncate text-[0.8125rem] font-semibold text-[var(--text-primary)]">
-                                    {acc}
-                                  </span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {confirmingRemoveAccount !== acc && (
-                                    <button
-                                      type="button"
-                                      disabled={accountOpBusy}
-                                      onClick={() => {
-                                        setConfirmingRemoveAccount(null);
-                                        void handleSwitchAccount(acc);
-                                      }}
-                                      className="inline-flex min-h-[2rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110 disabled:opacity-50"
-                                    >
-                                      {isSwitchingAcc ? (
-                                        <>
-                                          <Loader2 className="h-3 w-3 animate-spin" />
-                                          切換中…
-                                        </>
-                                      ) : (
-                                        '切換'
-                                      )}
-                                    </button>
-                                  )}
-                                  {confirmingRemoveAccount === acc ? (
-                                    <div className="minptt-confirm-in flex shrink-0 items-center gap-1">
-                                      <button
-                                        type="button"
-                                        disabled={accountOpBusy}
-                                        data-testid={`cancel-remove-account-${acc}`}
-                                        onClick={() => setConfirmingRemoveAccount(null)}
-                                        className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                      >
-                                        取消
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={accountOpBusy}
-                                        data-testid={`confirm-remove-account-${acc}`}
-                                        aria-label={`確認移除帳號 ${acc}`}
-                                        onClick={() => void handleRemoveSavedAccount(acc)}
-                                        className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
-                                      >
-                                        確定移除
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={accountOpBusy}
-                                      aria-label={`移除帳號 ${acc}`}
-                                      onClick={() => setConfirmingRemoveAccount(acc)}
-                                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
-                                    >
-                                      {isRemovingAcc ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                      ) : (
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                        <SavedAccountsRows
+                          accounts={otherSavedAccounts}
+                          mode="switch"
+                          busy={accountOpBusy}
+                          activeActionUser={accountActionUser}
+                          removingUser={removingAccountUser}
+                          confirmingRemoveUser={confirmingRemoveAccount}
+                          onSelect={(acc) => void handleSwitchAccount(acc)}
+                          onRequestRemove={setConfirmingRemoveAccount}
+                          onCancelRemove={() => setConfirmingRemoveAccount(null)}
+                          onConfirmRemove={(acc) => void handleRemoveSavedAccount(acc)}
+                          touchRemoveTarget
+                        />
                       </>
                     )}
                     <div
@@ -1084,31 +949,14 @@ export function SettingsPanel({
                   開啟後可單獨調整文章內文與推文字體大小
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                data-testid="settings-article-font-scale-toggle"
-                aria-checked={settings.articleFontScale !== null}
-                aria-label="文章內文字體獨立調整"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateSettings({
-                    articleFontScale:
-                      settings.articleFontScale === null ? settings.fontScale : null,
-                  });
-                }}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                  settings.articleFontScale !== null
-                    ? 'bg-[var(--accent)]'
-                    : 'bg-[var(--switch-off)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    settings.articleFontScale !== null ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
+              <ToggleSwitch
+                checked={settings.articleFontScale !== null}
+                ariaLabel="文章內文字體獨立調整"
+                testId="settings-article-font-scale-toggle"
+                onChange={(next) =>
+                  updateSettings({ articleFontScale: next ? settings.fontScale : null })
+                }
+              />
             </div>
 
             {settings.articleFontScale !== null && (
@@ -1277,25 +1125,11 @@ export function SettingsPanel({
                 關閉後改為點擊才載入，可節省行動網路流量
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.autoLoadImages}
-              aria-label="自動展開文章與推文圖片"
-              onClick={(e) => {
-                e.stopPropagation();
-                updateSettings({ autoLoadImages: !settings.autoLoadImages });
-              }}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                settings.autoLoadImages ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                  settings.autoLoadImages ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
+            <ToggleSwitch
+              checked={settings.autoLoadImages}
+              ariaLabel="自動展開文章與推文圖片"
+              onChange={(next) => updateSettings({ autoLoadImages: next })}
+            />
           </div>
 
           <div
@@ -1312,26 +1146,12 @@ export function SettingsPanel({
                 同作者緊鄰的連續推文僅在第一則顯示 ID，並隱藏分隔線與重複時間
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              data-testid="settings-merge-consecutive-pushes"
-              aria-checked={settings.mergeConsecutivePushes}
-              aria-label="合併同作者連續推文"
-              onClick={(e) => {
-                e.stopPropagation();
-                updateSettings({ mergeConsecutivePushes: !settings.mergeConsecutivePushes });
-              }}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                settings.mergeConsecutivePushes ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                  settings.mergeConsecutivePushes ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
+            <ToggleSwitch
+              checked={settings.mergeConsecutivePushes}
+              ariaLabel="合併同作者連續推文"
+              testId="settings-merge-consecutive-pushes"
+              onChange={(next) => updateSettings({ mergeConsecutivePushes: next })}
+            />
           </div>
 
           <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
@@ -1392,30 +1212,12 @@ export function SettingsPanel({
                     隱藏熱門文章右側縮圖，維持單行緊湊高度
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  data-testid="settings-hide-hot-thumbs-ultra"
-                  aria-checked={settings.hideHotThumbnailsInUltra}
-                  aria-label="極致緊湊模式隱藏熱門縮圖"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateSettings({
-                      hideHotThumbnailsInUltra: !settings.hideHotThumbnailsInUltra,
-                    });
-                  }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                    settings.hideHotThumbnailsInUltra
-                      ? 'bg-[var(--accent)]'
-                      : 'bg-[var(--switch-off)]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                      settings.hideHotThumbnailsInUltra ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={settings.hideHotThumbnailsInUltra}
+                  ariaLabel="極致緊湊模式隱藏熱門縮圖"
+                  testId="settings-hide-hot-thumbs-ultra"
+                  onChange={(next) => updateSettings({ hideHotThumbnailsInUltra: next })}
+                />
               </div>
             )}
           </div>
@@ -1446,26 +1248,12 @@ export function SettingsPanel({
                   {item.desc}
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                data-testid={item.testId}
-                aria-checked={item.checked}
-                aria-label={item.title}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  item.onChange(!item.checked);
-                }}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                  item.checked ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    item.checked ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
+              <ToggleSwitch
+                checked={item.checked}
+                ariaLabel={item.title}
+                testId={item.testId}
+                onChange={item.onChange}
+              />
             </div>
           ))}
 
@@ -1581,25 +1369,11 @@ export function SettingsPanel({
                   發表文章或回文時，於文末自動附上以下簽名
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.appendPostSignature}
-                aria-label="發文附上裝置簽名檔"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateSettings({ appendPostSignature: !settings.appendPostSignature });
-                }}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                  settings.appendPostSignature ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    settings.appendPostSignature ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
+              <ToggleSwitch
+                checked={settings.appendPostSignature}
+                ariaLabel="發文附上裝置簽名檔"
+                onChange={(next) => updateSettings({ appendPostSignature: next })}
+              />
             </div>
 
             <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/55 px-3.5 py-2.5">
@@ -1836,26 +1610,12 @@ export function SettingsPanel({
                     : '無 Cookie 匿名統計版本分布與互動穩定度，可隨時關閉'}
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={analyticsEnabled}
-                aria-label="匿名使用統計"
+              <ToggleSwitch
+                checked={analyticsEnabled}
+                ariaLabel="匿名使用統計"
                 disabled={analyticsDisabledByBuild}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleToggleAnalytics(!analyticsEnabled);
-                }}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
-                  analyticsEnabled ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    analyticsEnabled ? 'translate-x-6' : 'translate-x-1'
-                  }`}
-                />
-              </button>
+                onChange={handleToggleAnalytics}
+              />
             </div>
 
             <div className="border-t border-[var(--border-subtle)]">

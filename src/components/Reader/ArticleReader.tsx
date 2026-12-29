@@ -114,6 +114,7 @@ import {
   YouTubeCard,
 } from './MediaWidgets';
 import { ReportContentModal } from '../Moderation/ReportContentModal';
+import { BottomSheet } from '../UI/BottomSheet';
 import type { ReportContentTarget } from '../../lib/legalLinks';
 import { handleBoardModeCopy, renderBoardModeText } from './boardModeCells';
 import {
@@ -769,6 +770,92 @@ function computePushMergeLayout(
   }
 
   return result;
+}
+
+interface FloorRefPreviewCardProps {
+  target: PushItem;
+  fromFloor: number;
+  pushColorStyle: PushColorStyle;
+  className?: string;
+  onJump?: (targetFloor: number, fromFloor: number) => void;
+  onClose?: () => void;
+}
+
+function FloorRefPreviewCard({
+  target,
+  fromFloor,
+  pushColorStyle,
+  className = '',
+  onJump,
+  onClose,
+}: FloorRefPreviewCardProps) {
+  const previewDeleted = Boolean(target.isDeleted);
+  const previewRemoved = Boolean(target.isRemoved);
+  const previewTombstone = previewDeleted || previewRemoved;
+  return (
+    <div
+      data-testid="floor-ref-preview"
+      data-no-long-press="true"
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
+      className={`minptt-preview-in rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${className}`.trim()}
+    >
+      <div className="flex items-center gap-1.5">
+        <span
+          className={`inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${getPushTagColorClass(
+            target.tag,
+            pushColorStyle,
+            previewTombstone,
+          )}`}
+        >
+          {target.mode === 'nest' && target.tag === '→' ? (
+            <MessageSquare className="h-2.5 w-2.5" />
+          ) : (
+            target.tag
+          )}
+        </span>
+        <span
+          className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(pushColorStyle, {
+            isOp: target.isOp,
+            isTombstone: previewTombstone,
+          })}`}
+        >
+          {target.userId}
+        </span>
+        <span className="font-mono-num ml-auto shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+          {target.floor}F
+        </span>
+        {onJump && (
+          <button
+            type="button"
+            data-testid="floor-preview-jump"
+            onClick={() => onJump(target.floor, fromFloor)}
+            className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+          >
+            跳至此樓
+          </button>
+        )}
+        {onClose && (
+          <button
+            type="button"
+            aria-label="關閉樓層預覽"
+            data-testid="floor-preview-close"
+            onClick={onClose}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+      <p className="mt-1 line-clamp-3 break-words text-[0.75rem] leading-relaxed text-[var(--text-secondary)]">
+        {previewDeleted
+          ? '此留言已由作者刪除'
+          : previewRemoved
+            ? `此留言已被板主移除${target.removalReason ? `（${target.removalReason}）` : ''}`
+            : extractCommentPlainText(target) || '（無文字內容）'}
+      </p>
+    </div>
+  );
 }
 
 interface PushRowProps {
@@ -1696,80 +1783,16 @@ const PushRow = React.memo(function PushRow({
             )}
             </>
           )}
-          {floorPreviewTarget && !floorPreviewInInlineReply && (() => {
-            const previewDeleted = Boolean(floorPreviewTarget.isDeleted);
-            const previewRemoved = Boolean(floorPreviewTarget.isRemoved);
-            const previewTombstone = previewDeleted || previewRemoved;
-            return (
-              <div
-                data-testid="floor-ref-preview"
-                data-no-long-press="true"
-                onClick={(e) => e.stopPropagation()}
-                onContextMenu={(e) => e.stopPropagation()}
-                className={`minptt-preview-in mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs ${
-                  mergedWithNext ? 'mb-1' : ''
-                }`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${getPushTagColorClass(
-                      floorPreviewTarget.tag,
-                      pushColorStyle,
-                      previewTombstone,
-                    )}`}
-                  >
-                    {floorPreviewTarget.mode === 'nest' && floorPreviewTarget.tag === '→' ? (
-                      <MessageSquare className="h-2.5 w-2.5" />
-                    ) : (
-                      floorPreviewTarget.tag
-                    )}
-                  </span>
-                  <span
-                    className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(
-                      pushColorStyle,
-                      {
-                        isOp: floorPreviewTarget.isOp,
-                        isTombstone: previewTombstone,
-                      },
-                    )}`}
-                  >
-                    {floorPreviewTarget.userId}
-                  </span>
-                  <span className="font-mono-num ml-auto shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-                    {floorPreviewTarget.floor}F
-                  </span>
-                  {onJumpFromFloorPreview && (
-                    <button
-                      type="button"
-                      data-testid="floor-preview-jump"
-                      onClick={() => onJumpFromFloorPreview(floorPreviewTarget.floor, p.floor)}
-                      className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
-                    >
-                      跳至此樓
-                    </button>
-                  )}
-                  {onCloseFloorPreview && (
-                    <button
-                      type="button"
-                      aria-label="關閉樓層預覽"
-                      data-testid="floor-preview-close"
-                      onClick={onCloseFloorPreview}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 line-clamp-3 break-words text-[0.75rem] leading-relaxed text-[var(--text-secondary)]">
-                  {previewDeleted
-                    ? '此留言已由作者刪除'
-                    : previewRemoved
-                      ? `此留言已被板主移除${floorPreviewTarget.removalReason ? `（${floorPreviewTarget.removalReason}）` : ''}`
-                      : extractCommentPlainText(floorPreviewTarget) || '（無文字內容）'}
-                </p>
-              </div>
-            );
-          })()}
+          {floorPreviewTarget && !floorPreviewInInlineReply && (
+            <FloorRefPreviewCard
+              target={floorPreviewTarget}
+              fromFloor={p.floor}
+              pushColorStyle={pushColorStyle}
+              className={`mt-1.5 ${mergedWithNext ? 'mb-1' : ''}`}
+              onJump={onJumpFromFloorPreview}
+              onClose={onCloseFloorPreview}
+            />
+          )}
         </div>
       </div>
 
@@ -1819,78 +1842,16 @@ const PushRow = React.memo(function PushRow({
               );
             })}
           </div>
-          {floorPreviewTarget && floorPreviewInInlineReply && (() => {
-            const previewDeleted = Boolean(floorPreviewTarget.isDeleted);
-            const previewRemoved = Boolean(floorPreviewTarget.isRemoved);
-            const previewTombstone = previewDeleted || previewRemoved;
-            return (
-              <div
-                data-testid="floor-ref-preview"
-                data-no-long-press="true"
-                onClick={(e) => e.stopPropagation()}
-                onContextMenu={(e) => e.stopPropagation()}
-                className="minptt-preview-in mt-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${getPushTagColorClass(
-                      floorPreviewTarget.tag,
-                      pushColorStyle,
-                      previewTombstone,
-                    )}`}
-                  >
-                    {floorPreviewTarget.mode === 'nest' && floorPreviewTarget.tag === '→' ? (
-                      <MessageSquare className="h-2.5 w-2.5" />
-                    ) : (
-                      floorPreviewTarget.tag
-                    )}
-                  </span>
-                  <span
-                    className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(
-                      pushColorStyle,
-                      {
-                        isOp: floorPreviewTarget.isOp,
-                        isTombstone: previewTombstone,
-                      },
-                    )}`}
-                  >
-                    {floorPreviewTarget.userId}
-                  </span>
-                  <span className="font-mono-num ml-auto shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-                    {floorPreviewTarget.floor}F
-                  </span>
-                  {onJumpFromFloorPreview && (
-                    <button
-                      type="button"
-                      data-testid="floor-preview-jump"
-                      onClick={() => onJumpFromFloorPreview(floorPreviewTarget.floor, p.floor)}
-                      className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
-                    >
-                      跳至此樓
-                    </button>
-                  )}
-                  {onCloseFloorPreview && (
-                    <button
-                      type="button"
-                      aria-label="關閉樓層預覽"
-                      data-testid="floor-preview-close"
-                      onClick={onCloseFloorPreview}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 line-clamp-3 break-words text-[0.75rem] leading-relaxed text-[var(--text-secondary)]">
-                  {previewDeleted
-                    ? '此留言已由作者刪除'
-                    : previewRemoved
-                      ? `此留言已被板主移除${floorPreviewTarget.removalReason ? `（${floorPreviewTarget.removalReason}）` : ''}`
-                      : extractCommentPlainText(floorPreviewTarget) || '（無文字內容）'}
-                </p>
-              </div>
-            );
-          })()}
+          {floorPreviewTarget && floorPreviewInInlineReply && (
+            <FloorRefPreviewCard
+              target={floorPreviewTarget}
+              fromFloor={p.floor}
+              pushColorStyle={pushColorStyle}
+              className="mt-2"
+              onJump={onJumpFromFloorPreview}
+              onClose={onCloseFloorPreview}
+            />
+          )}
         </div>
       )}
     </React.Fragment>
@@ -7787,31 +7748,7 @@ export function ArticleReader({
 
       {/* Author Action Bottom Sheet */}
       {article && showAuthorMenu && article.authorId && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="作者快捷選單"
-          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))]"
-          onClick={closeAuthorMenu}
-        >
-          <div
-            aria-hidden="true"
-            style={authorMenuSwipe.backdropStyle}
-            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-          />
-          <div
-            ref={authorMenuSwipe.sheetRef}
-            style={authorMenuSwipe.sheetStyle}
-            onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[min(85dvh,100%)] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:origin-center sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-          >
-            <div
-              {...authorMenuSwipe.handleProps}
-              data-sheet-grabber="true"
-              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-            >
-              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-            </div>
+        <BottomSheet ariaLabel="作者快捷選單" onClose={closeAuthorMenu} swipe={authorMenuSwipe}>
 
             <div
               {...authorMenuSwipe.handleProps}
@@ -7911,37 +7848,16 @@ export function ArticleReader({
                 </button>
               )}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Push User Action Bottom Sheet */}
       {article && pushUserSheet && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${pushUserSheet.userId} 操作選單`}
-          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
-          onClick={closePushUserSheet}
+        <BottomSheet
+          ariaLabel={`${pushUserSheet.userId} 操作選單`}
+          onClose={closePushUserSheet}
+          swipe={pushUserSwipe}
         >
-          <div
-            aria-hidden="true"
-            style={pushUserSwipe.backdropStyle}
-            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-          />
-          <div
-            ref={pushUserSwipe.sheetRef}
-            style={pushUserSwipe.sheetStyle}
-            onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-          >
-            <div
-              {...pushUserSwipe.handleProps}
-              data-sheet-grabber="true"
-              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-            >
-              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-            </div>
 
             <div
               {...pushUserSwipe.handleProps}
@@ -8187,38 +8103,17 @@ export function ArticleReader({
                 </>
               )}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Article Rating Details Bottom Sheet / Modal */}
       {article && showRatingDetails && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="評分明細"
-          data-testid="rating-details-modal"
-          className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
-          onClick={closeRatingDetails}
+        <BottomSheet
+          ariaLabel="評分明細"
+          testId="rating-details-modal"
+          onClose={closeRatingDetails}
+          swipe={ratingDetailsSwipe}
         >
-          <div
-            aria-hidden="true"
-            style={ratingDetailsSwipe.backdropStyle}
-            className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-          />
-          <div
-            ref={ratingDetailsSwipe.sheetRef}
-            style={ratingDetailsSwipe.sheetStyle}
-            onClick={(e) => e.stopPropagation()}
-            className="no-touch-callout minptt-sheet-up minptt-popover-desktop pb-sheet-safe relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-          >
-            <div
-              {...ratingDetailsSwipe.handleProps}
-              data-sheet-grabber="true"
-              className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-            >
-              <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-            </div>
 
             <div
               {...ratingDetailsSwipe.handleProps}
@@ -8346,8 +8241,7 @@ export function ArticleReader({
                 })()
               ) : null}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Full-Screen Media Album Lightbox */}

@@ -54,6 +54,7 @@ import {
   type ListDensity,
 } from '../../store/useAppStore';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { BottomSheet } from '../UI/BottomSheet';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostClickGuard';
 import { pttBbsSession } from '../../bbs/session';
@@ -1054,32 +1055,14 @@ function ArticleActionSheet({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="文章快捷選單"
-      className="no-touch-callout fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex select-none items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
-      onClick={safeClose}
+    <BottomSheet
+      ariaLabel="文章快捷選單"
+      onClose={safeClose}
+      swipe={articleActionSwipe}
+      overlayClassName="no-touch-callout select-none"
+      grabberClassName="no-touch-callout select-none"
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div
-        aria-hidden="true"
-        style={articleActionSwipe.backdropStyle}
-        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/60 backdrop-blur-xs"
-      />
-      <div
-        ref={articleActionSwipe.sheetRef}
-        style={articleActionSwipe.sheetStyle}
-        onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-sheet-safe no-touch-callout relative z-10 flex max-h-[85dvh] w-full max-w-md select-none flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-      >
-        <div
-          {...articleActionSwipe.handleProps}
-          data-sheet-grabber="true"
-          className="no-touch-callout -mx-4 flex shrink-0 cursor-grab select-none items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-        >
-          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
 
         <div
           {...articleActionSwipe.handleProps}
@@ -1335,8 +1318,7 @@ function ArticleActionSheet({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </BottomSheet>
   );
 }
 
@@ -3763,32 +3745,14 @@ function PushThresholdSheet({
   };
 
   return (
-    <div
-      data-testid="push-threshold-sheet"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`自訂 ${board} 推數篩選門檻`}
-      className="fixed inset-x-0 top-0 keyboard-inset-overlay pt-safe pl-safe pr-safe z-50 flex items-end justify-center sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top,0px))] sm:pb-[max(1rem,var(--safe-area-bottom,env(safe-area-inset-bottom,0px)))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
-      onClick={onClose}
+    <BottomSheet
+      testId="push-threshold-sheet"
+      ariaLabel={`自訂 ${board} 推數篩選門檻`}
+      onClose={onClose}
+      swipe={sheetSwipe}
+      maxWidthClass="sm:max-w-xs"
+      backdropClassName="bg-black/55"
     >
-      <div
-        aria-hidden="true"
-        style={sheetSwipe.backdropStyle}
-        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-xs"
-      />
-      <div
-        ref={sheetSwipe.sheetRef}
-        style={sheetSwipe.sheetStyle}
-        onClick={(e) => e.stopPropagation()}
-        className="minptt-sheet-up pb-sheet-safe relative z-10 flex w-full flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:max-w-xs sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
-      >
-        <div
-          {...sheetSwipe.handleProps}
-          data-sheet-grabber="true"
-          className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
-        >
-          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
 
         <div
           {...sheetSwipe.handleProps}
@@ -3871,7 +3835,6 @@ function PushThresholdSheet({
             恢復此板預設（{DEFAULT_BOARD_PUSH_THRESHOLD}推+）
           </button>
         )}
-      </div>
-    </div>
+    </BottomSheet>
   );
 }

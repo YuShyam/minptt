@@ -21,6 +21,7 @@ import { fetchArticleDetail } from '../../api/pttApi';
 import { isAnonymousRequiredError, isEditPartialError, pttBbsSession } from '../../bbs/session';
 import { aidToArticleId, articleIdToAid, getBig5ByteLength } from '../../../shared/aid';
 import { useBbsSession } from '../../hooks/useBbsSession';
+import { ToggleSwitch } from '../UI/ToggleSwitch';
 import { resolveBbsAccountState } from '../../lib/bbsAccountState';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
 import { extractEditableBody } from '../../lib/articleEditUtils';
@@ -1426,26 +1427,14 @@ export function PostComposerModal({
               <span className="text-xs text-[var(--text-secondary)]">
                 送出時自動附加原文引文
               </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={quoteOriginal}
-                aria-label="送出時自動附加原文引文"
-                onClick={(e) => {
-                  e.stopPropagation();
+              <ToggleSwitch
+                checked={quoteOriginal}
+                ariaLabel="送出時自動附加原文引文"
+                onChange={(next) => {
                   skipFlushOnUnmountRef.current = false;
-                  setQuoteOriginal((v) => !v);
+                  setQuoteOriginal(next);
                 }}
-                className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                  quoteOriginal ? 'bg-[var(--accent)]' : 'bg-[var(--switch-off)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                    quoteOriginal ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+              />
             </div>
           )}
 

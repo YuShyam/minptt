@@ -1,0 +1,174 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BottomSheet } from './BottomSheet';
+import { SavedAccountsRows } from './SavedAccountsRows';
+import { ToggleSwitch } from './ToggleSwitch';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function mount(ui: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(ui));
+  return {
+    container,
+    rerender: (next: React.ReactElement) => act(() => root.render(next)),
+    unmount: () => {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+describe('Shared UI primitives (ToggleSwitch & SavedAccountsRows)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('ToggleSwitch toggles aria-checked, stops propagation, and honors disabled', () => {
+    const parentClick = vi.fn();
+    const onChange = vi.fn();
+    const view = mount(
+      <div onClick={parentClick}>
+        <ToggleSwitch checked={false} onChange={onChange} ariaLabel="測試開關" testId="sw" />
+      </div>,
+    );
+    const btn = view.container.querySelector<HTMLButtonElement>('[data-testid="sw"]')!;
+    expect(btn.getAttribute('role')).toBe('switch');
+    expect(btn.getAttribute('aria-checked')).toBe('false');
+
+    act(() => btn.click());
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(parentClick).not.toHaveBeenCalled();
+
+    onChange.mockClear();
+    view.rerender(
+      <div onClick={parentClick}>
+        <ToggleSwitch checked={true} disabled onChange={onChange} ariaLabel="測試開關" testId="sw" />
+      </div>,
+    );
+    expect(btn.getAttribute('aria-checked')).toBe('true');
+    expect(btn.disabled).toBe(true);
+    act(() => btn.click());
+    expect(onChange).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('SavedAccountsRows handles select and 2-step remove confirmation across switch & login-row modes', () => {
+    const onSelect = vi.fn();
+    const onRequestRemove = vi.fn();
+    const onCancelRemove = vi.fn();
+    const onConfirmRemove = vi.fn();
+
+    const view = mount(
+      <SavedAccountsRows
+        accounts={['alice', 'bob']}
+        mode="switch"
+        busy={false}
+        activeActionUser={null}
+        removingUser={null}
+        confirmingRemoveUser={null}
+        onSelect={onSelect}
+        onRequestRemove={onRequestRemove}
+        onCancelRemove={onCancelRemove}
+        onConfirmRemove={onConfirmRemove}
+      />,
+    );
+
+    const switchBtns = Array.from(view.container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === '切換',
+    );
+    expect(switchBtns).toHaveLength(2);
+    act(() => switchBtns[0].click());
+    expect(onCancelRemove).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith('alice');
+
+    const trashAlice = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="移除帳號 alice"]',
+    )!;
+    act(() => trashAlice.click());
+    expect(onRequestRemove).toHaveBeenCalledWith('alice');
+
+    // Confirming state hides switch button for alice and shows cancel/confirm
+    view.rerender(
+      <SavedAccountsRows
+        accounts={['alice', 'bob']}
+        mode="switch"
+        busy={false}
+        activeActionUser={null}
+        removingUser={null}
+        confirmingRemoveUser="alice"
+        onSelect={onSelect}
+        onRequestRemove={onRequestRemove}
+        onCancelRemove={onCancelRemove}
+        onConfirmRemove={onConfirmRemove}
+      />,
+    );
+    const confirmBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="confirm-remove-account-alice"]',
+    )!;
+    const cancelBtn = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="cancel-remove-account-alice"]',
+    )!;
+    expect(confirmBtn).not.toBeNull();
+    expect(cancelBtn).not.toBeNull();
+    act(() => confirmBtn.click());
+    expect(onConfirmRemove).toHaveBeenCalledWith('alice');
+
+    // login-row mode disables the primary row button while confirming remove
+    view.rerender(
+      <SavedAccountsRows
+        accounts={['alice']}
+        mode="login-row"
+        busy={false}
+        activeActionUser={null}
+        removingUser={null}
+        confirmingRemoveUser="alice"
+        onSelect={onSelect}
+        onRequestRemove={onRequestRemove}
+        onCancelRemove={onCancelRemove}
+        onConfirmRemove={onConfirmRemove}
+      />,
+    );
+    const rowBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('alice'),
+    )!;
+    expect(rowBtn.disabled).toBe(true);
+    view.unmount();
+  });
+
+  it('BottomSheet applies safe-area overlay classes, stops panel clicks, and invokes onClose on backdrop click', () => {
+    const onClose = vi.fn();
+    const swipe = {
+      sheetRef: vi.fn(),
+      sheetStyle: {},
+      backdropStyle: {},
+      handleProps: { 'data-sheet-handle': 'true' as const },
+    };
+    const view = mount(
+      <BottomSheet ariaLabel="測試選單" testId="bs" onClose={onClose} swipe={swipe}>
+        <button type="button" data-testid="inside">
+          內部按鈕
+        </button>
+      </BottomSheet>,
+    );
+    const dialog = view.container.querySelector<HTMLDivElement>('[data-testid="bs"]')!;
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.className).toContain('keyboard-inset-overlay');
+    expect(dialog.className).toContain('pt-safe');
+    expect(dialog.querySelector('[data-sheet-grabber="true"]')).not.toBeNull();
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="inside"]')!.click();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => dialog.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+});
