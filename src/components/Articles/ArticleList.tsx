@@ -9,6 +9,7 @@ import {
   CheckCheck,
   ChevronDown,
   CornerDownRight,
+  ExternalLink,
   EyeOff,
   Flag,
   Flame,
@@ -62,7 +63,7 @@ import { clearWindowSelection, useGhostClickGuard } from '../../hooks/useGhostCl
 import { pttBbsSession } from '../../bbs/session';
 import { resolveTrackedOwnerKey } from '../../lib/trackedThreads';
 import { trackedThreadsStore, useTrackedThreads } from '../../lib/trackedThreadsStore';
-import { shareArticleNative } from '../../native/pttNative';
+import { openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import {
   usePullToRefresh,
   usePullUpToRefresh,
@@ -1302,6 +1303,21 @@ function ArticleActionSheet({
               {isHotFeed
                 ? `在 ${art.board} 搜尋 ${authorClean} 的文章`
                 : `搜尋作者文章 (${authorClean})`}
+            </button>
+          )}
+
+          {authorClean && authorClean !== '-' && (
+            <button
+              type="button"
+              disabled={deletingArticle}
+              onClick={() => {
+                safeClose();
+                void openExternalUrl(`https://www.pttweb.cc/user/${encodeURIComponent(authorClean)}`);
+              }}
+              className="no-touch-callout flex min-h-[2.75rem] w-full select-none items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            >
+              <ExternalLink className="h-4 w-4 shrink-0 text-amber-400" />
+              在 PttWeb 查全站紀錄 ({authorClean})
             </button>
           )}
 

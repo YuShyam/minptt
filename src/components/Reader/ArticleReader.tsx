@@ -8075,6 +8075,17 @@ export function ArticleReader({
                 type="button"
                 onClick={() => {
                   closeAuthorMenu();
+                  void openExternalUrl(`https://www.pttweb.cc/user/${encodeURIComponent(article.authorId)}`);
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0 text-amber-400" />
+                在 PttWeb 查全站紀錄 ({article.authorId})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeAuthorMenu();
                   setFilterIp(null);
                   setFilterUserId(article.authorId);
                   setHighlightUserId(null);
@@ -8389,6 +8400,18 @@ export function ArticleReader({
               >
                 <Search className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
                 搜尋此作者在 {article.board} 板的文章
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const uid = pushUserSheet.userId;
+                  closePushUserSheet();
+                  void openExternalUrl(`https://www.pttweb.cc/user/${encodeURIComponent(uid)}`);
+                }}
+                className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0 text-amber-400" />
+                在 PttWeb 查 {pushUserSheet.userId} 全站紀錄
               </button>
 
               {onSendMailToUser && (
