@@ -130,6 +130,7 @@ export interface AppSettings {
   hideHotThumbnailsInUltra: boolean;
   autoLoadImages: boolean;
   mergeConsecutivePushes: boolean;
+  highlightSameIpPushes: boolean;
   compactList: boolean;
   reverseArticleList: boolean;
   over18Confirmed: boolean;
@@ -683,6 +684,7 @@ const DEFAULT_STATE: PersistedState = {
     hideHotThumbnailsInUltra: true,
     autoLoadImages: true,
     mergeConsecutivePushes: true,
+    highlightSameIpPushes: false,
     compactList: false,
     reverseArticleList: false,
     over18Confirmed: false,
@@ -1065,6 +1067,10 @@ function loadState(): PersistedState {
           typeof rawSettings.mergeConsecutivePushes === 'boolean'
             ? rawSettings.mergeConsecutivePushes
             : DEFAULT_STATE.settings.mergeConsecutivePushes,
+        highlightSameIpPushes:
+          typeof rawSettings.highlightSameIpPushes === 'boolean'
+            ? rawSettings.highlightSameIpPushes
+            : DEFAULT_STATE.settings.highlightSameIpPushes,
         compactList: resolvedCompactList,
         reverseArticleList:
           typeof rawSettings.reverseArticleList === 'boolean'
@@ -2930,6 +2936,9 @@ export function AppStoreProvider({
       }
       if (patch.mergeConsecutivePushes !== undefined) {
         next.mergeConsecutivePushes = Boolean(patch.mergeConsecutivePushes);
+      }
+      if (patch.highlightSameIpPushes !== undefined) {
+        next.highlightSameIpPushes = Boolean(patch.highlightSameIpPushes);
       }
       if (patch.boardPushThresholds !== undefined) {
         next.boardPushThresholds = sanitizeBoardPushThresholds(patch.boardPushThresholds);

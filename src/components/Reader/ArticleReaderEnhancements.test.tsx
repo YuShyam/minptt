@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   pushColorStyle: 'modern' as 'modern' | 'classic',
   readerDockSide: 'right' as 'right' | 'left',
   mergeConsecutivePushes: true,
+  highlightSameIpPushes: false,
   openExternalUrl: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   bbsSnapshot: {
     status: 'logged_in' as BbsAuthStatus,
@@ -91,6 +92,7 @@ vi.mock('../../store/useAppStore', async () => {
           pushColorStyle: mocks.pushColorStyle,
           readerDockSide: mocks.readerDockSide,
           mergeConsecutivePushes: mocks.mergeConsecutivePushes,
+          highlightSameIpPushes: mocks.highlightSameIpPushes,
         },
       };
     },
@@ -245,6 +247,12 @@ beforeEach(() => {
   mocks.pushColorStyle = 'modern';
   mocks.readerDockSide = 'right';
   mocks.mergeConsecutivePushes = true;
+  mocks.highlightSameIpPushes = false;
+  mocks.bbsSnapshot.username = 'tester';
+  mocks.bbsSnapshot.effectiveUsername = 'tester';
+  mocks.bbsSnapshot.isAuthenticated = true;
+  mocks.bbsSnapshot.status = 'logged_in';
+  mocks.bbsSnapshot.accountState = 'connected';
   mocks.openExternalUrl.mockReset();
   Object.defineProperty(window, 'localStorage', {
     value: createMemoryStorage(),
@@ -665,6 +673,12 @@ describe('Issue #40: Classic PTT push colors', () => {
     mocks.pushColorStyle = 'modern';
   mocks.readerDockSide = 'right';
   mocks.mergeConsecutivePushes = true;
+  mocks.highlightSameIpPushes = false;
+  mocks.bbsSnapshot.username = 'tester';
+  mocks.bbsSnapshot.effectiveUsername = 'tester';
+  mocks.bbsSnapshot.isAuthenticated = true;
+  mocks.bbsSnapshot.status = 'logged_in';
+  mocks.bbsSnapshot.accountState = 'connected';
     const modernPushes = [
       ...pushes,
       makePush(4, { userId: 'opuser', tag: '→', content: '感謝補充', isOp: true }),
@@ -1650,6 +1664,12 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
 
   it('merges consecutive same-author pushes seamlessly across minutes without sub-headers, shows vote count, splits on >15m gap / polarity flip / floor gap, and supports copying full merged group (#59)', async () => {
     mocks.mergeConsecutivePushes = true;
+  mocks.highlightSameIpPushes = false;
+  mocks.bbsSnapshot.username = 'tester';
+  mocks.bbsSnapshot.effectiveUsername = 'tester';
+  mocks.bbsSnapshot.isAuthenticated = true;
+  mocks.bbsSnapshot.status = 'logged_in';
+  mocks.bbsSnapshot.accountState = 'connected';
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -1742,6 +1762,12 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
 
   it('promotes → -> 推 header badge, merges across midnight within 15 min, and splits on → -> 推 -> 噓 (#59)', () => {
     mocks.mergeConsecutivePushes = true;
+  mocks.highlightSameIpPushes = false;
+  mocks.bbsSnapshot.username = 'tester';
+  mocks.bbsSnapshot.effectiveUsername = 'tester';
+  mocks.bbsSnapshot.isAuthenticated = true;
+  mocks.bbsSnapshot.status = 'logged_in';
+  mocks.bbsSnapshot.accountState = 'connected';
     const article = makeArticle([
       makePush(1, { userId: 'iku', tag: '→', content: '先箭頭', ipDatetime: '12/28 23:59' }),
       makePush(2, { userId: 'iku', tag: '推', content: '跨日補推', ipDatetime: '12/29 00:01' }),
@@ -1772,5 +1798,150 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     });
     expect(unmerged.container.querySelector('[data-testid="push-sheet-copy-group"]')).toBeNull();
     expect(findButtonByText(unmerged.container, '複製這則推文')).toBeDefined();
+  });
+
+  it('marks signed-in user pushes with 我 badge, handles OP coexistence, merged blocks, account switch, logout & demo (#68)', () => {
+    mocks.bbsSnapshot.username = 'tester';
+    mocks.bbsSnapshot.effectiveUsername = 'tester';
+    mocks.bbsSnapshot.accountState = 'connected';
+    mocks.mergeConsecutivePushes = true;
+
+    const article = makeArticle(
+      [
+        makePush(1, { userId: 'alice', content: '路人推' }),
+        makePush(2, { userId: 'TESTER', content: '我自己第一行', isOp: true, ipDatetime: '12/29 10:00' }),
+        makePush(3, { userId: 'TESTER', tag: '→', content: '我自己第二行', isOp: true, ipDatetime: '12/29 10:00' }),
+        makePush(4, { userId: 'tester', content: '', isDeleted: true, ipDatetime: '12/29 10:02' }),
+      ],
+      { author: 'TESTER', authorId: 'TESTER' },
+    );
+
+    const view = renderReader({ article });
+    // Non-self push has no self badge or data-self
+    expect(view.container.querySelector('#minptt-floor-1')?.getAttribute('data-self')).toBeNull();
+    expect(view.container.querySelector('[data-testid="push-self-badge-1"]')).toBeNull();
+
+    // First row of merged own+OP push shows both 原PO and 我 badges
+    const row2 = view.container.querySelector('#minptt-floor-2')!;
+    expect(row2.getAttribute('data-self')).toBe('true');
+    expect(row2.className).toContain('border-l-sky-400/70');
+    expect(view.container.querySelector('[data-testid="push-self-badge-2"]')?.textContent).toBe('我');
+    expect(row2.textContent).toContain('原PO');
+
+    // Merged continuation row retains subtle bar (data-self) without repeating the 我 badge
+    const row3 = view.container.querySelector('#minptt-floor-3')!;
+    expect(row3.getAttribute('data-merged-continuation')).toBe('true');
+    expect(row3.getAttribute('data-self')).toBe('true');
+    expect(view.container.querySelector('[data-testid="push-self-badge-3"]')).toBeNull();
+
+    // Deleted tombstone is not marked as self
+    expect(view.container.querySelector('#minptt-floor-4')?.getAttribute('data-self')).toBeNull();
+    expect(view.container.querySelector('[data-testid="push-self-badge-4"]')).toBeNull();
+
+    // pushUserSheet displays 我 badge for self
+    act(() => {
+      findButtonByText(row2, 'TESTER')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="push-sheet-self-badge"]')?.textContent).toBe('我');
+    view.unmount();
+
+    // Switching account moves the badge to alice
+    mocks.bbsSnapshot.username = 'alice';
+    mocks.bbsSnapshot.effectiveUsername = 'alice';
+    const switched = renderReader({ article });
+    expect(switched.container.querySelector('[data-testid="push-self-badge-1"]')?.textContent).toBe('我');
+    expect(switched.container.querySelector('[data-testid="push-self-badge-2"]')).toBeNull();
+    switched.unmount();
+
+    // Demo mode & logged_out never show the 我 badge (offline_ready keeps it for saved-credential reader)
+    mocks.bbsSnapshot.isAuthenticated = false;
+    mocks.bbsSnapshot.status = 'disconnected';
+    mocks.bbsSnapshot.accountState = 'offline_ready';
+    const offlineView = renderReader({ article });
+    expect(offlineView.container.querySelector('[data-testid="push-self-badge-1"]')?.textContent).toBe('我');
+    offlineView.unmount();
+
+    mocks.demoMode = true;
+    const demoView = renderReader({ article });
+    expect(demoView.container.querySelector('[data-testid^="push-self-badge-"]')).toBeNull();
+    demoView.unmount();
+
+    mocks.demoMode = false;
+    mocks.bbsSnapshot.accountState = 'logged_out';
+    const loggedOutView = renderReader({ article });
+    expect(loggedOutView.container.querySelector('[data-testid^="push-self-badge-"]')).toBeNull();
+    loggedOutView.unmount();
+  });
+
+  it('opt-in highlights shared IPs (2+ distinct IDs), supports filtering via badge/sheet/back button, and lists peers neutrally (#66)', () => {
+    const article = makeArticle([
+      makePush(1, { userId: 'alice', content: 'A1', ipDatetime: '114.32.10.5 12/29 10:00' }),
+      makePush(2, { userId: 'alice', tag: '→', content: 'A2', ipDatetime: '114.32.10.5 12/29 10:00' }),
+      makePush(3, { userId: 'solo', content: 'S1', ipDatetime: '9.9.9.9 12/29 10:01' }),
+      makePush(4, { userId: 'solo', tag: '→', content: 'S2', ipDatetime: '9.9.9.9 12/29 10:02' }),
+      makePush(5, { userId: 'bob', content: 'B1', ipDatetime: '114.32.10.5 12/29 10:03' }),
+      makePush(6, { userId: 'noip', content: 'N1', ipDatetime: '12/29 10:04' }),
+    ]);
+
+    // Default OFF: zero IP# badges
+    mocks.highlightSameIpPushes = false;
+    const offView = renderReader({ article });
+    expect(offView.container.querySelector('[data-testid^="push-same-ip-badge-"]')).toBeNull();
+    offView.unmount();
+
+    // Enabled ON: only alice & bob get IP#1; solo (same ID twice) and noip are unmarked; merged 2F omits duplicate badge
+    mocks.highlightSameIpPushes = true;
+    const view = renderReader({ article });
+    expect(view.container.querySelector('[data-testid="push-same-ip-badge-1"]')?.textContent).toBe('IP#1');
+    expect(view.container.querySelector('[data-testid="push-same-ip-badge-2"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="push-same-ip-badge-3"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="push-same-ip-badge-5"]')?.textContent).toBe('IP#1');
+    expect(view.container.querySelector('[data-testid="push-same-ip-badge-6"]')).toBeNull();
+
+    // Clicking IP#1 filters to 114.32.10.5 only and shows removable chip
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="push-same-ip-badge-1"]')!.click();
+    });
+    expect(view.container.querySelector('[data-testid="push-filter-ip-chip"]')?.textContent).toContain('114.32.10.5');
+    expect(view.container.querySelector('#minptt-floor-3')).toBeNull();
+    expect(view.container.querySelector('#minptt-floor-5')).not.toBeNull();
+
+    // Android back button clears filterIp
+    act(() => {
+      dispatchBackButton();
+    });
+    expect(view.container.querySelector('[data-testid="push-filter-ip-chip"]')).toBeNull();
+    expect(view.container.querySelector('#minptt-floor-3')).not.toBeNull();
+
+    // Opening pushUserSheet shows neutral peers section + filter-by-IP action; clicking peer highlights bob
+    act(() => {
+      findButtonByText(view.container.querySelector('#minptt-floor-1')!, 'alice')!.click();
+    });
+    const peersBox = view.container.querySelector('[data-testid="push-sheet-same-ip-peers"]')!;
+    expect(peersBox).not.toBeNull();
+    expect(peersBox.textContent).toContain('共用網路亦可能相同');
+    expect(peersBox.textContent).toContain('bob');
+    expect(peersBox.textContent).not.toContain('alice');
+    expect(view.container.querySelector('[data-testid="push-sheet-filter-ip"]')).not.toBeNull();
+
+    act(() => {
+      findButtonByText(peersBox, 'bob')!.click();
+    });
+    expect(view.container.querySelector('#minptt-floor-5')?.getAttribute('data-highlighted')).toBe('true');
+
+    // Re-open sheet and filter by IP via button, then clear by clicking chip
+    act(() => {
+      findButtonByText(view.container.querySelector('#minptt-floor-1')!, 'alice')!.click();
+    });
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="push-sheet-filter-ip"]')!.click();
+    });
+    expect(view.container.querySelector('#minptt-floor-6')).toBeNull();
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="push-filter-ip-chip"]')!.click();
+    });
+    expect(view.container.querySelector('#minptt-floor-6')).not.toBeNull();
+
+    view.unmount();
   });
 });

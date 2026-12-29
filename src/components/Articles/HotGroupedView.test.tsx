@@ -989,6 +989,17 @@ describe('Hot Articles Grouped-by-Board View', () => {
     });
     expect(mergeToggle.getAttribute('aria-checked')).toBe('false');
 
+    // 3d. Highlight same-IP pushes toggle (defaults OFF, switches cleanly & persists) (#66)
+    const sameIpToggle = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-highlight-same-ip-pushes"]',
+    )!;
+    expect(sameIpToggle).not.toBeNull();
+    expect(sameIpToggle.getAttribute('aria-checked')).toBe('false');
+    act(() => {
+      sameIpToggle.click();
+    });
+    expect(sameIpToggle.getAttribute('aria-checked')).toBe('true');
+
     // 4. List density 3-segment control & nested ultra thumbnail toggle
     const densityGroup = view.container.querySelector('[data-testid="settings-list-density"]')!;
     expect(
@@ -1018,6 +1029,18 @@ describe('Hot Articles Grouped-by-Board View', () => {
     ).not.toMatch(/text-\[\d+px\]/);
 
     view.unmount();
+
+    const persisted = JSON.parse(window.localStorage.getItem('minptt_state_v1') || '{}') as {
+      settings?: { highlightSameIpPushes?: boolean };
+    };
+    expect(persisted.settings?.highlightSameIpPushes).toBe(true);
+    const rehydrated = renderWithStore(<SettingsPanel open={true} />);
+    expect(
+      rehydrated.container
+        .querySelector('[data-testid="settings-highlight-same-ip-pushes"]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    rehydrated.unmount();
   });
 
   it('areHotGroupedSectionPropsEqual skips re-render when isRead/isBookmarked change only for an unrelated board', () => {

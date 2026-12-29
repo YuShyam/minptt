@@ -15,6 +15,21 @@ export function getReaderWidthClass(width: ReaderWidth): string {
 export const PUSH_OP_BADGE_CLASS =
   'shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-bold text-[var(--accent-strong)]';
 
+export const PUSH_SELF_BADGE_CLASS =
+  'shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-sky-300';
+
+const SAME_IP_BADGE_TONES = [
+  'bg-amber-500/15 text-amber-300',
+  'bg-fuchsia-500/15 text-fuchsia-300',
+  'bg-rose-500/12 text-rose-300',
+  'bg-slate-500/15 text-slate-300',
+] as const;
+
+export function getSameIpBadgeToneClass(groupIndex: number): string {
+  const safeIdx = Math.max(0, groupIndex - 1) % SAME_IP_BADGE_TONES.length;
+  return SAME_IP_BADGE_TONES[safeIdx];
+}
+
 /**
  * Shared flex ordering classes for the mobile reader idle bottom action cluster
  * (`ArticleReader` `QuickPushBar` and `SettingsPanel` non-interactive preview)

@@ -22,6 +22,7 @@ import {
   ExternalLink,
   EyeOff,
   Flag,
+  Globe,
   Highlighter,
   Image as ImageIcon,
   ImagePlus,
@@ -102,9 +103,16 @@ import {
   getPushUserIdColorClass,
   getReaderMobileDockClusterClass,
   getReaderWidthClass,
+  getSameIpBadgeToneClass,
   PUSH_OP_BADGE_CLASS,
+  PUSH_SELF_BADGE_CLASS,
   PUSH_TEXT_FONT_CLASS,
 } from '../../lib/pushColorClasses';
+import {
+  buildSameIpGroups,
+  EMPTY_SAME_IP_GROUPS,
+  splitPushIpAndTime,
+} from '../../lib/pushSameIp';
 import {
   AutoImage,
   ImageLightbox,
@@ -548,27 +556,7 @@ function notifySettledPushDraft(articleKey: string, submittedText: string): void
   }
 }
 
-const PUSH_BARE_TIME_RE = /^(?:\d{1,2}\/\d{1,2}(?:\/\d{4})?\s+)?\d{1,2}:\d{2}$/;
-const PUSH_PREFIX_MD_TIME_RE = /^(.+?)\s+(\d{1,2}\/\d{1,2}(?:\/\d{4})?\s+\d{1,2}:\d{2})$/;
-const PUSH_PREFIX_HM_TIME_RE = /^(.+?)\s+(\d{1,2}:\d{2})$/;
 const ARTICLE_ID_EPOCH_RE = /^[MG]\.(\d{9,11})\./;
-
-function splitPushIpAndTime(ipDatetime: string): { ip: string | null; time: string } {
-  const trimmed = ipDatetime.trim();
-  if (!trimmed) return { ip: null, time: '' };
-  if (PUSH_BARE_TIME_RE.test(trimmed)) {
-    return { ip: null, time: trimmed };
-  }
-  const mdMatch = PUSH_PREFIX_MD_TIME_RE.exec(trimmed);
-  if (mdMatch && mdMatch[1].trim()) {
-    return { ip: mdMatch[1].trim(), time: mdMatch[2].trim() };
-  }
-  const hmMatch = PUSH_PREFIX_HM_TIME_RE.exec(trimmed);
-  if (hmMatch && hmMatch[1].trim()) {
-    return { ip: hmMatch[1].trim(), time: hmMatch[2].trim() };
-  }
-  return { ip: null, time: trimmed };
-}
 
 function resolveArticleBaseYear(articleId?: string): number {
   const m = articleId ? ARTICLE_ID_EPOCH_RE.exec(articleId) : null;
@@ -873,6 +861,8 @@ interface PushRowProps {
   isFirstNew: boolean;
   newCount: number;
   isNew: boolean;
+  isSelf: boolean;
+  sameIpGroupIndex: number | null;
   isHighlighted: boolean;
   isUserHighlighted: boolean;
   isUserHighlightActive: boolean;
@@ -882,6 +872,7 @@ interface PushRowProps {
   canManageOwnComment: boolean;
   autoLoadImages: boolean;
   onSelectUser: (target: PushUserSheetTarget, source?: PushSheetOpenSource) => void;
+  onFilterIp?: (ip: string) => void;
   onLongPressTouchEnd: () => void;
   onOpenLightbox: (url: string) => void;
   onJumpToFloor: (floor: number, fromFloor?: number, inInlineReply?: boolean) => void;
@@ -1278,6 +1269,8 @@ const PushRow = React.memo(function PushRow({
   isFirstNew,
   newCount,
   isNew,
+  isSelf,
+  sameIpGroupIndex,
   isHighlighted,
   isUserHighlighted,
   isUserHighlightActive,
@@ -1287,6 +1280,7 @@ const PushRow = React.memo(function PushRow({
   canManageOwnComment,
   autoLoadImages,
   onSelectUser,
+  onFilterIp,
   onLongPressTouchEnd,
   onOpenLightbox,
   onJumpToFloor,
@@ -1440,6 +1434,8 @@ const PushRow = React.memo(function PushRow({
         id={`minptt-floor-${p.floor}`}
         data-floor={p.floor}
         data-merged-continuation={mergedWithPrev ? 'true' : undefined}
+        data-self={isSelf ? 'true' : undefined}
+        data-same-ip-group={sameIpGroupIndex !== null ? String(sameIpGroupIndex) : undefined}
         data-highlighted={isUserHighlighted ? 'true' : undefined}
         data-highlight-active={isUserHighlightActive ? 'true' : undefined}
         {...longPressHandlers}
@@ -1454,9 +1450,11 @@ const PushRow = React.memo(function PushRow({
                 ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent)]/12 pl-[0.625rem] sm:pl-[0.75rem]'
                 : isNew
                   ? 'bg-emerald-500/[0.07]'
-                  : p.isOp
-                    ? 'bg-emerald-500/[0.04]'
-                    : ''
+                  : isSelf
+                    ? 'border-l-2 border-l-sky-400/70 bg-sky-500/[0.045] pl-[0.625rem] sm:pl-[0.75rem]'
+                    : p.isOp
+                      ? 'bg-emerald-500/[0.04]'
+                      : ''
         } ${
           mergedWithPrev
             ? 'border-t-0 pt-0.5'
@@ -1533,6 +1531,30 @@ const PushRow = React.memo(function PushRow({
                   原PO
                 </span>
               )}
+              {isSelf && (
+                <span
+                  data-testid={`push-self-badge-${p.floor}`}
+                  className={PUSH_SELF_BADGE_CLASS}
+                >
+                  我
+                </span>
+              )}
+              {sameIpGroupIndex !== null && !isTombstone && (() => {
+                const { ip: ipForBadge } = splitPushIpAndTime(p.ipDatetime);
+                if (!ipForBadge) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid={`push-same-ip-badge-${p.floor}`}
+                    onClick={() => onFilterIp?.(ipForBadge)}
+                    title={`點擊篩選同 IP（${ipForBadge}，共用網路亦可能相同）`}
+                    aria-label={`篩選同 IP 群組 ${sameIpGroupIndex}`}
+                    className={`no-touch-callout font-mono-num shrink-0 select-none rounded px-1 py-0.5 text-[0.625rem] font-semibold leading-none transition active:scale-95 ${getSameIpBadgeToneClass(sameIpGroupIndex)}`}
+                  >
+                    IP#{sameIpGroupIndex}
+                  </button>
+                );
+              })()}
               {(() => {
                 const { ip: ipOnly, time: timeOnly } = splitPushIpAndTime(p.ipDatetime);
                 return (
@@ -3461,6 +3483,7 @@ export function ArticleReader({
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [pushFilter, setPushFilter] = useState<PushFilter>('all');
   const [filterUserId, setFilterUserId] = useState<string | null>(null);
+  const [filterIp, setFilterIp] = useState<string | null>(null);
   const [highlightUserId, setHighlightUserId] = useState<string | null>(null);
   const [highlightCursor, setHighlightCursor] = useState(0);
   const [pushUserSheet, setPushUserSheet] = useState<PushUserSheetTarget | null>(null);
@@ -3992,6 +4015,13 @@ export function ArticleReader({
   const readerDockSide: ReaderDockSide = settings.readerDockSide ?? 'right';
   const readerWidthClass = getReaderWidthClass(settings.readerWidth ?? 'standard');
   const mergeConsecutivePushes = settings.mergeConsecutivePushes ?? true;
+  const highlightSameIpPushes = settings.highlightSameIpPushes ?? false;
+
+  useEffect(() => {
+    if (!highlightSameIpPushes) {
+      setFilterIp(null);
+    }
+  }, [highlightSameIpPushes]);
 
   const handlePtrRefresh = useCallback(() => {
     clearPostPushTimers();
@@ -4405,14 +4435,19 @@ export function ArticleReader({
     setFloorPreview(null);
   });
   useBackHandler(
-    isVisible && highlightUserId !== null && filterUserId === null && !pushUserSheet,
+    isVisible &&
+      highlightUserId !== null &&
+      filterUserId === null &&
+      filterIp === null &&
+      !pushUserSheet,
     () => {
       setHighlightUserId(null);
       setHighlightCursor(0);
     },
   );
-  useBackHandler(isVisible && filterUserId !== null, () => {
+  useBackHandler(isVisible && (filterUserId !== null || filterIp !== null), () => {
     setFilterUserId(null);
+    setFilterIp(null);
   });
   useBackHandler(isVisible && showAuthorMenu, () => {
     setShowAuthorMenu(false);
@@ -4497,6 +4532,7 @@ export function ArticleReader({
       setOptimisticPushes([]);
       setPushFilter('all');
       setFilterUserId(null);
+      setFilterIp(null);
       setHighlightUserId(null);
       setHighlightCursor(0);
       setPushUserSheet(null);
@@ -4559,6 +4595,7 @@ export function ArticleReader({
       setOptimisticPushes([]);
       setPushFilter('all');
       setFilterUserId(null);
+      setFilterIp(null);
       setHighlightUserId(null);
       setHighlightCursor(0);
       setPushUserSheet(null);
@@ -4762,9 +4799,15 @@ export function ArticleReader({
   const hiddenPushKeySetRef = useRef(hiddenPushKeySet);
   hiddenPushKeySetRef.current = hiddenPushKeySet;
 
+  const sameIpGroups = useMemo(() => {
+    if (!highlightSameIpPushes || mergedPushes.length < 2) return EMPTY_SAME_IP_GROUPS;
+    return buildSameIpGroups(mergedPushes);
+  }, [highlightSameIpPushes, mergedPushes]);
+
   const { filteredPushes, hiddenBlockedPushCount } = useMemo(() => {
     if (!article) return { filteredPushes: [], hiddenBlockedPushCount: 0 };
     const boardLower = article.board.toLowerCase();
+    const filterIpLower = filterIp ? filterIp.toLowerCase() : null;
     let hidden = 0;
     const list = mergedPushes.filter((p) => {
       if (
@@ -4777,10 +4820,14 @@ export function ArticleReader({
       if (filterUserId && !matchesPushUser(p, filterUserId, article.authorId)) {
         return false;
       }
+      if (filterIpLower) {
+        const { ip } = splitPushIpAndTime(p.ipDatetime);
+        if (!ip || ip.toLowerCase() !== filterIpLower) return false;
+      }
       return matchesPushTabFilter(p, pushFilter);
     });
     return { filteredPushes: list, hiddenBlockedPushCount: hidden };
-  }, [article, mergedPushes, blockedSet, hiddenPushKeySet, filterUserId, pushFilter]);
+  }, [article, mergedPushes, blockedSet, hiddenPushKeySet, filterUserId, filterIp, pushFilter]);
 
   const highlightedPushIndices = useMemo(() => {
     if (!article || !highlightUserId) return [] as number[];
@@ -4951,6 +4998,16 @@ export function ArticleReader({
   pushFilterRef.current = pushFilter;
   const filterUserIdRef = useRef(filterUserId);
   filterUserIdRef.current = filterUserId;
+  const filterIpRef = useRef(filterIp);
+  filterIpRef.current = filterIp;
+  const handleToggleFilterIp = useCallback((ip: string) => {
+    const normalized = ip.trim();
+    if (!normalized) return;
+    setFilterIp((prev) => (prev?.toLowerCase() === normalized.toLowerCase() ? null : normalized));
+    setFilterUserId(null);
+    setHighlightUserId(null);
+    setHighlightCursor(0);
+  }, []);
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
@@ -5051,8 +5108,9 @@ export function ArticleReader({
         setHighlightCursor(0);
         return;
       }
-      const wasFiltered = filterUserIdRef.current !== null;
+      const wasFiltered = filterUserIdRef.current !== null || filterIpRef.current !== null;
       setFilterUserId(null);
+      setFilterIp(null);
       setHighlightUserId(target.userId);
       // Resolve anchor index against the post-clear list so highlightCursor matches
       // the tapped push even when switching directly out of filterUserId mode.
@@ -5246,10 +5304,13 @@ export function ArticleReader({
         clearScrollToBottomTimers();
       }
       const needsFilterReset =
-        pushFilterRef.current !== 'all' || filterUserIdRef.current !== null;
+        pushFilterRef.current !== 'all' ||
+        filterUserIdRef.current !== null ||
+        filterIpRef.current !== null;
       if (needsFilterReset) {
         setPushFilter('all');
         setFilterUserId(null);
+        setFilterIp(null);
       }
       const neededLimit = targetIndex + 20;
       const needsLimitExpansion = neededLimit > visiblePushLimitRef.current;
@@ -5438,6 +5499,7 @@ export function ArticleReader({
     }
     setPushFilter('all');
     setFilterUserId(null);
+    setFilterIp(null);
     setVisiblePushLimit((cur) => Math.max(cur, baselineFloor + 100));
     scrollToAnchoredElement({
       elementId: 'minptt-new-pushes-divider',
@@ -5870,6 +5932,7 @@ export function ArticleReader({
 
       setPushFilter('all');
       setFilterUserId(null);
+      setFilterIp(null);
       setOptimisticPushes((prev) => [...prev, ...entries]);
       setVisiblePushLimit((cur) => Math.max(cur, baseCount + entries.length + 40));
 
@@ -6921,7 +6984,7 @@ export function ArticleReader({
                             : []),
                         ] as const
                       ).map((tab) => {
-                        const isActive = pushFilter === tab.id && !filterUserId;
+                        const isActive = pushFilter === tab.id && !filterUserId && !filterIp;
                         const isZero = tab.id !== 'all' && tab.count === 0;
                         return (
                           <button
@@ -6931,6 +6994,7 @@ export function ArticleReader({
                             aria-selected={isActive}
                             onClick={() => {
                               setFilterUserId(null);
+                              setFilterIp(null);
                               setPushFilter(tab.id);
                             }}
                             className={`relative inline-flex min-h-[2.5rem] shrink-0 items-center gap-1.5 whitespace-nowrap py-2 text-[0.8125rem] transition ${
@@ -6967,7 +7031,7 @@ export function ArticleReader({
                     </div>
                   )}
 
-                  {(filterUserId || hiddenBlockedPushCount > 0) && (
+                  {(filterUserId || filterIp || hiddenBlockedPushCount > 0) && (
                     <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-3 py-2 text-xs sm:px-3.5">
                       {filterUserId && (
                         <button
@@ -6976,6 +7040,18 @@ export function ArticleReader({
                           className="inline-flex min-h-[1.75rem] items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 transition active:scale-95"
                         >
                           <span>只看 {filterUserId}</span>
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                      {filterIp && (
+                        <button
+                          type="button"
+                          data-testid="push-filter-ip-chip"
+                          onClick={() => setFilterIp(null)}
+                          className="font-mono-num inline-flex min-h-[1.75rem] items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-300 transition active:scale-95"
+                        >
+                          <Globe className="h-3 w-3" aria-hidden="true" />
+                          <span>只看 IP {filterIp}</span>
                           <X className="h-3 w-3" />
                         </button>
                       )}
@@ -7017,6 +7093,7 @@ export function ArticleReader({
                             const uid = highlightUserId;
                             setHighlightUserId(null);
                             setHighlightCursor(0);
+                            setFilterIp(null);
                             setFilterUserId(uid);
                           }}
                           title="切換為只看此 ID 推文"
@@ -7091,6 +7168,19 @@ export function ArticleReader({
                           (!prev || prev.floor <= baselineFloor);
                         const mergeMeta = pushMergeLayout[idx];
 
+                        const isSelfPush = Boolean(
+                          signedInUserLower &&
+                            !isDemoMode() &&
+                            p.userId.toLowerCase() === signedInUserLower &&
+                            !p.isDeleted &&
+                            !p.isRemoved,
+                        );
+                        const sameIpGroupIndex =
+                          sameIpGroups.size > 0 && !p.isDeleted && !p.isRemoved
+                            ? (sameIpGroups.get(
+                                (splitPushIpAndTime(p.ipDatetime).ip ?? '').toLowerCase(),
+                              )?.index ?? null)
+                            : null;
                         const canManageOwnComment = Boolean(
                           isNestMode &&
                             !isDemoMode() &&
@@ -7127,6 +7217,8 @@ export function ArticleReader({
                             isFirstNew={isFirstNew}
                             newCount={isFirstNew ? newPushCount : 0}
                             isNew={isNew}
+                            isSelf={isSelfPush}
+                            sameIpGroupIndex={sameIpGroupIndex}
                             isHighlighted={highlightedFloor === p.floor}
                             isUserHighlighted={rowHighlighted}
                             isUserHighlightActive={rowHighlightActive}
@@ -7140,6 +7232,7 @@ export function ArticleReader({
                             canManageOwnComment={canManageOwnComment}
                             autoLoadImages={settings.autoLoadImages}
                             onSelectUser={handleSelectPushUser}
+                            onFilterIp={handleToggleFilterIp}
                             onLongPressTouchEnd={handlePushLongPressTouchEnd}
                             onOpenLightbox={openLightboxByUrl}
                             onJumpToFloor={handlePreviewFloorRef}
@@ -7796,6 +7889,7 @@ export function ArticleReader({
                 type="button"
                 onClick={() => {
                   closeAuthorMenu();
+                  setFilterIp(null);
                   setFilterUserId(article.authorId);
                   setHighlightUserId(null);
                   setHighlightCursor(0);
@@ -7873,6 +7967,16 @@ export function ArticleReader({
                       原PO
                     </span>
                   )}
+                  {signedInUserLower &&
+                    !isDemoMode() &&
+                    pushUserSheet.userId.toLowerCase() === signedInUserLower && (
+                      <span
+                        data-testid="push-sheet-self-badge"
+                        className={PUSH_SELF_BADGE_CLASS}
+                      >
+                        我
+                      </span>
+                    )}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-[var(--text-muted)]">
                   {pushUserSheet.pushFloor !== undefined && pushUserSheet.pushFloor > 0 && (
@@ -7923,6 +8027,7 @@ export function ArticleReader({
                 type="button"
                 onClick={() => {
                   const next = filterUserId === pushUserSheet.userId ? null : pushUserSheet.userId;
+                  setFilterIp(null);
                   setFilterUserId(next);
                   if (next) {
                     setHighlightUserId(null);
@@ -7940,6 +8045,77 @@ export function ArticleReader({
                   ? '取消篩選，顯示本篇全部推文'
                   : '只看此 ID 在本篇的所有推文'}
               </button>
+
+              {(() => {
+                const sheetIp = pushUserSheet.ip?.trim();
+                const ipGroup =
+                  sheetIp && sameIpGroups.size > 0
+                    ? sameIpGroups.get(sheetIp.toLowerCase())
+                    : undefined;
+                if (!sheetIp || !ipGroup) return null;
+                const peerIds = ipGroup.userIds.filter(
+                  (id) => id.toLowerCase() !== pushUserSheet.userId.toLowerCase(),
+                );
+                const isFilteringThisIp = filterIp?.toLowerCase() === sheetIp.toLowerCase();
+                return (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="push-sheet-filter-ip"
+                      onClick={() => {
+                        const willFilter = !isFilteringThisIp;
+                        handleToggleFilterIp(sheetIp);
+                        closePushUserSheet();
+                        if (willFilter) {
+                          handleScrollToPushes();
+                        }
+                      }}
+                      className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Globe className="h-4 w-4 shrink-0 text-amber-400" />
+                      {isFilteringThisIp
+                        ? '取消同 IP 篩選，顯示全部推文'
+                        : `只看同 IP（IP#${ipGroup.index}）推文`}
+                    </button>
+                    {peerIds.length > 0 && (
+                      <div
+                        data-testid="push-sheet-same-ip-peers"
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.75rem]"
+                      >
+                        <div className="text-[0.6875rem] text-[var(--text-muted)]">
+                          同 IP 的其他 ID（共用網路亦可能相同）
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {peerIds.map((peerId) => (
+                            <button
+                              key={peerId}
+                              type="button"
+                              onClick={() => {
+                                const peerTarget = mergedPushes.find(
+                                  (item) => item.userId.toLowerCase() === peerId.toLowerCase(),
+                                );
+                                closePushUserSheet();
+                                if (peerTarget) {
+                                  handleToggleHighlightUser({
+                                    userId: peerTarget.userId,
+                                    isOp: peerTarget.isOp,
+                                    pushFloor: peerTarget.floor,
+                                    pushIndex: -1,
+                                    pushKey: `${articleKey}-${peerTarget.floor}`,
+                                  });
+                                }
+                              }}
+                              className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition hover:ring-[var(--accent)]/50 active:scale-95"
+                            >
+                              {peerId}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {pushUserSheet.pushContent !== undefined && pushUserMergedGroup ? (
                 <>

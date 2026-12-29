@@ -251,8 +251,14 @@
   [data-theme="light"] :where(.bg-emerald-500\/\[0\.07\]):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: rgba(4, 120, 87, 0.11);
   }
-  [data-theme="light"] :where(.bg-sky-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-sky-500\/10, .bg-sky-500\/15, .bg-sky-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #e0f2fe;
+  }
+  [data-theme="light"] :where(.bg-sky-500\/\[0\.045\]):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: rgba(3, 105, 161, 0.06);
+  }
+  [data-theme="light"] :where(.border-l-sky-400\/70):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    border-left-color: rgba(3, 105, 161, 0.55);
   }
   [data-theme="light"] :where(.bg-fuchsia-500\/10, .bg-fuchsia-500\/15):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fae8ff;

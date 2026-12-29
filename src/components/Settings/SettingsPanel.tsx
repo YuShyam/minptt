@@ -1155,6 +1155,28 @@ export function SettingsPanel({
             />
           </div>
 
+          <div
+            onClick={() =>
+              updateSettings({ highlightSameIpPushes: !settings.highlightSameIpPushes })
+            }
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 transition active:bg-[var(--bg-hover)]"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">
+                標示同 IP 推文
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                在有顯示 IP 的看板中，以編號標籤區分 2 個以上不同 ID 共用的 IP（共用網路亦可能相同）
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={settings.highlightSameIpPushes}
+              ariaLabel="標示同 IP 推文"
+              testId="settings-highlight-same-ip-pushes"
+              onChange={(next) => updateSettings({ highlightSameIpPushes: next })}
+            />
+          </div>
+
           <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
             <div className="px-3.5 py-3">
               <div className="min-w-0">
