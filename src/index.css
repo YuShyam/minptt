@@ -308,6 +308,17 @@
 }
 
 @layer base {
+  /* Tailwind v4 defaults border-color to currentColor (white in dark/OLED themes), causing a
+     brief white flash when a :last-child row inside `divide-y` stops being last while
+     transitioning border-color. Defaulting to --border-subtle eliminates the flash app-wide. */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--border-subtle, currentColor);
+  }
+
   html {
     font-size: 16px;
     --keyboard-height: 0px;

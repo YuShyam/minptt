@@ -291,7 +291,7 @@ const MailListRow = React.memo(function MailListRow({
       onTouchCancel={handleTouchEndOrCancel}
       onContextMenu={handleContextMenu}
       onClick={handleClick}
-      className={`no-touch-callout flex w-full select-none items-start gap-3 px-4 py-3 text-left transition active:bg-[var(--bg-active)] disabled:opacity-60 ${
+      className={`no-touch-callout flex w-full select-none items-start gap-3 px-4 py-3 text-left transition-[background-color,opacity] active:bg-[var(--bg-active)] disabled:opacity-60 ${
         selectionMode && isSelected
           ? 'bg-[var(--accent-soft)]/55 hover:bg-[var(--accent-soft)]/70'
           : 'hover:bg-[var(--bg-hover)]'

@@ -1430,11 +1430,11 @@ const PushRow = React.memo(function PushRow({
         data-highlighted={isUserHighlighted ? 'true' : undefined}
         data-highlight-active={isUserHighlightActive ? 'true' : undefined}
         {...longPressHandlers}
-        className={`no-touch-callout pointer-fine:select-text! px-3 py-2.5 transition sm:px-3.5 ${
+        className={`no-touch-callout pointer-fine:select-text! px-3 py-2.5 transition-[background-color,box-shadow,opacity] sm:px-3.5 ${
           isHighlighted
             ? isUserHighlighted
-              ? 'border-l-2 border-l-[var(--accent)] pl-[0.625rem] sm:pl-[0.75rem] ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10 transition'
-              : 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10 transition'
+              ? 'border-l-2 border-l-[var(--accent)] pl-[0.625rem] sm:pl-[0.75rem] ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10'
+              : 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent)]/10'
             : isUserHighlightActive
               ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent)]/20 pl-[0.625rem] sm:pl-[0.75rem] ring-1 ring-inset ring-[var(--accent)]/45'
               : isUserHighlighted
