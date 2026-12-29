@@ -88,7 +88,7 @@ import {
   TERMS_OF_USE_URL,
 } from '../../lib/legalLinks';
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.10';
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || '0.4.11';
 
 export interface SettingsAppUpdateOption {
   enabled: boolean;
