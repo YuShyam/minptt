@@ -25,6 +25,7 @@ import {
   isDemoMode,
 } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
+import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import {
   SWIPE_BACK_SCRIM_MAX_OPACITY,
   usePullToRefresh,
@@ -1472,15 +1473,33 @@ export function MailPanel({
                     <h1 className="text-lg font-bold leading-snug text-[var(--text-primary)]">
                       {mailDetail.title}
                     </h1>
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                        <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                        {mailDetail.author}
-                      </span>
-                      <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
-                        {mailDetail.date}
-                      </span>
-                    </div>
+                    {(() => {
+                      const authorMeta = parsePttAuthorDisplay(mailDetail.author);
+                      const dateMeta = formatPttArticleDate(mailDetail.date);
+                      return (
+                        <div className="mt-2.5 flex items-center justify-between gap-2.5 text-xs text-[var(--text-secondary)]">
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <User className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                            <span className="max-w-[11rem] shrink-0 truncate font-semibold text-[var(--text-primary)] sm:max-w-none">
+                              {authorMeta.id}
+                            </span>
+                            {authorMeta.nickname && (
+                              <span className="min-w-0 truncate text-[var(--text-muted)]">
+                                {authorMeta.nickname}
+                              </span>
+                            )}
+                          </span>
+                          {dateMeta.short && (
+                            <time
+                              title={dateMeta.full}
+                              className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-[var(--text-muted)]"
+                            >
+                              {dateMeta.short}
+                            </time>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </header>
                   <div className="mt-4 space-y-0.5 text-[length:calc(0.9375rem*var(--article-font-scale,1))] leading-relaxed text-[var(--text-primary)]">
                     {mailDetail.lines.map((line, i) => (

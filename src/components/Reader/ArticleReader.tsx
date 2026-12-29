@@ -16,6 +16,7 @@ import {
   BarChart3,
   Bookmark,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   EyeOff,
@@ -85,6 +86,7 @@ import {
 } from '../../lib/demoMode';
 import { copyTextNative, openExternalUrl, shareArticleNative } from '../../native/pttNative';
 import { useBackHandler } from '../../lib/backButton';
+import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import { LoadingProgressBar, ProgressiveLoadingCard } from '../Layout/LoadingState';
 import {
   getPushContentColorClass,
@@ -6134,7 +6136,7 @@ export function ArticleReader({
               )}
 
               {/* Article Header Card */}
-              <header className="border-b border-[var(--border-subtle)] pb-4">
+              <header className="border-b border-[var(--border-subtle)] pb-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   {article.category ? (
                     <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-strong)]">
@@ -6193,29 +6195,56 @@ export function ArticleReader({
                   {stripCategoryPrefix(article.title || '(無標題)', article.category)}
                 </h1>
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-                  {(article.author || article.authorId) && (
-                    <button
-                      type="button"
-                      disabled={!article.authorId}
-                      onClick={() => {
-                        if (article.authorId) setShowAuthorMenu((v) => !v);
-                      }}
-                      aria-haspopup={article.authorId ? 'dialog' : undefined}
-                      aria-expanded={article.authorId ? showAuthorMenu : undefined}
-                      className="inline-flex min-h-[2.125rem] items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition hover:ring-[var(--accent)] disabled:cursor-default disabled:hover:ring-[var(--border-subtle)]"
-                    >
-                      <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                      <span>{article.author || article.authorId}</span>
-                    </button>
-                  )}
+                {(article.author || article.authorId || article.date) &&
+                  (() => {
+                    const authorMeta = parsePttAuthorDisplay(article.author, article.authorId);
+                    const dateMeta = formatPttArticleDate(article.date);
+                    return (
+                      <div className="mt-2 flex items-center justify-between gap-2.5 text-xs text-[var(--text-secondary)]">
+                        {authorMeta.id ? (
+                          <button
+                            type="button"
+                            data-testid="article-author-button"
+                            disabled={!article.authorId}
+                            onClick={() => {
+                              if (article.authorId) setShowAuthorMenu((v) => !v);
+                            }}
+                            aria-haspopup={article.authorId ? 'dialog' : undefined}
+                            aria-expanded={article.authorId ? showAuthorMenu : undefined}
+                            className="group -ml-1.5 inline-flex min-h-[2.25rem] min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] disabled:cursor-default disabled:hover:bg-transparent"
+                          >
+                            <User className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                            <span className="max-w-[11rem] shrink-0 truncate font-semibold text-[var(--text-primary)] sm:max-w-none">
+                              {authorMeta.id}
+                            </span>
+                            {authorMeta.nickname && (
+                              <span
+                                data-testid="article-author-nickname"
+                                className="min-w-0 truncate font-normal text-[var(--text-muted)]"
+                              >
+                                {authorMeta.nickname}
+                              </span>
+                            )}
+                            {article.authorId && (
+                              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-75 transition group-hover:text-[var(--text-primary)] group-hover:opacity-100" />
+                            )}
+                          </button>
+                        ) : (
+                          <span aria-hidden="true" />
+                        )}
 
-                  {article.date && (
-                    <div className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
-                      {article.date}
-                    </div>
-                  )}
-                </div>
+                        {dateMeta.short && (
+                          <time
+                            data-testid="article-date"
+                            title={dateMeta.full}
+                            className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-[var(--text-muted)]"
+                          >
+                            {dateMeta.short}
+                          </time>
+                        )}
+                      </div>
+                    );
+                  })()}
               </header>
 
               {/* Memoized Article Body (Modern Reader / 80-col ANSI Board Mode) */}
