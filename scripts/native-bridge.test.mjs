@@ -629,10 +629,27 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     expect(exportOptions).toContain('<string>app-store-connect</string>');
     expect(exportOptions).toContain('<key>uploadSymbols</key>');
 
-    // Bilingual App Store legal & support web pages
-    for (const rel of ['site/privacy.html', 'site/terms.html', 'site/support.html', 'docs/ios-appstore.md']) {
+    // Bilingual App Store & Play Store legal, support & release runbooks
+    for (const rel of [
+      'site/privacy.html',
+      'site/terms.html',
+      'site/support.html',
+      'docs/ios-appstore.md',
+      'docs/android-playstore.md',
+    ]) {
       expect(existsSync(join(root, rel)), `missing ${rel}`).toBe(true);
     }
+
+    // Play Store & App Store build scripts and CI auto-AAB contract (self-update disabled)
+    const pkgJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    expect(pkgJson.scripts['build:mobile:playstore']).toContain('VITE_DISTRIBUTION_CHANNEL=playstore');
+    expect(pkgJson.scripts['build:mobile:appstore']).toContain('VITE_DISTRIBUTION_CHANNEL=appstore');
+
+    const mobileWorkflow = readFileSync(join(root, '.github/workflows/mobile.yml'), 'utf8');
+    expect(mobileWorkflow).toContain('npm run build:mobile:playstore');
+    expect(mobileWorkflow).toContain('VITE_DISTRIBUTION_CHANNEL: playstore');
+    expect(mobileWorkflow).toContain('name: minptt-android-aab');
+    expect(mobileWorkflow).toContain('Download Play Store AAB artifact');
 
     // Demo snapshot partial-failure guard & verification contract (NAT-2)
     const demoGen = readFileSync(join(root, 'scripts/generate-demo-snapshot.mjs'), 'utf8');

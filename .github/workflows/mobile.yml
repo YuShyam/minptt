@@ -125,11 +125,7 @@ jobs:
             V_PAT="${BASH_REMATCH[3]}"
             VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}.${SHORT_SHA}"
             ANDROID_VERSION_NAME="${BASE_VERSION}-nightly+${GITHUB_RUN_NUMBER}"
-            if [[ "${{ inputs.playstore_release }}" == "true" ]]; then
-              PLAYSTORE_VERSION_NAME="${BASE_VERSION}"
-            else
-              PLAYSTORE_VERSION_NAME="${ANDROID_VERSION_NAME}"
-            fi
+            PLAYSTORE_VERSION_NAME="${BASE_VERSION}"
           fi
           ARTIFACT_VERSION="${VERSION_NAME/+/.}"
           PLAYSTORE_ARTIFACT_VERSION="${PLAYSTORE_VERSION_NAME/+/.}"
@@ -230,16 +226,22 @@ jobs:
           retention-days: 30
 
       - name: Build Play Store web bundle & sync Android (self-update disabled)
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.playstore_release == true
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          inputs.playstore_release == true ||
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
         env:
           VITE_APP_VERSION: ${{ steps.meta.outputs.playstore_version_name }}
           VITE_DISTRIBUTION_CHANNEL: playstore
         run: |
-          npm run build:mobile
+          npm run build:mobile:playstore
           npm run cap:sync:android
 
       - name: Build signed Play Store AAB
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.playstore_release == true
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          inputs.playstore_release == true ||
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
@@ -271,7 +273,10 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/minptt-release.jks"
 
       - name: Stage Play Store AAB artifact
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.playstore_release == true
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          inputs.playstore_release == true ||
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
         env:
           PLAYSTORE_ARTIFACT_VERSION: ${{ steps.meta.outputs.playstore_artifact_version }}
         run: |
@@ -281,7 +286,10 @@ jobs:
           ls -lh artifacts-aab/
 
       - uses: actions/upload-artifact@v7
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.playstore_release == true
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          inputs.playstore_release == true ||
+          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
         with:
           name: minptt-android-aab
           path: artifacts-aab/*.aab
@@ -559,6 +567,12 @@ jobs:
           name: minptt-android-apk
           path: release-assets
 
+      - name: Download Play Store AAB artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: minptt-android-aab
+          path: release-assets
+
       - name: Download iOS IPA artifact
         uses: actions/download-artifact@v8
         with:
@@ -568,7 +582,7 @@ jobs:
       - name: Verify release assets
         run: ls -lh release-assets
 
-      - name: Publish APK & IPA to GitHub Release
+      - name: Publish APK, Play Store AAB & IPA to GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*

@@ -10,6 +10,7 @@ import {
   Eye,
   FileText,
   HelpCircle,
+  Info,
   Loader2,
   LogIn,
   LogOut,
@@ -1733,27 +1734,33 @@ export function SettingsPanel({
           </section>
         )}
 
-        {/* About MinPtt — Optional Self-Update Card (hidden on Play Store / App Store builds) */}
-        {appUpdate?.enabled && (() => {
-          const displayVersion = appUpdate.currentVersion || APP_VERSION;
-          const isChecking = appUpdate.status === 'checking';
-          const hasUpdate = appUpdate.status === 'available' && Boolean(appUpdate.update);
-          const isUpToDate = appUpdate.status === 'up-to-date';
-          const isError = appUpdate.status === 'error';
+        {/* About MinPtt — Always displays current version; self-update & GitHub Star CTA hidden on Play Store / App Store builds */}
+        {(() => {
+          const updateEnabled = Boolean(appUpdate?.enabled);
+          const displayVersion = appUpdate?.currentVersion || APP_VERSION;
+          const isChecking = updateEnabled && appUpdate?.status === 'checking';
+          const hasUpdate = updateEnabled && appUpdate?.status === 'available' && Boolean(appUpdate?.update);
+          const isUpToDate = updateEnabled && appUpdate?.status === 'up-to-date';
+          const isError = updateEnabled && appUpdate?.status === 'error';
 
           return (
             <section className="space-y-2.5" aria-label="關於 MinPtt">
               <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                <Download className="h-3.5 w-3.5" />
+                {updateEnabled ? (
+                  <Download className="h-3.5 w-3.5" />
+                ) : (
+                  <Info className="h-3.5 w-3.5" />
+                )}
                 關於 MinPtt
               </h3>
               <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                {/* Row 1: Current version (single-line, never squeezes label) */}
+                {/* Row 1: Current version (always shown, including Play Store / App Store builds) */}
                 <div className="flex items-center justify-between gap-3 px-3.5 py-3">
                   <span className="shrink-0 whitespace-nowrap text-[0.8125rem] font-semibold text-[var(--text-primary)]">
                     目前版本
                   </span>
                   <span
+                    data-testid="settings-current-version"
                     title={`v${displayVersion}`}
                     className="font-mono-num min-w-0 truncate rounded-md bg-[var(--bg-app)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
                   >
@@ -1761,107 +1768,111 @@ export function SettingsPanel({
                   </span>
                 </div>
 
-                {/* Row 2: Update status + action button */}
-                <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-                  <div
-                    className={`flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-snug ${
-                      isError
-                        ? 'font-medium text-rose-400'
-                        : isUpToDate || hasUpdate
-                          ? 'font-semibold text-emerald-400'
-                          : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {isUpToDate && <Check className="h-3.5 w-3.5 shrink-0" />}
-                    <span className="min-w-0 break-words">
-                      {isChecking
-                        ? '正在檢查新版本…'
-                        : isUpToDate
-                          ? '已是最新版本'
-                          : isError
-                            ? '檢查失敗，請稍後重試'
-                            : hasUpdate && appUpdate.update
-                              ? `發現新版本 v${appUpdate.update.latestVersion}`
-                              : '點擊檢查是否有新版本'}
-                    </span>
-                  </div>
-
-                  {hasUpdate && appUpdate.update ? (
-                    <button
-                      type="button"
-                      onClick={() => void appUpdate.openDownload('download')}
-                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
-                    >
-                      <Download className="h-3.5 w-3.5 shrink-0" />
-                      前往下載
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isChecking}
-                      onClick={() => void appUpdate.checkNow()}
-                      className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-60"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          isChecking ? 'animate-spin text-[var(--accent-strong)]' : ''
+                {/* Row 2: Update status + action button (hidden on Play Store / App Store builds) */}
+                {updateEnabled && appUpdate && (
+                  <>
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                      <div
+                        className={`flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-snug ${
+                          isError
+                            ? 'font-medium text-rose-400'
+                            : isUpToDate || hasUpdate
+                              ? 'font-semibold text-emerald-400'
+                              : 'text-[var(--text-secondary)]'
                         }`}
-                      />
-                      {isChecking ? '檢查中…' : '檢查更新'}
-                    </button>
-                  )}
-                </div>
+                      >
+                        {isUpToDate && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="min-w-0 break-words">
+                          {isChecking
+                            ? '正在檢查新版本…'
+                            : isUpToDate
+                              ? '已是最新版本'
+                              : isError
+                                ? '檢查失敗，請稍後重試'
+                                : hasUpdate && appUpdate.update
+                                  ? `發現新版本 v${appUpdate.update.latestVersion}`
+                                  : '點擊檢查是否有新版本'}
+                        </span>
+                      </div>
 
-                {hasUpdate && appUpdate.update && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 px-3.5 py-2.5 text-[0.6875rem] text-emerald-300">
-                    <span className="min-w-0 flex-1 leading-snug">
-                      {appUpdate.update.downloadHint || `發現新版本 v${appUpdate.update.latestVersion}`}
-                      {appUpdate.update.assetSizeLabel ? ` (${appUpdate.update.assetSizeLabel})` : ''}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {appUpdate.update.releaseUrl && (
+                      {hasUpdate && appUpdate.update ? (
                         <button
                           type="button"
-                          onClick={() => void appUpdate.openDownload('release')}
-                          className="inline-flex min-h-[2.25rem] items-center gap-1 rounded-lg px-2 font-semibold underline underline-offset-2 transition hover:opacity-80"
+                          onClick={() => void appUpdate.openDownload('download')}
+                          className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-fg)] transition active:scale-95 hover:brightness-110"
                         >
-                          更新日誌
-                          <ExternalLink className="h-3 w-3" />
+                          <Download className="h-3.5 w-3.5 shrink-0" />
+                          前往下載
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isChecking}
+                          onClick={() => void appUpdate.checkNow()}
+                          className="inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--bg-app)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] transition active:scale-95 hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isChecking ? 'animate-spin text-[var(--accent-strong)]' : ''
+                            }`}
+                          />
+                          {isChecking ? '檢查中…' : '檢查更新'}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void appUpdate.checkNow()}
-                        aria-label="重新檢查更新"
-                        title="重新檢查更新"
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg transition active:scale-95 hover:bg-emerald-500/15"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      </button>
                     </div>
-                  </div>
-                )}
 
-                {/* Row 3: Sideload-only GitHub Star CTA (omitted on Play Store / App Store builds) */}
-                <button
-                  type="button"
-                  data-testid="settings-github-star-link"
-                  onClick={() => void openExternalUrl(GITHUB_REPO_URL)}
-                  className="flex min-h-[2.75rem] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition active:bg-[var(--bg-hover)] hover:bg-[var(--bg-hover)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <Star className="h-4 w-4 shrink-0 fill-current text-amber-400" />
-                    <span className="min-w-0">
-                      <span className="block text-[0.8125rem] font-medium text-[var(--text-primary)]">
-                        到 GitHub 按星星支持
+                    {hasUpdate && appUpdate.update && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 px-3.5 py-2.5 text-[0.6875rem] text-emerald-300">
+                        <span className="min-w-0 flex-1 leading-snug">
+                          {appUpdate.update.downloadHint || `發現新版本 v${appUpdate.update.latestVersion}`}
+                          {appUpdate.update.assetSizeLabel ? ` (${appUpdate.update.assetSizeLabel})` : ''}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {appUpdate.update.releaseUrl && (
+                            <button
+                              type="button"
+                              onClick={() => void appUpdate.openDownload('release')}
+                              className="inline-flex min-h-[2.25rem] items-center gap-1 rounded-lg px-2 font-semibold underline underline-offset-2 transition hover:opacity-80"
+                            >
+                              更新日誌
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void appUpdate.checkNow()}
+                            aria-label="重新檢查更新"
+                            title="重新檢查更新"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg transition active:scale-95 hover:bg-emerald-500/15"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Row 3: Sideload-only GitHub Star CTA (omitted on Play Store / App Store builds) */}
+                    <button
+                      type="button"
+                      data-testid="settings-github-star-link"
+                      onClick={() => void openExternalUrl(GITHUB_REPO_URL)}
+                      className="flex min-h-[2.75rem] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition active:bg-[var(--bg-hover)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Star className="h-4 w-4 shrink-0 fill-current text-amber-400" />
+                        <span className="min-w-0">
+                          <span className="block text-[0.8125rem] font-medium text-[var(--text-primary)]">
+                            到 GitHub 按星星支持
+                          </span>
+                          <span className="block text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                            開源免費無廣告，歡迎收藏並追蹤更新
+                          </span>
+                        </span>
                       </span>
-                      <span className="block text-[0.6875rem] leading-snug text-[var(--text-muted)]">
-                        開源免費無廣告，歡迎收藏並追蹤更新
-                      </span>
-                    </span>
-                  </span>
-                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                </button>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                    </button>
+                  </>
+                )}
               </div>
             </section>
           );

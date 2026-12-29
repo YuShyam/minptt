@@ -422,7 +422,7 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
     );
   }
 
-  it('hides 檢查更新 completely when appUpdate.enabled is false (Play Store / App Store) or omitted', () => {
+  it('hides 檢查更新 & GitHub Star CTA while keeping 目前版本 visible when appUpdate.enabled is false (Play Store / App Store) or omitted', () => {
     const disabledAppUpdate: SettingsAppUpdateOption = {
       enabled: false,
       status: 'idle',
@@ -435,7 +435,13 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
     const mountedDisabled = renderSettings(disabledAppUpdate);
     try {
       expect(mountedDisabled.container.textContent).not.toContain('檢查更新');
-      expect(mountedDisabled.container.textContent).not.toContain('關於 MinPtt');
+      expect(mountedDisabled.container.textContent).not.toContain('點擊檢查是否有新版本');
+      expect(mountedDisabled.container.textContent).not.toContain('前往下載');
+      expect(mountedDisabled.container.textContent).toContain('關於 MinPtt');
+      expect(mountedDisabled.container.textContent).toContain('目前版本');
+      expect(
+        mountedDisabled.container.querySelector('[data-testid="settings-current-version"]')?.textContent,
+      ).toBe('v0.3.5');
       expect(mountedDisabled.container.querySelector('[data-testid="settings-github-star-link"]')).toBeNull();
       expect(mountedDisabled.container.textContent).toContain('MinPtt · v');
     } finally {
@@ -445,6 +451,11 @@ describe('SettingsPanel conditional 檢查更新 row', () => {
     const mountedOmitted = renderSettings(undefined);
     try {
       expect(mountedOmitted.container.textContent).not.toContain('檢查更新');
+      expect(mountedOmitted.container.textContent).toContain('關於 MinPtt');
+      expect(mountedOmitted.container.textContent).toContain('目前版本');
+      expect(
+        mountedOmitted.container.querySelector('[data-testid="settings-current-version"]')?.textContent,
+      ).toMatch(/^v\d+\.\d+\.\d+/);
       expect(mountedOmitted.container.querySelector('[data-testid="settings-github-star-link"]')).toBeNull();
     } finally {
       mountedOmitted.unmount();

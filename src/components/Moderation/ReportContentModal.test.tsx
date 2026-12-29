@@ -268,7 +268,10 @@ describe('App Store UGC moderation, legal links, and platform compliance', () =>
 
     try {
       expect(view.container.textContent).not.toContain('檢查更新');
-      expect(view.container.textContent).not.toContain('關於 MinPtt');
+      expect(view.container.textContent).toContain('關於 MinPtt');
+      expect(view.container.textContent).toContain('目前版本');
+      expect(view.container.querySelector('[data-testid="settings-current-version"]')?.textContent).toBe('v0.4.3');
+      expect(view.container.querySelector('[data-testid="settings-github-star-link"]')).toBeNull();
 
       const privacyBtn = view.container.querySelector(
         '[data-testid="settings-privacy-policy-link"]',
