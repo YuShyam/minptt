@@ -16,20 +16,26 @@ export interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string | null;
+  isChunkError: boolean;
 }
+
+const CHUNK_LOAD_ERROR_RE =
+  /ChunkLoadError|Loading chunk \S+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: null };
+    this.state = { hasError: false, errorMessage: null, isChunkError: false };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    const rawName = error instanceof Error ? error.name : '';
     const message =
       error instanceof Error && error.message.trim()
         ? error.message.trim()
         : '畫面渲染或模組載入時發生未預期的錯誤';
-    return { hasError: true, errorMessage: message };
+    const isChunkError = CHUNK_LOAD_ERROR_RE.test(rawName) || CHUNK_LOAD_ERROR_RE.test(message);
+    return { hasError: true, errorMessage: message, isChunkError };
   }
 
   override componentDidCatch(error: unknown): void {
@@ -38,24 +44,62 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
   }
 
-  override componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+  override componentDidMount(): void {
+    this.syncEscapeListener();
+  }
+
+  override componentDidUpdate(prevProps: ErrorBoundaryProps, prevState: ErrorBoundaryState): void {
     if (
       this.state.hasError &&
       this.props.resetKey !== undefined &&
       prevProps.resetKey !== this.props.resetKey
     ) {
-      this.setState({ hasError: false, errorMessage: null });
+      this.setState({ hasError: false, errorMessage: null, isChunkError: false });
+      return;
+    }
+    if (
+      prevState.hasError !== this.state.hasError ||
+      prevProps.variant !== this.props.variant ||
+      prevProps.onClose !== this.props.onClose
+    ) {
+      this.syncEscapeListener();
     }
   }
 
+  override componentWillUnmount(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.handleKeyDown);
+    }
+  }
+
+  private syncEscapeListener(): void {
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('keydown', this.handleKeyDown);
+    if (this.state.hasError && this.props.variant === 'modal' && this.props.onClose) {
+      window.addEventListener('keydown', this.handleKeyDown);
+    }
+  }
+
+  private handleKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.props.variant === 'modal' && this.props.onClose) {
+      event.preventDefault();
+      this.handleClose();
+    }
+  };
+
   private handleReset = (): void => {
-    this.setState({ hasError: false, errorMessage: null });
+    this.setState({ hasError: false, errorMessage: null, isChunkError: false });
     this.props.onReset?.();
   };
 
   private handleBack = (): void => {
-    this.setState({ hasError: false, errorMessage: null });
+    this.setState({ hasError: false, errorMessage: null, isChunkError: false });
     this.props.onBack?.();
+  };
+
+  private handleClose = (): void => {
+    this.setState({ hasError: false, errorMessage: null, isChunkError: false });
+    this.props.onClose?.();
   };
 
   private handleReload = (): void => {
@@ -83,9 +127,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           : '此區塊暫時無法顯示');
     const description =
       this.props.description ??
-      (variant === 'app'
-        ? '發生未預期的錯誤，您可以嘗試重設畫面或重新載入應用程式。'
-        : '可能是網路中斷、版本更新或內容格式異常導致，請重試或重新載入。');
+      (this.state.isChunkError
+        ? '偵測到應用程式已更新或模組載入中斷，請點擊「重新載入」取得最新版本。'
+        : variant === 'app'
+          ? '發生未預期的錯誤，您可以嘗試重設畫面或重新載入應用程式。'
+          : '可能是網路中斷、版本更新或內容格式異常導致，請重試或重新載入。');
 
     const card = (
       <div
@@ -98,9 +144,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         <h2 className="text-base font-semibold text-[var(--text-primary)]">{title}</h2>
         <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">{description}</p>
         {this.state.errorMessage && (
-          <p className="mt-3 max-h-24 overflow-y-auto break-words rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-xs text-[var(--text-muted)]">
-            {this.state.errorMessage}
-          </p>
+          <details
+            open={import.meta.env.DEV}
+            className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left"
+          >
+            <summary className="cursor-pointer select-none px-3 py-1.5 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]">
+              查看技術細節
+            </summary>
+            <p className="max-h-24 overflow-y-auto break-words border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-muted)]">
+              {this.state.errorMessage}
+            </p>
+          </details>
         )}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           {variant !== 'modal' && this.props.onBack && (
@@ -132,10 +186,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           {variant === 'modal' && this.props.onClose && (
             <button
               type="button"
-              onClick={() => {
-                this.setState({ hasError: false, errorMessage: null });
-                this.props.onClose?.();
-              }}
+              onClick={this.handleClose}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] active:scale-95"
             >
               <X className="h-3.5 w-3.5" />
@@ -152,6 +203,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           role="dialog"
           aria-modal="true"
           aria-label={title}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && this.props.onClose) {
+              this.handleClose();
+            }
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
           {card}

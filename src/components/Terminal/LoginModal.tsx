@@ -63,6 +63,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   const [reconnectingManual, setReconnectingManual] = useState(false);
   const [quickLoginUser, setQuickLoginUser] = useState<string | null>(null);
   const [removingUser, setRemovingUser] = useState<string | null>(null);
+  const [confirmingRemoveUser, setConfirmingRemoveUser] = useState<string | null>(null);
   const [showSignupGuide, setShowSignupGuide] = useState(false);
   const [attemptedInAddMode, setAttemptedInAddMode] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -86,6 +87,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
   // Track which authenticated user (if any) was active when modal opened, plus initialMode
   useEffect(() => {
     setShowSignupGuide(false);
+    setConfirmingRemoveUser(null);
     if (open) {
       const authedUser =
         bbs.isAuthenticated && (bbs.username || bbs.effectiveUsername)
@@ -428,6 +430,7 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
 
   const handleRemoveSavedAccount = async (acc: string) => {
     if (quickLoginUser !== null || removingUser !== null || isBusy) return;
+    setConfirmingRemoveUser(null);
     setLocalError(null);
     setRemovingUser(acc);
     try {
@@ -734,19 +737,43 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                                 '切換'
                               )}
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              aria-label={`移除帳號 ${acc}`}
-                              onClick={() => void handleRemoveSavedAccount(acc)}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                            >
-                              {isRemovingAcc ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                            {confirmingRemoveUser === acc ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`cancel-remove-account-${acc}`}
+                                  onClick={() => setConfirmingRemoveUser(null)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`confirm-remove-account-${acc}`}
+                                  aria-label={`確認移除帳號 ${acc}`}
+                                  onClick={() => void handleRemoveSavedAccount(acc)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                                >
+                                  確定移除
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                aria-label={`移除帳號 ${acc}`}
+                                onClick={() => setConfirmingRemoveUser(acc)}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                              >
+                                {isRemovingAcc ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -831,19 +858,43 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                                 '切換'
                               )}
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              aria-label={`移除帳號 ${acc}`}
-                              onClick={() => void handleRemoveSavedAccount(acc)}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                            >
-                              {isRemovingAcc ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                            {confirmingRemoveUser === acc ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`cancel-remove-account-${acc}`}
+                                  onClick={() => setConfirmingRemoveUser(null)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`confirm-remove-account-${acc}`}
+                                  aria-label={`確認移除帳號 ${acc}`}
+                                  onClick={() => void handleRemoveSavedAccount(acc)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                                >
+                                  確定移除
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                aria-label={`移除帳號 ${acc}`}
+                                onClick={() => setConfirmingRemoveUser(acc)}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                              >
+                                {isRemovingAcc ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -953,19 +1004,43 @@ export function LoginModal({ open, onClose, initialMode = 'default' }: LoginModa
                                 )}
                               </span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              aria-label={`移除帳號 ${acc}`}
-                              onClick={() => void handleRemoveSavedAccount(acc)}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
-                            >
-                              {isRemovingAcc ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                            {confirmingRemoveUser === acc ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`cancel-remove-account-${acc}`}
+                                  onClick={() => setConfirmingRemoveUser(null)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`confirm-remove-account-${acc}`}
+                                  aria-label={`確認移除帳號 ${acc}`}
+                                  onClick={() => void handleRemoveSavedAccount(acc)}
+                                  className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                                >
+                                  確定移除
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                aria-label={`移除帳號 ${acc}`}
+                                onClick={() => setConfirmingRemoveUser(acc)}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45"
+                              >
+                                {isRemovingAcc ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                           </div>
                         );
                       })}

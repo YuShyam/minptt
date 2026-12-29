@@ -49,6 +49,7 @@ export function DemoBanner() {
   return (
     <div
       role="region"
+      data-top-banner="true"
       aria-label={isNightly ? 'Nightly 試用快照提示' : '網頁試用快照提示'}
       className={`pt-safe pl-safe pr-safe shrink-0 border-b text-xs ${
         isNightly

@@ -1404,7 +1404,7 @@ export function MailPanel({
                   title={confirmDelete ? '確認刪除' : '刪除信件'}
                   className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold transition active:scale-95 ${
                     confirmDelete || deleting
-                      ? 'bg-rose-500 text-white'
+                      ? 'bg-rose-600 text-white'
                       : 'text-[var(--text-secondary)] hover:bg-rose-500/12 hover:text-rose-400'
                   }`}
                 >
@@ -1578,7 +1578,7 @@ export function MailPanel({
                     data-testid="mail-batch-delete-btn"
                     disabled={batchDeleting || selectedCount === 0}
                     onClick={() => setConfirmBatchDelete(true)}
-                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-rose-500 px-3 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-40"
+                    className="inline-flex h-9 items-center gap-1 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-40"
                   >
                     {batchDeleting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1742,7 +1742,7 @@ export function MailPanel({
                     type="button"
                     data-testid="mail-batch-delete-confirm"
                     onClick={() => void handleBatchDelete()}
-                    className="min-h-[2.125rem] rounded-lg bg-rose-500 px-3 py-1 text-xs font-bold text-white transition active:scale-95"
+                    className="min-h-[2.125rem] rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white transition active:scale-95"
                   >
                     確認刪除
                   </button>
@@ -2071,7 +2071,7 @@ export function MailPanel({
                   <button
                     type="button"
                     onClick={discardAndCloseCompose}
-                    className="min-h-[2.125rem] rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
+                    className="min-h-[2.125rem] rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
                   >
                     放棄草稿
                   </button>

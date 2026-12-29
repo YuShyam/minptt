@@ -18,6 +18,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  CornerDownLeft,
   ExternalLink,
   EyeOff,
   Flag,
@@ -31,6 +32,8 @@ import {
   MessageSquare,
   Monitor,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Radio,
   RefreshCw,
@@ -89,10 +92,12 @@ import { useBackHandler } from '../../lib/backButton';
 import { formatPttArticleDate, parsePttAuthorDisplay } from '../../lib/formatArticleMeta';
 import { LoadingProgressBar, ProgressiveLoadingCard } from '../Layout/LoadingState';
 import {
+  ARTICLE_TITLE_FONT_CLASS,
   getPushContentColorClass,
   getPushTagColorClass,
   getPushUserIdColorClass,
   getReaderMobileDockClusterClass,
+  getReaderWidthClass,
   PUSH_OP_BADGE_CLASS,
 } from '../../lib/pushColorClasses';
 import {
@@ -499,6 +504,9 @@ interface ArticleReaderProps {
   requiresOver18?: boolean;
   onConfirmOver18?: () => void;
   showBackButton?: boolean;
+  canToggleMasterPane?: boolean;
+  masterPaneCollapsed?: boolean;
+  onToggleMasterPane?: () => void;
   isVisible?: boolean;
   /** Optional parent-owned swipe-back host so the whole reader slides over ArticleList. */
   swipeBackHost?: SwipeBackHost;
@@ -776,8 +784,11 @@ interface PushRowProps {
   onSelectUser: (target: PushUserSheetTarget, source?: PushSheetOpenSource) => void;
   onLongPressTouchEnd: () => void;
   onOpenLightbox: (url: string) => void;
-  onJumpToFloor: (floor: number) => void;
+  onJumpToFloor: (floor: number, fromFloor?: number) => void;
   onQuoteFloor: (floor: number) => void;
+  floorPreviewTarget?: PushItem | null;
+  onJumpFromFloorPreview?: (targetFloor: number, fromFloor: number) => void;
+  onCloseFloorPreview?: () => void;
   onEditComment?: (floor: number, newText: string) => Promise<void>;
   onDeleteComment?: (floor: number) => Promise<void>;
 }
@@ -835,7 +846,7 @@ function renderRichSegments(
           type="button"
           data-testid={`floor-ref-${seg.floor}`}
           onClick={() => onJumpToFloor(seg.floor)}
-          title={`跳至 ${seg.floor}F`}
+          title={`預覽或跳至 ${seg.floor}F`}
           className="mx-0.5 inline-flex items-center rounded bg-[var(--accent)]/10 px-1.5 py-0.5 text-xs font-medium text-[var(--accent-strong)] transition hover:bg-[var(--accent)]/20 active:scale-95"
         >
           {seg.raw}
@@ -1179,9 +1190,18 @@ const PushRow = React.memo(function PushRow({
   onOpenLightbox,
   onJumpToFloor,
   onQuoteFloor,
+  floorPreviewTarget = null,
+  onJumpFromFloorPreview,
+  onCloseFloorPreview,
   onEditComment,
   onDeleteComment,
 }: PushRowProps) {
+  const handleFloorRefClick = useCallback(
+    (targetFloor: number) => {
+      onJumpToFloor(targetFloor, p.floor);
+    },
+    [onJumpToFloor, p.floor],
+  );
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -1357,7 +1377,7 @@ const PushRow = React.memo(function PushRow({
                 autoLoadImages,
                 onOpenLightbox,
                 true,
-                onJumpToFloor,
+                handleFloorRefClick,
               )}
             </div>
           ) : (
@@ -1574,7 +1594,7 @@ const PushRow = React.memo(function PushRow({
                             autoLoadImages,
                             onOpenLightbox,
                             true,
-                            onJumpToFloor,
+                            handleFloorRefClick,
                           )}
                         </div>
                       ),
@@ -1586,7 +1606,7 @@ const PushRow = React.memo(function PushRow({
                     autoLoadImages,
                     onOpenLightbox,
                     true,
-                    onJumpToFloor,
+                    handleFloorRefClick,
                   )
                 )}
               </div>
@@ -1645,7 +1665,7 @@ const PushRow = React.memo(function PushRow({
                         data-testid={`confirm-delete-comment-btn-${p.floor}`}
                         disabled={deleting}
                         onClick={() => void handleConfirmDelete()}
-                        className="inline-flex items-center gap-1 rounded-md bg-rose-500 px-2 py-0.5 text-xs font-bold text-white disabled:opacity-55"
+                        className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-xs font-bold text-white disabled:opacity-55"
                       >
                         {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
                         確認刪除
@@ -1657,6 +1677,76 @@ const PushRow = React.memo(function PushRow({
             )}
             </>
           )}
+          {floorPreviewTarget && (() => {
+            const previewDeleted = Boolean(floorPreviewTarget.isDeleted);
+            const previewRemoved = Boolean(floorPreviewTarget.isRemoved);
+            const previewTombstone = previewDeleted || previewRemoved;
+            return (
+              <div
+                data-testid="floor-ref-preview"
+                onClick={(e) => e.stopPropagation()}
+                className="mt-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-elevated)] px-3 py-2 text-xs shadow-xs"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex h-4 min-w-[1rem] shrink-0 items-center justify-center rounded px-0.5 text-[0.625rem] font-bold leading-none ${getPushTagColorClass(
+                      floorPreviewTarget.tag,
+                      pushColorStyle,
+                      previewTombstone,
+                    )}`}
+                  >
+                    {floorPreviewTarget.mode === 'nest' && floorPreviewTarget.tag === '→' ? (
+                      <MessageSquare className="h-2.5 w-2.5" />
+                    ) : (
+                      floorPreviewTarget.tag
+                    )}
+                  </span>
+                  <span
+                    className={`min-w-0 truncate font-semibold ${getPushUserIdColorClass(
+                      pushColorStyle,
+                      {
+                        isOp: floorPreviewTarget.isOp,
+                        isTombstone: previewTombstone,
+                      },
+                    )}`}
+                  >
+                    {floorPreviewTarget.userId}
+                  </span>
+                  <span className="font-mono-num ml-auto shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+                    {floorPreviewTarget.floor}F
+                  </span>
+                  {onJumpFromFloorPreview && (
+                    <button
+                      type="button"
+                      data-testid="floor-preview-jump"
+                      onClick={() => onJumpFromFloorPreview(floorPreviewTarget.floor, p.floor)}
+                      className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-semibold text-[var(--accent-strong)] transition active:scale-95 hover:brightness-110"
+                    >
+                      跳至此樓
+                    </button>
+                  )}
+                  {onCloseFloorPreview && (
+                    <button
+                      type="button"
+                      aria-label="關閉樓層預覽"
+                      data-testid="floor-preview-close"
+                      onClick={onCloseFloorPreview}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 line-clamp-3 break-words text-[0.75rem] leading-relaxed text-[var(--text-secondary)]">
+                  {previewDeleted
+                    ? '此留言已由作者刪除'
+                    : previewRemoved
+                      ? `此留言已被板主移除${floorPreviewTarget.removalReason ? `（${floorPreviewTarget.removalReason}）` : ''}`
+                      : extractCommentPlainText(floorPreviewTarget) || '（無文字內容）'}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -1700,7 +1790,7 @@ const PushRow = React.memo(function PushRow({
                     autoLoadImages,
                     onOpenLightbox,
                     true,
-                    onJumpToFloor,
+                    handleFloorRefClick,
                   )}
                 </div>
               );
@@ -1725,6 +1815,7 @@ interface QuickPushBarProps {
   commentMode?: 'legacy' | 'nest';
   pushColorStyle?: PushColorStyle;
   readerDockSide?: ReaderDockSide;
+  readerWidthClass?: string;
   isVisible?: boolean;
   onOpenLogin: () => void;
   onScrollTop: () => void;
@@ -1775,6 +1866,7 @@ const QuickPushBar = React.memo(
       commentMode,
       pushColorStyle = 'modern',
       readerDockSide = 'right',
+      readerWidthClass = 'max-w-3xl',
       isVisible = true,
       onOpenLogin,
       onScrollTop,
@@ -2697,7 +2789,7 @@ const QuickPushBar = React.memo(
         )}
 
         {!demoMode && !pushing && shortenableUrls.length > 0 && (
-          <div className="mx-auto mb-2 flex max-w-3xl items-center">
+          <div className={`mx-auto mb-2 flex ${readerWidthClass} items-center`}>
             <button
               type="button"
               data-testid="quick-push-shorten-pill"
@@ -2723,7 +2815,7 @@ const QuickPushBar = React.memo(
         )}
 
         <div
-          className={`mx-auto flex max-w-3xl gap-1.5 sm:gap-2 ${
+          className={`mx-auto flex ${readerWidthClass} gap-1.5 sm:gap-2 ${
             expanded && !mobileIdle
               ? 'items-end'
               : expanded
@@ -2844,7 +2936,7 @@ const QuickPushBar = React.memo(
                           {
                             id: 'boo',
                             label: '噓',
-                            activeCls: 'bg-rose-500 text-white',
+                            activeCls: 'bg-rose-600 text-white',
                             inactiveCls: 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                           },
                           {
@@ -3225,6 +3317,9 @@ export function ArticleReader({
   requiresOver18 = false,
   onConfirmOver18,
   showBackButton,
+  canToggleMasterPane = false,
+  masterPaneCollapsed = false,
+  onToggleMasterPane,
   isVisible = true,
   swipeBackHost,
   onBack,
@@ -3314,6 +3409,10 @@ export function ArticleReader({
     text: string;
   } | null>(null);
   const [highlightedFloor, setHighlightedFloor] = useState<number | null>(null);
+  const [floorPreview, setFloorPreview] = useState<{ fromFloor: number; targetFloor: number } | null>(null);
+  const [floorJumpStack, setFloorJumpStack] = useState<number[]>([]);
+  const floorJumpStackRef = useRef<number[]>([]);
+  floorJumpStackRef.current = floorJumpStack;
   const [confirmDeleteArticle, setConfirmDeleteArticle] = useState(false);
   const [deletingArticle, setDeletingArticle] = useState(false);
   const [deleteArticleError, setDeleteArticleError] = useState<string | null>(null);
@@ -3806,6 +3905,7 @@ export function ArticleReader({
   } = useAppStore();
   const pushColorStyle: PushColorStyle = settings.pushColorStyle ?? 'modern';
   const readerDockSide: ReaderDockSide = settings.readerDockSide ?? 'right';
+  const readerWidthClass = getReaderWidthClass(settings.readerWidth ?? 'standard');
   const mergeConsecutivePushes = settings.mergeConsecutivePushes ?? true;
 
   const handlePtrRefresh = useCallback(() => {
@@ -4303,6 +4403,9 @@ export function ArticleReader({
       setRatingBusy(false);
       setRatingFeedback(null);
       setHighlightedFloor(null);
+      setFloorPreview(null);
+      floorJumpStackRef.current = [];
+      setFloorJumpStack([]);
       setConfirmDeleteArticle(false);
       setDeletingArticle(false);
       setDeleteArticleError(null);
@@ -4360,6 +4463,9 @@ export function ArticleReader({
       setRatingBusy(false);
       setRatingFeedback(null);
       setHighlightedFloor(null);
+      setFloorPreview(null);
+      floorJumpStackRef.current = [];
+      setFloorJumpStack([]);
       setConfirmDeleteArticle(false);
       setDeletingArticle(false);
       setDeleteArticleError(null);
@@ -4912,8 +5018,13 @@ export function ArticleReader({
     }, READER_TOAST_DURATION_MS);
   }, []);
 
+  const floorPreviewTargetPush = useMemo(() => {
+    if (!floorPreview) return null;
+    return mergedPushes.find((item) => item.floor === floorPreview.targetFloor) ?? null;
+  }, [floorPreview, mergedPushes]);
+
   const handleJumpToFloor = useCallback(
-    (floor: number) => {
+    (floor: number, options?: { fromFloor?: number }) => {
       if (!articleRef.current) return;
       const key = articleKeyRef.current;
       const pushes = mergedPushesRef.current;
@@ -4929,6 +5040,15 @@ export function ArticleReader({
       ) {
         notifyReader('err', `${floor}F 來自已封鎖或隱藏的使用者`);
         return;
+      }
+      if (options?.fromFloor !== undefined && options.fromFloor !== floor) {
+        const origin = options.fromFloor;
+        const prev = floorJumpStackRef.current;
+        if (prev[prev.length - 1] !== origin) {
+          const next = [...prev.slice(-9), origin];
+          floorJumpStackRef.current = next;
+          setFloorJumpStack(next);
+        }
       }
       if (liveModeRef.current) {
         liveFollowPinnedRef.current = false;
@@ -4965,6 +5085,58 @@ export function ArticleReader({
     },
     [clearScrollToBottomTimers, notifyReader, scrollToAnchoredElement],
   );
+
+  const handlePreviewFloorRef = useCallback(
+    (targetFloor: number, fromFloor?: number) => {
+      if (fromFloor === undefined || fromFloor === targetFloor) {
+        handleJumpToFloor(targetFloor);
+        return;
+      }
+      if (!articleRef.current) return;
+      const key = articleKeyRef.current;
+      const targetPush = mergedPushesRef.current.find((p) => p.floor === targetFloor);
+      if (!targetPush) {
+        notifyReader('err', `找不到 ${targetFloor}F 留言`);
+        return;
+      }
+      if (
+        blockedSetRef.current.has(targetPush.userId.toLowerCase()) ||
+        hiddenPushKeySetRef.current.has(`${key}:${targetPush.floor}`)
+      ) {
+        notifyReader('err', `${targetFloor}F 來自已封鎖或隱藏的使用者`);
+        return;
+      }
+      setFloorPreview((prev) =>
+        prev && prev.fromFloor === fromFloor && prev.targetFloor === targetFloor
+          ? null
+          : { fromFloor, targetFloor },
+      );
+    },
+    [handleJumpToFloor, notifyReader],
+  );
+
+  const handleJumpFromFloorPreview = useCallback(
+    (targetFloor: number, fromFloor: number) => {
+      setFloorPreview(null);
+      handleJumpToFloor(targetFloor, { fromFloor });
+    },
+    [handleJumpToFloor],
+  );
+
+  const handleCloseFloorPreview = useCallback(() => {
+    setFloorPreview(null);
+  }, []);
+
+  const handleReturnFromFloorJump = useCallback(() => {
+    const prev = floorJumpStackRef.current;
+    if (prev.length === 0) return;
+    const target = prev[prev.length - 1];
+    const next = prev.slice(0, -1);
+    floorJumpStackRef.current = next;
+    setFloorJumpStack(next);
+    setFloorPreview(null);
+    handleJumpToFloor(target);
+  }, [handleJumpToFloor]);
 
   const showRatingFeedbackMessage = useCallback(
     (kind: 'ok' | 'err', text: string, autoHideMs = 4000) => {
@@ -5767,7 +5939,7 @@ export function ArticleReader({
     <div ref={setReaderRootEl} className="relative h-full w-full overflow-hidden bg-[var(--bg-app)]">
       <div className="relative flex h-full flex-col bg-[var(--bg-app)]">
         {/* Sticky Top Reader Bar */}
-        <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.375rem)] pb-1.5 backdrop-blur-md sm:px-3 sm:pt-[calc(max(env(safe-area-inset-top,0px),var(--ios-duo-top-clearance,0px))+0.5rem)] sm:pb-2">
+        <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 pt-[calc(max(var(--app-safe-top,env(safe-area-inset-top,0px)),var(--ios-duo-top-clearance,0px))+0.375rem)] pb-1.5 backdrop-blur-md sm:px-3 sm:pt-[calc(max(var(--app-safe-top,env(safe-area-inset-top,0px)),var(--ios-duo-top-clearance,0px))+0.5rem)] sm:pb-2">
           {/* Zero-shift hairline indeterminate progress bar during initial load & in-place refresh */}
           {!requiresOver18 && loading && <LoadingProgressBar label="載入文章中" />}
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -5780,6 +5952,23 @@ export function ArticleReader({
                 aria-label="返回列表"
               >
                 <ArrowLeft className="h-4.5 w-4.5" />
+              </button>
+            )}
+            {canToggleMasterPane && onToggleMasterPane && (
+              <button
+                type="button"
+                data-testid="reader-toggle-master-pane"
+                aria-pressed={masterPaneCollapsed}
+                onClick={onToggleMasterPane}
+                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition active:scale-95 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:flex"
+                title={masterPaneCollapsed ? '展開文章列表' : '收合文章列表（專注閱讀）'}
+                aria-label={masterPaneCollapsed ? '展開文章列表' : '收合文章列表'}
+              >
+                {masterPaneCollapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
               </button>
             )}
             {article && (
@@ -5933,11 +6122,11 @@ export function ArticleReader({
           )}
 
           {!requiresOver18 && loading && !article && (
-            <div className="mx-auto max-w-3xl px-4 pt-5 pb-8 sm:px-6 sm:pb-10">
+            <div className={`mx-auto ${readerWidthClass} px-4 pt-5 pb-8 sm:px-6 sm:pb-10`}>
               {preview?.title ? (
                 <header
                   data-testid="reader-loading-preview"
-                  className="border-b border-[var(--border-subtle)] pb-4"
+                  className="border-b border-[var(--border-subtle)] pb-3"
                 >
                   <div className="mb-2 flex min-h-[1.875rem] items-center">
                     {preview.category && (
@@ -5946,26 +6135,38 @@ export function ArticleReader({
                       </span>
                     )}
                   </div>
-                  <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
+                  <h1 className={ARTICLE_TITLE_FONT_CLASS}>
                     {stripCategoryPrefix(preview.title, preview.category)}
                   </h1>
-                  {(preview.author || preview.date) && (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-                      {preview.author ? (
-                        <span className="inline-flex min-h-[2.125rem] items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]">
-                          <User className="h-3.5 w-3.5 text-[var(--accent-strong)]" />
-                          <span>{preview.author}</span>
-                        </span>
-                      ) : (
-                        <span aria-hidden="true" />
-                      )}
-                      {preview.date && (
-                        <span className="font-mono-num text-[0.6875rem] text-[var(--text-muted)]">
-                          {preview.date}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  {(preview.author || preview.date) &&
+                    (() => {
+                      const previewAuthor = parsePttAuthorDisplay(preview.author);
+                      const previewDate = formatPttArticleDate(preview.date);
+                      return (
+                        <div className="mt-2 flex min-h-[2.25rem] items-center justify-between gap-2.5 text-xs text-[var(--text-secondary)]">
+                          {previewAuthor.id ? (
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <User className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                              <span className="max-w-[11rem] shrink-0 truncate font-semibold text-[var(--text-primary)] sm:max-w-none">
+                                {previewAuthor.id}
+                              </span>
+                              {previewAuthor.nickname && (
+                                <span className="min-w-0 truncate text-[var(--text-muted)]">
+                                  {previewAuthor.nickname}
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span aria-hidden="true" />
+                          )}
+                          {previewDate.short && (
+                            <span className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-[var(--text-muted)]">
+                              {previewDate.short}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </header>
               ) : (
                 <div
@@ -6105,7 +6306,7 @@ export function ArticleReader({
                   ? 'none'
                   : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-              className="mx-auto max-w-3xl px-4 pt-5 pb-8 sm:px-6 sm:pb-10"
+              className={`mx-auto ${readerWidthClass} px-4 pt-5 pb-8 sm:px-6 sm:pb-10`}
             >
               {/* Inline error banner when a refresh or article switch fails while showing content */}
               {error && (
@@ -6191,7 +6392,7 @@ export function ArticleReader({
                     </button>
                   </div>
                 </div>
-                <h1 className="text-xl font-bold leading-snug tracking-tight text-[var(--text-primary)] sm:text-2xl">
+                <h1 className={ARTICLE_TITLE_FONT_CLASS}>
                   {stripCategoryPrefix(article.title || '(無標題)', article.category)}
                 </h1>
 
@@ -6697,8 +6898,13 @@ export function ArticleReader({
                             onSelectUser={handleSelectPushUser}
                             onLongPressTouchEnd={handlePushLongPressTouchEnd}
                             onOpenLightbox={openLightboxByUrl}
-                            onJumpToFloor={handleJumpToFloor}
+                            onJumpToFloor={handlePreviewFloorRef}
                             onQuoteFloor={handleQuoteFloor}
+                            floorPreviewTarget={
+                              floorPreview?.fromFloor === p.floor ? floorPreviewTargetPush : null
+                            }
+                            onJumpFromFloorPreview={handleJumpFromFloorPreview}
+                            onCloseFloorPreview={handleCloseFloorPreview}
                             onEditComment={handleEditComment}
                             onDeleteComment={handleDeleteComment}
                           />
@@ -6885,23 +7091,57 @@ export function ArticleReader({
         </div>
         </ScrollAnchorContext.Provider>
 
-        {/* Floating Live-Mode New Push Pill (when Live is ON and user scrolled up) */}
-        {!requiresOver18 && article && liveMode && livePausedNewCount > 0 && (
-          <div className="pointer-events-none relative z-20 flex justify-center">
-            <button
-              type="button"
-              data-testid="live-paused-new-pushes-pill"
-              onClick={handleResumeLiveFollow}
-              className="pointer-events-auto absolute bottom-2.5 inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
-            >
-              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-              </span>
-              <span>↓ {livePausedNewCount} 則新推文</span>
-            </button>
-          </div>
-        )}
+        {/* Floating Pills above QuickPushBar (Floor Return + Live-Mode New Pushes) */}
+        {!requiresOver18 &&
+          article &&
+          (floorJumpStack.length > 0 || (liveMode && livePausedNewCount > 0)) && (
+            <div className="pointer-events-none relative z-20 flex justify-center">
+              <div className="pointer-events-none absolute bottom-2.5 flex max-w-[calc(100%-1.5rem)] items-center gap-2">
+                {floorJumpStack.length > 0 && (
+                  <div
+                    data-testid="floor-return-pill"
+                    className="pointer-events-auto inline-flex min-h-[2.25rem] items-center overflow-hidden rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-xs font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-md"
+                  >
+                    <button
+                      type="button"
+                      data-testid="floor-return-btn"
+                      onClick={handleReturnFromFloorJump}
+                      className="inline-flex min-h-[2.25rem] items-center gap-1.5 pl-3 pr-2 py-1.5 transition active:scale-95 hover:bg-[var(--bg-hover)]"
+                    >
+                      <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-strong)]" />
+                      <span>返回 {floorJumpStack[floorJumpStack.length - 1]}F</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="floor-return-dismiss"
+                      aria-label="關閉返回樓層提示"
+                      onClick={() => {
+                        floorJumpStackRef.current = [];
+                        setFloorJumpStack([]);
+                      }}
+                      className="flex h-9 w-8 shrink-0 items-center justify-center border-l border-[var(--border-subtle)] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                {liveMode && livePausedNewCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="live-paused-new-pushes-pill"
+                    onClick={handleResumeLiveFollow}
+                    className="pointer-events-auto inline-flex min-h-[2.25rem] items-center gap-1.5 rounded-full border border-emerald-500/40 bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs font-semibold text-emerald-400 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-emerald-500/15"
+                  >
+                    <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                    </span>
+                    <span>↓ {livePausedNewCount} 則新推文</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* Sticky Bottom Memoized Quick Push & Auto-Split Action Bar */}
         {!requiresOver18 && article && (
@@ -6916,6 +7156,7 @@ export function ArticleReader({
             commentMode={article.commentMode}
             pushColorStyle={pushColorStyle}
             readerDockSide={readerDockSide}
+            readerWidthClass={readerWidthClass}
             isVisible={
               isVisible &&
               lightboxIdx === null &&
@@ -7234,7 +7475,7 @@ export function ArticleReader({
                           type="button"
                           disabled={deletingArticle}
                           onClick={() => void handleConfirmDeleteArticle()}
-                          className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-rose-500 px-2 text-sm font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-60 sm:h-9 sm:rounded-lg sm:text-xs"
+                          className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-rose-600 px-2 text-sm font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-60 sm:h-9 sm:rounded-lg sm:text-xs"
                         >
                           {deletingArticle ? (
                             <>
@@ -7827,6 +8068,7 @@ export function ArticleReader({
           media={article.media}
           initialIndex={lightboxIdx}
           onClose={() => setLightboxIdx(null)}
+          onJumpToFloor={handleJumpToFloor}
         />
       )}
 

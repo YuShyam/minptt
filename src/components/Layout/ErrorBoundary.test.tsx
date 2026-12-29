@@ -184,4 +184,37 @@ describe('ErrorBoundary', () => {
     expect(view.container.textContent).toContain('畫面渲染或模組載入時發生未預期的錯誤');
     view.unmount();
   });
+
+  it('shows friendly reload hint for ChunkLoadError, wraps message in details, and closes modal on Escape or backdrop click', () => {
+    const onClose = vi.fn();
+    const view = mount(
+      <ErrorBoundary variant="modal" onClose={onClose}>
+        <Boom shouldThrow={true} message="Failed to fetch dynamically imported module: /chunk.js" />
+      </ErrorBoundary>,
+    );
+
+    expect(view.container.textContent).toContain('偵測到應用程式已更新或模組載入中斷');
+    const details = view.container.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details?.querySelector('summary')?.textContent).toContain('查看技術細節');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const onCloseBackdrop = vi.fn();
+    const view2 = mount(
+      <ErrorBoundary variant="modal" onClose={onCloseBackdrop}>
+        <Boom shouldThrow={true} message="Boom" />
+      </ErrorBoundary>,
+    );
+    const dialog = view2.container.querySelector<HTMLElement>('[role="dialog"]')!;
+    act(() => {
+      dialog.click();
+    });
+    expect(onCloseBackdrop).toHaveBeenCalledTimes(1);
+    view2.unmount();
+  });
 });

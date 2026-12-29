@@ -315,7 +315,7 @@ export function ReportContentModal({
                 <button
                   type="submit"
                   data-testid="report-content-submit"
-                  className="min-h-[2.75rem] flex-1 rounded-xl bg-rose-500 px-4 py-2.5 text-xs font-bold text-white transition active:scale-[0.98] hover:brightness-110"
+                  className="min-h-[2.75rem] flex-1 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white transition active:scale-[0.98] hover:brightness-110"
                 >
                   隱藏並提交回報
                 </button>

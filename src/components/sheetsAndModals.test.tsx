@@ -2994,13 +2994,21 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
       container.querySelector('[data-testid="settings-account-action-error"]')?.textContent,
     ).toContain('切換至 bob 失敗：帳號暫時冷卻中');
 
-    // Trash icon calls removeSavedAccount('charlie')
+    // Trash icon requires inline 2-step confirmation before calling removeSavedAccount('charlie')
     const removeCharlieBtn = container.querySelector(
       'button[aria-label="移除帳號 charlie"]',
     ) as HTMLButtonElement;
     expect(removeCharlieBtn).not.toBeNull();
-    await act(async () => {
+    act(() => {
       removeCharlieBtn.click();
+    });
+    expect(mocks.removeSavedAccount).not.toHaveBeenCalled();
+    const confirmCharlieBtn = container.querySelector(
+      'button[data-testid="confirm-remove-account-charlie"]',
+    ) as HTMLButtonElement;
+    expect(confirmCharlieBtn).not.toBeNull();
+    await act(async () => {
+      confirmCharlieBtn.click();
       await Promise.resolve();
     });
     expect(mocks.removeSavedAccount).toHaveBeenCalledWith('charlie');
@@ -3070,8 +3078,14 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     const removeBobBtn = savedCard.querySelector(
       'button[aria-label="移除帳號 bob"]',
     ) as HTMLButtonElement;
-    await act(async () => {
+    act(() => {
       removeBobBtn.click();
+    });
+    expect(mocks.removeSavedAccount).not.toHaveBeenCalled();
+    await act(async () => {
+      savedCard
+        .querySelector<HTMLButtonElement>('button[data-testid="confirm-remove-account-bob"]')!
+        .click();
       await Promise.resolve();
     });
     expect(mocks.removeSavedAccount).toHaveBeenCalledWith('bob');
@@ -3226,13 +3240,19 @@ describe('Bottom sheets, modals & UI audit regression tests', () => {
     expect(mocks.loginSavedAccount).toHaveBeenCalledWith('alice');
     expect(mocks.login).not.toHaveBeenCalled();
 
-    // Remove button calls removeSavedAccount('bob')
+    // Remove button requires inline 2-step confirmation before calling removeSavedAccount('bob')
     const removeBobBtn = savedList.querySelector(
       'button[aria-label="移除帳號 bob"]',
     ) as HTMLButtonElement;
     expect(removeBobBtn).not.toBeNull();
-    await act(async () => {
+    act(() => {
       removeBobBtn.click();
+    });
+    expect(mocks.removeSavedAccount).not.toHaveBeenCalled();
+    await act(async () => {
+      savedList
+        .querySelector<HTMLButtonElement>('button[data-testid="confirm-remove-account-bob"]')!
+        .click();
       await Promise.resolve();
     });
     expect(mocks.removeSavedAccount).toHaveBeenCalledWith('bob');

@@ -608,15 +608,35 @@ export function LinkPreviewCard({
         e.preventDefault();
         void openExternalUrl(safeTargetUrl);
       }}
-      className={`my-2.5 block w-full ${
-        compact ? 'max-w-sm' : 'max-w-xl'
+      className={`my-2 flex w-full items-stretch ${
+        compact ? 'max-w-md' : 'max-w-xl'
       } overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 text-left whitespace-normal no-underline transition hover:border-[var(--accent)]/60`}
     >
+      <div className={`flex min-w-0 flex-1 flex-col justify-center ${compact ? 'px-3 py-2' : 'px-3.5 py-2.5'}`}>
+        {preview.title && (
+          <div className="line-clamp-2 text-[0.8125rem] font-semibold leading-snug text-[var(--text-primary)]">
+            {preview.title}
+          </div>
+        )}
+        {preview.description && (
+          <div className={`mt-0.5 ${compact ? 'line-clamp-1' : 'line-clamp-2'} text-xs leading-relaxed text-[var(--text-secondary)]`}>
+            {preview.description}
+          </div>
+        )}
+        <div
+          className={`${
+            preview.title || preview.description ? 'mt-1' : ''
+          } flex items-center gap-1 text-[0.6875rem] text-[var(--text-muted)]`}
+        >
+          <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{preview.url || safeTargetUrl}</span>
+        </div>
+      </div>
       {showImage && activeImgUrl && (
         <div
-          className={`aspect-[1.91/1] ${
-            compact ? 'max-h-40' : 'max-h-52'
-          } w-full overflow-hidden border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]`}
+          className={`${
+            compact ? 'w-20 min-h-[5rem]' : 'w-24 min-h-[5.5rem] sm:w-28'
+          } shrink-0 overflow-hidden border-l border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]`}
         >
           <img
             src={activeImgUrl}
@@ -640,26 +660,6 @@ export function LinkPreviewCard({
           />
         </div>
       )}
-      <div className={compact ? 'px-3 py-2.5' : 'px-3.5 py-3'}>
-        {preview.title && (
-          <div className="line-clamp-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
-            {preview.title}
-          </div>
-        )}
-        {preview.description && (
-          <div className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-            {preview.description}
-          </div>
-        )}
-        <div
-          className={`${
-            preview.title || preview.description ? 'mt-1.5' : ''
-          } flex items-center gap-1.5 text-xs text-[var(--text-muted)]`}
-        >
-          <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">{preview.url || safeTargetUrl}</span>
-        </div>
-      </div>
     </a>
   );
 }
@@ -707,13 +707,19 @@ interface ImageLightboxProps {
   media: MediaItem[];
   initialIndex: number;
   onClose: () => void;
+  onJumpToFloor?: (floor: number) => void;
 }
 
 function getTouchDistance(a: Touch, b: Touch): number {
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 }
 
-export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxProps) {
+export function ImageLightbox({
+  media,
+  initialIndex,
+  onClose,
+  onJumpToFloor,
+}: ImageLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
   const [zoomScale, setZoomScale] = useState(LIGHTBOX_MIN_SCALE);
   const [zoomWidth, setZoomWidth] = useState<number | null>(null);
@@ -1542,6 +1548,25 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               ? `內文圖片${current.author ? ` · ${current.author}` : ''}`
               : `${current.floor}F 推文圖片 · ${current.author || ''}`}
           </span>
+          {current.source === 'push' &&
+            typeof current.floor === 'number' &&
+            current.floor > 0 &&
+            onJumpToFloor && (
+              <button
+                type="button"
+                data-testid="lightbox-jump-floor"
+                disabled={isDismissing}
+                onClick={() => {
+                  const targetFloor = current.floor!;
+                  closeImmediately();
+                  onJumpToFloor(targetFloor);
+                }}
+                className="ml-2 inline-flex min-h-[1.75rem] shrink-0 items-center rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[0.6875rem] font-semibold text-emerald-300 ring-1 ring-emerald-400/30 transition active:scale-95 hover:bg-emerald-500/30 disabled:opacity-40"
+                title={`前往 ${current.floor}F 推文`}
+              >
+                跳至 {current.floor}F
+              </button>
+            )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

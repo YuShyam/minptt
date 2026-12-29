@@ -41,6 +41,7 @@ import {
   type ListDensity,
   type PushColorStyle,
   type ReaderDockSide,
+  type ReaderWidth,
   type ReadTitleStyle,
   type StartupPage,
 } from '../../store/useAppStore';
@@ -48,6 +49,7 @@ import { useBbsSession } from '../../hooks/useBbsSession';
 import { pttBbsSession } from '../../bbs/session';
 import { isNativeApp, openExternalUrl } from '../../native/pttNative';
 import {
+  ARTICLE_TITLE_FONT_CLASS,
   getPushContentColorClass,
   getPushTagColorClass,
   getPushUserIdColorClass,
@@ -153,6 +155,8 @@ export function SettingsPanel({
   );
   const [accountActionUser, setAccountActionUser] = useState<string | null>(null);
   const [removingAccountUser, setRemovingAccountUser] = useState<string | null>(null);
+  const [confirmingRemoveAccount, setConfirmingRemoveAccount] = useState<string | null>(null);
+  const [confirmingClearHistory, setConfirmingClearHistory] = useState(false);
   const [accountActionError, setAccountActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -170,6 +174,8 @@ export function SettingsPanel({
 
   useEffect(() => {
     setAccountActionError(null);
+    setConfirmingRemoveAccount(null);
+    setConfirmingClearHistory(false);
   }, [open]);
 
   useEffect(() => {
@@ -227,6 +233,7 @@ export function SettingsPanel({
   };
 
   const handleClearReadHistory = () => {
+    setConfirmingClearHistory(false);
     clearReadHistory();
     setClearedHistory(true);
     if (clearedHistoryTimerRef.current) clearTimeout(clearedHistoryTimerRef.current);
@@ -292,6 +299,7 @@ export function SettingsPanel({
 
   const handleRemoveSavedAccount = async (acc: string) => {
     if (accountActionUser || removingAccountUser) return;
+    setConfirmingRemoveAccount(null);
     setAccountActionError(null);
     setRemovingAccountUser(acc);
     try {
@@ -570,19 +578,43 @@ export function SettingsPanel({
                                   </>
                                 )}
                               </button>
-                              <button
-                                type="button"
-                                disabled={accountOpBusy}
-                                aria-label={`移除帳號 ${acc}`}
-                                onClick={() => void handleRemoveSavedAccount(acc)}
-                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
-                              >
-                                {isRemovingAcc ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
+                              {confirmingRemoveAccount === acc ? (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={accountOpBusy}
+                                    data-testid={`cancel-remove-account-${acc}`}
+                                    onClick={() => setConfirmingRemoveAccount(null)}
+                                    className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={accountOpBusy}
+                                    data-testid={`confirm-remove-account-${acc}`}
+                                    aria-label={`確認移除帳號 ${acc}`}
+                                    onClick={() => void handleRemoveSavedAccount(acc)}
+                                    className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                                  >
+                                    確定移除
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={accountOpBusy}
+                                  aria-label={`移除帳號 ${acc}`}
+                                  onClick={() => setConfirmingRemoveAccount(acc)}
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
+                                >
+                                  {isRemovingAcc ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -645,19 +677,43 @@ export function SettingsPanel({
                                       '切換'
                                     )}
                                   </button>
-                                  <button
-                                    type="button"
-                                    disabled={accountOpBusy}
-                                    aria-label={`移除帳號 ${acc}`}
-                                    onClick={() => void handleRemoveSavedAccount(acc)}
-                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
-                                  >
-                                    {isRemovingAcc ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
+                                  {confirmingRemoveAccount === acc ? (
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={accountOpBusy}
+                                        data-testid={`cancel-remove-account-${acc}`}
+                                        onClick={() => setConfirmingRemoveAccount(null)}
+                                        className="inline-flex min-h-[2rem] items-center rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={accountOpBusy}
+                                        data-testid={`confirm-remove-account-${acc}`}
+                                        aria-label={`確認移除帳號 ${acc}`}
+                                        onClick={() => void handleRemoveSavedAccount(acc)}
+                                        className="inline-flex min-h-[2rem] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95 hover:brightness-110 disabled:opacity-45"
+                                      >
+                                        確定移除
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={accountOpBusy}
+                                      aria-label={`移除帳號 ${acc}`}
+                                      onClick={() => setConfirmingRemoveAccount(acc)}
+                                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition active:scale-95 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-45 md:h-8 md:w-8"
+                                    >
+                                      {isRemovingAcc ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1095,6 +1151,12 @@ export function SettingsPanel({
               </div>
             </div>
             <div className="border-t border-[var(--border-subtle)] pt-2">
+              <div
+                data-testid="settings-preview-article-title"
+                className={`mb-1 truncate ${ARTICLE_TITLE_FONT_CLASS}`}
+              >
+                文章標題會同步縮放
+              </div>
               <p
                 data-testid="settings-preview-article-body"
                 className="text-[length:calc(0.96875rem*var(--article-font-scale,1))] leading-[1.72] text-[var(--text-primary)]"
@@ -1128,6 +1190,43 @@ export function SettingsPanel({
             <Eye className="h-3.5 w-3.5" />
             閱讀與流量偏好
           </h3>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.8125rem] font-semibold leading-snug">閱讀寬度</div>
+              <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                平板與桌面寬螢幕適用；閱讀時也可點左上角收合清單欄
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="閱讀寬度"
+              className="inline-flex shrink-0 items-center rounded-lg bg-[var(--bg-segment-track)] p-0.5 text-xs font-medium ring-1 ring-[var(--border-subtle)]/70"
+            >
+              {(
+                [
+                  { id: 'standard', label: '標準' },
+                  { id: 'wide', label: '寬版' },
+                  { id: 'full', label: '滿版' },
+                ] as readonly { id: ReaderWidth; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-reader-width-${opt.id}`}
+                  aria-pressed={settings.readerWidth === opt.id}
+                  onClick={() => updateSettings({ readerWidth: opt.id })}
+                  className={`min-h-[1.875rem] whitespace-nowrap rounded-md px-2.5 py-1 transition ${
+                    settings.readerWidth === opt.id
+                      ? 'segment-active bg-[var(--bg-segment-active)] font-semibold text-[var(--accent-strong)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div
             onClick={() => updateSettings({ autoLoadImages: !settings.autoLoadImages })}
@@ -1594,27 +1693,50 @@ export function SettingsPanel({
                 重設文章已讀變暗狀態、上次樓層與瀏覽紀錄
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleClearReadHistory}
-              className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition active:scale-95 ${
-                clearedHistory
-                  ? 'bg-emerald-500/15 text-emerald-400'
-                  : 'bg-rose-500/12 text-rose-400 hover:bg-rose-500/20'
-              }`}
-            >
-              {clearedHistory ? (
-                <>
-                  <Check className="h-3.5 w-3.5" />
-                  已清除
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-3.5 w-3.5" />
-                  清除
-                </>
-              )}
-            </button>
+            {confirmingClearHistory ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="cancel-clear-history"
+                  onClick={() => setConfirmingClearHistory(false)}
+                  className="inline-flex min-h-[2.25rem] items-center rounded-xl px-3 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-clear-history"
+                  onClick={handleClearReadHistory}
+                  className="inline-flex min-h-[2.25rem] items-center gap-1 whitespace-nowrap rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition active:scale-95 hover:brightness-110"
+                >
+                  確定清除
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!clearedHistory) setConfirmingClearHistory(true);
+                }}
+                className={`inline-flex min-h-[2.25rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition active:scale-95 ${
+                  clearedHistory
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-rose-500/12 text-rose-400 hover:bg-rose-500/20'
+                }`}
+              >
+                {clearedHistory ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    已清除
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    清除
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           {(hiddenContentCount > 0 || restoredHidden) && (

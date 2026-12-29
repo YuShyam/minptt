@@ -401,7 +401,7 @@ describe('ArticleReader Nest Comments, Floor Refs & Decoupled Rating', () => {
     // Initially floor 210 is beyond INITIAL_PUSH_BATCH (180)
     expect(view.container.querySelector('#minptt-floor-210')).toBeNull();
 
-    // Click >>1 pill -> scrolls & highlights floor 1 immediately
+    // Click >>1 pill -> opens inline preview card first, then clicking 跳至此樓 jumps, highlights & shows return pill
     const floor1El = view.container.querySelector('#minptt-floor-1') as HTMLElement;
     const scrollIntoView1 = vi.fn();
     floor1El.scrollIntoView = scrollIntoView1;
@@ -411,14 +411,38 @@ describe('ArticleReader Nest Comments, Floor Refs & Decoupled Rating', () => {
     act(() => {
       ref1?.click();
     });
+    const preview1 = view.container.querySelector('[data-testid="floor-ref-preview"]');
+    expect(preview1).not.toBeNull();
+    expect(preview1?.textContent).toContain('1F');
+    expect(scrollIntoView1).not.toHaveBeenCalled();
+
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="floor-preview-jump"]')?.click();
+    });
     expect(scrollIntoView1).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
     expect(floor1El.className).toContain('ring-1');
     expect(floor1El.className).toContain('ring-[var(--accent)]');
+    expect(view.container.querySelector('[data-testid="floor-return-btn"]')?.textContent).toContain(
+      '返回 2F',
+    );
 
-    // Click >>210 pill -> expands visiblePushLimit so #minptt-floor-210 renders and gets highlighted
+    // Clicking return pill jumps back to 2F and dismisses itself
+    const floor2El = view.container.querySelector('#minptt-floor-2') as HTMLElement;
+    const scrollIntoView2 = vi.fn();
+    floor2El.scrollIntoView = scrollIntoView2;
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="floor-return-btn"]')?.click();
+    });
+    expect(scrollIntoView2).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+    expect(view.container.querySelector('[data-testid="floor-return-pill"]')).toBeNull();
+
+    // Click >>210 pill -> preview -> 跳至此樓 expands visiblePushLimit so #minptt-floor-210 renders and gets highlighted
     const ref210 = view.container.querySelector<HTMLButtonElement>('[data-testid="floor-ref-210"]');
     act(() => {
       ref210?.click();
+    });
+    act(() => {
+      view.container.querySelector<HTMLButtonElement>('[data-testid="floor-preview-jump"]')?.click();
     });
     const floor210El = view.container.querySelector('#minptt-floor-210') as HTMLElement | null;
     expect(floor210El).not.toBeNull();

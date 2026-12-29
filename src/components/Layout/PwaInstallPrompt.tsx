@@ -52,7 +52,10 @@ export function PwaInstallPrompt() {
   };
 
   return (
-    <div className="pt-safe pl-safe pr-safe border-b border-emerald-500/20 bg-emerald-500/10 text-xs text-emerald-200">
+    <div
+      data-top-banner="true"
+      className="pt-safe pl-safe pr-safe border-b border-emerald-500/20 bg-emerald-500/10 text-xs text-emerald-200"
+    >
       <div className="flex w-full items-center justify-between gap-2 px-3.5 py-2 md:pl-4 md:pr-3">
         <div className="flex min-w-0 items-center gap-2">
           {deferredPrompt ? (

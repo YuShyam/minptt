@@ -1274,6 +1274,7 @@ function MinPttAppShell() {
     initialRoute.article ? 'reader' : 'list',
   );
   const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(initialLaunch.boardDrillOpen);
+  const [masterPaneCollapsed, setMasterPaneCollapsed] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
   const [mailPrefill, setMailPrefill] = useState<MailComposePrefill | null>(null);
@@ -1795,6 +1796,7 @@ function MinPttAppShell() {
     setArticleError(null);
     setArticleRequiresOver18(false);
     setLoadingArticle(false);
+    setMasterPaneCollapsed(false);
   }, [clearPublishArticleRetryTimer]);
 
   const resetBoardFeedState = useCallback(
@@ -3713,13 +3715,20 @@ function MinPttAppShell() {
 
   // Unified workspace visibility flags across Phone (< md) and Foldable/Tablet/Desktop (>= md 2-pane)
   const isBrowsing = activeSection === 'hot' || activeSection === 'boards';
+  const isMasterPaneCollapsed =
+    isDesktopViewport &&
+    masterPaneCollapsed &&
+    isBrowsing &&
+    (selectedArticle !== null || articleDetail !== null);
   const showBoardsPane =
     isBrowsing &&
+    !isMasterPaneCollapsed &&
     activeSection === 'boards' &&
     !boardDrillOpen &&
     (isDesktopViewport || mobileView === 'list');
   const showArticleList =
     isBrowsing &&
+    !isMasterPaneCollapsed &&
     (activeSection === 'hot' || boardDrillOpen) &&
     (isDesktopViewport || mobileView === 'list');
   const showArticleReader = isBrowsing && (isDesktopViewport || mobileView === 'reader');
@@ -4208,6 +4217,7 @@ function MinPttAppShell() {
   );
 
   const handleSelectHotNav = useCallback(() => {
+    setMasterPaneCollapsed(false);
     const needsDeferredLoad =
       selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current;
     if (needsDeferredLoad) {
@@ -4231,6 +4241,7 @@ function MinPttAppShell() {
   }, [activeSection, selectedBoard, handleSelectBoard, resetBoardFeedState, loadBoard]);
 
   const handleBrandClick = useCallback(() => {
+    setMasterPaneCollapsed(false);
     if (selectedBoard === HOT_ARTICLES_BOARD && deferInitialHotFetchRef.current) {
       deferInitialHotFetchRef.current = false;
       resetBoardFeedState(HOT_ARTICLES_BOARD);
@@ -4269,6 +4280,7 @@ function MinPttAppShell() {
         dotClassName: undefined as string | undefined,
         dotLabel: undefined as string | undefined,
         onClick: () => {
+          setMasterPaneCollapsed(false);
           if (activeSection === 'boards' && !boardDrillOpen) {
             boardsContainerRef.current
               ?.querySelector('.overflow-y-auto')
@@ -4287,7 +4299,10 @@ function MinPttAppShell() {
         active: activeSection === 'mail',
         dotClassName: unreadMailCount > 0 ? 'bg-rose-400' : undefined,
         dotLabel: unreadMailCount > 0 ? '有未讀站內信' : undefined,
-        onClick: () => setActiveSection('mail'),
+        onClick: () => {
+          setMasterPaneCollapsed(false);
+          setActiveSection('mail');
+        },
       },
       {
         id: 'settings' as const,
@@ -4298,7 +4313,10 @@ function MinPttAppShell() {
           ? 'bg-[var(--accent-strong)] ring-2 ring-[var(--bg-surface)]'
           : undefined,
         dotLabel: hasSettingsUpdateBadge ? '有新版本可更新' : undefined,
-        onClick: () => setActiveSection('settings'),
+        onClick: () => {
+          setMasterPaneCollapsed(false);
+          setActiveSection('settings');
+        },
       },
     ],
     [activeSection, boardDrillOpen, unreadMailCount, hasSettingsUpdateBadge, handleSelectHotNav],
@@ -4479,12 +4497,18 @@ function MinPttAppShell() {
   ) : null;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]">
+    <div
+      data-app-shell="true"
+      className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-app)]"
+    >
       <DemoBanner />
       <PwaInstallPrompt />
 
       {/* Unified Shell (workspace + mobile bottom nav) so interactive reader swipe-back spans both */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        data-app-workspace="true"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
       {/* Main Unified Responsive Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Navigation Rail (Tablet / Desktop / Leading Split View) */}
@@ -4721,6 +4745,11 @@ function MinPttAppShell() {
                   requiresOver18={articleRequiresOver18}
                   onConfirmOver18={handleConfirmOver18}
                   showBackButton={!isDesktopViewport && isBrowsing && mobileView === 'reader'}
+                  canToggleMasterPane={
+                    isDesktopViewport && isBrowsing && Boolean(selectedArticle || articleDetail)
+                  }
+                  masterPaneCollapsed={isMasterPaneCollapsed}
+                  onToggleMasterPane={() => setMasterPaneCollapsed((v) => !v)}
                   isVisible={showArticleReader}
                   swipeBackHost={readerSwipeBackHost}
                   onBack={() => {

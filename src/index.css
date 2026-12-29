@@ -202,12 +202,32 @@
     color: #475569;
   }
 
-  /* Crisp light-mode tinted alert / badge surfaces (replaces muddy dark-mode 10% washes) */
-  [data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16, .bg-amber-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  /* Keep hover pastel ink utilities readable on light surfaces (WCAG AA) */
+  [data-theme="light"] :where(.hover\:text-emerald-400:hover):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #065f46;
+  }
+  [data-theme="light"] :where(.hover\:text-rose-400:hover):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #9f1239;
+  }
+  [data-theme="light"] :where(.hover\:text-sky-300:hover):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    color: #075985;
+  }
+
+  /* Crisp light-mode tinted alert / badge surfaces (stepped shades preserve nested button contrast) */
+  [data-theme="light"] :where(.bg-amber-500\/10, .bg-amber-500\/15, .bg-amber-500\/16):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #fef3c7;
   }
-  [data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18, .bg-rose-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-amber-500\/20, .hover\:bg-amber-500\/20:hover):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #fde68a;
+  }
+  [data-theme="light"] :where(.bg-rose-500\/10, .bg-rose-500\/12, .bg-rose-500\/15, .bg-rose-500\/18):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #ffe4e6;
+  }
+  [data-theme="light"] :where(.bg-rose-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #fecdd3;
+  }
+  [data-theme="light"] :where(.hover\:bg-rose-500\/30:hover):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+    background-color: #fda4af;
   }
   [data-theme="light"] :where(.bg-emerald-500\/8, .bg-emerald-500\/10, .bg-emerald-500\/12, .bg-emerald-500\/15, .bg-emerald-500\/20):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #d1fae5;
@@ -233,7 +253,7 @@
     background-color: #b45309;
     color: #ffffff;
   }
-  [data-theme="light"] :where(.bg-rose-500):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
+  [data-theme="light"] :where(.bg-rose-500, .bg-rose-600):where(:not([data-surface="dark"], [data-surface="dark"] *)) {
     background-color: #be123c;
     color: #ffffff;
   }
@@ -374,8 +394,18 @@
 }
 
 /* Safe area & keyboard inset utilities for iOS/Android standalone PWA (@utility emits after py, px, and p shorthands in Tailwind v4 — never combine with unprefixed colliding padding on the same element; put py/px on an inner wrapper or use calc(env(...) + ...)) */
+:root {
+  --app-safe-top: env(safe-area-inset-top, 0px);
+}
+/* Avoid double top safe-area padding when DemoBanner or PwaInstallPrompt already consumes it above the workspace; restore for full-screen fixed overlays. */
+[data-app-shell]:has(> [data-top-banner="true"]) > [data-app-workspace] {
+  --app-safe-top: 0px;
+}
+[data-app-workspace] .fixed.pt-safe {
+  --app-safe-top: env(safe-area-inset-top, 0px);
+}
 @utility pt-safe {
-  padding-top: max(env(safe-area-inset-top, 0px), var(--ios-duo-top-clearance, 0px));
+  padding-top: max(var(--app-safe-top, env(safe-area-inset-top, 0px)), var(--ios-duo-top-clearance, 0px));
 }
 @utility pl-safe {
   padding-left: env(safe-area-inset-left, 0px);

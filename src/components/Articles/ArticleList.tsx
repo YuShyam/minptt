@@ -1246,7 +1246,7 @@ function ArticleActionSheet({
                       type="button"
                       disabled={deletingArticle}
                       onClick={() => void handleConfirmDelete()}
-                      className="no-touch-callout inline-flex h-10 flex-1 select-none items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
+                      className="no-touch-callout inline-flex h-10 flex-1 select-none items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 text-sm font-bold text-white transition active:scale-[0.98] hover:brightness-110 disabled:opacity-60"
                     >
                       {deletingArticle ? (
                         <>
@@ -2504,35 +2504,35 @@ export function ArticleList({
                 <ArrowLeft className="h-4.5 w-4.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                if (!feedScrollEl) return;
-                const targetTop = isReversedBoardList ? feedScrollEl.scrollHeight : 0;
-                if (typeof feedScrollEl.scrollTo === 'function') {
-                  feedScrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
-                } else {
-                  feedScrollEl.scrollTop = targetTop;
-                }
-              }}
-              className="min-w-0 flex-1 text-left"
-              title={isReversedBoardList ? '點擊回到最新文章' : '點擊回到頂部'}
-            >
-              <div className="flex items-center gap-1.5">
-                {isHotFeed && <Flame className="h-4 w-4 shrink-0 text-rose-400" />}
-                <h1 className="truncate text-base font-bold tracking-tight text-[var(--text-primary)]">
-                  {isHotFeed ? '熱門文章' : board}
-                </h1>
-                {!isHotFeed && activeQuery && (
-                  <span className="max-w-[140px] truncate rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--accent-strong)]">
-                    搜: {activeQuery}
-                  </span>
-                )}
-              </div>
+            <div className="min-w-0 flex-1 text-left">
+              <h1 className="m-0 min-w-0 text-base font-bold tracking-tight text-[var(--text-primary)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!feedScrollEl) return;
+                    const targetTop = isReversedBoardList ? feedScrollEl.scrollHeight : 0;
+                    if (typeof feedScrollEl.scrollTo === 'function') {
+                      feedScrollEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+                    } else {
+                      feedScrollEl.scrollTop = targetTop;
+                    }
+                  }}
+                  className="flex min-w-0 max-w-full items-center gap-1.5 text-left"
+                  title={isReversedBoardList ? '點擊回到最新文章' : '點擊回到頂部'}
+                >
+                  {isHotFeed && <Flame className="h-4 w-4 shrink-0 text-rose-400" />}
+                  <span className="truncate">{isHotFeed ? '熱門文章' : board}</span>
+                  {!isHotFeed && activeQuery && (
+                    <span className="max-w-[140px] truncate rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--accent-strong)]">
+                      搜: {activeQuery}
+                    </span>
+                  )}
+                </button>
+              </h1>
               {hotSubtitle && (
                 <p className="truncate text-[0.6875rem] text-[var(--text-muted)]">{hotSubtitle}</p>
               )}
-            </button>
+            </div>
           </div>
 
           {isHotFeed && (
@@ -2802,7 +2802,7 @@ export function ArticleList({
               onClick={() => setSelectedCategory('__boom__')}
               className={`inline-flex min-h-[2.125rem] shrink-0 items-center gap-0.5 rounded-full px-3 py-1.5 font-medium transition ${
                 selectedCategory === '__boom__'
-                  ? 'bg-rose-500 text-white'
+                  ? 'bg-rose-600 text-white'
                   : 'bg-[var(--bg-elevated)] text-rose-400 hover:bg-rose-500/15'
               }`}
             >

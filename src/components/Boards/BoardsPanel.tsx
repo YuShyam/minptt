@@ -2806,7 +2806,7 @@ export function BoardsPanel({
                         setConfirmClearHistory(false);
                         clearHistory();
                       }}
-                      className="min-h-[2rem] rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
+                      className="min-h-[2rem] rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white transition active:scale-95"
                     >
                       確認清除？
                     </button>

@@ -534,6 +534,66 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
     pushYt.unmount();
   });
 
+  it('renders LinkPreviewCard as a compact horizontal row and exposes jump-to-floor action on push images in ImageLightbox', () => {
+    mocks.getCachedLinkPreview.mockReturnValueOnce({
+      url: 'https://example.com/story',
+      title: 'Horizontal Card',
+      description: 'Compact summary',
+      image: 'https://cdn.example.com/thumb.jpg',
+      domain: 'example.com',
+    });
+    const lp = renderNode(
+      <LinkPreviewCard url="https://example.com/story" autoLoad={true} compact={true} />,
+    );
+    const card = lp.container.querySelector<HTMLElement>('[data-testid="link-preview-card"]')!;
+    expect(card.className).toContain('flex');
+    expect(card.className).toContain('items-stretch');
+    expect(card.querySelector('img')?.parentElement?.className).toContain('w-20');
+    lp.unmount();
+
+    const onClose = vi.fn();
+    const onJumpToFloor = vi.fn();
+    const lb = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'b1',
+            url: 'https://i.imgur.com/body.jpg',
+            originalUrl: 'https://i.imgur.com/body.jpg',
+            source: 'body',
+          },
+          {
+            id: 'p1',
+            url: 'https://i.imgur.com/push.jpg',
+            originalUrl: 'https://i.imgur.com/push.jpg',
+            source: 'push',
+            floor: 42,
+            author: 'alice',
+          },
+        ]}
+        initialIndex={0}
+        onClose={onClose}
+        onJumpToFloor={onJumpToFloor}
+      />,
+    );
+    // Body image has no jump-to-floor button
+    expect(lb.container.querySelector('[data-testid="lightbox-jump-floor"]')).toBeNull();
+    // Switch to push image (42F)
+    act(() => {
+      lb.container.querySelector<HTMLButtonElement>('button[aria-label="切換至第 2 張圖片"]')?.click();
+    });
+    const jumpBtn = lb.container.querySelector<HTMLButtonElement>(
+      '[data-testid="lightbox-jump-floor"]',
+    );
+    expect(jumpBtn?.textContent).toContain('跳至 42F');
+    act(() => {
+      jumpBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onJumpToFloor).toHaveBeenCalledWith(42);
+    lb.unmount();
+  });
+
   it('ImageLightbox tries https:// first and iterates fallback candidates before showing failure state', () => {
     const view = renderNode(
       <ImageLightbox
