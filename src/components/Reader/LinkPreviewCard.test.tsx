@@ -74,7 +74,12 @@ vi.mock('../../native/pttNative', async () => {
 });
 
 import { AppStoreProvider } from '../../store/useAppStore';
-import { AutoImage, ImageLightbox, LinkPreviewCard } from './MediaWidgets';
+import {
+  AutoImage,
+  ImageLightbox,
+  LinkPreviewCard,
+  clearMediaWidgetCachesForTests,
+} from './MediaWidgets';
 import { ArticleReader, collectArticleLinkPreviews } from './ArticleReader';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -370,6 +375,7 @@ describe('LinkPreviewCard', () => {
 
 describe('AutoImage & ImageLightbox fallback candidates', () => {
   beforeEach(() => {
+    clearMediaWidgetCachesForTests();
     mocks.openExternalUrl.mockReset();
     mocks.openExternalUrl.mockResolvedValue(undefined);
   });
@@ -516,6 +522,103 @@ describe('AutoImage & ImageLightbox fallback candidates', () => {
     );
 
     view.unmount();
+  });
+
+  it('ImageLightbox reuses AutoImage resolved fallback URL, lazy-loads thumbs, supports pinch-zoom & desktop drag-to-pan', () => {
+    clearMediaWidgetCachesForTests();
+    const onClose = vi.fn();
+    const autoView = renderNode(
+      <AutoImage
+        url="https://i.meee.com.tw/CACHED1.jpg"
+        originalUrl="https://meee.com.tw/CACHED1"
+        autoLoad={true}
+        onOpenLightbox={() => {}}
+      />,
+    );
+    // Simulate .jpg failing and .png succeeding in AutoImage
+    act(() => {
+      autoView.container.querySelector('img')?.dispatchEvent(new Event('error'));
+    });
+    const resolvedImg = autoView.container.querySelector('img')!;
+    expect(resolvedImg.getAttribute('src')).toBe('https://i.meee.com.tw/CACHED1.png');
+    act(() => {
+      resolvedImg.dispatchEvent(new Event('load'));
+    });
+    autoView.unmount();
+
+    const lbView = renderNode(
+      <ImageLightbox
+        media={[
+          {
+            id: 'c1',
+            url: 'https://i.meee.com.tw/CACHED1.jpg',
+            originalUrl: 'https://meee.com.tw/CACHED1',
+            source: 'body',
+          },
+          {
+            id: 'c2',
+            url: 'https://example.com/second.jpg',
+            originalUrl: 'https://example.com/second.jpg',
+            source: 'body',
+          },
+        ]}
+        initialIndex={0}
+        onClose={onClose}
+      />,
+    );
+    const stage = lbView.container.querySelector<HTMLElement>('[data-testid="lightbox-stage"]')!;
+    // Immediately starts on the cached .png without re-failing .jpg
+    const mainImg = stage.querySelector('img')!;
+    expect(mainImg.getAttribute('src')).toBe('https://i.meee.com.tw/CACHED1.png');
+    expect(lbView.container.querySelector('[data-testid="lightbox-loading"]')).not.toBeNull();
+    act(() => {
+      mainImg.dispatchEvent(new Event('load'));
+    });
+    expect(lbView.container.querySelector('[data-testid="lightbox-loading"]')).toBeNull();
+
+    // Thumbnails are lazily loaded
+    const thumbs = lbView.container.querySelectorAll('[data-testid="lightbox-thumb-strip"] img');
+    expect(thumbs.length).toBe(2);
+    expect(thumbs[0].getAttribute('loading')).toBe('lazy');
+
+    // Two-finger pinch zoom (distance 100 -> 200 -> 2x zoom)
+    const makePinch = (type: string, x1: number, x2: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'touches', {
+        value: [
+          { clientX: x1, clientY: 200 },
+          { clientX: x2, clientY: 200 },
+        ],
+      });
+      return ev;
+    };
+    act(() => {
+      stage.dispatchEvent(makePinch('touchstart', 100, 200));
+      stage.dispatchEvent(makePinch('touchmove', 50, 250));
+      const endEv = new Event('touchend', { bubbles: true, cancelable: true });
+      Object.defineProperty(endEv, 'touches', { value: [] });
+      stage.dispatchEvent(endEv);
+    });
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).not.toBeNull();
+
+    // Desktop mouse drag-to-pan scrolls stage without shrinking on click
+    stage.scrollLeft = 100;
+    stage.scrollTop = 80;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+    act(() => {
+      stage.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 200, clientY: 200, bubbles: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 160, clientY: 170, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      stage.querySelector('img')?.click();
+    });
+    expect(stage.scrollLeft).toBe(140);
+    expect(stage.scrollTop).toBe(110);
+    expect(lbView.container.querySelector('button[aria-label="縮小圖片"]')).not.toBeNull();
+    nowSpy.mockRestore();
+
+    // Clear caches to avoid leaking into other tests
+    clearMediaWidgetCachesForTests();
+    lbView.unmount();
   });
 });
 

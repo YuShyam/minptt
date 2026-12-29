@@ -211,6 +211,31 @@ describe('server/index Hono routes, CORS & bodyLimit enforcement', () => {
     expect(previewBody.media.some((m) => m.url.includes('thumb99.jpg'))).toBe(true);
     expect(previewBody.media.some((m) => m.url.includes('toolate.jpg'))).toBe(false);
   });
+
+  it('rejects non-JSON Content-Type (415) and cross-origin Origin (403) on POST /api/tools/*', async () => {
+    const app = createApp({ corsOrigin: '' });
+
+    const textPlainRes = await app.request('http://relay.example.com/api/tools/shorten-url', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain',
+        Host: 'relay.example.com',
+      },
+      body: JSON.stringify({ url: 'https://example.com' }),
+    });
+    expect(textPlainRes.status).toBe(415);
+
+    const csrfRes = await app.request('http://relay.example.com/api/tools/shorten-url', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'relay.example.com',
+        Origin: 'https://evil.example.com',
+      },
+      body: JSON.stringify({ url: 'https://example.com' }),
+    });
+    expect(csrfRes.status).toBe(403);
+  });
 });
 
 afterEach(() => {

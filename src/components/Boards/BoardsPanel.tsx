@@ -1131,6 +1131,15 @@ export function BoardsPanel({
       actionSheetBoard === null,
   });
   const tabSlide = useTabSlideAnimation(tabIndex, !isBoardSearchMode);
+  const tabSlideElRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = tabSlideElRef.current;
+    if (!el || tabSlide.slideKey === 0 || !tabSlide.className) return;
+    // Replay CSS animation without remounting the list subtree via React key
+    el.style.animation = 'none';
+    void el.offsetWidth;
+    el.style.animation = '';
+  }, [tabSlide.slideKey, tabSlide.className]);
 
   const prevTabRef = useRef(tab);
   const savedScrollTopRef = useRef(0);
@@ -1601,7 +1610,7 @@ export function BoardsPanel({
           isDragging={ptr.isDragging}
         />
         <div style={swipe.swipeStyle}>
-          <div key={tabSlide.slideKey} className={tabSlide.className || undefined}>
+          <div ref={tabSlideElRef} className={tabSlide.className || undefined}>
         {/* Unified Full-Site Board Search Results (active on both Favorites & Hot tabs) */}
         {isBoardSearchMode && siteSearch && (
           <div className="space-y-3 pt-0.5">

@@ -270,6 +270,9 @@ export function isSafeLinkPreviewUrlSyntax(raw: string): boolean {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return false;
   }
+  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
+    return false;
+  }
   if (parsed.username || parsed.password) {
     return false;
   }

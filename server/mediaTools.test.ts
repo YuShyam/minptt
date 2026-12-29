@@ -270,5 +270,44 @@ describe('server/mediaTools', () => {
         ),
       ).rejects.toMatchObject({ status: 502 });
     });
+
+    it('rejects non-image magic bytes, enforces redirect: error, cancels error bodies, and checks provider host', async () => {
+      const fetchFn = vi.fn();
+      const htmlBase64 = Buffer.from('<html><body>not an image</body></html>').toString('base64');
+      await expect(
+        uploadImageServer(
+          { dataBase64: htmlBase64, mimeType: 'image/png', filename: 'x.png' },
+          { fetchFn },
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      let primaryCancelled = false;
+      const seenRedirects: Array<RequestRedirect | undefined> = [];
+      const guardedFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        seenRedirects.push(init?.redirect);
+        const url = String(input);
+        if (url === 'https://freeimage.host/api/1/upload') {
+          const stream = new ReadableStream({
+            start() {},
+            cancel() {
+              primaryCancelled = true;
+            },
+          });
+          return new Response(stream, { status: 503 });
+        }
+        // Unexpected host from fallback must be rejected -> 502
+        return new Response('https://evil.example.com/pwn.png\n', { status: 200 });
+      });
+
+      await expect(
+        uploadImageServer(
+          { dataBase64: sampleBase64, mimeType: 'image/png' },
+          { fetchFn: guardedFetch as unknown as typeof fetch },
+        ),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(seenRedirects).toEqual(['error', 'error']);
+      expect(primaryCancelled).toBe(true);
+    });
   });
 });

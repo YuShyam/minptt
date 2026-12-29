@@ -1,4 +1,6 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import {
   buildDirectImageLinkPreview,
@@ -19,6 +21,12 @@ const MAX_REDIRECT_HOPS = 4;
 const REQUEST_TIMEOUT_MS = 4500;
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const NULL_BODY_STATUSES = new Set([204, 304]);
+
+interface ResolvedAddress {
+  address: string;
+  family: 4 | 6;
+}
 
 const PREVIEW_HEADERS: Record<string, string> = {
   Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
@@ -84,36 +92,188 @@ async function defaultDnsLookup(hostname: string): Promise<Array<{ address: stri
   return dns.lookup(hostname, { all: true });
 }
 
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (timeoutMs <= 0) {
+    return Promise.reject(new Error('timeout'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function assertSafePublicHost(
   url: URL,
   lookup: (hostname: string) => Promise<Array<{ address: string; family?: number }>>,
-): Promise<boolean> {
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  if (url.username || url.password) return false;
+  timeoutMs: number,
+): Promise<ResolvedAddress[] | null> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.port && url.port !== '80' && url.port !== '443') return null;
+  if (url.username || url.password) return null;
 
   const rawHost = url.hostname.trim().toLowerCase();
   const unbracketed =
     rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
 
-  if (isBlockedHostname(unbracketed)) return false;
+  if (isBlockedHostname(unbracketed)) return null;
 
   // If the hostname is already an IP literal, validate it directly without a DNS lookup
-  if (net.isIP(unbracketed) !== 0) {
-    return !isBlockedIpAddress(unbracketed);
+  const ipFamily = net.isIP(unbracketed);
+  if (ipFamily !== 0) {
+    if (isBlockedIpAddress(unbracketed)) return null;
+    return [{ address: unbracketed, family: ipFamily === 6 ? 6 : 4 }];
   }
 
   try {
-    const records = await lookup(unbracketed);
-    if (!records || records.length === 0) return false;
+    const records = await raceWithTimeout(lookup(unbracketed), timeoutMs);
+    if (!records || records.length === 0) return null;
+    const validated: ResolvedAddress[] = [];
     for (const record of records) {
       if (!record?.address || isBlockedIpAddress(record.address)) {
-        return false;
+        return null;
       }
+      const detected = net.isIP(record.address);
+      const family: 4 | 6 = record.family === 6 || detected === 6 ? 6 : 4;
+      validated.push({ address: record.address, family });
     }
-    return true;
+    return validated;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Performs a single non-redirecting HTTP/HTTPS GET pinned directly to a pre-validated
+ * public IP address (preventing DNS-rebinding TOCTOU) while preserving the original
+ * `Host` header and TLS SNI `servername`, with zero external dependencies.
+ */
+function fetchPinnedResponse(
+  url: URL,
+  pinned: ResolvedAddress,
+  timeoutMs: number,
+): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    if (timeoutMs <= 0) {
+      reject(new Error('timeout'));
+      return;
+    }
+
+    const isHttps = url.protocol === 'https:';
+    const rawHost = url.hostname.trim();
+    const unbracketed =
+      rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+    const port = url.port ? Number.parseInt(url.port, 10) : isHttps ? 443 : 80;
+    const pinnedLookup: http.ClientRequestArgs['lookup'] = (
+      _hostname,
+      options,
+      callback,
+    ) => {
+      if (typeof options === 'object' && options && 'all' in options && options.all) {
+        (callback as unknown as (err: null, addrs: Array<{ address: string; family: number }>) => void)(
+          null,
+          [{ address: pinned.address, family: pinned.family }],
+        );
+        return;
+      }
+      callback(null, pinned.address, pinned.family);
+    };
+
+    const req = (isHttps ? https : http).request(
+      {
+        protocol: url.protocol,
+        hostname: unbracketed,
+        port,
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        headers: {
+          ...PREVIEW_HEADERS,
+          Host: url.host,
+        },
+        lookup: pinnedLookup,
+        ...(isHttps && net.isIP(unbracketed) === 0 ? { servername: unbracketed } : {}),
+      },
+      (incoming) => {
+        const status = incoming.statusCode ?? 502;
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(incoming.headers)) {
+          if (v === undefined) continue;
+          if (Array.isArray(v)) {
+            for (const item of v) {
+              try {
+                headers.append(k, item);
+              } catch {
+                // ignore invalid upstream header values
+              }
+            }
+          } else {
+            try {
+              headers.set(k, v);
+            } catch {
+              // ignore invalid upstream header values
+            }
+          }
+        }
+
+        if (NULL_BODY_STATUSES.has(status) || REDIRECT_STATUSES.has(status)) {
+          incoming.resume();
+          incoming.destroy();
+          resolve(new Response(null, { status, headers }));
+          return;
+        }
+
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            incoming.on('data', (chunk: Buffer) => {
+              controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+            });
+            incoming.once('end', () => {
+              clearTimeout(timer);
+              try {
+                controller.close();
+              } catch {
+                // already closed/cancelled
+              }
+            });
+            incoming.once('error', (err) => {
+              clearTimeout(timer);
+              try {
+                controller.error(err);
+              } catch {
+                // already closed/cancelled
+              }
+            });
+          },
+          cancel() {
+            clearTimeout(timer);
+            incoming.destroy();
+          },
+        });
+
+        resolve(new Response(stream, { status, headers }));
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy(new Error('timeout'));
+    }, timeoutMs);
+    timer.unref();
+
+    req.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    req.end();
+  });
 }
 
 function findHeadCloseBytes(chunks: Uint8Array[], totalLength: number): boolean {
@@ -184,31 +344,49 @@ async function readBoundedHtml(res: Response, maxBytes: number): Promise<string>
 
 async function fetchAndParseUncached(
   initialUrl: string,
-  deps: Required<Pick<LinkPreviewServerDeps, 'lookup' | 'fetchFn' | 'maxBytes' | 'timeoutMs'>>,
+  deps: {
+    lookup: (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
+    fetchFn?: typeof fetch;
+    maxBytes: number;
+    timeoutMs: number;
+    nowFn: () => number;
+  },
 ): Promise<LinkPreviewData | null> {
   let currentUrl = new URL(initialUrl);
-  const { lookup, fetchFn, maxBytes, timeoutMs } = deps;
+  const { lookup, fetchFn, maxBytes, timeoutMs, nowFn } = deps;
+  const deadline = nowFn() + timeoutMs;
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const remainingBeforeDns = deadline - nowFn();
+    if (remainingBeforeDns <= 0) {
+      return null;
+    }
     // On hop 0, initialUrl has already passed isPreviewableUrl(); on redirect hops,
     // allow direct image destinations (.jpg/.png/.gif/.webp) while still strictly
-    // enforcing scheme/credentials/hostname syntax and public-IP DNS checks.
+    // enforcing scheme/credentials/port/hostname syntax and public-IP DNS checks.
     if (hop === 0 ? !isPreviewableUrl(currentUrl.toString()) : !isSafeLinkPreviewUrlSyntax(currentUrl.toString())) {
       return null;
     }
-    const safeHost = await assertSafePublicHost(currentUrl, lookup);
-    if (!safeHost) {
+    const resolved = await assertSafePublicHost(currentUrl, lookup, remainingBeforeDns);
+    if (!resolved || resolved.length === 0) {
+      return null;
+    }
+
+    const remainingBeforeFetch = deadline - nowFn();
+    if (remainingBeforeFetch <= 0) {
       return null;
     }
 
     let res: Response;
     try {
-      res = await fetchFn(currentUrl.toString(), {
-        method: 'GET',
-        headers: PREVIEW_HEADERS,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      res = fetchFn
+        ? await fetchFn(currentUrl.toString(), {
+            method: 'GET',
+            headers: PREVIEW_HEADERS,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(remainingBeforeFetch),
+          })
+        : await fetchPinnedResponse(currentUrl, resolved[0], remainingBeforeFetch);
     } catch {
       return null;
     }
@@ -262,10 +440,11 @@ export async function fetchServerLinkPreview(
     return null;
   }
 
-  const normalizedUrl = new URL(rawUrl.trim()).toString();
+  const parsedInitial = new URL(rawUrl.trim());
+  parsedInitial.hash = '';
+  const normalizedUrl = parsedInitial.toString();
   const nowFn = deps.now ?? (() => Date.now());
   const lookup = deps.lookup ?? defaultDnsLookup;
-  const fetchFn = deps.fetchFn ?? fetch;
   const maxBytes = Math.max(8192, Math.min(deps.maxBytes ?? LINK_PREVIEW_MAX_BYTES, 131_072));
   const timeoutMs = Math.max(1000, Math.min(deps.timeoutMs ?? REQUEST_TIMEOUT_MS, 10_000));
 
@@ -285,9 +464,10 @@ export async function fetchServerLinkPreview(
 
   const promise = fetchAndParseUncached(normalizedUrl, {
     lookup,
-    fetchFn,
+    fetchFn: deps.fetchFn,
     maxBytes,
     timeoutMs,
+    nowFn,
   })
     .then((result) => {
       setCached(normalizedUrl, result, nowFn);

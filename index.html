@@ -18,6 +18,25 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <script>
+      (function () {
+        try {
+          var raw = window.localStorage.getItem('minptt_state_v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var theme = parsed && parsed.settings && parsed.settings.theme;
+          if (theme === 'light' || theme === 'oled' || theme === 'dark') {
+            document.documentElement.setAttribute('data-theme', theme);
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) {
+              meta.setAttribute(
+                'content',
+                theme === 'oled' ? '#000000' : theme === 'light' ? '#ffffff' : '#0b0f17',
+              );
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--text-primary)]">
     <div id="root"></div>

@@ -1804,11 +1804,24 @@ const QuickPushBar = React.memo(
       setPushText(next);
     }, []);
 
+    const prevTextareaValueRef = useRef<string | null>(null);
     const syncTextareaHeight = useCallback((el: HTMLTextAreaElement | null) => {
       if (!el) return;
+      if (prevTextareaValueRef.current === el.value && el.style.height) return;
+      prevTextareaValueRef.current = el.value;
+      if (!el.value) {
+        if (el.style.height) el.style.height = '';
+        return;
+      }
+      const prevHeight = el.style.height;
       el.style.height = 'auto';
       if (el.scrollHeight > 0) {
-        el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+        const nextHeight = `${Math.min(el.scrollHeight, 112)}px`;
+        if (nextHeight !== prevHeight || el.style.height !== nextHeight) {
+          el.style.height = nextHeight;
+        }
+      } else if (prevHeight) {
+        el.style.height = prevHeight;
       }
     }, []);
 
@@ -2959,10 +2972,8 @@ const QuickPushBar = React.memo(
                   }
                   className={`block w-full resize-none border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none ${
                     mobileIdle
-                      ? `h-9 overflow-hidden rounded-full bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm leading-snug placeholder:truncate sm:rounded-xl sm:bg-[var(--bg-app)] sm:px-3 ${
-                          expanded
-                            ? 'sm:h-auto sm:max-h-28 sm:overflow-y-auto sm:text-sm'
-                            : 'sm:text-xs'
+                      ? `h-9 overflow-hidden rounded-full bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-[0.9375rem] leading-snug placeholder:truncate sm:rounded-xl sm:bg-[var(--bg-app)] sm:px-3 sm:text-sm ${
+                          expanded ? 'sm:h-auto sm:max-h-28 sm:overflow-y-auto' : ''
                         }`
                       : `max-h-28 overflow-y-auto rounded-xl bg-[var(--bg-app)] py-2 pl-3 text-[0.9375rem] leading-snug sm:text-sm ${
                           pushText.length > 0 && !pushing ? 'pr-9' : 'pr-3'
@@ -3383,6 +3394,9 @@ export function ArticleReader({
     postPushTimersRef.current = [];
   }, [clearScrollToBottomTimers]);
 
+  const momentumScrollUntilRef = useRef(0);
+  const prevScrollClientHeightRef = useRef<number | null>(null);
+
   const resetUserInteraction = useCallback(() => {
     if (userInteractCooldownTimerRef.current) {
       clearTimeout(userInteractCooldownTimerRef.current);
@@ -3391,12 +3405,14 @@ export function ArticleReader({
     touchActiveRef.current = false;
     pointerActiveRef.current = false;
     userInteractingRef.current = false;
+    momentumScrollUntilRef.current = 0;
   }, []);
 
   const scrollAnchorContextValue = useMemo(
     () => ({
       getScrollEl: () => scrollElRef.current,
-      isUserInteracting: () => userInteractingRef.current,
+      isUserInteracting: () =>
+        userInteractingRef.current || Date.now() < momentumScrollUntilRef.current,
     }),
     [],
   );
@@ -5054,6 +5070,16 @@ export function ArticleReader({
       const prevTop = lastScrollTopRef.current;
       const nextTop = scroller.scrollTop;
       lastScrollTopRef.current = nextTop;
+      // Keep above-viewport scroll anchoring paused throughout iOS momentum gliding
+      if (Math.abs(nextTop - prevTop) >= 1) {
+        const now = Date.now();
+        if (
+          now >= programmaticLiveScrollUntilRef.current &&
+          (userInteractingRef.current || now < momentumScrollUntilRef.current)
+        ) {
+          momentumScrollUntilRef.current = now + 220;
+        }
+      }
       if (!liveModeRef.current) return;
       const distanceFromBottom = scroller.scrollHeight - (nextTop + scroller.clientHeight);
       const scrolledUp = nextTop < prevTop - 2;
@@ -5231,11 +5257,36 @@ export function ArticleReader({
   // Keep `isAtBottom` and `inPushZone` accurate across push updates, board-mode toggles, and content resizes
   useEffect(() => {
     if (!scrollEl || !article) return;
-    const raf = requestAnimationFrame(() => syncScrollMetrics(scrollEl));
+    prevScrollClientHeightRef.current = scrollEl.clientHeight;
+    const handleResize = () => {
+      const nextHeight = scrollEl.clientHeight;
+      const prevHeight = prevScrollClientHeightRef.current;
+      prevScrollClientHeightRef.current = nextHeight;
+      // When the viewport shrinks (e.g. keyboard or QuickPushBar expanding), stay pinned to the bottom
+      if (
+        prevHeight !== null &&
+        nextHeight > 0 &&
+        nextHeight < prevHeight - 2 &&
+        isAtBottomRef.current &&
+        !userInteractingRef.current &&
+        Date.now() >= momentumScrollUntilRef.current
+      ) {
+        const maxScrollTop = Math.max(0, scrollEl.scrollHeight - nextHeight);
+        if (maxScrollTop > scrollEl.scrollTop) {
+          scrollEl.scrollTop = maxScrollTop;
+          lastScrollTopRef.current = maxScrollTop;
+        }
+      }
+      syncScrollMetrics(scrollEl);
+    };
+    const raf = requestAnimationFrame(() => {
+      prevScrollClientHeightRef.current = scrollEl.clientHeight;
+      syncScrollMetrics(scrollEl);
+    });
     if (typeof ResizeObserver === 'undefined' || !articleContentEl) {
       return () => cancelAnimationFrame(raf);
     }
-    const observer = new ResizeObserver(() => syncScrollMetrics(scrollEl));
+    const observer = new ResizeObserver(handleResize);
     observer.observe(articleContentEl);
     observer.observe(scrollEl);
     return () => {

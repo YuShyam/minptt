@@ -38,6 +38,10 @@ import { getThumbCacheKey, hydrateHotThumbnails } from '../../lib/hotThumbnailHy
 import { isDemoMode } from '../../lib/demoMode';
 import { useBackHandler } from '../../lib/backButton';
 import {
+  BOARD_PUSH_THRESHOLD_PRESETS,
+  DEFAULT_BOARD_PUSH_THRESHOLD,
+  MAX_BOARD_PUSH_THRESHOLD,
+  MIN_BOARD_PUSH_THRESHOLD,
   useAppStore,
   type FontSizeScale,
   type HotFeedLayout,
@@ -1292,6 +1296,7 @@ export function ArticleList({
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, true>>({});
   const [actionSheetArticle, setActionSheetArticle] = useState<ArticleSummary | null>(null);
+  const [pushThresholdSheetOpen, setPushThresholdSheetOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
   const [localToast, setLocalToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
@@ -1566,7 +1571,8 @@ export function ArticleList({
     !isHotFeed &&
     Boolean(onOpenBoardsDrawer) &&
     effectiveCanSwipeBackToBoards &&
-    actionSheetArticle === null;
+    actionSheetArticle === null &&
+    !pushThresholdSheetOpen;
 
   const handleBoardBackSwipeRight = useCallback(() => {
     onOpenBoardsDrawer?.();
@@ -1582,6 +1588,15 @@ export function ArticleList({
   });
 
   const hotTabSlide = useTabSlideAnimation(hotModeIndex, isHotFeed);
+  const hotTabSlideElRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = hotTabSlideElRef.current;
+    if (!el || !isHotFeed || hotTabSlide.slideKey === 0 || !hotTabSlide.className) return;
+    // Replay CSS slide animation without remounting list subtree / flashing thumbnails
+    el.style.animation = 'none';
+    void el.offsetWidth;
+    el.style.animation = '';
+  }, [isHotFeed, hotTabSlide.slideKey, hotTabSlide.className]);
 
   // Android back closes open search bar & clears active search query instead of leaving the board
   useBackHandler(isVisible && searchOpen, () => {
@@ -1674,6 +1689,7 @@ export function ArticleList({
     setExpandedHotGroups({});
     setShowPinned(false);
     setActionSheetArticle(null);
+    setPushThresholdSheetOpen(false);
     if (board === HOT_ARTICLES_BOARD || !activeQueryRef.current) {
       setSearchOpen(false);
       setSearchInput('');
@@ -1751,6 +1767,33 @@ export function ArticleList({
     return articles.some((a) => favoriteBoardSet.has(a.board.toLowerCase()));
   }, [isHotFeed, hotTimeWindow, timeFilteredArticles, favoriteBoardSet, articles]);
 
+  const boardLower = board.trim().toLowerCase();
+  const pushThreshold = isHotFeed
+    ? DEFAULT_BOARD_PUSH_THRESHOLD
+    : (settings.boardPushThresholds?.[boardLower] ?? DEFAULT_BOARD_PUSH_THRESHOLD);
+
+  const handleSavePushThreshold = useCallback(
+    (nextThreshold: number, activateFilter = true) => {
+      if (isHotFeed || !boardLower) return;
+      const clamped = Math.max(
+        MIN_BOARD_PUSH_THRESHOLD,
+        Math.min(MAX_BOARD_PUSH_THRESHOLD, Math.round(nextThreshold)),
+      );
+      const nextMap = { ...(settings.boardPushThresholds ?? {}) };
+      if (clamped === DEFAULT_BOARD_PUSH_THRESHOLD) {
+        delete nextMap[boardLower];
+      } else {
+        nextMap[boardLower] = clamped;
+      }
+      updateSettings({ boardPushThresholds: nextMap });
+      if (activateFilter) {
+        setSelectedCategory('__hot30__');
+      }
+      setPushThresholdSheetOpen(false);
+    },
+    [isHotFeed, boardLower, settings.boardPushThresholds, updateSettings],
+  );
+
   const { visibleArticles, hiddenCount } = useMemo(() => {
     let hidden = 0;
     const blockedAuthorSet = new Set(blockedAuthors.map((a) => a.toLowerCase()));
@@ -1790,7 +1833,7 @@ export function ArticleList({
         return a.pushScore >= 100 || a.pushRaw === '爆';
       }
       if (selectedCategory === '__hot30__') {
-        return a.pushScore >= 30;
+        return a.pushScore >= pushThreshold;
       }
       if (selectedCategory !== '__all__') {
         return a.category === selectedCategory;
@@ -1805,6 +1848,7 @@ export function ArticleList({
     blockedKeywords,
     hiddenArticleKeys,
     selectedCategory,
+    pushThreshold,
     isHotFeed,
     effectiveHotMode,
     favoriteBoardSet,
@@ -2690,17 +2734,46 @@ export function ArticleList({
               <Flame className="h-3 w-3" />
               爆
             </button>
-            <button
-              type="button"
-              onClick={() => setSelectedCategory('__hot30__')}
-              className={`inline-flex min-h-[2.125rem] shrink-0 items-center rounded-full px-3 py-1.5 font-medium transition ${
+            <div
+              className={`inline-flex min-h-[2.125rem] shrink-0 items-center overflow-hidden rounded-full transition ${
                 selectedCategory === '__hot30__'
                   ? 'bg-amber-500 text-[var(--accent-fg)]'
-                  : 'bg-[var(--bg-elevated)] text-amber-400 hover:bg-amber-500/15'
+                  : 'bg-[var(--bg-elevated)] text-amber-400'
               }`}
             >
-              30推+
-            </button>
+              <button
+                type="button"
+                data-testid="board-push-threshold-pill"
+                aria-pressed={selectedCategory === '__hot30__'}
+                onClick={() =>
+                  setSelectedCategory(selectedCategory === '__hot30__' ? '__all__' : '__hot30__')
+                }
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setPushThresholdSheetOpen(true);
+                }}
+                className={`inline-flex min-h-[2.125rem] items-center py-1.5 pl-3 pr-1.5 font-medium transition ${
+                  selectedCategory === '__hot30__' ? 'hover:brightness-95' : 'hover:bg-amber-500/15'
+                }`}
+              >
+                {pushThreshold}推+
+              </button>
+              <button
+                type="button"
+                data-testid="board-push-threshold-trigger"
+                aria-label={`調整 ${board} 推數篩選門檻`}
+                aria-haspopup="dialog"
+                title="自訂此板推數門檻"
+                onClick={() => setPushThresholdSheetOpen(true)}
+                className={`inline-flex min-h-[2.125rem] items-center justify-center border-l py-1.5 pl-1 pr-2 transition ${
+                  selectedCategory === '__hot30__'
+                    ? 'border-current/20 hover:brightness-95'
+                    : 'border-amber-500/20 hover:bg-amber-500/15'
+                }`}
+              >
+                <ChevronDown className="h-3 w-3 opacity-80" aria-hidden="true" />
+              </button>
+            </div>
             {topCategories.map((cat) => (
               <button
                 key={cat}
@@ -2850,7 +2923,7 @@ export function ArticleList({
           style={isHotFeed ? hotSwipe.swipeStyle : undefined}
         >
           <div
-            key={hotTabSlide.slideKey}
+            ref={hotTabSlideElRef}
             data-hot-tab-slide={isHotFeed ? hotTabSlide.direction ?? 'none' : undefined}
             data-pullup-offset={isReversedBoardList ? pullUpOffset : undefined}
             style={
@@ -3302,6 +3375,19 @@ export function ArticleList({
         </div>
       )}
 
+      {/* Per-Board Custom Push Threshold Sheet (#56) */}
+      {!isHotFeed && pushThresholdSheetOpen && (
+        <PushThresholdSheet
+          key={boardLower}
+          board={board}
+          value={pushThreshold}
+          isVisible={isVisible}
+          onApply={(next) => handleSavePushThreshold(next, true)}
+          onReset={() => handleSavePushThreshold(DEFAULT_BOARD_PUSH_THRESHOLD, false)}
+          onClose={() => setPushThresholdSheetOpen(false)}
+        />
+      )}
+
       {/* Long-Press / Right-Click Article Action Bottom Sheet (isolated useBbsSession) */}
       {actionSheetArticle && (
         <ArticleActionSheet
@@ -3356,6 +3442,170 @@ export function ArticleList({
         }}
         onClose={() => setReportTarget(null)}
       />
+    </div>
+  );
+}
+
+interface PushThresholdSheetProps {
+  board: string;
+  value: number;
+  isVisible: boolean;
+  onApply: (threshold: number) => void;
+  onReset: () => void;
+  onClose: () => void;
+}
+
+function PushThresholdSheet({
+  board,
+  value,
+  isVisible,
+  onApply,
+  onReset,
+  onClose,
+}: PushThresholdSheetProps) {
+  const [draft, setDraft] = useState(String(value));
+  const sheetSwipe = useSheetSwipeDismiss({
+    enabled: isVisible,
+    onClose,
+  });
+
+  useBackHandler(isVisible, onClose);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isVisible, onClose]);
+
+  const parsed = Number.parseInt(draft.trim(), 10);
+  const isDraftValid =
+    Number.isFinite(parsed) &&
+    parsed >= MIN_BOARD_PUSH_THRESHOLD &&
+    parsed <= MAX_BOARD_PUSH_THRESHOLD;
+  const isCustomized = value !== DEFAULT_BOARD_PUSH_THRESHOLD;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isDraftValid) return;
+    onApply(parsed);
+  };
+
+  return (
+    <div
+      data-testid="push-threshold-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`自訂 ${board} 推數篩選門檻`}
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        aria-hidden="true"
+        style={sheetSwipe.backdropStyle}
+        className="minptt-fade-in pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-xs"
+      />
+      <div
+        ref={sheetSwipe.sheetRef}
+        style={sheetSwipe.sheetStyle}
+        onClick={(e) => e.stopPropagation()}
+        className="minptt-sheet-up pb-sheet-safe relative z-10 flex w-full flex-col rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 shadow-2xl sm:max-w-xs sm:rounded-2xl sm:border sm:pt-3.5 sm:pb-4"
+      >
+        <div
+          {...sheetSwipe.handleProps}
+          data-sheet-grabber="true"
+          className="-mx-4 flex shrink-0 cursor-grab items-center justify-center py-3 touch-none active:cursor-grabbing sm:hidden"
+        >
+          <div className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
+        </div>
+
+        <div
+          {...sheetSwipe.handleProps}
+          className="flex items-center justify-between gap-2 pb-3"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">
+              推數篩選門檻
+            </h2>
+            <span className="shrink-0 rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-semibold text-amber-400">
+              {board}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="關閉推數門檻設定"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-95"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          {BOARD_PUSH_THRESHOLD_PRESETS.map((preset) => {
+            const active = value === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                data-testid={`push-threshold-preset-${preset}`}
+                aria-pressed={active}
+                onClick={() => onApply(preset)}
+                className={`font-mono-num flex min-h-[2.625rem] items-center justify-center rounded-xl text-xs font-semibold transition active:scale-95 ${
+                  active
+                    ? 'bg-amber-500 text-[var(--accent-fg)] shadow-xs'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {preset}推+
+              </button>
+            );
+          })}
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-3 flex items-center gap-2">
+          <div className="relative flex-1">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={MIN_BOARD_PUSH_THRESHOLD}
+              max={MAX_BOARD_PUSH_THRESHOLD}
+              step={1}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              aria-label="自訂推數"
+              placeholder={`${MIN_BOARD_PUSH_THRESHOLD}–${MAX_BOARD_PUSH_THRESHOLD}`}
+              className="font-mono-num h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-3 pr-10 text-[0.9375rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none sm:text-sm"
+            />
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--text-muted)]">
+              推+
+            </span>
+          </div>
+          <button
+            type="submit"
+            disabled={!isDraftValid}
+            className="h-10 shrink-0 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-[var(--accent-fg)] transition hover:brightness-110 active:scale-95 disabled:opacity-40"
+          >
+            套用
+          </button>
+        </form>
+
+        {isCustomized && (
+          <button
+            type="button"
+            data-testid="push-threshold-reset"
+            onClick={onReset}
+            className="mt-2.5 flex min-h-[2.375rem] w-full items-center justify-center rounded-xl text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            恢復此板預設（{DEFAULT_BOARD_PUSH_THRESHOLD}推+）
+          </button>
+        )}
+      </div>
     </div>
   );
 }

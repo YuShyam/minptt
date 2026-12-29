@@ -187,4 +187,42 @@ describe('installKeyboardInsetSync', () => {
 
     act(() => root.unmount());
   });
+
+  it('detects Android adjustResize layout-viewport shrink only while an editable input is focused', () => {
+    const vv = createFakeVisualViewport(844, 0);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 });
+    setViewport(844, vv);
+
+    const cleanup = installKeyboardInsetSync();
+
+    // Shrink window WITHOUT focused input (e.g. desktop window resize) -> remains false
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 520 });
+    vv.height = 520;
+    window.dispatchEvent(new Event('resize'));
+    expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('false');
+    expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('0px');
+
+    // Restore resting height, focus textarea, then shrink both innerHeight & vv.height (Android adjustResize)
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 844 });
+    vv.height = 844;
+    window.dispatchEvent(new Event('resize'));
+
+    const ta = document.createElement('textarea');
+    document.body.appendChild(ta);
+    ta.focus();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 500 });
+    vv.height = 500;
+    vv.dispatchEvent(new Event('resize'));
+    expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true');
+    // No double subtraction when Android already resized the WebView
+    expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('0px');
+
+    // Keyboard closes -> returns to false
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 844 });
+    vv.height = 844;
+    vv.dispatchEvent(new Event('resize'));
+    expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('false');
+
+    cleanup();
+  });
 });

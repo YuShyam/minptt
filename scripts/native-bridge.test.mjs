@@ -766,4 +766,26 @@ describe('Native Capacitor bridge plugin registration contracts', () => {
     scanDir(join(root, 'src'));
     expect(violations).toEqual([]);
   });
+
+  it('declares Android adjustResize, guards iPad floating keyboard, prevents startup FOUC, and avoids duplicate SW registration (#25)', () => {
+    const manifest = readFileSync(
+      join(root, 'android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    expect(manifest).toContain('android:windowSoftInputMode="adjustResize"');
+
+    const vc = readFileSync(join(root, 'ios/App/App/AppBridgeViewController.swift'), 'utf8');
+    expect(vc).toContain('view.bounds.intersection(converted)');
+    expect(vc).toContain('isDockedBottom');
+
+    const indexHtml = readFileSync(join(root, 'index.html'), 'utf8');
+    expect(indexHtml).toContain("window.localStorage.getItem('minptt_state_v1')");
+    expect(indexHtml).toContain("setAttribute('data-theme', theme)");
+
+    const mainTsx = readFileSync(join(root, 'src/main.tsx'), 'utf8');
+    expect(mainTsx.indexOf('SplashScreen.hide')).toBeGreaterThan(mainTsx.indexOf('.render('));
+
+    const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('injectRegister: null');
+  });
 });

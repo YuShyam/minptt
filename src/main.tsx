@@ -17,10 +17,6 @@ if (import.meta.env.PROD && !isNativeApp() && !isDemoMode() && 'serviceWorker' i
   });
 }
 
-if (isNativeApp()) {
-  SplashScreen.hide().catch(() => {});
-}
-
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary variant="app">
@@ -28,3 +24,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+
+if (isNativeApp()) {
+  const hideSplash = () => {
+    SplashScreen.hide().catch(() => {});
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(hideSplash));
+  } else {
+    hideSplash();
+  }
+}

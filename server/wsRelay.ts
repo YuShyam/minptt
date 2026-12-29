@@ -5,9 +5,33 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 const PTT_WSS_ENDPOINT = 'wss://ws.ptt.cc/bbs';
 const PTT_REQUIRED_ORIGIN = 'https://term.ptt.cc';
 const MAX_WS_PAYLOAD = 256 * 1024;
+const MAX_UPSTREAM_WS_PAYLOAD = 1024 * 1024;
+const MAX_BUFFERED_BYTES = 1024 * 1024;
 const MAX_CONCURRENT_SESSIONS = 20;
+const MAX_SESSIONS_PER_IP = 8;
+const UPGRADE_RATE_WINDOW_MS = 60_000;
+const MAX_UPGRADES_PER_IP_PER_WINDOW = 30;
+const CLOSE_TERMINATE_GRACE_MS = 1_500;
+const MAX_TRACKED_RATE_IPS = 1_000;
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function getClientIp(request: IncomingMessage): string {
+  return request.socket?.remoteAddress || 'unknown';
+}
+
+function scheduleForceTerminate(ws: WebSocket): void {
+  const timer = setTimeout(() => {
+    if (ws.readyState !== WebSocket.CLOSED) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore termination errors
+      }
+    }
+  }, CLOSE_TERMINATE_GRACE_MS);
+  timer.unref();
+}
 
 function getConfiguredAllowedOrigins(): Set<string> {
   const raw = process.env.ALLOWED_ORIGINS || '';
@@ -94,6 +118,28 @@ function rejectUpgrade(socket: Duplex, statusCode: number, statusText: string): 
 export function attachPttWsRelay(server: HttpServer): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
   let activeSessions = 0;
+  const sessionsByIp = new Map<string, number>();
+  const upgradeHitsByIp = new Map<string, number[]>();
+
+  const isUpgradeRateLimited = (ip: string): boolean => {
+    const now = Date.now();
+    const cutoff = now - UPGRADE_RATE_WINDOW_MS;
+    const prev = upgradeHitsByIp.get(ip);
+    const recent = prev ? prev.filter((ts) => ts > cutoff) : [];
+    if (recent.length >= MAX_UPGRADES_PER_IP_PER_WINDOW) {
+      upgradeHitsByIp.set(ip, recent);
+      return true;
+    }
+    recent.push(now);
+    upgradeHitsByIp.delete(ip);
+    upgradeHitsByIp.set(ip, recent);
+    while (upgradeHitsByIp.size > MAX_TRACKED_RATE_IPS) {
+      const oldest = upgradeHitsByIp.keys().next().value;
+      if (oldest === undefined) break;
+      upgradeHitsByIp.delete(oldest);
+    }
+    return false;
+  };
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     let url: URL;
@@ -114,6 +160,12 @@ export function attachPttWsRelay(server: HttpServer): void {
       return;
     }
 
+    const clientIp = getClientIp(request);
+    if ((sessionsByIp.get(clientIp) ?? 0) >= MAX_SESSIONS_PER_IP || isUpgradeRateLimited(clientIp)) {
+      rejectUpgrade(socket, 429, 'Too Many Requests');
+      return;
+    }
+
     if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return;
@@ -124,15 +176,21 @@ export function attachPttWsRelay(server: HttpServer): void {
     });
   });
 
-  wss.on('connection', (clientWs: WebSocket) => {
-    if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
+  wss.on('connection', (clientWs: WebSocket, request: IncomingMessage) => {
+    const clientIp = getClientIp(request);
+    const ipCount = sessionsByIp.get(clientIp) ?? 0;
+    if (activeSessions >= MAX_CONCURRENT_SESSIONS || ipCount >= MAX_SESSIONS_PER_IP) {
       clientWs.close(1013, 'Too many concurrent sessions');
+      scheduleForceTerminate(clientWs);
       return;
     }
     activeSessions++;
+    sessionsByIp.set(clientIp, ipCount + 1);
 
     const pendingFromClient: Array<{ data: Buffer | string; isBinary: boolean }> = [];
     let closed = false;
+    let clientAlive = true;
+    let upstreamAlive = true;
 
     const upstream = new WebSocket(PTT_WSS_ENDPOINT, {
       headers: {
@@ -140,16 +198,24 @@ export function attachPttWsRelay(server: HttpServer): void {
         'User-Agent': 'Mozilla/5.0 (MinPtt Relay)',
       },
       handshakeTimeout: 10_000,
+      maxPayload: MAX_UPSTREAM_WS_PAYLOAD,
     });
 
     const cleanup = (code = 1000, reason = '') => {
       if (closed) return;
       closed = true;
       activeSessions = Math.max(0, activeSessions - 1);
+      const remainingForIp = (sessionsByIp.get(clientIp) ?? 1) - 1;
+      if (remainingForIp <= 0) {
+        sessionsByIp.delete(clientIp);
+      } else {
+        sessionsByIp.set(clientIp, remainingForIp);
+      }
       clearInterval(keepAlive);
       if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
         try {
           upstream.close();
+          scheduleForceTerminate(upstream);
         } catch {
           upstream.terminate();
         }
@@ -157,6 +223,7 @@ export function attachPttWsRelay(server: HttpServer): void {
       if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
         try {
           clientWs.close(code, reason);
+          scheduleForceTerminate(clientWs);
         } catch {
           clientWs.terminate();
         }
@@ -165,14 +232,35 @@ export function attachPttWsRelay(server: HttpServer): void {
 
     const keepAlive = setInterval(() => {
       if (clientWs.readyState === WebSocket.OPEN) {
+        if (!clientAlive) {
+          cleanup(1001, 'Client heartbeat timeout');
+          clientWs.terminate();
+          return;
+        }
+        clientAlive = false;
         clientWs.ping();
       }
       if (upstream.readyState === WebSocket.OPEN) {
+        if (!upstreamAlive) {
+          cleanup(1001, 'Upstream heartbeat timeout');
+          upstream.terminate();
+          return;
+        }
+        upstreamAlive = false;
         upstream.ping();
       }
     }, 25_000);
+    keepAlive.unref();
+
+    clientWs.on('pong', () => {
+      clientAlive = true;
+    });
+    upstream.on('pong', () => {
+      upstreamAlive = true;
+    });
 
     upstream.on('open', () => {
+      upstreamAlive = true;
       for (const msg of pendingFromClient) {
         if (upstream.readyState === WebSocket.OPEN) {
           upstream.send(msg.data, { binary: msg.isBinary });
@@ -182,7 +270,12 @@ export function attachPttWsRelay(server: HttpServer): void {
     });
 
     upstream.on('message', (data, isBinary) => {
+      upstreamAlive = true;
       if (clientWs.readyState === WebSocket.OPEN) {
+        if (clientWs.bufferedAmount > MAX_BUFFERED_BYTES) {
+          cleanup(1008, 'Client backpressure limit exceeded');
+          return;
+        }
         clientWs.send(data, { binary: isBinary });
       }
     });
@@ -196,8 +289,13 @@ export function attachPttWsRelay(server: HttpServer): void {
     });
 
     clientWs.on('message', (data, isBinary) => {
+      clientAlive = true;
       const payload = normalizeClientPayload(data);
       if (upstream.readyState === WebSocket.OPEN) {
+        if (upstream.bufferedAmount > MAX_BUFFERED_BYTES) {
+          cleanup(1008, 'Upstream backpressure limit exceeded');
+          return;
+        }
         upstream.send(payload, { binary: isBinary });
       } else if (upstream.readyState === WebSocket.CONNECTING && pendingFromClient.length < 32) {
         pendingFromClient.push({ data: payload, isBinary });

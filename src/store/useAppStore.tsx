@@ -123,7 +123,14 @@ export interface AppSettings {
   hotFeedLayout: HotFeedLayout;
   hotGroupSort: HotGroupSort;
   startupPage: StartupPage;
+  boardPushThresholds: Record<string, number>;
 }
+
+export const DEFAULT_BOARD_PUSH_THRESHOLD = 30;
+export const MIN_BOARD_PUSH_THRESHOLD = 1;
+export const MAX_BOARD_PUSH_THRESHOLD = 99;
+export const BOARD_PUSH_THRESHOLD_PRESETS = [5, 10, 15, 20, 30, 50] as const;
+const MAX_BOARD_PUSH_THRESHOLD_ENTRIES = 200;
 
 interface PersistedState {
   favorites: string[];
@@ -653,8 +660,31 @@ const DEFAULT_STATE: PersistedState = {
     hotFeedLayout: 'by-board',
     hotGroupSort: 'hot',
     startupPage: 'hot',
+    boardPushThresholds: {},
   },
 };
+
+function sanitizeBoardPushThresholds(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Array<[string, number]> = [];
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const clean = key.trim().toLowerCase();
+    if (!clean) continue;
+    const num = typeof val === 'number' ? val : Number(val);
+    if (!Number.isFinite(num)) continue;
+    const clamped = Math.max(
+      MIN_BOARD_PUSH_THRESHOLD,
+      Math.min(MAX_BOARD_PUSH_THRESHOLD, Math.round(num)),
+    );
+    if (clamped === DEFAULT_BOARD_PUSH_THRESHOLD) continue;
+    entries.push([clean, clamped]);
+  }
+  const trimmed =
+    entries.length > MAX_BOARD_PUSH_THRESHOLD_ENTRIES
+      ? entries.slice(-MAX_BOARD_PUSH_THRESHOLD_ENTRIES)
+      : entries;
+  return Object.fromEntries(trimmed);
+}
 
 function dedupeCaseInsensitive(items: unknown): string[] {
   if (!Array.isArray(items)) return [];
@@ -960,6 +990,7 @@ function loadState(): PersistedState {
         startupPage: VALID_STARTUP_PAGES.has(rawSettings.startupPage as StartupPage)
           ? (rawSettings.startupPage as StartupPage)
           : DEFAULT_STATE.settings.startupPage,
+        boardPushThresholds: sanitizeBoardPushThresholds(rawSettings.boardPushThresholds),
       },
     };
   } catch {
@@ -2366,9 +2397,19 @@ export function AppStoreProvider({
     [commitFavSlice, markSyncError, markSyncSavedIfIdle, updateInProgressSyncState],
   );
 
-  const isFavorite = useCallback(
-    (board: string) => activeFavorites.some((b) => b.toLowerCase() === board.toLowerCase()),
+  const favoriteBoardLowerSet = useMemo(
+    () => new Set(activeFavorites.map((b) => b.toLowerCase())),
     [activeFavorites],
+  );
+
+  const isFavorite = useCallback(
+    (board: string) => favoriteBoardLowerSet.has(board.toLowerCase()),
+    [favoriteBoardLowerSet],
+  );
+
+  const bookmarkKeySet = useMemo(
+    () => new Set(state.bookmarks.map((b) => makeArticleKey(b.board, b.id))),
+    [state.bookmarks],
   );
 
   const toggleBookmark = useCallback((item: Omit<BookmarkedArticle, 'savedAt'>) => {
@@ -2386,9 +2427,8 @@ export function AppStoreProvider({
   }, []);
 
   const isBookmarked = useCallback(
-    (board: string, id: string) =>
-      state.bookmarks.some((b) => b.board.toLowerCase() === board.toLowerCase() && b.id === id),
-    [state.bookmarks],
+    (board: string, id: string) => bookmarkKeySet.has(makeArticleKey(board, id)),
+    [bookmarkKeySet],
   );
 
   const recordArticleVisit = useCallback((item: Omit<ReadingHistoryEntry, 'visitedAt'>) => {
@@ -2473,12 +2513,17 @@ export function AppStoreProvider({
     }));
   }, []);
 
+  const blockedAuthorLowerSet = useMemo(
+    () => new Set(state.blockedAuthors.map((a) => a.toLowerCase())),
+    [state.blockedAuthors],
+  );
+
   const isBlockedAuthor = useCallback(
     (author: string) => {
       const lower = author.trim().toLowerCase();
-      return lower.length > 0 && state.blockedAuthors.some((a) => a.toLowerCase() === lower);
+      return lower.length > 0 && blockedAuthorLowerSet.has(lower);
     },
-    [state.blockedAuthors],
+    [blockedAuthorLowerSet],
   );
 
   const addBlockedKeyword = useCallback((kw: string) => {
@@ -2521,14 +2566,19 @@ export function AppStoreProvider({
     }));
   }, []);
 
+  const hiddenArticleKeySet = useMemo(
+    () => new Set(state.hiddenArticleKeys),
+    [state.hiddenArticleKeys],
+  );
+
   const isHiddenArticle = useCallback(
     (board: string, id: string) => {
       const cleanBoard = board.trim();
       const cleanId = id.trim();
       if (!cleanBoard || !cleanId) return false;
-      return state.hiddenArticleKeys.includes(makeArticleKey(cleanBoard, cleanId));
+      return hiddenArticleKeySet.has(makeArticleKey(cleanBoard, cleanId));
     },
-    [state.hiddenArticleKeys],
+    [hiddenArticleKeySet],
   );
 
   const hidePush = useCallback((board: string, id: string, floor: number) => {
@@ -2553,14 +2603,19 @@ export function AppStoreProvider({
     }));
   }, []);
 
+  const hiddenPushKeySet = useMemo(
+    () => new Set(state.hiddenPushKeys),
+    [state.hiddenPushKeys],
+  );
+
   const isHiddenPush = useCallback(
     (board: string, id: string, floor: number) => {
       const cleanBoard = board.trim();
       const cleanId = id.trim();
       if (!cleanBoard || !cleanId || !Number.isFinite(floor) || floor <= 0) return false;
-      return state.hiddenPushKeys.includes(makePushKey(cleanBoard, cleanId, Math.trunc(floor)));
+      return hiddenPushKeySet.has(makePushKey(cleanBoard, cleanId, Math.trunc(floor)));
     },
-    [state.hiddenPushKeys],
+    [hiddenPushKeySet],
   );
 
   const clearHiddenContent = useCallback(() => {
@@ -2623,6 +2678,9 @@ export function AppStoreProvider({
       }
       if (patch.mergeConsecutivePushes !== undefined) {
         next.mergeConsecutivePushes = Boolean(patch.mergeConsecutivePushes);
+      }
+      if (patch.boardPushThresholds !== undefined) {
+        next.boardPushThresholds = sanitizeBoardPushThresholds(patch.boardPushThresholds);
       }
       return { ...prev, settings: next };
     });

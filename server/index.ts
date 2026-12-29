@@ -23,6 +23,10 @@ import { attachPttWsRelay } from './wsRelay.js';
 
 export const MAX_SHORTEN_BODY_BYTES = 16 * 1024;
 export const MAX_UPLOAD_BODY_BYTES = 15 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const TOOLS_RATE_WINDOW_MS = 60_000;
+const TOOLS_MAX_REQUESTS_PER_IP = 60;
+const MAX_RATE_TRACKED_IPS = 1_000;
 
 export function createApp(options?: { corsOrigin?: string }): Hono {
   const app = new Hono();
@@ -33,30 +37,79 @@ export function createApp(options?: { corsOrigin?: string }): Hono {
     .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean);
 
+  const isAllowedOrigin = (origin: string, host: string | undefined): string | null => {
+    if (!origin) return null;
+    if (configuredCorsOrigins.includes('*')) return '*';
+    const normalized = origin.replace(/\/+$/, '').toLowerCase();
+    if (configuredCorsOrigins.includes(normalized)) return origin;
+    if (host) {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.host.toLowerCase() === host.toLowerCase()) {
+          return origin;
+        }
+        if (process.env.NODE_ENV !== 'production') {
+          const reqHostname = host.replace(/:\d+$/, '').toLowerCase();
+          const originHostname = parsed.hostname.toLowerCase();
+          if (LOOPBACK_HOSTS.has(originHostname) && LOOPBACK_HOSTS.has(reqHostname)) {
+            return origin;
+          }
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
+  const toolHitsByIp = new Map<string, number[]>();
+  const isToolsRateLimited = (ip: string): boolean => {
+    const now = Date.now();
+    const cutoff = now - TOOLS_RATE_WINDOW_MS;
+    const prev = toolHitsByIp.get(ip);
+    const recent = prev ? prev.filter((ts) => ts > cutoff) : [];
+    if (recent.length >= TOOLS_MAX_REQUESTS_PER_IP) {
+      toolHitsByIp.set(ip, recent);
+      return true;
+    }
+    recent.push(now);
+    toolHitsByIp.delete(ip);
+    toolHitsByIp.set(ip, recent);
+    while (toolHitsByIp.size > MAX_RATE_TRACKED_IPS) {
+      const oldest = toolHitsByIp.keys().next().value;
+      if (oldest === undefined) break;
+      toolHitsByIp.delete(oldest);
+    }
+    return false;
+  };
+
   app.use(
     '/api/*',
     cors({
-      origin: (origin, c) => {
-        if (!origin) return null;
-        if (configuredCorsOrigins.includes('*')) return '*';
-        const normalized = origin.replace(/\/+$/, '').toLowerCase();
-        if (configuredCorsOrigins.includes(normalized)) return origin;
-        const host = c.req.header('host');
-        if (host) {
-          try {
-            const parsed = new URL(origin);
-            if (parsed.host.toLowerCase() === host.toLowerCase()) {
-              return origin;
-            }
-          } catch {
-            return null;
-          }
-        }
-        return null;
-      },
+      origin: (origin, c) => isAllowedOrigin(origin, c.req.header('host')),
       allowMethods: ['GET', 'POST', 'OPTIONS'],
     }),
   );
+
+  // Guard POST /api/tools/* against cross-site text/plain CSRF and abusive bursts
+  app.use('/api/tools/*', async (c, next) => {
+    if (c.req.method === 'POST') {
+      const contentType = (c.req.header('content-type') || '').split(';', 1)[0].trim().toLowerCase();
+      if (contentType !== 'application/json') {
+        return c.json({ error: 'Content-Type 必須為 application/json' }, 415);
+      }
+      const origin = c.req.header('origin');
+      if (origin && !isAllowedOrigin(origin, c.req.header('host'))) {
+        return c.json({ error: '禁止跨來源存取' }, 403);
+      }
+      const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+      const clientIp = env?.incoming?.socket?.remoteAddress || 'local';
+      if (isToolsRateLimited(clientIp)) {
+        return c.json({ error: '請求過於頻繁，請稍後再試' }, 429);
+      }
+    }
+    await next();
+  });
 
   app.get('/api/health', (c) => {
     return c.json({

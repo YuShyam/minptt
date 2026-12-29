@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Globe,
   Image as ImageIcon,
+  Loader2,
   Play,
   X,
   ZoomIn,
@@ -38,6 +39,55 @@ import {
 } from '../../hooks/useSheetSwipeDismiss';
 
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const MAX_MEDIA_CACHE_ENTRIES = 300;
+const LIGHTBOX_MIN_SCALE = 1;
+const LIGHTBOX_MAX_SCALE = 4;
+
+const imageAspectCache = new Map<string, number>();
+const resolvedImageUrlCache = new Map<string, string>();
+
+function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!key) return;
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_MEDIA_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function makeImageCacheKey(url: string, originalUrl: string): string {
+  return `${url}|${originalUrl}`;
+}
+
+function orderCandidatesWithCache(cacheKey: string, candidates: string[]): string[] {
+  const cached = resolvedImageUrlCache.get(cacheKey);
+  if (!cached) return candidates;
+  const idx = candidates.indexOf(cached);
+  if (idx <= 0) return candidates;
+  return [cached, ...candidates.slice(0, idx), ...candidates.slice(idx + 1)];
+}
+
+function recordResolvedImage(
+  cacheKey: string,
+  resolvedUrl: string,
+  img?: HTMLImageElement | null,
+): void {
+  setBoundedMapEntry(resolvedImageUrlCache, cacheKey, resolvedUrl);
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    const ratio = img.naturalWidth / img.naturalHeight;
+    if (Number.isFinite(ratio) && ratio > 0.05 && ratio < 20) {
+      setBoundedMapEntry(imageAspectCache, cacheKey, ratio);
+      setBoundedMapEntry(imageAspectCache, resolvedUrl, ratio);
+    }
+  }
+}
+
+export function clearMediaWidgetCachesForTests(): void {
+  imageAspectCache.clear();
+  resolvedImageUrlCache.clear();
+}
 
 export interface ScrollAnchorContextValue {
   getScrollEl: () => HTMLDivElement | null;
@@ -48,9 +98,20 @@ export const ScrollAnchorContext = createContext<ScrollAnchorContextValue | null
 
 function measureElementHeight(el: HTMLElement | null): number {
   if (!el) return 0;
-  if (el.offsetHeight > 0) return el.offsetHeight;
-  const rectH = el.getBoundingClientRect().height;
-  return Number.isFinite(rectH) && rectH > 0 ? rectH : 0;
+  let base = el.offsetHeight;
+  if (base <= 0) {
+    const rectH = el.getBoundingClientRect().height;
+    base = Number.isFinite(rectH) && rectH > 0 ? rectH : 0;
+  }
+  if (base <= 0) return 0;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(el);
+    const mt = Number.parseFloat(cs.marginTop);
+    const mb = Number.parseFloat(cs.marginBottom);
+    if (Number.isFinite(mt)) base += mt;
+    if (Number.isFinite(mb)) base += mb;
+  }
+  return base;
 }
 
 /**
@@ -143,9 +204,8 @@ export function AutoImage({
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const { wrapperRef, compensateHeightChange } = useAboveViewportScrollAnchor(
-    `${url}|${originalUrl}`,
-  );
+  const cacheKey = makeImageCacheKey(url, originalUrl);
+  const { wrapperRef, compensateHeightChange } = useAboveViewportScrollAnchor(cacheKey);
   const setWrapperEl = useCallback(
     (node: HTMLElement | null) => {
       wrapperRef.current = node;
@@ -154,11 +214,14 @@ export function AutoImage({
   );
 
   const candidates = useMemo(
-    () => getImageFallbackCandidates(url, originalUrl),
-    [url, originalUrl],
+    () => orderCandidatesWithCache(cacheKey, getImageFallbackCandidates(url, originalUrl)),
+    [cacheKey, url, originalUrl],
   );
   const activeImgUrl = !failed && candidateIdx < candidates.length ? candidates[candidateIdx] : undefined;
   const safeOriginalUrl = safeHttpUrl(originalUrl);
+  const cachedAspect =
+    (activeImgUrl ? imageAspectCache.get(activeImgUrl) : undefined) ??
+    imageAspectCache.get(cacheKey);
 
   useEffect(() => {
     setExpanded(autoLoad);
@@ -175,9 +238,10 @@ export function AutoImage({
       imgRef.current?.complete &&
       imgRef.current.naturalWidth > 0
     ) {
+      recordResolvedImage(cacheKey, activeImgUrl, imgRef.current);
       setLoaded(true);
     }
-  }, [expanded, failed, activeImgUrl]);
+  }, [expanded, failed, activeImgUrl, cacheKey]);
 
   useLayoutEffect(() => {
     compensateHeightChange();
@@ -231,11 +295,16 @@ export function AutoImage({
       <button
         type="button"
         onClick={() => onOpenLightbox(activeImgUrl)}
+        style={
+          !loaded && cachedAspect
+            ? { aspectRatio: `${cachedAspect}` }
+            : undefined
+        }
         className={`group relative block overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-left ${
           !loaded
             ? compact
-              ? 'min-h-[8rem] w-60 max-w-full'
-              : 'min-h-[10rem] w-72 max-w-full'
+              ? 'min-h-[8rem] max-h-56 w-60 max-w-full'
+              : 'min-h-[10rem] max-h-[520px] w-72 max-w-full'
             : ''
         }`}
       >
@@ -253,11 +322,18 @@ export function AutoImage({
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
-          onLoad={() => {
-            compensateHeightChange();
-            setLoaded(true);
+          onLoad={(e) => {
+            recordResolvedImage(cacheKey, activeImgUrl, e.currentTarget);
+            if (loaded) {
+              compensateHeightChange();
+            } else {
+              setLoaded(true);
+            }
           }}
           onError={() => {
+            if (resolvedImageUrlCache.get(cacheKey) === activeImgUrl) {
+              resolvedImageUrlCache.delete(cacheKey);
+            }
             if (candidateIdx + 1 < candidates.length) {
               setLoaded(false);
               setCandidateIdx((prev) => prev + 1);
@@ -521,8 +597,11 @@ export function LinkPreviewCard({
             loading="lazy"
             referrerPolicy="no-referrer"
             onLoad={() => {
-              compensateHeightChange();
-              setLoadedImgUrl(activeImgUrl);
+              if (loadedImgUrl === activeImgUrl) {
+                compensateHeightChange();
+              } else {
+                setLoadedImgUrl(activeImgUrl);
+              }
             }}
             onError={() =>
               setImgFallback({
@@ -559,9 +638,10 @@ export function LinkPreviewCard({
 }
 
 function LightboxThumbImage({ url, originalUrl }: { url: string; originalUrl: string }) {
+  const cacheKey = makeImageCacheKey(url, originalUrl);
   const candidates = useMemo(
-    () => getImageFallbackCandidates(url, originalUrl),
-    [url, originalUrl],
+    () => orderCandidatesWithCache(cacheKey, getImageFallbackCandidates(url, originalUrl)),
+    [cacheKey, url, originalUrl],
   );
   const [idx, setIdx] = useState(0);
 
@@ -582,8 +662,15 @@ function LightboxThumbImage({ url, originalUrl }: { url: string; originalUrl: st
     <img
       src={activeUrl}
       alt=""
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setIdx((prev) => prev + 1)}
+      onError={() => {
+        if (resolvedImageUrlCache.get(cacheKey) === activeUrl) {
+          resolvedImageUrlCache.delete(cacheKey);
+        }
+        setIdx((prev) => prev + 1);
+      }}
       className="h-full w-full object-cover"
     />
   );
@@ -595,12 +682,18 @@ interface ImageLightboxProps {
   onClose: () => void;
 }
 
+function getTouchDistance(a: Touch, b: Touch): number {
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+
 export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, media.length - 1)));
-  const [zoomed, setZoomed] = useState(false);
+  const [zoomScale, setZoomScale] = useState(LIGHTBOX_MIN_SCALE);
   const [zoomWidth, setZoomWidth] = useState<number | null>(null);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [isSnappingBack, setIsSnappingBack] = useState(false);
@@ -613,6 +706,20 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
   const suppressClickUntilRef = useRef(0);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDismissingRef = useRef(false);
+  const zoomed = zoomScale > 1.01;
+  const zoomScaleRef = useRef(zoomScale);
+  zoomScaleRef.current = zoomScale;
+  const zoomedRef = useRef(zoomed);
+  zoomedRef.current = zoomed;
+  const imgFailedRef = useRef(imgFailed);
+  imgFailedRef.current = imgFailed;
+  const baseWidthRef = useRef<number | null>(null);
+  const pendingFocalScrollRef = useRef<{
+    ratioX: number;
+    ratioY: number;
+    viewX: number;
+    viewY: number;
+  } | null>(null);
 
   const clearDismissTimer = useCallback(() => {
     if (dismissTimerRef.current !== null) {
@@ -639,9 +746,16 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
   const safeIndex = media.length > 0 ? Math.max(0, Math.min(index, media.length - 1)) : 0;
   const current = media[safeIndex];
+  const currentCacheKey = current ? makeImageCacheKey(current.url, current.originalUrl) : '';
   const currentCandidates = useMemo(
-    () => (current ? getImageFallbackCandidates(current.url, current.originalUrl) : []),
-    [current?.url, current?.originalUrl],
+    () =>
+      current
+        ? orderCandidatesWithCache(
+            currentCacheKey,
+            getImageFallbackCandidates(current.url, current.originalUrl),
+          )
+        : [],
+    [current, currentCacheKey],
   );
 
   useEffect(() => {
@@ -655,19 +769,66 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     });
   }, [media.length, closeImmediately]);
 
+  const resetZoom = useCallback(() => {
+    zoomScaleRef.current = LIGHTBOX_MIN_SCALE;
+    zoomedRef.current = false;
+    baseWidthRef.current = null;
+    pendingFocalScrollRef.current = null;
+    setZoomScale(LIGHTBOX_MIN_SCALE);
+    setZoomWidth(null);
+    setIsPanning(false);
+  }, []);
+
   useEffect(() => {
     setCandidateIdx(0);
     setImgFailed(false);
+    setImgLoaded(false);
+    baseWidthRef.current = null;
     const activeThumb = thumbRefs.current[safeIndex];
     if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
       activeThumb.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }
   }, [safeIndex, current?.url, current?.originalUrl]);
 
-  const resetZoom = useCallback(() => {
-    setZoomed(false);
-    setZoomWidth(null);
-  }, []);
+  const activeCurrentUrlForLoad =
+    !imgFailed && candidateIdx < currentCandidates.length
+      ? currentCandidates[candidateIdx]
+      : undefined;
+
+  useLayoutEffect(() => {
+    if (!activeCurrentUrlForLoad) return;
+    const img = imgRef.current;
+    if (img?.complete && img.naturalWidth > 0) {
+      if (currentCacheKey) {
+        recordResolvedImage(currentCacheKey, activeCurrentUrlForLoad, img);
+      }
+      setImgLoaded(true);
+    } else {
+      setImgLoaded(false);
+    }
+  }, [activeCurrentUrlForLoad, currentCacheKey]);
+
+  useLayoutEffect(() => {
+    const focal = pendingFocalScrollRef.current;
+    if (!focal || !stageEl || !zoomed) return;
+    pendingFocalScrollRef.current = null;
+    const maxLeft = Math.max(0, stageEl.scrollWidth - stageEl.clientWidth);
+    const maxTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+    stageEl.scrollLeft = Math.max(0, Math.min(maxLeft, focal.ratioX * stageEl.scrollWidth - focal.viewX));
+    stageEl.scrollTop = Math.max(0, Math.min(maxTop, focal.ratioY * stageEl.scrollHeight - focal.viewY));
+  }, [stageEl, zoomed, zoomWidth, zoomScale]);
+
+  useEffect(() => {
+    if (zoomed) {
+      if (!isDismissingRef.current) {
+        setDragOffset({ x: 0, y: 0 });
+      }
+      setIsDragging(false);
+      setIsSnappingBack(false);
+    } else {
+      setIsPanning(false);
+    }
+  }, [zoomed]);
 
   const toggleZoom = useCallback((fromImageClick = false) => {
     if (isDismissingRef.current) return;
@@ -678,21 +839,24 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       return;
     }
     const img = imgRef.current;
+    let targetScale = 1.75;
     if (img) {
       const rect = img.getBoundingClientRect();
       const baseW = rect.width;
       const naturalW = img.naturalWidth;
       if (baseW > 0) {
-        const targetW = Math.round(
-          Math.max(baseW * 1.75, Math.min(naturalW || baseW * 1.75, baseW * 2.5)),
-        );
-        setZoomWidth(targetW);
+        baseWidthRef.current = baseW;
+        targetScale = Math.max(1.75, Math.min(naturalW ? naturalW / baseW : 1.75, 2.5));
+        setZoomWidth(Math.round(baseW * targetScale));
       } else {
+        baseWidthRef.current = null;
         setZoomWidth(null);
       }
     }
+    zoomScaleRef.current = targetScale;
+    zoomedRef.current = true;
     setDragOffset({ x: 0, y: 0 });
-    setZoomed(true);
+    setZoomScale(targetScale);
   }, [zoomed, imgFailed, resetZoom]);
 
   const goPrev = useCallback(() => {
@@ -720,23 +884,26 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [media.length, goNext, goPrev, closeImmediately]);
 
-  // Native non-passive touch + mouse swipe-down-to-close (and horizontal album swipe) when zoom <= 1
+  // Unified non-passive touch & mouse gestures (reads zoom via refs so pinching never tears down listeners):
+  // - zoom <= 1: single-finger/mouse swipe-down-to-close and horizontal album swipe
+  // - any zoom: two-finger pinch-to-zoom with focal-point preservation (works even when WebView pinch is locked)
+  // - zoom > 1: native touch scroll panning + desktop mouse drag-to-pan (suppressing release click)
   useEffect(() => {
-    if (!stageEl || zoomed) {
-      if (!isDismissingRef.current) {
-        setDragOffset({ x: 0, y: 0 });
-      }
-      setIsDragging(false);
-      setIsSnappingBack(false);
-      return;
-    }
+    if (!stageEl) return;
 
-    let mode: 'idle' | 'touch' | 'mouse' = 'idle';
+    let mode: 'idle' | 'touch' | 'pinch' | 'mouse' | 'pan' = 'idle';
     let axis: 'none' | 'x' | 'y' = 'none';
     let startX = 0;
     let startY = 0;
     let lastDx = 0;
     let lastDy = 0;
+    let panStartScrollLeft = 0;
+    let panStartScrollTop = 0;
+    let didPan = false;
+    let pinchStartDist = 0;
+    let pinchStartScale = LIGHTBOX_MIN_SCALE;
+    let pinchFocalRatioX = 0.5;
+    let pinchFocalRatioY = 0.5;
     let samplesY: VelocitySample[] = [];
     let samplesX: VelocitySample[] = [];
     let lastTouchTime = 0;
@@ -762,6 +929,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       axis = 'none';
       lastDx = 0;
       lastDy = 0;
+      didPan = false;
+      pinchStartDist = 0;
       samplesY = [];
       samplesX = [];
       detachMouse();
@@ -879,12 +1048,63 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       }
     };
 
+    const beginPinch = (t0: Touch, t1: Touch) => {
+      if (imgFailedRef.current || isDismissingRef.current) return;
+      if (mode === 'touch' && axis !== 'none') {
+        setIsDragging(false);
+        setDragOffset({ x: 0, y: 0 });
+      }
+      if (snapBackTimer !== null) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+        setIsSnappingBack(false);
+      }
+      detachMouse();
+      const dist = getTouchDistance(t0, t1);
+      if (dist <= 0) return;
+      mode = 'pinch';
+      axis = 'none';
+      pinchStartDist = dist;
+      pinchStartScale = zoomScaleRef.current;
+      const img = imgRef.current;
+      if (img && (!baseWidthRef.current || !zoomedRef.current)) {
+        const w = img.getBoundingClientRect().width;
+        if (w > 0) {
+          baseWidthRef.current = zoomedRef.current ? w / zoomScaleRef.current : w;
+        }
+      }
+      const stageRect = stageEl.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2 - stageRect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - stageRect.top;
+      pinchFocalRatioX =
+        stageEl.scrollWidth > 0 ? (stageEl.scrollLeft + midX) / stageEl.scrollWidth : 0.5;
+      pinchFocalRatioY =
+        stageEl.scrollHeight > 0 ? (stageEl.scrollTop + midY) / stageEl.scrollHeight : 0.5;
+    };
+
+    const endPinch = () => {
+      resetSession();
+      suppressClickUntilRef.current = Date.now() + 300;
+      if (zoomScaleRef.current < 1.05) {
+        resetZoom();
+      }
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       lastTouchTime = Date.now();
       if (isDismissingRef.current) return;
+      if (e.touches.length === 2) {
+        beginPinch(e.touches[0], e.touches[1]);
+        return;
+      }
       if (e.touches.length !== 1) {
-        if (mode === 'touch' && axis !== 'none') finishGesture(true);
+        if (mode === 'pinch') endPinch();
+        else if (mode === 'touch' && axis !== 'none') finishGesture(true);
         else resetSession();
+        return;
+      }
+      if (zoomedRef.current) {
+        resetSession();
         return;
       }
       if (snapBackTimer !== null) {
@@ -904,7 +1124,40 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (mode !== 'touch' || isDismissingRef.current) return;
+      if (isDismissingRef.current) return;
+      if (e.touches.length === 2) {
+        if (mode !== 'pinch') {
+          beginPinch(e.touches[0], e.touches[1]);
+        }
+        if (mode !== 'pinch' || pinchStartDist <= 0) return;
+        if (e.cancelable) e.preventDefault();
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const nextScale = Math.max(
+          LIGHTBOX_MIN_SCALE,
+          Math.min(LIGHTBOX_MAX_SCALE, pinchStartScale * (dist / pinchStartDist)),
+        );
+        const stageRect = stageEl.getBoundingClientRect();
+        pendingFocalScrollRef.current = {
+          ratioX: pinchFocalRatioX,
+          ratioY: pinchFocalRatioY,
+          viewX: (e.touches[0].clientX + e.touches[1].clientX) / 2 - stageRect.left,
+          viewY: (e.touches[0].clientY + e.touches[1].clientY) / 2 - stageRect.top,
+        };
+        zoomScaleRef.current = nextScale;
+        zoomedRef.current = nextScale > 1.01;
+        setZoomScale(nextScale);
+        if (nextScale > 1.01 && baseWidthRef.current && baseWidthRef.current > 0) {
+          setZoomWidth(Math.round(baseWidthRef.current * nextScale));
+        } else if (nextScale <= 1.01) {
+          setZoomWidth(null);
+        }
+        return;
+      }
+      if (mode === 'pinch') {
+        endPinch();
+        return;
+      }
+      if (mode !== 'touch' || zoomedRef.current) return;
       if (e.touches.length !== 1) {
         if (axis !== 'none') finishGesture(true);
         else resetSession();
@@ -913,14 +1166,22 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       handleMove(e.touches[0].clientX, e.touches[0].clientY, e);
     };
 
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       lastTouchTime = Date.now();
+      if (mode === 'pinch') {
+        if (e.touches.length < 2) endPinch();
+        return;
+      }
       if (mode !== 'touch') return;
       finishGesture(false);
     };
 
     const onTouchCancel = () => {
       lastTouchTime = Date.now();
+      if (mode === 'pinch') {
+        endPinch();
+        return;
+      }
       if (mode !== 'touch') return;
       finishGesture(true);
     };
@@ -929,6 +1190,49 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       if (isDismissingRef.current || e.button !== 0) return;
       if (Date.now() - lastTouchTime < 600) return;
       if (e.target instanceof Element && e.target.closest('button, a')) return;
+
+      if (zoomedRef.current) {
+        mode = 'pan';
+        startX = e.clientX;
+        startY = e.clientY;
+        panStartScrollLeft = stageEl.scrollLeft;
+        panStartScrollTop = stageEl.scrollTop;
+        didPan = false;
+
+        const onWinMove = (mv: MouseEvent) => {
+          if (mode !== 'pan' || isDismissingRef.current) return;
+          const dx = mv.clientX - startX;
+          const dy = mv.clientY - startY;
+          if (!didPan && Math.hypot(dx, dy) >= 5) {
+            didPan = true;
+            setIsPanning(true);
+          }
+          if (didPan) {
+            if (mv.cancelable) mv.preventDefault();
+            stageEl.scrollLeft = panStartScrollLeft - dx;
+            stageEl.scrollTop = panStartScrollTop - dy;
+          }
+        };
+        const finishPan = () => {
+          if (mode !== 'pan') return;
+          const panned = didPan;
+          resetSession();
+          setIsPanning(false);
+          if (panned) {
+            suppressClickUntilRef.current = Date.now() + 350;
+          }
+        };
+
+        window.addEventListener('mousemove', onWinMove, { passive: false });
+        window.addEventListener('mouseup', finishPan);
+        window.addEventListener('blur', finishPan);
+        mouseCleanup = () => {
+          window.removeEventListener('mousemove', onWinMove);
+          window.removeEventListener('mouseup', finishPan);
+          window.removeEventListener('blur', finishPan);
+        };
+        return;
+      }
 
       if (snapBackTimer !== null) {
         clearTimeout(snapBackTimer);
@@ -981,9 +1285,10 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
       stageEl.removeEventListener('touchcancel', onTouchCancel);
       stageEl.removeEventListener('mousedown', onMouseDown);
       clearTimers();
+      setIsPanning(false);
       resetSession();
     };
-  }, [stageEl, zoomed, media.length, goNext, goPrev, clearDismissTimer, closeImmediately]);
+  }, [stageEl, media.length, goNext, goPrev, resetZoom, clearDismissTimer, closeImmediately]);
 
   if (!current) return null;
 
@@ -1083,6 +1388,15 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
 
       {/* Main Image Stage (supports swipe left/right between photos & swipe down to close) */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
+        {!effectiveImgFailed && !imgLoaded && (
+          <div
+            data-testid="lightbox-loading"
+            aria-label="圖片載入中"
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+          >
+            <Loader2 className="h-7 w-7 animate-spin text-white/70" aria-hidden="true" />
+          </div>
+        )}
         {media.length > 1 && (
           <button
             type="button"
@@ -1113,8 +1427,8 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               closeImmediately();
             }
           }}
-          style={{ touchAction: zoomed ? 'pan-x pan-y' : 'pinch-zoom' }}
-          className="flex h-full w-full overflow-auto overscroll-contain p-4"
+          style={{ touchAction: zoomed ? 'pan-x pan-y' : 'none' }}
+          className="relative flex h-full w-full overflow-auto overscroll-contain p-4"
         >
           {effectiveImgFailed ? (
             <div className="m-auto flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-5 text-center">
@@ -1138,48 +1452,65 @@ export function ImageLightbox({ media, initialIndex, onClose }: ImageLightboxPro
               )}
             </div>
           ) : (
-            <img
-              ref={imgRef}
-              src={activeCurrentUrl}
-              alt=""
-              draggable={false}
-              referrerPolicy="no-referrer"
-              onClick={() => toggleZoom(true)}
-              onError={() => {
-                if (candidateIdx + 1 < currentCandidates.length) {
-                  setCandidateIdx((prev) => prev + 1);
-                } else {
-                  resetZoom();
-                  setImgFailed(true);
-                }
-              }}
-              style={{
-                ...(zoomed && zoomWidth
-                  ? { width: `${zoomWidth}px`, height: 'auto' }
-                  : undefined),
-                ...(isDragging || isSnappingBack || isDismissing
-                  ? {
-                      transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
-                      opacity: isDismissing
-                        ? 0
-                        : dragOffset.y > 0
-                          ? Math.max(0.45, 1 - dragOffset.y / 320)
-                          : 1,
-                      transition: isDragging
-                        ? 'none'
-                        : isDismissing
-                          ? `transform ${SHEET_DISMISS_OUT_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
-                          : `transform ${SHEET_SNAP_BACK_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
-                      willChange: 'transform',
-                    }
-                  : undefined),
-              }}
-              className={`m-auto shrink-0 select-none rounded-lg ${
-                zoomed
-                  ? `max-h-none max-w-none cursor-zoom-out ${zoomWidth ? '' : 'w-[150%] h-auto'}`
-                  : 'max-h-[82dvh] max-w-full cursor-zoom-in object-contain'
-              }`}
-            />
+              <img
+                key={activeCurrentUrl}
+                ref={imgRef}
+                src={activeCurrentUrl}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onClick={() => toggleZoom(true)}
+                onLoad={(e) => {
+                  if (currentCacheKey && activeCurrentUrl) {
+                    recordResolvedImage(currentCacheKey, activeCurrentUrl, e.currentTarget);
+                  }
+                  setImgLoaded(true);
+                }}
+                onError={() => {
+                  if (currentCacheKey && resolvedImageUrlCache.get(currentCacheKey) === activeCurrentUrl) {
+                    resolvedImageUrlCache.delete(currentCacheKey);
+                  }
+                  if (candidateIdx + 1 < currentCandidates.length) {
+                    setImgLoaded(false);
+                    setCandidateIdx((prev) => prev + 1);
+                  } else {
+                    resetZoom();
+                    setImgFailed(true);
+                  }
+                }}
+                style={{
+                  ...(zoomed && zoomWidth
+                    ? { width: `${zoomWidth}px`, height: 'auto' }
+                    : zoomed
+                      ? { width: `${Math.round(zoomScale * 100)}%`, height: 'auto' }
+                      : undefined),
+                  ...(isDragging || isSnappingBack || isDismissing
+                    ? {
+                        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+                        opacity: isDismissing
+                          ? 0
+                          : !imgLoaded
+                            ? 0
+                            : dragOffset.y > 0
+                              ? Math.max(0.45, 1 - dragOffset.y / 320)
+                              : 1,
+                        transition: isDragging
+                          ? 'none'
+                          : isDismissing
+                            ? `transform ${SHEET_DISMISS_OUT_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_DISMISS_OUT_MS}ms ease-out`
+                            : `transform ${SHEET_SNAP_BACK_MS}ms ${SHEET_SNAP_EASING}, opacity ${SHEET_SNAP_BACK_MS}ms ease-out`,
+                        willChange: 'transform',
+                      }
+                    : undefined),
+                }}
+                className={`m-auto shrink-0 select-none rounded-lg transition-opacity duration-150 ${
+                  imgLoaded ? 'opacity-100' : 'opacity-0'
+                } ${
+                  zoomed
+                    ? `max-h-none max-w-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`
+                    : 'max-h-[82dvh] max-w-full cursor-zoom-in object-contain'
+                }`}
+              />
           )}
         </div>
 

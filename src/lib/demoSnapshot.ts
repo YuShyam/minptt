@@ -160,7 +160,10 @@ function collectBoardArticlesFromSnapshot(
   boardPage: BoardPageResponse | null;
   allArticles: ArticleSummary[];
 } {
-  const boardPage = snapshot.boards?.[boardLower] ?? null;
+  const boardPage =
+    snapshot.boards && Object.prototype.hasOwnProperty.call(snapshot.boards, boardLower)
+      ? snapshot.boards[boardLower] ?? null
+      : null;
   const seen = new Set<string>();
   const allArticles: ArticleSummary[] = [];
 
@@ -269,7 +272,10 @@ export async function getDemoArticleDetail(params: {
   const boardLower = params.board.trim().toLowerCase();
   const cleanId = params.articleId.replace(/\.html$/i, '').trim();
   const exactKey = `${boardLower}:${cleanId}`;
-  const detail = snapshot.articles?.[exactKey];
+  const detail =
+    snapshot.articles && Object.prototype.hasOwnProperty.call(snapshot.articles, exactKey)
+      ? snapshot.articles[exactKey]
+      : undefined;
   if (!detail) {
     throw new Error(DEMO_SNAPSHOT_MISSING_NOTICE);
   }

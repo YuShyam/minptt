@@ -277,7 +277,19 @@ class AppBridgeViewController: CAPBridgeViewController {
             return
         }
         let converted = view.convert(endFrame, from: nil)
-        let rawHeight = max(0, view.bounds.maxY - converted.minY)
+        let intersection = view.bounds.intersection(converted)
+        // Ignore iPad floating / split / off-screen keyboards that are not docked across the bottom edge
+        let isDockedBottom =
+            !intersection.isNull &&
+            !intersection.isEmpty &&
+            view.bounds.width > 0 &&
+            converted.maxY >= view.bounds.maxY - 12 &&
+            intersection.width >= view.bounds.width * 0.75
+        guard isDockedBottom else {
+            applyKeyboardHeightToWebView(0)
+            return
+        }
+        let rawHeight = max(0, intersection.height)
         let maxHeight = max(0, view.bounds.height * 0.75)
         let kbHeight = min(rawHeight, maxHeight)
         applyKeyboardHeightToWebView(kbHeight)

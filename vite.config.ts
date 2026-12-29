@@ -67,6 +67,8 @@ export default defineConfig({
       ? [
           VitePWA({
             registerType: 'autoUpdate',
+            // src/main.tsx registers /sw.js only on Web production builds (never native/demo)
+            injectRegister: null,
             includeManifestIcons: false,
             manifest: {
               name: 'MinPtt — 純淨無廣告 PTT',

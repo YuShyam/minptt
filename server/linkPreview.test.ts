@@ -344,4 +344,56 @@ describe('server/linkPreview', () => {
     ).toBeNull();
     expect(missFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects non-80/443 ports, strips URL fragments from cache key, and enforces DNS/shared timeout', async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response('<html><head><title>Frag</title></head></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      }),
+    );
+    const lookup = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]);
+
+    expect(
+      await fetchServerLinkPreview('https://example.com:8443/admin', {
+        lookup,
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }),
+    ).toBeNull();
+    expect(
+      await fetchServerLinkPreview('http://example.com:8080/status', {
+        lookup,
+        fetchFn: fetchFn as unknown as typeof fetch,
+      }),
+    ).toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+
+    // Fragment stripped -> second fetch hits cache
+    const first = await fetchServerLinkPreview('https://frag.example.com/post#top', {
+      lookup,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    const second = await fetchServerLinkPreview('https://frag.example.com/post#comments', {
+      lookup,
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    expect(first?.title).toBe('Frag');
+    expect(second?.title).toBe('Frag');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // Exhausted shared deadline across DNS lookup rejects without calling fetchFn
+    let fakeNow = 1000;
+    const slowLookup = vi.fn(async () => {
+      fakeNow += 5000;
+      return [{ address: '93.184.216.34', family: 4 }];
+    });
+    const res = await fetchServerLinkPreview('https://slow.example.com/page', {
+      lookup: slowLookup,
+      fetchFn: fetchFn as unknown as typeof fetch,
+      now: () => fakeNow,
+      timeoutMs: 1000,
+    });
+    expect(res).toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
 });

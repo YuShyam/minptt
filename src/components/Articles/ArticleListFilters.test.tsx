@@ -616,4 +616,95 @@ describe('ArticleList filters, search presets, #AID/URL jump, Escape, Over-18 & 
     expect(revPinnedRow.innerHTML).toContain('text-[var(--text-read)]');
     revView.unmount();
   });
+
+  it('supports per-board customizable push threshold (#56) with presets, custom input, persistence, and reset', () => {
+    const articles = [
+      { ...makeDefaultProps().articles[0], id: 'M.1.A.1', board: 'C_Chat', title: '[閒聊] 五推文', pushRaw: '5', pushScore: 5 },
+      { ...makeDefaultProps().articles[0], id: 'M.1.A.2', board: 'C_Chat', title: '[閒聊] 十二推文', pushRaw: '12', pushScore: 12 },
+      { ...makeDefaultProps().articles[0], id: 'M.1.A.3', board: 'C_Chat', title: '[閒聊] 十八推文', pushRaw: '18', pushScore: 18 },
+      { ...makeDefaultProps().articles[0], id: 'M.1.A.4', board: 'C_Chat', title: '[閒聊] 三十五推文', pushRaw: '35', pushScore: 35 },
+    ];
+    const view = renderWithStore(<ArticleList {...makeDefaultProps({ board: 'C_Chat', articles })} />);
+    const getRowTexts = () =>
+      Array.from(view.container.querySelectorAll('[data-testid="article-list-items"] button')).map(
+        (b) => b.textContent || '',
+      );
+
+    // Default threshold is 30推+
+    const getPill = () =>
+      view.container.querySelector<HTMLButtonElement>('[data-testid="board-push-threshold-pill"]')!;
+    expect(getPill().textContent?.trim()).toBe('30推+');
+
+    // Open threshold sheet & select 10推+ -> activates filter and shows 3 articles (>= 10)
+    const trigger = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="board-push-threshold-trigger"]',
+    )!;
+    act(() => trigger.click());
+    expect(view.container.querySelector('[data-testid="push-threshold-sheet"]')).not.toBeNull();
+    act(() => {
+      view.container
+        .querySelector<HTMLButtonElement>('[data-testid="push-threshold-preset-10"]')!
+        .click();
+    });
+    expect(view.container.querySelector('[data-testid="push-threshold-sheet"]')).toBeNull();
+    expect(getPill().textContent?.trim()).toBe('10推+');
+    expect(getRowTexts()).toHaveLength(3);
+
+    // Clicking active pill toggles back to all
+    act(() => getPill().click());
+    expect(getRowTexts()).toHaveLength(4);
+
+    // Enter custom value 15 -> shows 2 articles (>= 15)
+    act(() => trigger.click());
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="自訂推數"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, '15');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(getPill().textContent?.trim()).toBe('15推+');
+    expect(getRowTexts()).toHaveLength(2);
+
+    // Other boards keep independent default (30推+)
+    const gossipArticles = articles.map((a) => ({ ...a, board: 'Gossiping' }));
+    view.unmount();
+    const gossipView = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: 'Gossiping', articles: gossipArticles })} />,
+    );
+    expect(
+      gossipView.container
+        .querySelector<HTMLButtonElement>('[data-testid="board-push-threshold-pill"]')!
+        .textContent?.trim(),
+    ).toBe('30推+');
+    gossipView.unmount();
+
+    // Returning to C_Chat preserves 15推+ and reset restores 30推+
+    const cchatAgain = renderWithStore(
+      <ArticleList {...makeDefaultProps({ board: 'C_Chat', articles })} />,
+    );
+    expect(
+      cchatAgain.container
+        .querySelector<HTMLButtonElement>('[data-testid="board-push-threshold-pill"]')!
+        .textContent?.trim(),
+    ).toBe('15推+');
+    act(() => {
+      cchatAgain.container
+        .querySelector<HTMLButtonElement>('[data-testid="board-push-threshold-trigger"]')!
+        .click();
+    });
+    act(() => {
+      cchatAgain.container
+        .querySelector<HTMLButtonElement>('[data-testid="push-threshold-reset"]')!
+        .click();
+    });
+    expect(
+      cchatAgain.container
+        .querySelector<HTMLButtonElement>('[data-testid="board-push-threshold-pill"]')!
+        .textContent?.trim(),
+    ).toBe('30推+');
+    cchatAgain.unmount();
+  });
 });

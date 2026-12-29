@@ -19,6 +19,23 @@ const MAX_BASE64_CHARS = Math.ceil((MAX_IMAGE_UPLOAD_BYTES * 4) / 3) + 64;
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
+function isAllowedProviderUrl(rawUrl: string, allowedHosts: readonly string[]): boolean {
+  if (!isSafeHttpsUrl(rawUrl)) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return allowedHosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+  } catch {
+    return false;
+  }
+}
+
+function toZeroCopyUint8Array(buf: Buffer): Uint8Array<ArrayBuffer> {
+  if (buf.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  return new Uint8Array(buf);
+}
+
 export interface ShortenUrlServerResult {
   shortUrl: string;
   provider: string;
@@ -104,16 +121,20 @@ async function shortenViaIsGd(
   try {
     const res = await fetchFn(endpoint, {
       method: 'GET',
+      redirect: 'error',
       headers: {
         Accept: 'application/json',
         'User-Agent': 'MinPtt/1.0',
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const data = (await res.json().catch(() => null)) as { shorturl?: unknown } | null;
     const shortUrl = typeof data?.shorturl === 'string' ? data.shorturl.trim() : '';
-    if (!isSafeHttpsUrl(shortUrl)) return null;
+    if (!isAllowedProviderUrl(shortUrl, ['is.gd'])) return null;
     return { shortUrl, provider: 'is.gd' };
   } catch {
     return null;
@@ -129,15 +150,19 @@ async function shortenViaTinyUrl(
   try {
     const res = await fetchFn(endpoint, {
       method: 'GET',
+      redirect: 'error',
       headers: {
         Accept: 'text/plain',
         'User-Agent': 'MinPtt/1.0',
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const shortUrl = (await res.text()).trim();
-    if (!isSafeHttpsUrl(shortUrl)) return null;
+    if (!isAllowedProviderUrl(shortUrl, ['tinyurl.com'])) return null;
     return { shortUrl, provider: 'tinyurl.com' };
   } catch {
     return null;
@@ -231,11 +256,12 @@ async function uploadViaFreeimage(
   form.append('key', FREEIMAGE_API_KEY);
   form.append('action', 'upload');
   form.append('format', 'json');
-  form.append('source', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
+  form.append('source', new Blob([toZeroCopyUint8Array(bytes)], { type: mimeType }), filename);
 
   try {
     const res = await fetchFn(FREEIMAGE_UPLOAD_ENDPOINT, {
       method: 'POST',
+      redirect: 'error',
       body: form,
       headers: {
         Accept: 'application/json',
@@ -243,14 +269,17 @@ async function uploadViaFreeimage(
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const data = (await res.json().catch(() => null)) as {
       status_code?: unknown;
       image?: { url?: unknown };
     } | null;
     if (data?.status_code !== 200) return null;
     const url = typeof data?.image?.url === 'string' ? data.image.url.trim() : '';
-    if (!isSafeHttpsUrl(url)) return null;
+    if (!isAllowedProviderUrl(url, ['iili.io', 'freeimage.host'])) return null;
     return { url, provider: 'freeimage.host' };
   } catch {
     return null;
@@ -266,11 +295,12 @@ async function uploadViaCatbox(
 ): Promise<UploadImageServerResult | null> {
   const form = new FormData();
   form.append('reqtype', 'fileupload');
-  form.append('fileToUpload', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
+  form.append('fileToUpload', new Blob([toZeroCopyUint8Array(bytes)], { type: mimeType }), filename);
 
   try {
     const res = await fetchFn(CATBOX_UPLOAD_ENDPOINT, {
       method: 'POST',
+      redirect: 'error',
       body: form,
       headers: {
         Accept: 'text/plain',
@@ -278,9 +308,12 @@ async function uploadViaCatbox(
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const url = (await res.text()).trim();
-    if (!isSafeHttpsUrl(url)) return null;
+    if (!isAllowedProviderUrl(url, ['catbox.moe'])) return null;
     return { url, provider: 'catbox.moe' };
   } catch {
     return null;
@@ -299,6 +332,43 @@ function hasGifMagicBytes(bytes: Uint8Array): boolean {
   );
 }
 
+function hasKnownImageMagicBytes(bytes: Uint8Array): boolean {
+  if (hasGifMagicBytes(bytes)) return true;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true;
+  }
+  // JPEG: FF D8 FF
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function uploadImageServer(
   input: UploadImageServerInput,
   deps: MediaToolsServerDeps = {},
@@ -311,6 +381,9 @@ export async function uploadImageServer(
   const bytes = decodeImageBase64(input?.dataBase64);
   if (mimeType === 'image/gif' && !hasGifMagicBytes(bytes)) {
     throw new MediaToolsError('無效的 GIF 圖片格式', 400);
+  }
+  if (!hasKnownImageMagicBytes(bytes)) {
+    throw new MediaToolsError('無效的圖片檔案內容', 400);
   }
   const safeFilename = sanitizeUploadFilename(input?.filename, mimeType);
   const fetchFn = deps.fetchFn ?? fetch;
