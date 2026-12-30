@@ -241,10 +241,7 @@ jobs:
           retention-days: 30
 
       - name: Build Play Store web bundle & sync Android (self-update disabled)
-        if: >-
-          startsWith(github.ref, 'refs/tags/v') ||
-          inputs.playstore_release == true ||
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
+        if: inputs.playstore_release == true
         env:
           VITE_APP_VERSION: ${{ steps.meta.outputs.playstore_vite_version }}
           VITE_DISTRIBUTION_CHANNEL: playstore
@@ -253,10 +250,7 @@ jobs:
           npm run cap:sync:android
 
       - name: Build signed Play Store AAB
-        if: >-
-          startsWith(github.ref, 'refs/tags/v') ||
-          inputs.playstore_release == true ||
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
+        if: inputs.playstore_release == true
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
@@ -288,10 +282,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/minptt-release.jks"
 
       - name: Stage Play Store AAB artifact
-        if: >-
-          startsWith(github.ref, 'refs/tags/v') ||
-          inputs.playstore_release == true ||
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
+        if: inputs.playstore_release == true
         env:
           PLAYSTORE_ARTIFACT_VERSION: ${{ steps.meta.outputs.playstore_artifact_version }}
         run: |
@@ -301,10 +292,7 @@ jobs:
           ls -lh artifacts-aab/
 
       - uses: actions/upload-artifact@v7
-        if: >-
-          startsWith(github.ref, 'refs/tags/v') ||
-          inputs.playstore_release == true ||
-          (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sign.outputs.signing_mode == 'release-secret')
+        if: inputs.playstore_release == true
         with:
           name: minptt-android-aab
           path: artifacts-aab/*.aab
