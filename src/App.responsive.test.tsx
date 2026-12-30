@@ -1346,4 +1346,123 @@ describe('Unified responsive 4-tab App navigation shell', () => {
       unmount();
     }
   });
+
+  it('Opening a board from Hot Articles returns to Hot Articles on top-left back, hardware back, and swipe-back (never BoardsPanel)', async () => {
+    appMocks.isNative = true;
+    mockViewport(390);
+    const { container, unmount } = await renderApp();
+
+    try {
+      const bottomNav = container.querySelector('[data-testid="mobile-bottom-nav"]') as HTMLElement;
+      const hotTabBtn = Array.from(bottomNav.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('熱門'),
+      )!;
+      await act(async () => {
+        hotTabBtn.click();
+        await Promise.resolve();
+      });
+
+      const listPane = container.querySelector('[data-testid="article-list-pane"]') as HTMLElement;
+      const openBoardFromHot = async () => {
+        const headerBtn = (await waitForSelector(
+          listPane,
+          '[data-testid="hot-board-header-NBA"]',
+        )) as HTMLButtonElement;
+        expect(headerBtn).not.toBeNull();
+        await act(async () => {
+          headerBtn.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(listPane.querySelector('h1')?.textContent).toContain('NBA');
+        const boardsPane = container.querySelector('[data-testid="boards-pane"]') as HTMLElement | null;
+        if (boardsPane) {
+          expect(boardsPane.classList.contains('hidden')).toBe(true);
+        }
+      };
+
+      const expectReturnedToHot = async () => {
+        await waitForSelector(listPane, '[data-testid="hot-board-header-NBA"]');
+        expect(listPane.querySelector('h1')?.textContent).toContain('熱門文章');
+        const boardsPane = container.querySelector('[data-testid="boards-pane"]') as HTMLElement | null;
+        if (boardsPane) {
+          expect(boardsPane.classList.contains('hidden')).toBe(true);
+        }
+      };
+
+      // A. Top-left back button labeled 返回熱門文章
+      await openBoardFromHot();
+      const backBtn = listPane.querySelector(
+        'button[aria-label="返回熱門文章"]',
+      ) as HTMLButtonElement;
+      expect(backBtn).not.toBeNull();
+      expect(listPane.querySelector('button[aria-label="返回看板列表"]')).toBeNull();
+      await act(async () => {
+        backBtn.click();
+        await Promise.resolve();
+      });
+      await expectReturnedToHot();
+
+      // B. Android hardware backButton
+      await openBoardFromHot();
+      expect(appMocks.backButtonListeners.size).toBeGreaterThan(0);
+      await act(async () => {
+        for (const cb of appMocks.backButtonListeners) cb();
+        await Promise.resolve();
+      });
+      await expectReturnedToHot();
+
+      // C. Interactive right-swipe back does not peek BoardsPanel and returns to Hot Articles
+      await openBoardFromHot();
+      vi.spyOn(listPane, 'getBoundingClientRect').mockReturnValue({
+        width: 390,
+        height: 844,
+        top: 0,
+        left: 0,
+        right: 390,
+        bottom: 844,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      const makeTouch = (type: string, x: number, y: number) => {
+        const list =
+          type === 'touchend' ? [] : [{ clientX: x, clientY: y, identifier: 1, target: listPane }];
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+        Object.defineProperty(ev, 'touches', { value: list });
+        Object.defineProperty(ev, 'changedTouches', {
+          value: [{ clientX: x, clientY: y, identifier: 1, target: listPane }],
+        });
+        return ev;
+      };
+      const swipeTarget = listPane.firstElementChild as HTMLElement;
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          swipeTarget.dispatchEvent(makeTouch('touchstart', 40, 240));
+          vi.advanceTimersByTime(16);
+          swipeTarget.dispatchEvent(makeTouch('touchmove', 58, 240));
+          vi.advanceTimersByTime(200);
+          swipeTarget.dispatchEvent(makeTouch('touchmove', 258, 240));
+        });
+        const boardsPaneWhileSwiping = container.querySelector(
+          '[data-testid="boards-pane"]',
+        ) as HTMLElement | null;
+        if (boardsPaneWhileSwiping) {
+          expect(boardsPaneWhileSwiping.classList.contains('hidden')).toBe(true);
+        }
+        act(() => {
+          vi.advanceTimersByTime(16);
+          swipeTarget.dispatchEvent(makeTouch('touchend', 258, 240));
+          vi.advanceTimersByTime(400);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      await expectReturnedToHot();
+    } finally {
+      appMocks.isNative = false;
+      unmount();
+    }
+  });
 });

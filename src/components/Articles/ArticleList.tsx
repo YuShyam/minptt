@@ -193,6 +193,7 @@ interface ArticleListProps {
   activeQuery: string;
   hasMore: boolean;
   showBackButton?: boolean;
+  backButtonLabel?: string;
   isHotFeed?: boolean;
   hotMode?: HotArticlesMode;
   hotMeta?: HotFeedMeta | null;
@@ -906,8 +907,11 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
       data-testid={`hot-board-section-${group.board}`}
       className="no-touch-callout select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 shadow-xs"
     >
-      <div
-        className={`flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 ${
+      <button
+        type="button"
+        data-testid={`hot-board-header-${group.board}`}
+        onClick={() => onOpenBoard(group.board)}
+        className={`flex w-full cursor-pointer items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 bg-[var(--bg-elevated)]/35 text-left transition-[background-color] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)] ${
           isUltra ? 'px-2.5 py-1' : 'px-3.5 py-2'
         }`}
       >
@@ -923,16 +927,14 @@ const HotGroupedSection = React.memo(function HotGroupedSection({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => onOpenBoard(group.board)}
-          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-2 font-medium text-[var(--accent-strong)] transition active:scale-95 hover:bg-[var(--accent-soft)] ${
+        <span
+          className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-2 font-medium text-[var(--accent-strong)] ${
             isUltra ? 'min-h-[1.75rem] py-0.5' : 'min-h-[2.25rem] py-1'
           } ${fontScale.groupHeaderAction}`}
         >
           進入看板 →
-        </button>
-      </div>
+        </span>
+      </button>
 
       <div className="divide-y divide-[var(--border-subtle)]/50">
         {initialArticles.map((art) => renderGroupRow(art))}
@@ -1497,6 +1499,7 @@ export function ArticleList({
   activeQuery,
   hasMore,
   showBackButton,
+  backButtonLabel,
   isHotFeed = false,
   hotMode = 'favorites',
   hotMeta = null,
@@ -1546,7 +1549,7 @@ export function ArticleList({
   const [searchInput, setSearchInput] = useState(activeQuery);
   const [localHotFilter, setLocalHotFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
-  const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('auto');
+  const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('12h');
   const [expandedHotGroups, setExpandedHotGroups] = useState<Record<string, boolean>>({});
   const [showPinned, setShowPinned] = useState(false);
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
@@ -2075,20 +2078,17 @@ export function ArticleList({
     return top;
   }, [articles, selectedCategory]);
 
-  // Filter hot articles by AUTO (top 3 per board, no time limit) or selected time window (6h / 24h / 72h)
+  // Filter hot articles by selected time window (6h / 12h / 24h / 72h)
   const timeFilteredArticles = useMemo(() => {
     if (!isHotFeed) return articles;
-    if (hotTimeWindow === 'auto') {
-      const perBoardCount = new Map<string, number>();
-      return articles.filter((a) => {
-        const bKey = a.board.toLowerCase();
-        const count = perBoardCount.get(bKey) ?? 0;
-        if (count >= 3) return false;
-        perBoardCount.set(bKey, count + 1);
-        return true;
-      });
-    }
-    const maxHours = hotTimeWindow === '6h' ? 6 : hotTimeWindow === '24h' ? 24 : 72;
+    const maxHours =
+      hotTimeWindow === '6h'
+        ? 6
+        : hotTimeWindow === '12h'
+          ? 12
+          : hotTimeWindow === '24h'
+            ? 24
+            : 72;
     return articles.filter((a) => {
       const age = (a as HotArticleItem).ageHours;
       return typeof age === 'number' ? age <= maxHours : true;
@@ -2096,7 +2096,7 @@ export function ArticleList({
   }, [articles, isHotFeed, hotTimeWindow]);
 
   const hasWiderFavoriteArticles = useMemo(() => {
-    if (!isHotFeed || hotTimeWindow === '72h' || hotTimeWindow === 'auto') return false;
+    if (!isHotFeed || hotTimeWindow === '72h') return false;
     const hasCurrentFav = timeFilteredArticles.some((a) =>
       favoriteBoardSet.has(a.board.toLowerCase()),
     );
@@ -2735,10 +2735,10 @@ export function ArticleList({
 
   const fav = !isHotFeed && isFavorite(board);
   const hotTimeWindowLabel =
-    hotTimeWindow === 'auto'
-      ? 'AUTO'
-      : hotTimeWindow === '6h'
-        ? '6h'
+    hotTimeWindow === '6h'
+      ? '6h'
+      : hotTimeWindow === '12h'
+        ? '12h'
         : hotTimeWindow === '24h'
           ? '24h'
           : '3天';
@@ -2770,8 +2770,8 @@ export function ArticleList({
                 type="button"
                 onClick={onOpenBoardsDrawer}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-primary)] transition active:scale-95 hover:bg-[var(--bg-hover)]"
-                title="返回看板列表"
-                aria-label="返回看板列表"
+                title={backButtonLabel ?? '返回看板列表'}
+                aria-label={backButtonLabel ?? '返回看板列表'}
               >
                 <ArrowLeft className="h-4.5 w-4.5" />
               </button>
@@ -2818,14 +2818,14 @@ export function ArticleList({
                 className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-0.25rem)/4)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
                 style={{
                   transform: `translate3d(${
-                    (['auto', '6h', '24h', '72h'].indexOf(hotTimeWindow)) * 100
+                    (['6h', '12h', '24h', '72h'].indexOf(hotTimeWindow)) * 100
                   }%, 0, 0)`,
                 }}
               />
               {(
                 [
-                  { id: 'auto', label: 'AUTO' },
                   { id: '6h', label: '6h' },
+                  { id: '12h', label: '12h' },
                   { id: '24h', label: '24h' },
                   { id: '72h', label: '3天' },
                 ] as const
@@ -3582,12 +3582,12 @@ export function ArticleList({
                     ? hasWiderFavoriteArticles
                       ? `近 ${hotTimeWindowLabel} 內最愛看板沒有熱門文章。`
                       : '目前最愛看板在近期沒有符合的熱門文章。'
-                    : hotTimeWindow === '6h'
-                      ? '近 6 小時內沒有符合的熱門文章，可切換到 24h 或 3天 查看。'
+                    : hotTimeWindow === '6h' || hotTimeWindow === '12h'
+                      ? `近 ${hotTimeWindowLabel} 內沒有符合的熱門文章，可切換到 24h 或 3天 查看。`
                       : '目前篩選條件下沒有文章，試著清除關鍵字或切換時間範圍。'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {hotTimeWindow !== '72h' && hotTimeWindow !== 'auto' && (
+                  {hotTimeWindow !== '72h' && (
                     <button
                       type="button"
                       onClick={() => setHotTimeWindow('72h')}

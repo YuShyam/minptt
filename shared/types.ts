@@ -151,7 +151,7 @@ export const HOT_ARTICLES_BOARD = '__HOT__';
 
 export type HotArticlesMode = 'all' | 'favorites';
 
-export type HotTimeWindow = 'auto' | '6h' | '24h' | '72h';
+export type HotTimeWindow = '6h' | '12h' | '24h' | '72h';
 
 export interface HotArticleItem extends ArticleSummary {
   /** Unix epoch seconds extracted from article id (M.<ts>.A.<hex>) */

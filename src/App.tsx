@@ -1284,6 +1284,7 @@ function MinPttAppShell() {
     initialRoute.article ? 'reader' : 'list',
   );
   const [boardDrillOpen, setBoardDrillOpen] = useState<boolean>(initialLaunch.boardDrillOpen);
+  const [boardReturnTarget, setBoardReturnTarget] = useState<'boards' | 'hot'>('boards');
   const [masterPaneCollapsed, setMasterPaneCollapsed] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginModalMode, setLoginModalMode] = useState<'default' | 'add_account'>('default');
@@ -1458,8 +1459,9 @@ function MinPttAppShell() {
   const boardSwipeBackHost = useMemo<SwipeBackHost>(
     () => ({
       getSurface: () => articleListPaneRef.current,
-      getUnderlay: () => boardsContainerRef.current,
-      getScrim: () => boardsScrimRef.current,
+      getUnderlay: () =>
+        boardReturnTargetRef.current === 'hot' ? null : boardsContainerRef.current,
+      getScrim: () => (boardReturnTargetRef.current === 'hot' ? null : boardsScrimRef.current),
       onPhaseChange: setBoardSwipePhase,
     }),
     [],
@@ -1587,6 +1589,8 @@ function MinPttAppShell() {
   activeSectionRef.current = activeSection;
   const boardDrillOpenRef = useRef(boardDrillOpen);
   boardDrillOpenRef.current = boardDrillOpen;
+  const boardReturnTargetRef = useRef(boardReturnTarget);
+  boardReturnTargetRef.current = boardReturnTarget;
   const activeQueryRef = useRef(activeQuery);
   activeQueryRef.current = activeQuery;
   const selectedArticleRef = useRef(selectedArticle);
@@ -1906,9 +1910,11 @@ function MinPttAppShell() {
         setSelectedBoard(next.board);
         setActiveQuery('');
         if (next.board === HOT_ARTICLES_BOARD) {
+          setBoardReturnTarget('boards');
           setActiveSection('hot');
           setBoardDrillOpen(false);
         } else {
+          setBoardReturnTarget('boards');
           setActiveSection('boards');
           setBoardDrillOpen(true);
         }
@@ -3067,7 +3073,7 @@ function MinPttAppShell() {
   }, [selectedArticle, loadArticle]);
 
   const handleSelectBoard = useCallback(
-    (board: string) => {
+    (board: string, options?: { returnTo?: 'boards' | 'hot' }) => {
       deferInitialHotFetchRef.current = false;
       if (board.toLowerCase() !== selectedBoardRef.current.toLowerCase()) {
         resetBoardFeedState(board);
@@ -3076,15 +3082,37 @@ function MinPttAppShell() {
       setSelectedBoard(board);
       setActiveQuery('');
       if (board === HOT_ARTICLES_BOARD) {
+        setBoardReturnTarget('boards');
         setActiveSection('hot');
         setBoardDrillOpen(false);
       } else {
+        setBoardReturnTarget(options?.returnTo ?? 'boards');
         setActiveSection('boards');
         setBoardDrillOpen(true);
       }
       setMobileView('list');
     },
     [resetBoardFeedState, clearArticleSelection],
+  );
+
+  const handleBoardBack = useCallback(() => {
+    if (boardReturnTargetRef.current === 'hot') {
+      setBoardReturnTarget('boards');
+      handleSelectBoard(HOT_ARTICLES_BOARD);
+      return;
+    }
+    setActiveSection('boards');
+    setBoardDrillOpen(false);
+    setMobileView('list');
+  }, [handleSelectBoard]);
+
+  const handleOpenBoardFromList = useCallback(
+    (targetBoard: string) => {
+      handleSelectBoard(targetBoard, {
+        returnTo: selectedBoardRef.current === HOT_ARTICLES_BOARD ? 'hot' : 'boards',
+      });
+    },
+    [handleSelectBoard],
   );
 
   const handleHotModeChange = (nextMode: HotArticlesMode) => {
@@ -3478,9 +3506,11 @@ function MinPttAppShell() {
       setActiveQuery('');
       setSelectedArticle({ board, id: articleId });
       if (board === HOT_ARTICLES_BOARD) {
+        setBoardReturnTarget('boards');
         setActiveSection('hot');
         setBoardDrillOpen(false);
       } else {
+        setBoardReturnTarget('boards');
         setActiveSection('boards');
         // On 2-pane tablet/desktop, keep BoardsPanel open while picking from Bookmarks/History
         // so users can read saved entries sequentially without getting kicked into the board list.
@@ -3616,9 +3646,13 @@ function MinPttAppShell() {
           setSelectedBoard(targetBoard);
         }
         if (targetBoard === HOT_ARTICLES_BOARD) {
+          setBoardReturnTarget('boards');
           setActiveSection('hot');
           setBoardDrillOpen(false);
         } else {
+          setBoardReturnTarget(
+            selectedBoardRef.current === HOT_ARTICLES_BOARD ? 'hot' : 'boards',
+          );
           setActiveSection('boards');
           setBoardDrillOpen(true);
         }
@@ -4034,6 +4068,7 @@ function MinPttAppShell() {
     navTransition === 'board-pop' &&
     activeSection === 'boards' &&
     !boardDrillOpen &&
+    boardReturnTarget === 'boards' &&
     mobileView === 'list';
   const isReaderPeeking =
     !isDesktopViewport && (readerSwipePhase !== 'idle' || isReaderPushing) && isMobileReader;
@@ -4045,6 +4080,7 @@ function MinPttAppShell() {
       (boardSwipePhase !== 'idle' || isBoardPushing) &&
       activeSection === 'boards' &&
       boardDrillOpen &&
+      boardReturnTarget === 'boards' &&
       mobileView === 'list') ||
     isPeekingBoardsFromReader;
   const isPeekingArticleList =
@@ -4482,7 +4518,7 @@ function MinPttAppShell() {
           if (activeQuery) {
             setActiveQuery('');
           } else {
-            setBoardDrillOpen(false);
+            handleBoardBack();
           }
           return;
         }
@@ -4513,7 +4549,7 @@ function MinPttAppShell() {
         if (activeQuery) {
           setActiveQuery('');
         } else {
-          setBoardDrillOpen(false);
+          handleBoardBack();
         }
       } else if (isBoardsRoot) {
         handleRootBackExit();
@@ -4782,6 +4818,7 @@ function MinPttAppShell() {
           } else if (activeSection === 'boards' && wasCollapsed) {
             // Un-collapse back to the active drilled board instead of throwing away board context
           } else {
+            setBoardReturnTarget('boards');
             setActiveSection('boards');
             setBoardDrillOpen(false);
             setMobileView('list');
@@ -5235,6 +5272,7 @@ function MinPttAppShell() {
             activeQuery={activeQuery}
             hasMore={!isHotFeed && Boolean(prevPage)}
             showBackButton={!isHotFeed}
+            backButtonLabel={boardReturnTarget === 'hot' ? '返回熱門文章' : '返回看板列表'}
             isHotFeed={isHotFeed}
             hotMode={hotMode}
             hotMeta={hotMeta}
@@ -5250,12 +5288,8 @@ function MinPttAppShell() {
             onHotModeChange={handleHotModeChange}
             onApplyPendingHotUpdate={handleApplyPendingHotUpdate}
             onScrollTopChange={handleFeedScrollTopChange}
-            onOpenBoardsDrawer={() => {
-              setActiveSection('boards');
-              setBoardDrillOpen(false);
-              setMobileView('list');
-            }}
-            onOpenBoard={handleSelectBoard}
+            onOpenBoardsDrawer={handleBoardBack}
+            onOpenBoard={handleOpenBoardFromList}
             onSelectArticle={handleSelectArticle}
             onRefresh={() => loadBoard(selectedBoard, { query: activeQuery, refresh: true })}
             onLoadMore={loadMoreArticles}

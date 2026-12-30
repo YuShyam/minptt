@@ -604,20 +604,14 @@ describe('Hot Articles Grouped-by-Board View', () => {
     );
 
     const techSection = view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')!;
-    // Default AUTO mode caps each board at top 3 articles (no time limit)
-    expect(techSection.textContent).toContain('Tech_Job 熱門文章 #1');
-    expect(techSection.textContent).toContain('Tech_Job 熱門文章 #3');
-    expect(techSection.textContent).not.toContain('Tech_Job 熱門文章 #4');
-
-    // Switch to 24h time window to verify section 4-article initial cap & expand/collapse
-    const btn24h = Array.from(
+    // Time filter buttons are 6h / 12h / 24h / 3天 (AUTO removed), defaulting to 12h
+    const timeButtons = Array.from(
       view.container.querySelectorAll<HTMLButtonElement>('[aria-label="時間範圍篩選"] button'),
-    ).find((b) => b.textContent?.trim() === '24h')!;
-    expect(btn24h).toBeDefined();
-    act(() => {
-      btn24h.click();
-    });
+    );
+    expect(timeButtons.map((b) => b.textContent?.trim())).toEqual(['6h', '12h', '24h', '3天']);
+    expect(timeButtons[1].className).toContain('font-semibold');
 
+    // Default 12h keeps all 6 recent (ageHours: 2) articles, capped at 4 initially with expand/collapse
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #1');
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #4');
     expect(techSection.textContent).not.toContain('Tech_Job 熱門文章 #5');
@@ -659,35 +653,94 @@ describe('Hot Articles Grouped-by-Board View', () => {
     });
     expect(techSection.textContent).not.toContain('Tech_Job 熱門文章 #5');
 
-    // Clicking 進入看板 → invokes onOpenBoard('Tech_Job')
-    const enterBoardBtn = Array.from(techSection.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('進入看板'),
-    );
-    expect(enterBoardBtn).toBeDefined();
+    // Full board section header is clickable (board name, Chinese title, and action text)
+    const headerBtn = techSection.querySelector(
+      '[data-testid="hot-board-header-Tech_Job"]',
+    ) as HTMLButtonElement;
+    expect(headerBtn).not.toBeNull();
+    expect(headerBtn.tagName).toBe('BUTTON');
+    const boardHeading = headerBtn.querySelector('h2')!;
+    const chineseTitle = Array.from(headerBtn.querySelectorAll('span')).find(
+      (s) => s.textContent?.trim() === '科技業工作板',
+    )!;
+    const enterText = Array.from(headerBtn.querySelectorAll('span')).find((s) =>
+      s.textContent?.includes('進入看板'),
+    )!;
     act(() => {
-      enterBoardBtn!.click();
+      boardHeading.click();
+      chineseTitle.click();
+      enterText.click();
     });
-    expect(onOpenBoard).toHaveBeenCalledTimes(1);
-    expect(onOpenBoard).toHaveBeenCalledWith('Tech_Job');
+    expect(onOpenBoard).toHaveBeenCalledTimes(3);
+    expect(onOpenBoard).toHaveBeenNthCalledWith(1, 'Tech_Job');
+    expect(onOpenBoard).toHaveBeenNthCalledWith(2, 'Tech_Job');
+    expect(onOpenBoard).toHaveBeenNthCalledWith(3, 'Tech_Job');
 
+    // Default 12h filters out articles older than 12h, while 24h / 3天 reveal them
+    view.unmount();
+    const ageView = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          articles: [
+            makeHotArticle('Tech_Job', 1, { ageHours: 4, hotScore: 200 }),
+            makeHotArticle('Tech_Job', 2, { ageHours: 10, hotScore: 180 }),
+            makeHotArticle('Tech_Job', 3, { ageHours: 18, hotScore: 160 }),
+            makeHotArticle('Tech_Job', 4, { ageHours: 48, hotScore: 140 }),
+          ],
+          onOpenBoard,
+        })}
+      />,
+    );
+    const ageSection = ageView.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')!;
+    expect(ageSection.textContent).toContain('Tech_Job 熱門文章 #1');
+    expect(ageSection.textContent).toContain('Tech_Job 熱門文章 #2');
+    expect(ageSection.textContent).not.toContain('Tech_Job 熱門文章 #3');
+    expect(ageSection.textContent).not.toContain('Tech_Job 熱門文章 #4');
+    const ageButtons = Array.from(
+      ageView.container.querySelectorAll<HTMLButtonElement>('[aria-label="時間範圍篩選"] button'),
+    );
+    act(() => {
+      ageButtons.find((b) => b.textContent?.trim() === '6h')!.click();
+    });
+    expect(ageSection.textContent).toContain('Tech_Job 熱門文章 #1');
+    expect(ageSection.textContent).not.toContain('Tech_Job 熱門文章 #2');
+    act(() => {
+      ageButtons.find((b) => b.textContent?.trim() === '24h')!.click();
+    });
+    expect(ageSection.textContent).toContain('Tech_Job 熱門文章 #3');
+    expect(ageSection.textContent).not.toContain('Tech_Job 熱門文章 #4');
+    act(() => {
+      ageButtons.find((b) => b.textContent?.trim() === '3天')!.click();
+    });
+    expect(ageSection.textContent).toContain('Tech_Job 熱門文章 #4');
+    ageView.unmount();
+
+    const searchView = renderWithStore(
+      <ArticleList
+        {...makeDefaultListProps({
+          articles: [...sixTechArticles, makeHotArticle('Soft_Job', 10, { hotScore: 90 })],
+          onOpenBoard,
+        })}
+      />,
+    );
     // Local search matches board name as well as title/author
-    const searchToggle = view.container.querySelector(
+    const searchToggle = searchView.container.querySelector(
       'button[aria-label="過濾熱門文章"]',
     ) as HTMLButtonElement;
     act(() => {
       searchToggle.click();
     });
-    const searchInput = view.container.querySelector('input[type="text"]') as HTMLInputElement;
+    const searchInput = searchView.container.querySelector('input[type="text"]') as HTMLInputElement;
     expect(searchInput).not.toBeNull();
     act(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
       setVal.call(searchInput, 'soft_job');
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(view.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
+    expect(searchView.container.querySelector('[data-testid="hot-board-section-Soft_Job"]')).not.toBeNull();
+    expect(searchView.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')).toBeNull();
 
-    view.unmount();
+    searchView.unmount();
 
     // Fallback to onSearch('', board) when onOpenBoard is omitted
     const onSearch = vi.fn();
