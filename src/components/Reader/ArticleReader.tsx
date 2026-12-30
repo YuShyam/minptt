@@ -1373,7 +1373,7 @@ const PushRow = React.memo(function PushRow({
   );
 
   const longPressHandlers = usePushRowLongPress({
-    disabled: editing,
+    disabled: true,
     onOpen: handleOpenSheetFromRow,
     onLongPressTouchEnd,
   });

@@ -1546,7 +1546,7 @@ export function ArticleList({
   const [searchInput, setSearchInput] = useState(activeQuery);
   const [localHotFilter, setLocalHotFilter] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('__all__');
-  const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('24h');
+  const [hotTimeWindow, setHotTimeWindow] = useState<HotTimeWindow>('auto');
   const [expandedHotGroups, setExpandedHotGroups] = useState<Record<string, boolean>>({});
   const [showPinned, setShowPinned] = useState(false);
   const [hotThumbs, setHotThumbs] = useState<Record<string, string>>({});
@@ -2075,9 +2075,19 @@ export function ArticleList({
     return top;
   }, [articles, selectedCategory]);
 
-  // Filter hot articles by selected time window (6h / 24h / 72h) instantaneously with 0 extra fetches
+  // Filter hot articles by AUTO (top 3 per board, no time limit) or selected time window (6h / 24h / 72h)
   const timeFilteredArticles = useMemo(() => {
     if (!isHotFeed) return articles;
+    if (hotTimeWindow === 'auto') {
+      const perBoardCount = new Map<string, number>();
+      return articles.filter((a) => {
+        const bKey = a.board.toLowerCase();
+        const count = perBoardCount.get(bKey) ?? 0;
+        if (count >= 3) return false;
+        perBoardCount.set(bKey, count + 1);
+        return true;
+      });
+    }
     const maxHours = hotTimeWindow === '6h' ? 6 : hotTimeWindow === '24h' ? 24 : 72;
     return articles.filter((a) => {
       const age = (a as HotArticleItem).ageHours;
@@ -2086,7 +2096,7 @@ export function ArticleList({
   }, [articles, isHotFeed, hotTimeWindow]);
 
   const hasWiderFavoriteArticles = useMemo(() => {
-    if (!isHotFeed || hotTimeWindow === '72h') return false;
+    if (!isHotFeed || hotTimeWindow === '72h' || hotTimeWindow === 'auto') return false;
     const hasCurrentFav = timeFilteredArticles.some((a) =>
       favoriteBoardSet.has(a.board.toLowerCase()),
     );
@@ -2724,7 +2734,14 @@ export function ArticleList({
   }, []);
 
   const fav = !isHotFeed && isFavorite(board);
-  const hotTimeWindowLabel = hotTimeWindow === '6h' ? '6h' : hotTimeWindow === '24h' ? '24h' : '3天';
+  const hotTimeWindowLabel =
+    hotTimeWindow === 'auto'
+      ? 'AUTO'
+      : hotTimeWindow === '6h'
+        ? '6h'
+        : hotTimeWindow === '24h'
+          ? '24h'
+          : '3天';
   const hotSubtitle = useMemo(() => {
     if (!isHotFeed) return boardTitle;
     if (loading && articles.length === 0) return '正在直連 PTT 即時彙整…';
@@ -2794,19 +2811,20 @@ export function ArticleList({
             <div
               role="group"
               aria-label="時間範圍篩選"
-              className="relative order-2 inline-grid shrink-0 grid-cols-3 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium @max-[21.5rem]:order-3 @max-[21.5rem]:grid @max-[21.5rem]:w-full"
+              className="relative order-2 inline-grid shrink-0 grid-cols-4 items-center rounded-xl bg-[var(--bg-segment-track)] p-0.5 text-[0.6875rem] font-medium @max-[21.5rem]:order-3 @max-[21.5rem]:grid @max-[21.5rem]:w-full"
             >
               <span
                 aria-hidden="true"
-                className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-0.25rem)/3)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
+                className="segment-active minptt-segment-indicator pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-0.25rem)/4)] rounded-lg bg-[var(--bg-segment-active)] shadow-xs"
                 style={{
                   transform: `translate3d(${
-                    (hotTimeWindow === '6h' ? 0 : hotTimeWindow === '24h' ? 1 : 2) * 100
+                    (['auto', '6h', '24h', '72h'].indexOf(hotTimeWindow)) * 100
                   }%, 0, 0)`,
                 }}
               />
               {(
                 [
+                  { id: 'auto', label: 'AUTO' },
                   { id: '6h', label: '6h' },
                   { id: '24h', label: '24h' },
                   { id: '72h', label: '3天' },
@@ -3569,7 +3587,7 @@ export function ArticleList({
                       : '目前篩選條件下沒有文章，試著清除關鍵字或切換時間範圍。'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {hotTimeWindow !== '72h' && (
+                  {hotTimeWindow !== '72h' && hotTimeWindow !== 'auto' && (
                     <button
                       type="button"
                       onClick={() => setHotTimeWindow('72h')}

@@ -522,8 +522,8 @@ describe('Issue #46: Highlight ID pushes (preserve context) & navigation', () =>
   });
 });
 
-describe('Issue #46: Long-press, desktop contextmenu, copy push & quote floor', () => {
-  it('supports 450ms long-press, cancels on >10px move, skips button targets, suppresses ghost clicks, and preserves desktop selection on right-click', async () => {
+describe('Issue #46: Push row long-press disabled, copy push & quote floor via author ID tap', () => {
+  it('disables push row long-press and contextmenu while keeping author ID tap sheet, copy push, quote floor, and tombstone omission', async () => {
     const onNotify = vi.fn();
     const article = makeArticle([
       makePush(1, {
@@ -549,93 +549,43 @@ describe('Issue #46: Long-press, desktop contextmenu, copy push & quote floor', 
     expect(row1.className).toContain('no-touch-callout');
     expect(row1.className).toContain('pointer-fine:select-text!');
 
-    // 1. Move > 10px cancels long-press
+    // 1. Holding still for 450ms on row or link must NOT open sheet (long-press disabled)
     act(() => {
       row1.dispatchEvent(createTouchEvent('touchstart', 50, 50));
-      row1.dispatchEvent(createTouchEvent('touchmove', 50, 65));
       vi.advanceTimersByTime(PUSH_LONG_PRESS_DELAY_MS + 50);
-    });
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-
-    // 2. Starting touch on a nested button does not trigger long-press
-    const floorBtn = row1.querySelector<HTMLButtonElement>('[data-testid="floor-badge-1"]')!;
-    act(() => {
-      floorBtn.dispatchEvent(createTouchEvent('touchstart', 50, 50));
-      vi.advanceTimersByTime(PUSH_LONG_PRESS_DELAY_MS + 50);
-      floorBtn.dispatchEvent(createTouchEvent('touchend', 50, 50));
-    });
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-
-    // 3. Holding still for 450ms opens sheet & swallows ghost click on link + backdrop
-    act(() => {
+      row1.dispatchEvent(createTouchEvent('touchend', 50, 50));
       link1.dispatchEvent(createTouchEvent('touchstart', 80, 80));
-      vi.advanceTimersByTime(PUSH_LONG_PRESS_DELAY_MS);
-    });
-    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="alice 操作選單"]')!;
-    expect(dialog).not.toBeNull();
-
-    const endEvt = createTouchEvent('touchend', 80, 80);
-    act(() => {
-      link1.dispatchEvent(endEvt);
-    });
-    expect(endEvt.defaultPrevented).toBe(true);
-
-    // Ghost click on newly mounted backdrop must NOT dismiss sheet, and ghost click on link must NOT open URL
-    act(() => {
-      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-      link1.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    });
-    expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(mocks.openExternalUrl).not.toHaveBeenCalled();
-
-    // Deliberate tap on backdrop closes sheet
-    act(() => {
-      dialog.dispatchEvent(createTouchEvent('touchstart', 10, 10));
-      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      vi.advanceTimersByTime(PUSH_LONG_PRESS_DELAY_MS + 50);
+      link1.dispatchEvent(createTouchEvent('touchend', 80, 80));
     });
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
 
-    // Advance past post-long-press ghost-click guard before desktop right-click checks
+    // 2. Contextmenu on push row does NOT intercept or open sheet
+    const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
     act(() => {
-      vi.advanceTimersByTime(PUSH_LONG_PRESS_GHOST_CLICK_MS + 50);
+      row1.dispatchEvent(ctx);
     });
-
-    // 4. Desktop right-click with active text selection lets native menu open
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => '選取文字',
-      removeAllRanges: vi.fn(),
-    } as unknown as Selection);
-    const nativeCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    act(() => {
-      row1.dispatchEvent(nativeCtx);
-    });
-    expect(nativeCtx.defaultPrevented).toBe(false);
+    expect(ctx.defaultPrevented).toBe(false);
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
 
-    // 5. Desktop right-click with empty selection opens sheet & prevents native menu
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => '   ',
-      removeAllRanges: vi.fn(),
-    } as unknown as Selection);
-    const openCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    // 3. Tapping author ID opens push user sheet
     act(() => {
-      row1.dispatchEvent(openCtx);
+      findButtonByText(row1, 'alice')!.click();
     });
-    expect(openCtx.defaultPrevented).toBe(true);
-    const ctxDialog = view.container.querySelector('[role="dialog"][aria-label="alice 操作選單"]')!;
-    expect(ctxDialog).not.toBeNull();
+    const authorDialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="alice 操作選單"]')!;
+    expect(authorDialog).not.toBeNull();
 
-    // 6. Copy push copies formatted string and notifies
+    // 4. Copy push copies formatted string and notifies
     await act(async () => {
-      findButtonByText(ctxDialog, '複製這則推文')!.click();
+      findButtonByText(authorDialog, '複製這則推文')!.click();
     });
     expect(writeTextMock).toHaveBeenCalledWith('推 alice: 看這裡 https://example.com');
     expect(onNotify).toHaveBeenCalledWith('ok', '已複製推文');
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
 
-    // 7. Quote floor prefills ">>1 " into QuickPushBar input
+    // 5. Quote floor prefills ">>1 " into QuickPushBar input
     act(() => {
-      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(row1, 'alice')!.click();
     });
     act(() => {
       findButtonByText(view.container, '引用 >>1 回覆')!.click();
@@ -644,10 +594,10 @@ describe('Issue #46: Long-press, desktop contextmenu, copy push & quote floor', 
     const input = view.container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]')!;
     expect(input.value).toBe('>>1 ');
 
-    // 8. Deleted tombstone omits copy action
+    // 6. Deleted tombstone omits copy action
     const row2 = view.container.querySelector<HTMLElement>('#minptt-floor-2')!;
     act(() => {
-      row2.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(row2, 'bob')!.click();
     });
     const tombDialog = view.container.querySelector('[role="dialog"][aria-label="bob 操作選單"]')!;
     expect(tombDialog.textContent).not.toContain('複製這則推文');
@@ -1129,7 +1079,7 @@ describe('RDR-3: usePushRowLongPress contextmenu skip targets & Android touch ti
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it('arms ghost-click guard on ArticleReader backdrop for early touch contextmenu and skips nested floor-badge and AutoImage buttons', () => {
+  it('ignores early touch contextmenu on ArticleReader push rows when long-press is disabled, while keeping author ID tap sheet working', () => {
     const view = renderReader({
       article: makeArticle([
         makePush(1, {
@@ -1161,8 +1111,8 @@ describe('RDR-3: usePushRowLongPress contextmenu skip targets & Android touch ti
     const floorBtn = row1.querySelector<HTMLButtonElement>('[data-testid="floor-badge-1"]')!;
     const imgBtn = row1.querySelector<HTMLImageElement>('img')!;
 
-    // Touch contextmenu on floor-badge and AutoImage <img> must not open pushUserSheet
-    for (const target of [floorBtn, imgBtn]) {
+    // Touch contextmenu on floor-badge, AutoImage <img>, and row1 body must NOT open pushUserSheet
+    for (const target of [floorBtn, imgBtn, row1]) {
       act(() => {
         target.dispatchEvent(createTouchEvent('touchstart', 50, 50));
         vi.advanceTimersByTime(350);
@@ -1176,26 +1126,9 @@ describe('RDR-3: usePushRowLongPress contextmenu skip targets & Android touch ti
       expect(view.container.querySelector('[role="dialog"]')).toBeNull();
     }
 
-    // Early touch contextmenu on row1 body opens pushUserSheet and arms backdrop ghost-click guard
+    // Author ID tap still opens pushUserSheet
     act(() => {
-      row1.dispatchEvent(createTouchEvent('touchstart', 60, 60));
-      vi.advanceTimersByTime(350);
-    });
-    act(() => {
-      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    });
-    const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="alice 操作選單"]')!;
-    expect(dialog).not.toBeNull();
-
-    const endEvt = createTouchEvent('touchend', 60, 60);
-    act(() => {
-      row1.dispatchEvent(endEvt);
-    });
-    expect(endEvt.defaultPrevented).toBe(true);
-
-    // Trailing ghost click on backdrop does NOT dismiss the sheet
-    act(() => {
-      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      findButtonByText(row1, 'alice')!.click();
     });
     expect(view.container.querySelector('[role="dialog"][aria-label="alice 操作選單"]')).not.toBeNull();
   });
