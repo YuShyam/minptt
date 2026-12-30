@@ -604,6 +604,20 @@ describe('Hot Articles Grouped-by-Board View', () => {
     );
 
     const techSection = view.container.querySelector('[data-testid="hot-board-section-Tech_Job"]')!;
+    // Default AUTO mode caps each board at top 3 articles (no time limit)
+    expect(techSection.textContent).toContain('Tech_Job 熱門文章 #1');
+    expect(techSection.textContent).toContain('Tech_Job 熱門文章 #3');
+    expect(techSection.textContent).not.toContain('Tech_Job 熱門文章 #4');
+
+    // Switch to 24h time window to verify section 4-article initial cap & expand/collapse
+    const btn24h = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>('[aria-label="時間範圍篩選"] button'),
+    ).find((b) => b.textContent?.trim() === '24h')!;
+    expect(btn24h).toBeDefined();
+    act(() => {
+      btn24h.click();
+    });
+
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #1');
     expect(techSection.textContent).toContain('Tech_Job 熱門文章 #4');
     expect(techSection.textContent).not.toContain('Tech_Job 熱門文章 #5');
