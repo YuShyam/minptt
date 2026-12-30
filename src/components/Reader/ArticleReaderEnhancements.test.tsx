@@ -872,7 +872,7 @@ describe('RDR-2: Clipboard fallback dialog for handleCopyPush & handleCopyAid (n
     });
     const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
     act(() => {
-      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(row1, 'alice')!.click();
     });
     await act(async () => {
       findButtonByText(view.container, '複製這則推文')!.click();
@@ -910,7 +910,7 @@ describe('RDR-2: Clipboard fallback dialog for handleCopyPush & handleCopyAid (n
     });
     const row1 = view.container.querySelector<HTMLElement>('#minptt-floor-1')!;
     act(() => {
-      row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(row1, 'bob')!.click();
     });
     await act(async () => {
       findButtonByText(view.container, '複製這則推文')!.click();
@@ -1659,15 +1659,15 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
       view.container.querySelector<HTMLTextAreaElement>('[data-testid="quick-push-input"]')!.value,
     ).toBe('>>1 ');
 
-    // Right-click on middle row 2F -> offers both copy-group (1–4F · 4 則) and copy-single (2F)
+    // Tap author ID on group header row 1F -> offers both copy-group (1–4F · 4 則) and copy-single (1F)
     act(() => {
-      r(2).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(r(1), 'l98')!.click();
     });
     const copyGroupBtn = view.container.querySelector<HTMLButtonElement>('[data-testid="push-sheet-copy-group"]')!;
     const copySingleBtn = view.container.querySelector<HTMLButtonElement>('[data-testid="push-sheet-copy-single"]')!;
     expect(copyGroupBtn.textContent).toContain('複製整段推文');
     expect(copyGroupBtn.textContent).toContain('1–4F · 4 則');
-    expect(copySingleBtn.textContent).toContain('僅複製此行（2F）');
+    expect(copySingleBtn.textContent).toContain('僅複製此行（1F）');
 
     await act(async () => {
       copyGroupBtn.click();
@@ -1682,15 +1682,15 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
       ].join('\n'),
     );
 
-    // Copy single line copies only 2F
+    // Copy single line copies only 1F
     act(() => {
-      r(2).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      findButtonByText(r(1), 'l98')!.click();
     });
     await act(async () => {
       view.container.querySelector<HTMLButtonElement>('[data-testid="push-sheet-copy-single"]')!.click();
       await Promise.resolve();
     });
-    expect(writeText).toHaveBeenLastCalledWith('→ l98: 化，跨分鐘續推');
+    expect(writeText).toHaveBeenLastCalledWith('推 l98: 第一條 web');
   });
 
   it('promotes → -> 推 header badge, merges across midnight within 15 min, and splits on → -> 推 -> 噓 (#59)', () => {
@@ -1725,9 +1725,7 @@ describe('Inline Header Reading Mode <-> Board Mode Toggle', () => {
     expect(unmerged.container.querySelector('[data-testid="floor-badge-1"]')?.textContent).toBe('1F');
     expect(unmerged.container.querySelector('[data-testid="floor-badge-2"]')?.textContent).toBe('2F');
     act(() => {
-      unmerged.container.querySelector('#minptt-floor-2')!.dispatchEvent(
-        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
-      );
+      findButtonByText(unmerged.container.querySelector('#minptt-floor-2')!, 'iku')!.click();
     });
     expect(unmerged.container.querySelector('[data-testid="push-sheet-copy-group"]')).toBeNull();
     expect(findButtonByText(unmerged.container, '複製這則推文')).toBeDefined();
