@@ -5405,6 +5405,7 @@ function MinPttAppShell() {
                   onRatingChanged={handleArticleRatingChanged}
                   onSearchInBoard={handleSearchInBoard}
                   onSelectBoard={handleSelectBoard}
+                  onSelectArticle={handleSelectArticle}
                   onComposeReply={(art) => {
                     if (demoMode) {
                       openLoginModal('default');

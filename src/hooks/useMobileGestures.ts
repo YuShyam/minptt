@@ -917,3 +917,175 @@ export function useSwipeBack(options: {
     phase,
   };
 }
+
+export const SWIPE_LEFT_TRIGGER_DISTANCE = 56;
+export const SWIPE_LEFT_FLICK_DISTANCE = 30;
+export const SWIPE_LEFT_FLICK_VELOCITY = 0.35; // px/ms
+
+/**
+ * Single-direction swipe-left gesture (`dx < 0`) strictly orthogonal to `useSwipeBack` (`dx > 0`).
+ * Never calls `preventDefault()` on right-swipes, vertical scrolls, or horizontally scrollable descendants.
+ */
+export function useSwipeLeftAction(options: {
+  target: HTMLElement | null;
+  onSwipeLeft: () => void;
+  enabled?: boolean;
+  /** When true, ignores touches on viewports `>= 768px` */
+  mobileOnly?: boolean;
+}): void {
+  const { target, onSwipeLeft, enabled = true, mobileOnly = false } = options;
+  const onSwipeLeftRef = useRef(onSwipeLeft);
+  onSwipeLeftRef.current = onSwipeLeft;
+
+  useEffect(() => {
+    const el = target;
+    if (!enabled || !el) return;
+
+    let active = false;
+    let locked = false;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let lastAbsDx = 0;
+    let startTarget: EventTarget | null = null;
+    let samples: VelocitySample[] = [];
+    let clickGuardCleanup: (() => void) | null = null;
+
+    const disarmClickGuard = () => {
+      if (clickGuardCleanup) {
+        clickGuardCleanup();
+        clickGuardCleanup = null;
+      }
+    };
+
+    const armClickGuard = () => {
+      disarmClickGuard();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        el.removeEventListener('click', onCaptureClick, true);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (clickGuardCleanup === cleanup) {
+          clickGuardCleanup = null;
+        }
+      };
+      const onCaptureClick = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup();
+      };
+      el.addEventListener('click', onCaptureClick, true);
+      timer = setTimeout(cleanup, 350);
+      clickGuardCleanup = cleanup;
+    };
+
+    const resetTracking = () => {
+      active = false;
+      locked = false;
+      lastAbsDx = 0;
+      startTarget = null;
+      samples = [];
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      disarmClickGuard();
+      if (e.touches.length !== 1) {
+        resetTracking();
+        return;
+      }
+      if (mobileOnly && window.innerWidth >= 768) return;
+      if (isInteractiveControl(e.target, '[data-no-swipe="true"]')) return;
+      const touch = e.touches[0];
+      active = true;
+      locked = false;
+      lastAbsDx = 0;
+      startTarget = e.target;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = Date.now();
+      samples = [{ y: touch.clientX, t: startTime }];
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!active) return;
+      if (e.touches.length !== 1) {
+        resetTracking();
+        return;
+      }
+      const touch = e.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (!locked) {
+        if (e.defaultPrevented) {
+          resetTracking();
+          return;
+        }
+        if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+        if (dx >= 0 || Math.abs(dx) < Math.abs(dy) * 1.4 || isInsideInteractiveHorizontal(startTarget, el)) {
+          resetTracking();
+          return;
+        }
+        locked = true;
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      const now = Date.now();
+      samples.push({ y: touch.clientX, t: now });
+      if (samples.length > 8) {
+        samples.shift();
+      }
+      lastAbsDx = Math.max(0, -dx);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!active) return;
+      if (e.touches.length !== 0) {
+        resetTracking();
+        return;
+      }
+      const wasLocked = locked;
+      const finalAbsDx = lastAbsDx;
+      const releaseTime = Date.now();
+      const durationMs = Math.max(1, releaseTime - startTime);
+      const recentVelocity = computeRecentVelocity(samples, releaseTime);
+      const allowDurationFallback =
+        samples.length < 2 || samples[samples.length - 1].t === samples[0].t;
+      const leftVelocity = allowDurationFallback ? finalAbsDx / durationMs : -recentVelocity;
+      resetTracking();
+
+      if (!wasLocked) return;
+      armClickGuard();
+
+      if (
+        finalAbsDx >= SWIPE_LEFT_TRIGGER_DISTANCE ||
+        (finalAbsDx >= SWIPE_LEFT_FLICK_DISTANCE && leftVelocity >= SWIPE_LEFT_FLICK_VELOCITY)
+      ) {
+        onSwipeLeftRef.current();
+      }
+    };
+
+    const onTouchCancel = () => {
+      resetTracking();
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+      disarmClickGuard();
+      resetTracking();
+    };
+  }, [target, enabled, mobileOnly]);
+}

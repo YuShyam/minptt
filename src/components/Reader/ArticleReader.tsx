@@ -57,6 +57,7 @@ import type {
   ArticleDetail,
   ArticleLine,
   ArticleRatingInfo,
+  ArticleSummary,
   PushItem,
   PushTag,
   PushType,
@@ -135,6 +136,7 @@ import {
 } from './MediaWidgets';
 import { ReportContentModal } from '../Moderation/ReportContentModal';
 import { BottomSheet } from '../UI/BottomSheet';
+import { ThreadReaderSheet } from './ThreadReaderSheet';
 import type { ReportContentTarget } from '../../lib/legalLinks';
 import { handleBoardModeCopy, renderBoardModeText } from './boardModeCells';
 import {
@@ -151,6 +153,7 @@ import {
   usePullToRefresh,
   usePullUpToRefresh,
   useSwipeBack,
+  useSwipeLeftAction,
   type SwipeBackHost,
 } from '../../hooks/useMobileGestures';
 import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss';
@@ -473,6 +476,7 @@ interface ArticleReaderProps {
   onRatingChanged?: (board: string, articleId: string, myVote: 1 | -1 | 0) => void;
   onSearchInBoard: (query: string, board?: string) => void;
   onSelectBoard?: (board: string) => void;
+  onSelectArticle?: (article: ArticleSummary) => void;
   onComposeReply?: (article: ArticleDetail) => void;
   onEditArticle?: (article: ArticleDetail) => void;
   onSendMailToUser?: (userId: string, subjectHint?: string) => void;
@@ -3455,6 +3459,7 @@ export function ArticleReader({
   onRatingChanged,
   onSearchInBoard,
   onSelectBoard,
+  onSelectArticle,
   onComposeReply,
   onEditArticle,
   onSendMailToUser,
@@ -3530,6 +3535,7 @@ export function ArticleReader({
   const { arm: armGhostClickGuard } = useGhostClickGuard();
   const [showAuthorMenu, setShowAuthorMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showThreadSheet, setShowThreadSheet] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportContentTarget | null>(null);
   const [showRatingDetails, setShowRatingDetails] = useState(false);
   const [ratingDetailsLoading, setRatingDetailsLoading] = useState(false);
@@ -4449,6 +4455,10 @@ export function ArticleReader({
       copyFallbackText === null,
   });
 
+  useEffect(() => {
+    setShowThreadSheet(false);
+  }, [article?.board, article?.id, isVisible]);
+
   useSwipeBack({
     target: readerRootEl,
     onBack: () => onBack?.(),
@@ -4461,10 +4471,31 @@ export function ArticleReader({
       !showMoreMenu &&
       !showAuthorMenu &&
       !showRatingDetails &&
+      !showThreadSheet &&
       !reportTarget &&
       copyFallbackText === null,
     edgeOnly: false,
     host: swipeBackHost ?? fallbackSwipeBackHost,
+  });
+
+  useSwipeLeftAction({
+    target: readerRootEl,
+    onSwipeLeft: () => setShowThreadSheet(true),
+    enabled:
+      isVisible &&
+      Boolean(article) &&
+      Boolean(onSelectArticle) &&
+      !isCurrentArticleHidden &&
+      !isPushing &&
+      lightboxIdx === null &&
+      !pushUserSheet &&
+      !showMoreMenu &&
+      !showAuthorMenu &&
+      !showRatingDetails &&
+      !showThreadSheet &&
+      !reportTarget &&
+      copyFallbackText === null,
+    mobileOnly: false,
   });
 
   // Android back-button overlays in priority order (LIFO: lightbox > sheet > menus > user filter > user highlight),
@@ -4492,6 +4523,9 @@ export function ArticleReader({
   });
   useBackHandler(isVisible && showRatingDetails, () => {
     setShowRatingDetails(false);
+  });
+  useBackHandler(isVisible && showThreadSheet, () => {
+    setShowThreadSheet(false);
   });
   useBackHandler(isVisible && showMoreMenu, () => {
     if (deletingArticle) return;
@@ -7807,6 +7841,21 @@ export function ArticleReader({
                 <Share2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                 分享文章
               </button>
+              {article.cleanTitle && onSelectArticle && (
+                <button
+                  type="button"
+                  data-testid="reader-more-thread-sheet"
+                  disabled={deletingArticle}
+                  onClick={() => {
+                    closeMoreMenu();
+                    setShowThreadSheet(true);
+                  }}
+                  className="flex min-h-[2.75rem] w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] disabled:opacity-45 sm:min-h-[2.375rem] sm:gap-2.5 sm:py-2 sm:text-xs"
+                >
+                  <Layers className="h-4 w-4 shrink-0 text-[var(--accent-strong)]" />
+                  主題式閱讀（左滑）
+                </button>
+              )}
               {article.cleanTitle && (
                 <button
                   type="button"
@@ -8627,6 +8676,19 @@ export function ArticleReader({
               ) : null}
             </div>
         </BottomSheet>
+      )}
+
+      {/* Thread Reader Bottom Sheet (swipe left in reader) */}
+      {article && onSelectArticle && (
+        <ThreadReaderSheet
+          open={showThreadSheet}
+          board={article.board}
+          currentArticle={article}
+          over18Confirmed={settings.over18Confirmed}
+          onClose={() => setShowThreadSheet(false)}
+          onSelectArticle={onSelectArticle}
+          onSearchInBoard={onSearchInBoard}
+        />
       )}
 
       {/* Full-Screen Media Album Lightbox */}
