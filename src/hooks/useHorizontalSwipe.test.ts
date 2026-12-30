@@ -951,12 +951,16 @@ describe('ArticleList Hot Articles horizontal swipe & slide animation integratio
     expect(container.querySelectorAll('[data-testid^="hot-board-section-"]').length).toBe(8);
     expect(container.querySelectorAll('[data-testid="article-row-board-badge"]').length).toBe(0);
 
-    // Switch to 混搭 flat list -> shows board badges and still supports right-swipe 全站 -> 我的最愛
+    // Switch to 混搭 flat list + 24h time window -> shows all 36 board badges and still supports right-swipe 全站 -> 我的最愛
+    const btn24h = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[aria-label="時間範圍篩選"] button'),
+    ).find((b) => b.textContent?.trim() === '24h')!;
     const toggle = container.querySelector('[data-testid="hot-layout-toggle"]')!;
     const mixedBtn = Array.from(toggle.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === '混搭',
     )!;
     act(() => {
+      btn24h.click();
       mixedBtn.click();
     });
 

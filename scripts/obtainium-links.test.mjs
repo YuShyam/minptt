@@ -74,22 +74,16 @@ describe('Obtainium & AltStore distribution links across site/index.html and REA
     expect(nightlyApkRe.test('minptt-0.1.0-android.apk')).toBe(false);
   });
 
-  it('keeps Obtainium links in README.md identical to site/index.html', () => {
+  it('keeps site/index.html Obtainium links valid (README streamlined for personal fork)', () => {
     const siteLinks = siteHtml.match(OBTAINIUM_REDIRECT_RE) ?? [];
-    const readmeLinks = readme.match(OBTAINIUM_REDIRECT_RE) ?? [];
-    expect(readmeLinks).toEqual(siteLinks);
+    expect(siteLinks.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('points all AltStore & Obtainium JSON links to GitHub Pages HTTPS endpoints', () => {
+  it('points all AltStore & Obtainium JSON links in site/index.html to GitHub Pages HTTPS endpoints', () => {
     expect(siteHtml).toContain(`altstore://source?url=${encodeURIComponent(SOURCE_URL)}`);
     expect(siteHtml).toContain(`altstore://source?url=${encodeURIComponent(NIGHTLY_SOURCE_URL)}`);
     expect(siteHtml).toContain(OBTAINIUM_STABLE_JSON_URL);
     expect(siteHtml).toContain(OBTAINIUM_NIGHTLY_JSON_URL);
-    expect(readme).toContain(SOURCE_URL);
-    expect(readme).toContain(NIGHTLY_SOURCE_URL);
-    expect(readme).toContain(OBTAINIUM_STABLE_JSON_URL);
-    expect(readme).toContain(OBTAINIUM_NIGHTLY_JSON_URL);
     expect(siteHtml).not.toContain('releases/download/nightly/altstore-nightly-source.json');
-    expect(readme).not.toContain('releases/download/nightly/altstore-nightly-source.json');
   });
 });
